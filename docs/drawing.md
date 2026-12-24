@@ -78,6 +78,18 @@ g.image(sheet.part(0.0, 16.0, 32.0, 16.0), 200.0, 200.0)
 
 An `Image` is only a small handle. A copy or a part of it does not use more memory.
 
+### Images from pixels
+
+`make_image` makes an image from a list of pixels. Each pixel has four numbers from 0 to 255: red, green, blue and alpha. `update_image` replaces a part of an image:
+
+```blood
+let map = g.make_image(64, 64, Vec.filled<u8>(64 * 64 * 4, 255))
+let red: Vec<u8> = [255, 0, 0, 255]
+g.update_image(map, 10, 20, 1, 1, red)
+```
+
+This makes one pixel of the image red, at 10, 20. Use it for a map that opens up, or for pictures that the game makes while it runs. Change images before you draw in a frame. A change after that costs one more draw call.
+
 ### Four corners
 
 `quad` puts an image between four corners that you choose. Give the corners in a circle. Each corner has its place, the point of the image that goes there, and its colour:

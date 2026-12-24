@@ -119,6 +119,27 @@ pub fn main() fails { b2d.Error } {
         g.no_shader()
         g.blend(.Alpha)
         g.screenshot("light.png")?
+
+        // An image that changes looks the same as a new image. What was drawn before the change keeps the old pixels.
+        let _ = g.next()
+        let start = Vec.filled<u8>(1024, 255)
+        let turns = g.make_image(16, 16, start)
+        let half: Vec<u8> = []
+        for i in 0..64u32 { for v in [(i * 4).to_u8(), 120, 40, if i % 2 == 0 { 255u8 } else { 128 }] { half.push(v) } }
+        let new = g.make_image(8, 8, half.clone())
+        g.color(b2d.hex(0x102030))
+        g.rect(0.0, 0.0, 900.0, 600.0)
+        g.color(b2d.hex(0xFFFFFF))
+        g.place(turns, b2d.Place { x: 20.0, y: 20.0, sx: 10.0, sy: 10.0 })
+        g.update_image(turns, 4, 8, 8, 8, half.clone())
+        g.place(turns, b2d.Place { x: 220.0, y: 20.0, sx: 10.0, sy: 10.0 })
+        g.place(turns.part(4.0, 8.0, 8.0, 8.0), b2d.Place { x: 420.0, y: 20.0, sx: 20.0, sy: 20.0 })
+        g.place(new, b2d.Place { x: 620.0, y: 20.0, sx: 20.0, sy: 20.0 })
+        // A change through a part of the image counts from the corner of that part.
+        g.update_image(turns.part(4.0, 0.0, 8.0, 8.0), 0, 0, 8, 8, half)
+        g.place(turns.part(4.0, 0.0, 8.0, 8.0), b2d.Place { x: 420.0, y: 220.0, sx: 20.0, sy: 20.0 })
+        g.place(new, b2d.Place { x: 620.0, y: 220.0, sx: 20.0, sy: 20.0 })
+        g.screenshot("change.png")?
         assert (try g.make_shader("vec4 pixel(vec4 color, vec2 uv) { return oops; }")) is .Err(_)
     }
 }

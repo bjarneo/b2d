@@ -181,6 +181,10 @@ fn Game.load_image(mut g: Game, path: str) -> Image fails
 /// An image from its pixels: 4 bytes each, red, green, blue and alpha.
 fn Game.make_image(mut g: Game, w: u32, h: u32, move pixels: Vec<u8>) -> Image
 
+/// Replace a part of an image with `w` by `h` new pixels. The top left of the part is at `x` and `y`.
+/// Do this before you draw in a frame. Each call in the middle of a frame costs one more draw call.
+fn Game.update_image(mut g: Game, i: Image, x: u32, y: u32, w: u32, h: u32, pixels: Vec<u8>)
+
 /// A part of the image, such as one picture of a sheet.
 fn Image.part(i: Image, x: f32, y: f32, w: f32, h: f32) -> Image
 
