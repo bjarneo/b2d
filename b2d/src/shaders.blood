@@ -96,7 +96,7 @@ float b2d_round(vec2 p, vec2 r) {
     return n == 0.0 ? -min(r.x, r.y) : k * (k - 1.0) / n;
 }
 // How much of this pixel a shape covers.
-float b2d_cover() {
+float b2d_covered() {
     if (kind == 6u) return clamp(min(edge.x, min(edge.y, edge.z)), 0.0, 1.0);
     float d, thick = form.y;
     if (kind == 2u || kind == 3u) d = b2d_round(at, middle);
@@ -119,10 +119,32 @@ float b2d_cover() {
     if ((kind & 1u) == 1u) c -= clamp(0.5 - d - thick, 0.0, 1.0);
     return c;
 }
+float b2d_cover() {
+    float c = b2d_covered();
+    if (c <= 0.0) discard;
+    return c;
+}
 vec4 b2d_plain() {
     if (kind == 0u) return b2d_pick(at) * tint;
     if (kind == 1u) return tint * b2d_pick(at).r;
     return tint * b2d_cover();
+}
+"
+
+/// Around the `pixel` function of a game's own shader.
+const PIXEL_OWN: str = "layout(location = 32) uniform vec4 b2d_values[32];
+vec4 b2d_screen() { return gl_FragCoord; }
+vec4 look(vec2 uv) { vec4 c = b2d_pick(uv); return c.a > 0.0 ? vec4(c.rgb / c.a, c.a) : vec4(0.0); }
+#define value(i) b2d_values[i]
+#line 1
+"
+const PIXEL_OWN_END: str = "
+void main() {
+    vec4 t = tint.a > 0.0 ? vec4(tint.rgb / tint.a, tint.a) : tint;
+    vec4 c;
+    if (kind == 0u) c = pixel(look(at) * t, at);
+    else c = pixel(vec4(t.rgb, t.a * (kind == 1u ? b2d_pick(at).r : b2d_cover())), at);
+    result = vec4(c.rgb * c.a, c.a);
 }
 "
 

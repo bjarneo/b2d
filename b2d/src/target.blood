@@ -1,0 +1,119 @@
+/// Where drawing goes: canvases, clipping, and the game's own shaders.
+namespace b2d
+
+@derive(Copy)
+struct Target { fbo: u32, w: i32, h: i32 }
+
+/// A picture that you can draw on, and then draw as an image. It is small, so copy it freely.
+@derive(Copy)
+pub struct Canvas {
+    priv fbo: u32
+    /// What was drawn on it.
+    image: Image
+}
+
+/// Draw to this target from now on. Nothing may wait.
+fn Game.aim(mut g: Game, t: Target) needs { Host } {
+    g.target = t
+    Gl.bind_fbo(0x8D40, t.fbo)
+    Gl.viewport(0, 0, t.w, t.h)
+    g.tell_view()
+}
+
+/// Tell the program in use how large the target is. A canvas has its first row at the top, as images do.
+fn Game.tell_view(mut g: Game) needs { Host } {
+    let w = g.target.w.to_f32()
+    let h = g.target.h.to_f32()
+    if g.target.fbo == 0 { Gl.uniform4f(g.program, 0, 2.0 / w, -2.0 / h, -1.0, 1.0) } else { Gl.uniform4f(g.program, 0, 2.0 / w, 2.0 / h, -1.0, -1.0) }
+}
+
+/// Make a canvas of this size in pixels. It starts empty.
+pub fn Game.make_canvas(mut g: Game, w: u32, h: u32) -> Canvas needs { Host } {
+    let i = g.make_image(w, h, Vec.zeroed_u8(w.to_u64() * h.to_u64() * 4))
+    // It has no smaller copies of itself: they would be old after every change.
+    Gl.tex_param(i.t.id, 0x2801, if g.set.filter is .Sharp { 0x2600 } else { 0x2601 })
+    let fbo: u32 = 0
+    Gl.create_fbos(1, mut fbo)
+    Gl.fbo_tex(fbo, 0x8CE0, i.t.id, 0)
+    Canvas { fbo, image: i }
+}
+
+/// Draw on a canvas from now on, until `end_canvas`. The canvas has its own transform, which starts plain.
+pub fn Game.begin_canvas(mut g: Game, c: Canvas) needs { Host } {
+    assert g.target.fbo == 0
+    g.no_clip()
+    g.s.submit()
+    g.push()
+    g.m = STILL
+    g.aim(Target { fbo: c.fbo, w: c.image.t.w.to_i32(), h: c.image.t.h.to_i32() })
+}
+/// Draw on the window again.
+pub fn Game.end_canvas(mut g: Game) needs { Host } {
+    assert g.target.fbo != 0
+    g.no_clip()
+    g.s.submit()
+    g.aim(Target { fbo: 0, w: g.pw, h: g.ph })
+    g.pop()
+}
+
+/// Fill everything with one colour.
+pub fn Game.clear(mut g: Game, c: Color) needs { Host } {
+    g.s.submit()
+    Gl.clear_color(c.r * c.a, c.g * c.a, c.b * c.a, c.a)
+    Gl.clear(0x4000)
+}
+
+/// Only draw inside this rectangle from now on. It follows the transform, but it does not turn.
+pub fn Game.clip(mut g: Game, x: f32, y: f32, w: f32, h: f32) needs { Host } {
+    g.s.submit()
+    let m = g.m
+    let x0 = std.f32.floor(m.a * x + m.x + 0.5)
+    let y0 = std.f32.floor(m.d * y + m.y + 0.5)
+    let x1 = std.f32.floor(m.a * (x + w) + m.x + 0.5)
+    let y1 = std.f32.floor(m.d * (y + h) + m.y + 0.5)
+    let wide = std.f32.max(x1 - x0, 0.0).to_i32()
+    let high = std.f32.max(y1 - y0, 0.0).to_i32()
+    if !g.clipped { Gl.enable(0x0C11) }
+    g.clipped = true
+    Gl.scissor(x0.to_i32(), if g.target.fbo == 0 { g.target.h - y0.to_i32() - high } else { y0.to_i32() }, wide, high)
+}
+/// Draw everywhere again.
+pub fn Game.no_clip(mut g: Game) needs { Host } {
+    if !g.clipped { return }
+    g.s.submit()
+    Gl.disable(0x0C11)
+    g.clipped = false
+}
+
+/// A program for the graphics card that decides the colour of each pixel.
+@derive(Copy)
+pub struct Shader { priv id: u32 }
+
+/// Make a shader from GLSL with this function: `vec4 pixel(vec4 color, vec2 uv)`.
+/// It gets the colour that b2d would use, and returns another one. `look(uv)` reads the image,
+/// and `value(0)` to `value(31)` are the numbers that the game sets.
+pub fn Game.make_shader(mut g: Game, code: str) -> Shader needs { Host } fails { Error } {
+    let id = make_program("${PIXEL_OWN}${code}${PIXEL_OWN_END}")?
+    g.programs.push(id)
+    Shader { id }
+}
+/// Give a shader four numbers, which it reads as `value(i)`.
+pub fn Game.shader_value(mut g: Game, s: Shader, i: u32, x: f32, y: f32, z: f32, w: f32) needs { Host } {
+    assert i < 32
+    if g.program == s.id { g.s.submit() }
+    Gl.uniform4f(s.id, 32 + i.to_i32(), x, y, z, w)
+}
+/// Draw with this shader from now on.
+pub fn Game.shader(mut g: Game, s: Shader) needs { Host } { g.use_program(s.id) }
+/// Draw without a shader of your own again.
+pub fn Game.no_shader(mut g: Game) needs { Host } {
+    let p = g.plain
+    g.use_program(p)
+}
+fn Game.use_program(mut g: Game, id: u32) needs { Host } {
+    if g.program == id { return }
+    g.s.submit()
+    g.program = id
+    Gl.use_program(id)
+    g.tell_view()
+}

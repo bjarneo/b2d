@@ -2,6 +2,11 @@
 #include <SDL3/SDL.h>
 #include <immintrin.h>
 #include <string.h>
+#include <mpg123.h>
+#include <vorbis/vorbisfile.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include FT_OUTLINE_H
 
 typedef unsigned int GLenum;
 extern GLenum glCreateShader(GLenum);
@@ -118,4 +123,197 @@ int b2d_poll(Event *to) {
 	case SDL_EVENT_GAMEPAD_REMOVED: *to = (Event){ PAD_GONE, 0, 0, e.gdevice.which }; break;
 	}
 	return 1;
+}
+
+/* Fonts. A face keeps its own copy of the file. */
+extern const unsigned char b2d_vera[];
+extern const unsigned long b2d_vera_size;
+static FT_Library type;
+
+unsigned long b2d_face(const unsigned char *data, unsigned long n) {
+	FT_Face face;
+	unsigned char *own;
+	if (!type && FT_Init_FreeType(&type)) return 0;
+	if (!n) { data = b2d_vera; n = b2d_vera_size; }
+	own = SDL_malloc(n);
+	memcpy(own, data, n);
+	if (FT_New_Memory_Face(type, own, (FT_Long)n, 0, &face)) { SDL_free(own); return 0; }
+	face->generic.data = own;
+	return (unsigned long)face;
+}
+void b2d_face_done(unsigned long at) {
+	FT_Face face = (FT_Face)at;
+	void *own = face->generic.data;
+	FT_Done_Face(face);
+	SDL_free(own);
+}
+
+/* Measures for a size of one, so that they hold for every size. */
+void b2d_face_info(unsigned long at, float *ascent, float *line, int *kerned) {
+	FT_Face f = (FT_Face)at;
+	float em = f->units_per_EM ? f->units_per_EM : 1;
+	*ascent = f->ascender / em;
+	*line = f->height / em;
+	*kerned = FT_HAS_KERNING(f) != 0;
+}
+
+typedef struct { unsigned index; int w, h, left, top; float advance; } Drawn;
+
+/* Draw a letter, `pixels` high and `sub` quarters of a pixel to the right, in 8-bit grey.
+   Returns 0 if the font does not have it. */
+int b2d_letter(unsigned long at, unsigned pixels, unsigned code, unsigned sub, Drawn *to, unsigned char *out, unsigned long cap) {
+	FT_Face f = (FT_Face)at;
+	unsigned i = FT_Get_Char_Index(f, code);
+	FT_Bitmap *b;
+	*to = (Drawn){ i };
+	FT_Set_Pixel_Sizes(f, 0, pixels);
+	if (FT_Load_Glyph(f, i, FT_LOAD_TARGET_LIGHT)) return 0;
+	to->advance = f->glyph->linearHoriAdvance / 65536.0f / pixels;
+	if (f->glyph->format == FT_GLYPH_FORMAT_OUTLINE && sub) FT_Outline_Translate(&f->glyph->outline, sub * 16, 0);
+	if (FT_Render_Glyph(f->glyph, FT_RENDER_MODE_NORMAL)) return 0;
+	b = &f->glyph->bitmap;
+	if (b->pixel_mode != FT_PIXEL_MODE_GRAY || (unsigned long)b->width * b->rows > cap) return i != 0;
+	to->w = (int)b->width;
+	to->h = (int)b->rows;
+	to->left = f->glyph->bitmap_left;
+	to->top = f->glyph->bitmap_top;
+	for (unsigned y = 0; y < b->rows; y++) memcpy(out + y * b->width, b->buffer + (long)y * b->pitch, b->width);
+	return i != 0;
+}
+
+/* Kerning for a size of one. */
+float b2d_kern(unsigned long at, unsigned a, unsigned b) {
+	FT_Face f = (FT_Face)at;
+	FT_Vector v = { 0 };
+	FT_Get_Kerning(f, a, b, FT_KERNING_UNSCALED, &v);
+	return (float)v.x / f->units_per_EM;
+}
+
+/* Sound files. A song reads its file from its own copy of it, a piece at a time, as 16-bit numbers. */
+typedef struct {
+	enum { WAV, VORBIS, MP3 } kind;
+	int rate, channels;
+	char *data;
+	size_t size, at;
+	OggVorbis_File ogg;
+	mpg123_handle *mp3;
+} Song;
+
+static size_t song_read(void *to, size_t size, size_t n, void *from) {
+	Song *s = from;
+	size_t left = (s->size - s->at) / size;
+	if (n > left) n = left;
+	memcpy(to, s->data + s->at, n * size);
+	s->at += n * size;
+	return n;
+}
+static int song_seek(void *from, ogg_int64_t to, int whence) {
+	Song *s = from;
+	ogg_int64_t at = whence == SEEK_SET ? to : whence == SEEK_CUR ? (ogg_int64_t)s->at + to : (ogg_int64_t)s->size + to;
+	if (at < 0 || at > (ogg_int64_t)s->size) return -1;
+	s->at = (size_t)at;
+	return 0;
+}
+static long song_tell(void *from) { return (long)((Song *)from)->at; }
+static ssize_t mp3_read(void *from, void *to, size_t n) { return (ssize_t)song_read(to, 1, n, from); }
+static off_t mp3_seek(void *from, off_t to, int whence) { return song_seek(from, to, whence) ? -1 : (off_t)((Song *)from)->at; }
+
+void b2d_song_done(unsigned long at) {
+	Song *s = (Song *)at;
+	if (s->kind == VORBIS) ov_clear(&s->ogg);
+	if (s->kind == MP3 && s->mp3) mpg123_delete(s->mp3);
+	SDL_free(s->data);
+	SDL_free(s);
+}
+
+unsigned long b2d_song(const char *data, unsigned long n, int *rate, int *channels) {
+	Song *s = SDL_calloc(1, sizeof *s);
+	if (n > 12 && !memcmp(data, "RIFF", 4)) {
+		SDL_AudioSpec spec, want;
+		Uint8 *raw, *out;
+		Uint32 size;
+		int len;
+		if (!SDL_LoadWAV_IO(SDL_IOFromConstMem(data, n), 1, &spec, &raw, &size)) goto bad;
+		want = spec;
+		want.format = SDL_AUDIO_S16;
+		if (want.channels > 2) want.channels = 2;
+		if (!SDL_ConvertAudioSamples(&spec, raw, (int)size, &want, &out, &len)) { SDL_free(raw); goto bad; }
+		SDL_free(raw);
+		*s = (Song){ WAV, want.freq, want.channels, (char *)out, (size_t)len };
+	} else {
+		s->data = SDL_malloc(n + 1);
+		memcpy(s->data, data, n);
+		s->size = n;
+		if (n > 4 && !memcmp(data, "OggS", 4)) {
+			vorbis_info *info;
+			if (ov_open_callbacks(s, &s->ogg, 0, 0, (ov_callbacks){ song_read, song_seek, 0, song_tell })) goto bad;
+			s->kind = VORBIS;
+			info = ov_info(&s->ogg, -1);
+			s->rate = (int)info->rate;
+			s->channels = info->channels;
+		} else {
+			long hz;
+			int encoding;
+			s->kind = MP3;
+			mpg123_init();
+			s->mp3 = mpg123_new(0, 0);
+			if (!s->mp3) goto bad;
+			mpg123_param(s->mp3, MPG123_ADD_FLAGS, MPG123_QUIET, 0);
+			mpg123_replace_reader_handle(s->mp3, mp3_read, mp3_seek, 0);
+			if (mpg123_open_handle(s->mp3, s) || mpg123_getformat(s->mp3, &hz, &s->channels, &encoding)) goto bad;
+			mpg123_format_none(s->mp3);
+			mpg123_format(s->mp3, hz, s->channels, MPG123_ENC_SIGNED_16);
+			s->rate = (int)hz;
+		}
+	}
+	if (s->channels < 1 || s->channels > 2 || s->rate < 1) goto bad;
+	*rate = s->rate;
+	*channels = s->channels;
+	return (unsigned long)s;
+bad:
+	b2d_song_done((unsigned long)s);
+	return 0;
+}
+
+/* Fill `to` with up to `n` numbers. Fewer means that the song has ended. */
+unsigned long b2d_song_more(unsigned long at, short *to, unsigned long n) {
+	Song *s = (Song *)at;
+	char *p = (char *)to;
+	size_t want = n * 2, have = 0;
+	if (s->kind == WAV) return song_read(p, 2, n, s);
+	while (have < want) {
+		if (s->kind == VORBIS) {
+			int part, got = (int)ov_read(&s->ogg, p + have, (int)(want - have > 65536 ? 65536 : want - have), 0, 2, 1, &part);
+			if (got == OV_HOLE) continue;
+			if (got <= 0) break;
+			have += (size_t)got;
+		} else {
+			size_t got = 0;
+			int r = mpg123_read(s->mp3, (void *)(p + have), want - have, &got);
+			have += got;
+			if (r != MPG123_OK && r != MPG123_NEW_FORMAT) break;
+		}
+	}
+	return have / 2;
+}
+void b2d_song_again(unsigned long at) {
+	Song *s = (Song *)at;
+	if (s->kind == VORBIS) ov_pcm_seek(&s->ogg, 0);
+	else if (s->kind == MP3) mpg123_seek(s->mp3, 0, SEEK_SET);
+	else s->at = 0;
+}
+
+/* A way to the speakers for sound of this kind. SDL mixes all that are open. */
+unsigned long b2d_voice(int rate, int channels) {
+	static SDL_AudioDeviceID speakers;
+	SDL_AudioSpec spec = { SDL_AUDIO_S16, channels, rate };
+	SDL_AudioStream *v;
+	if (!speakers) {
+		if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0;
+		speakers = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, 0);
+		if (!speakers) return 0;
+	}
+	v = SDL_CreateAudioStream(&spec, 0);
+	if (v && !SDL_BindAudioStream(speakers, v)) { SDL_DestroyAudioStream(v); v = 0; }
+	return (unsigned long)v;
 }

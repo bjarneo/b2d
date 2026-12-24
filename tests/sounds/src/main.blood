@@ -1,0 +1,23 @@
+/// Plays sounds and music for a moment. The folder with the files is the first argument.
+namespace sounds
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Sounds", width: 300, height: 200 })?
+        defer g.close()
+        let ogg = g.load_sound("tone.ogg")?
+        let mp3 = g.load_sound("tone.mp3")?
+        let wav = g.load_sound("tone.wav")?
+        g.play_music("tone.ogg")?
+        g.music_volume(0.4)
+        // The music plays alone, then with each sound in turn.
+        let n: u32 = 0
+        while g.next() && g.time() < 3.2 {
+            if n == 0 && g.time() > 0.6 { n = 1; g.stop_music(); g.play(ogg) }
+            if n == 1 && g.time() > 1.4 { n = 2; g.play_with(mp3, b2d.Play { pitch: 2.0, pan: -1.0 }) }
+            if n == 2 && g.time() > 2.0 { n = 3; for i in 0..100u32 { g.play_with(wav, b2d.Play { volume: 0.02, pan: i.to_f32() * 0.01 }) } }
+        }
+        assert (try g.load_sound("workspace.blood")) is .Err(_)
+        std.sys.Stdio.write_out("sound ok\n")?
+    }
+}

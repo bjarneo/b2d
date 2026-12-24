@@ -9,9 +9,9 @@ Package {
     ffi: Ffi {
         symbols: ["SDL_*", "b2d_*", "gl*"]
         linux: Link {
-            c_sources: ["native/shim.c"]
-            c_flags: ["-O3", "-DNDEBUG"]
-            libs: ["SDL3", "OpenGL", "m"]
+            c_sources: ["native/shim.c", "native/vera.c"]
+            c_flags: ["-O3", "-DNDEBUG", "-I/usr/include/freetype2"]
+            libs: ["SDL3", "OpenGL", "freetype", "vorbisfile", "mpg123", "m"]
         }
     }
 }

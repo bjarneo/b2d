@@ -250,26 +250,17 @@ pub fn Game.rect(mut g: Game, x: f32, y: f32, w: f32, h: f32) needs { Host } { g
 /// A filled rectangle with round corners.
 @inline
 pub fn Game.round_rect(mut g: Game, x: f32, y: f32, w: f32, h: f32, radius: f32) needs { Host } { g.boxed(BOX, x, y, w, h, radius, 0.0) }
-/// The outline of a rectangle. The line is in the middle of its edge; a radius makes the corners round.
+/// The outline of a rectangle. A radius makes the corners round. Every outline stays inside its shape.
 @inline
-pub fn Game.rect_line(mut g: Game, x: f32, y: f32, w: f32, h: f32, radius: f32) needs { Host } {
-    let t = g.width
-    g.boxed(FRAME, x - t * 0.5, y - t * 0.5, w + t, h + t, if radius > 0.0 { radius + t * 0.5 } else { 0.0 }, t)
-}
+pub fn Game.rect_line(mut g: Game, x: f32, y: f32, w: f32, h: f32, radius: f32) needs { Host } { g.boxed(FRAME, x, y, w, h, radius, g.width) }
 /// A filled circle.
 @inline
 pub fn Game.circle(mut g: Game, x: f32, y: f32, r: f32) needs { Host } { g.boxed(DISC, x - r, y - r, r * 2.0, r * 2.0, 0.0, 0.0) }
 /// The outline of a circle.
 @inline
-pub fn Game.circle_line(mut g: Game, x: f32, y: f32, r: f32) needs { Host } {
-    let out = r + g.width * 0.5
-    g.boxed(RING, x - out, y - out, out * 2.0, out * 2.0, 0.0, g.width)
-}
+pub fn Game.circle_line(mut g: Game, x: f32, y: f32, r: f32) needs { Host } { g.boxed(RING, x - r, y - r, r * 2.0, r * 2.0, 0.0, g.width) }
 pub fn Game.ellipse(mut g: Game, x: f32, y: f32, rx: f32, ry: f32) needs { Host } { g.boxed(DISC, x - rx, y - ry, rx * 2.0, ry * 2.0, 0.0, 0.0) }
-pub fn Game.ellipse_line(mut g: Game, x: f32, y: f32, rx: f32, ry: f32) needs { Host } {
-    let t = g.width * 0.5
-    g.boxed(RING, x - rx - t, y - ry - t, (rx + t) * 2.0, (ry + t) * 2.0, 0.0, g.width)
-}
+pub fn Game.ellipse_line(mut g: Game, x: f32, y: f32, rx: f32, ry: f32) needs { Host } { g.boxed(RING, x - rx, y - ry, rx * 2.0, ry * 2.0, 0.0, g.width) }
 
 const TAU: f32 = 6.2831855
 
@@ -294,7 +285,7 @@ fn Game.slice(mut g: Game, x: f32, y: f32, r: f32, from: f32, to: f32, thick: f3
 /// A slice of a circle, from one angle to another, clockwise from the right.
 pub fn Game.pie(mut g: Game, x: f32, y: f32, r: f32, from: f32, to: f32) needs { Host } { g.slice(x, y, r, from, to, 0.0) }
 /// A part of the outline of a circle.
-pub fn Game.arc(mut g: Game, x: f32, y: f32, r: f32, from: f32, to: f32) needs { Host } { g.slice(x, y, r + g.width * 0.5, from, to, g.width) }
+pub fn Game.arc(mut g: Game, x: f32, y: f32, r: f32, from: f32, to: f32) needs { Host } { g.slice(x, y, r, from, to, g.width) }
 
 /// A line with round ends.
 @inline

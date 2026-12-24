@@ -1,0 +1,7 @@
+Package {
+    name: "sounds"
+    src: "src"
+    entry: "sounds.main"
+    caps: [.Stdio, .Env]
+    deps: [Dep { name: "b2d", allow_ffi: true, caps: [] }]
+}

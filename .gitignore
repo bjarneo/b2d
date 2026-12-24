@@ -4,3 +4,9 @@
 /b
 /shapes.png
 *.b2d
+*.png
+/tone.*
+/pic
+/snd
+/phys
+*.raw

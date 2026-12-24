@@ -1,0 +1,359 @@
+/// Text. Letters are drawn at the size that they have on the screen, so they stay sharp in every zoom.
+/// All fonts share one texture, so text never makes a batch end.
+namespace b2d
+
+/// A font in a size. It is small, so copy it freely.
+@derive(Copy, Eq)
+pub struct Font {
+    priv face: u32
+    size: f32
+}
+/// The same font in another size.
+pub fn Font.sized(f: Font, size: f32) -> Font { Font { size, ..f } }
+
+/// Where the lines of a text start and end.
+@derive(Copy, Eq)
+pub enum Align { Left, Center, Right }
+
+/// A letter as `native/shim.c` drew it.
+@repr(C) @derive(Copy)
+pub struct Drawn { index: u32, w: i32, h: i32, left: i32, top: i32, advance: f32 }
+
+/// A font file.
+@derive(Copy)
+struct Face { at: u64, ascent: f32, line: f32, kerned: bool }
+
+/// A letter in the texture. `there` is 0 until somebody needs it.
+@derive(Copy)
+struct Letter { there: u32, index: u32, q0: u32, q1: u32, w: f32, h: f32, left: f32, top: f32, advance: f32 }
+
+/// A font in one size in pixels, with the letters that were needed so far.
+struct Strike {
+    face: u32
+    pixels: u32
+    /// Four for each of the first 128 characters, one for each quarter of a pixel.
+    plain: Vec<Letter>
+    others: Map<u32, Letter>
+}
+
+struct Type {
+    faces: Vec<Face>
+    strikes: Vec<Strike>
+    /// The last one that was used.
+    now: u64
+    t: Texture
+    /// The next free place in the texture: letters stand in rows.
+    x: i32
+    y: i32
+    row: i32
+    size: i32
+    /// Counts how often the texture was made again, which moves every letter.
+    turns: u64
+    pixels: Vec<u8>
+}
+
+const NO_LETTER: Letter = Letter { there: 0, index: 0, q0: 0, q1: 0, w: 0.0, h: 0.0, left: 0.0, top: 0.0, advance: 0.0 }
+/// Up to this many pixels, letters are kept in four places between two pixels.
+const SMALL: u32 = 28
+const LARGE: u32 = 256
+
+fn Type.new() -> Type {
+    Type { faces: [], strikes: [], now: 0, t: Texture { id: 0, w: 1.0, h: 1.0 }, x: 1, y: 1, row: 0, size: 0, turns: 0, pixels: [] }
+}
+
+/// Load a font: TrueType or OpenType.
+pub fn Game.load_font(mut g: Game, path: str, size: f32) -> Font needs { Host } fails { Error } {
+    let bytes = read_file(path)?
+    if bytes.len() == 0 || !g.type.add(bytes) { fail .BadFile { path: path.clone() } }
+    Font { face: g.type.faces.len().to_u32() - 1, size }
+}
+
+/// Take in a font file. Without any bytes it is the font that is part of b2d.
+fn Type.add(mut t: Type, bytes: [u8]) -> bool needs { Host } {
+    if t.faces.len() == 0 && bytes.len() != 0 { let _ = t.add([]) }
+    let at = Shim.face(bytes)
+    if at == 0 { return false }
+    let ascent: f32 = 0.0
+    let line: f32 = 0.0
+    let kerned: i32 = 0
+    Shim.face_info(at, mut ascent, mut line, mut kerned)
+    t.faces.push(Face { at, ascent, line, kerned: kerned != 0 })
+    true
+}
+
+/// Use this font from now on. Every frame starts with b2d's own font.
+@inline
+pub fn Game.font(mut g: Game, f: Font) { g.font = f }
+/// Use b2d's own font in this size from now on.
+@inline
+pub fn Game.font_size(mut g: Game, size: f32) { g.font = Font { face: 0, size } }
+
+/// Make an empty texture for letters.
+fn Game.make_page(mut g: Game, size: i32) needs { Host } {
+    g.s.submit()
+    let id: u32 = 0
+    Gl.create_textures(0x0DE1, 1, mut id)
+    // GL_R8
+    Gl.tex_storage(id, 1, 0x8229, size, size)
+    Gl.tex_sub(id, 0, 0, 0, size, size, 0x1903, 0x1401, Vec.zeroed_u8((size * size).to_u64()))
+    Gl.tex_param(id, 0x2801, 0x2601)
+    Gl.tex_param(id, 0x2800, 0x2601)
+    Gl.tex_param(id, 0x2802, 0x812F)
+    Gl.tex_param(id, 0x2803, 0x812F)
+    if g.type.t.id != 0 { g.s.drop_texture(g.type.t.id) }
+    g.type.t = Texture { id, w: size.to_f32(), h: size.to_f32() }
+    g.type.size = size
+    g.type.x = 1
+    g.type.y = 1
+    g.type.row = 0
+    g.type.turns += 1
+    g.type.strikes.clear()
+    g.type.now = 0
+}
+
+/// Forget a texture, so that no slot points at it.
+fn Stream.drop_texture(mut s: Stream, id: u32) needs { Host } {
+    s.submit()
+    s.n_slots = 0
+    s.tex = 0
+    Gl.delete_textures(1, [id])
+}
+
+/// Make the font in this many pixels the one in use.
+fn Game.strike(mut g: Game, face: u32, pixels: u32) needs { Host } {
+    if g.type.faces.len() == 0 { let _ = g.type.add([]) }
+    if g.type.size == 0 { g.make_page(1024) }
+    let k = g.type.now
+    if k < g.type.strikes.len() && g.type.strikes[k].face == face && g.type.strikes[k].pixels == pixels { return }
+    for i in 0..g.type.strikes.len() {
+        if g.type.strikes[i].face == face && g.type.strikes[i].pixels == pixels {
+            g.type.now = i
+            return
+        }
+    }
+    g.type.now = g.type.strikes.len()
+    g.type.strikes.push(Strike { face, pixels, plain: Vec.filled<Letter>(512, NO_LETTER), others: Map.new() })
+}
+
+/// A letter in the strike that is in use, drawn now if it is new.
+@inline
+fn Game.letter(mut g: Game, code: u32, sub: u32) -> Letter needs { Host } {
+    if code < 128 {
+        let l = g.type.strikes[g.type.now].plain[(code * 4 + sub).to_u64()]
+        if l.there != 0 { return l }
+    }
+    g.new_letter(code, sub)
+}
+
+@inline(never)
+fn Game.new_letter(mut g: Game, code: u32, sub: u32) -> Letter needs { Host } {
+    let key = code * 4 + sub
+    let at = g.type.now
+    if code >= 128 {
+        let l = g.type.strikes[at].others.get(key) ?? NO_LETTER
+        if l.there != 0 { return l }
+    }
+    let face = g.type.strikes[at].face
+    let pixels = g.type.strikes[at].pixels
+    let room = (pixels * pixels * 6).to_u64() + 1024
+    if g.type.pixels.len() < room { g.type.pixels = Vec.zeroed_u8(room) }
+    let d = Drawn { index: 0, w: 0, h: 0, left: 0, top: 0, advance: 0.0 }
+    let own = Shim.letter(g.type.faces[face.to_u64()].at, pixels, code, sub, mut d, mut g.type.pixels)
+    // What a font does not have comes from b2d's own.
+    if own == 0 && face != 0 { let _ = Shim.letter(g.type.faces[0].at, pixels, code, sub, mut d, mut g.type.pixels) }
+    if g.type.x + d.w + 1 > g.type.size {
+        g.type.x = 1
+        g.type.y += g.type.row + 1
+        g.type.row = 0
+    }
+    if g.type.y + d.h + 1 > g.type.size {
+        // Full: start again, larger if that is possible. The letters that are needed come back.
+        g.make_page(if g.type.size < 4096 { g.type.size * 2 } else { g.type.size })
+        g.strike(face, pixels)
+        return g.new_letter(code, sub)
+    }
+    if d.w > 0 && d.h > 0 { Gl.tex_sub(g.type.t.id, 0, g.type.x, g.type.y, d.w, d.h, 0x1903, 0x1401, g.type.pixels) }
+    let u = g.type.x.to_u32() * 4
+    let v = g.type.y.to_u32() * 4
+    let l = Letter {
+        there: 1, index: d.index, q0: u | (v << 16), q1: (u + d.w.to_u32() * 4) | ((v + d.h.to_u32() * 4) << 16)
+        w: d.w.to_f32(), h: d.h.to_f32(), left: d.left.to_f32(), top: d.top.to_f32(), advance: d.advance
+    }
+    g.type.x += d.w + 1
+    if d.h > g.type.row { g.type.row = d.h }
+    if code < 128 { g.type.strikes[g.type.now].plain[key.to_u64()] = l } else { let _ = g.type.strikes[g.type.now].others.insert(key, l) }
+    l
+}
+
+/// The character that starts at byte `i`, which moves on to the next one.
+@inline
+fn character(s: str, mut i: u64) -> u32 {
+    let a = s.byte(i).to_u32()
+    i += 1
+    if a < 128 { a } else { long_character(s, a, mut i) }
+}
+fn long_character(s: str, first: u32, mut i: u64) -> u32 {
+    let more: u64 = if first >= 0xF0 { 3 } else if first >= 0xE0 { 2 } else { 1 }
+    let c = first & (0x3F >> more.to_u32())
+    for _ in 0..more {
+        if i < s.len() {
+            c = (c << 6) | (s.byte(i).to_u32() & 0x3F)
+            i += 1
+        }
+    }
+    c
+}
+
+/// Pixels for the size that a font has on the screen now.
+fn Game.pixels(g: Game) -> u32 {
+    let p = std.f32.round(g.font.size * g.m.scale)
+    if p < 1.0 { 1 } else if p > LARGE.to_f32() { LARGE } else { p.to_u32() }
+}
+
+/// Draw text. The point is its top left. `\n` starts a new line.
+pub fn Game.text(mut g: Game, s: str, x: f32, y: f32) needs { Host } {
+    g.strike(g.font.face, g.pixels())
+    let i: u64 = 0
+    let top = y
+    loop {
+        g.run(s, mut i, s.len(), x, top)
+        if i >= s.len() { break }
+        i += 1
+        top += g.line_height()
+    }
+}
+
+/// Draw text in a column of this width. Lines that are too long continue on the next one.
+pub fn Game.text_in(mut g: Game, s: str, x: f32, y: f32, width: f32, align: Align) needs { Host } {
+    let i: u64 = 0
+    let top = y
+    while i < s.len() {
+        let l = g.fit_line(s, i, width)
+        let from = i
+        let left = match align { .Left => x, .Center => x + (width - l.width) * 0.5, .Right => x + width - l.width }
+        g.strike(g.font.face, g.pixels())
+        g.run(s, mut from, l.end, left, top)
+        i = l.next
+        top += g.line_height()
+    }
+}
+
+/// Draw one line, from byte `i` to a new line or to `end`.
+fn Game.run(mut g: Game, s: str, mut i: u64, end: u64, x: f32, y: f32) needs { Host } {
+    g.s.pick(g.type.t)
+    let m = g.m
+    let size = g.font.size
+    let pixels = g.type.strikes[g.type.now].pixels
+    let face = g.type.faces[g.type.strikes[g.type.now].face.to_u64()]
+    // From the pixels of a letter to the game's units.
+    let k = size / pixels.to_f32()
+    let flat = m.b == 0.0 && m.c == 0.0 && m.a > 0.0 && m.d > 0.0 && std.f32.abs(m.a * k - 1.0) < 0.02 && std.f32.abs(m.d * k - 1.0) < 0.02
+    let small = pixels <= SMALL
+    let color = g.color
+    let base = y + face.ascent * size
+    let pen = x
+    let before: u32 = 0
+    while i < end {
+        if s.byte(i) == '\n' { return }
+        let c = character(s, mut i)
+        let sub: u32 = 0
+        let px = m.a * pen + m.c * base + m.x
+        let py = m.b * pen + m.d * base + m.y
+        if flat {
+            // On whole pixels, or on quarters of one if the letters are small.
+            py = std.f32.floor(py + 0.5)
+            if small {
+                let q = std.f32.floor(px * 4.0 + 0.5)
+                px = std.f32.floor(q * 0.25)
+                sub = (q - px * 4.0).to_u32()
+            } else { px = std.f32.floor(px + 0.5) }
+        }
+        let turns = g.type.turns
+        let l = g.letter(c, sub)
+        if g.type.turns != turns { g.s.pick(g.type.t) }
+        if face.kerned && before != 0 {
+            let more = Shim.kern(face.at, before, l.index) * size
+            if more != 0.0 {
+                pen += more
+                px += if flat { std.f32.floor(m.a * more + 0.5) } else { m.a * more }
+                py += if flat { 0.0 } else { m.b * more }
+            }
+        }
+        before = l.index
+        if l.w > 0.0 {
+            let kind = GLYPH | g.s.slot | g.flags
+            if flat {
+                g.s.put(One { a: l.w, b: 0.0, c: 0.0, d: l.h, x: px + l.left, y: py - l.top, q0: l.q0, q1: l.q1, color, kind })
+            } else {
+                let a = m.a * k
+                let b = m.b * k
+                let e = m.c * k
+                let f = m.d * k
+                g.s.put(One {
+                    a: a * l.w, b: b * l.w, c: e * l.h, d: f * l.h, x: px + a * l.left - e * l.top, y: py + b * l.left - f * l.top
+                    q0: l.q0, q1: l.q1, color, kind
+                })
+            }
+        }
+        pen += l.advance * size
+    }
+}
+
+/// The height of one line of the font in use.
+pub fn Game.line_height(mut g: Game) -> f32 needs { Host } {
+    if g.type.faces.len() == 0 { let _ = g.type.add([]) }
+    g.type.faces[g.font.face.to_u64()].line * g.font.size
+}
+
+@derive(Copy)
+struct Fitted { end: u64, next: u64, width: f32 }
+
+/// How much of the text fits in one line, from byte `from`.
+fn Game.fit_line(mut g: Game, s: str, from: u64, width: f32) -> Fitted needs { Host } {
+    g.strike(g.font.face, g.pixels())
+    let face = g.type.faces[g.font.face.to_u64()]
+    let size = g.font.size
+    let i = from
+    let pen: f32 = 0.0
+    let before: u32 = 0
+    // The end of the last whole word, its width, and where the next one starts.
+    let word = Fitted { end: from, next: from, width: 0.0 }
+    while i < s.len() {
+        let at = i
+        let c = character(s, mut i)
+        if c == 10 { return Fitted { end: at, next: i, width: pen } }
+        let l = g.letter(c, 0)
+        if face.kerned && before != 0 { pen += Shim.kern(face.at, before, l.index) * size }
+        before = l.index
+        if c == 32 { word = Fitted { end: at, next: i, width: pen } }
+        pen += l.advance * size
+        if pen > width && c != 32 {
+            if word.next > from { return word }
+            // One word that is too long: cut it, but keep at least one letter.
+            if at > from { return Fitted { end: at, next: at, width: pen - l.advance * size } }
+        }
+    }
+    Fitted { end: i, next: i, width: pen }
+}
+
+/// The width of the longest line of a text.
+pub fn Game.text_width(mut g: Game, s: str) -> f32 needs { Host } {
+    let i: u64 = 0
+    let most: f32 = 0.0
+    while i < s.len() {
+        let l = g.fit_line(s, i, 1000000000.0)
+        most = std.f32.max(most, l.width)
+        i = l.next
+    }
+    most
+}
+/// The height of a text in a column of this width.
+pub fn Game.text_height(mut g: Game, s: str, width: f32) -> f32 needs { Host } {
+    let i: u64 = 0
+    let n: f32 = 0.0
+    while i < s.len() {
+        i = g.fit_line(s, i, width).next
+        n += 1.0
+    }
+    n * g.line_height()
+}

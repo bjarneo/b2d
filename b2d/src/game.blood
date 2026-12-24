@@ -68,12 +68,20 @@ pub linear struct Game {
     priv width: f32
     priv blend: Blend
     priv stack: Vec<Mat>
+    priv type: Type
+    priv font: Font
+    priv audio: Audio
     priv in: Input
     priv set: Setup
     priv base: Mat
     priv window: u64
     priv context: u64
     priv program: u32
+    /// The programs that were made, and which is in use.
+    priv plain: u32
+    priv programs: Vec<u32>
+    priv target: Target
+    priv clipped: bool
     /// The size of the window in pixels, and of the picture in the game's own units.
     priv pw: i32
     priv ph: i32
@@ -127,8 +135,8 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let program = make_program(PIXEL_MAIN)?
     Gl.use_program(program)
     let g = Game {
-        s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, blend: .Alpha, stack: [], in: Input.new(), set: move set
-        window, context, program, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
+        s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, blend: .Alpha, stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), in: Input.new(), set: move set
+        window, context, program, plain: program, programs: [], target: Target { fbo: 0, w: 0, h: 0 }, clipped: false, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
         frames: 0, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
     g.measure()
@@ -188,7 +196,9 @@ fn make_program(end: str) -> u32 needs { Host } fails { Error } {
 
 /// Close the window and give everything back.
 pub fn Game.close(move g: Game) needs { Host } {
-    let Game { context, window, .. } = move g
+    let Game { context, window, type, audio, .. } = move g
+    audio.close()
+    for f in type.faces { Shim.face_done(f.at) }
     let _ = Sdl.destroy_context(context)
     Sdl.destroy_window(window)
     Sdl.quit()
@@ -218,12 +228,13 @@ fn Game.measure(mut g: Game) needs { Host } {
     base.d = base.a
     base.scale = base.a
     g.base = base
-    Gl.viewport(0, 0, g.pw, g.ph)
-    Gl.uniform4f(g.program, 0, 2.0 / pw, -2.0 / ph, -1.0, 1.0)
+    g.aim(Target { fbo: 0, w: g.pw, h: g.ph })
 }
 
 /// Start a frame: a clear picture, and drawing state as new.
 fn Game.begin(mut g: Game) needs { Host } {
+    g.no_clip()
+    g.no_shader()
     let c = g.set.background
     Gl.clear_color(c.r * c.a, c.g * c.a, c.b * c.a, c.a)
     Gl.clear(0x4000)
@@ -231,6 +242,7 @@ fn Game.begin(mut g: Game) needs { Host } {
     g.stack.clear()
     g.color = WHITE
     g.width = 1.0
+    g.font = Font { face: 0, size: 16.0 }
     g.blend(.Alpha)
 }
 
@@ -242,11 +254,13 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
         g.s.was_draws = g.s.draws
         g.s.drawn = 0
         g.s.draws = 0
+        assert g.target.fbo == 0
         let _ = Sdl.swap(g.window)
         g.frames += 1
     }
     g.started = true
     g.listen()
+    g.audio.feed()
     let now = Sdl.ticks()
     let took = (now - g.then).to_f64() / 1000000000.0
     g.then = now
