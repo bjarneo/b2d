@@ -7,10 +7,10 @@ Package {
         Dep { name: "image", source: .Blood, caps: [] }
     ]
     ffi: Ffi {
-        symbols: ["SDL_*", "b2d_*", "gl*"]
+        symbols: ["exit", "SDL_*", "b2d_*", "gl*"]
         linux: Link {
             c_sources: [
-                "native/shim.c", "native/vera.c", "native/physics.c"
+                "native/shim.c", "native/files.c", "native/vera.c", "native/physics.c"
                 "vendor/box2d/src/aabb.c"
                 "vendor/box2d/src/arena_allocator.c"
                 "vendor/box2d/src/bitset.c"

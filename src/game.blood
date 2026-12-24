@@ -107,6 +107,8 @@ const WHITE: u32 = 0xFFFFFFFF
 
 /// Open the window.
 pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
+    let packed = Shim.pack()
+    if packed != 0 { Shim.stop(packed - 1) }
     // SDL_INIT_VIDEO and GAMEPAD.
     if !Sdl.init(0x2020) { fail .NoWindow { why: sdl_error() } }
     let _ = Sdl.attribute(0x5, 1)

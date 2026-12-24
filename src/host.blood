@@ -91,6 +91,8 @@ pub shareable extern service Shim {
     fn folder(game: [u8], mut to: [u8]) -> u64 = "b2d_folder"
     fn rumble(which: u32, low: f32, high: f32, ms: u32) -> bool = "b2d_rumble"
     fn shot(mut to: [u8], mut frame: u32) -> u64 = "b2d_shot"
+    fn pack() -> i32 = "b2d_pack"
+    fn stop(code: i32) = "exit"
     fn face(data: [u8]) -> u64 = "b2d_face"
     fn face_done(f: u64) = "b2d_face_done"
     fn face_info(f: u64, mut ascent: f32, mut line: f32, mut kerned: i32) = "b2d_face_info"
@@ -155,7 +157,8 @@ fn sdl_error() -> str needs { Shim } {
     said(to, n)
 }
 
-/// Read a whole file.
+/// Read a whole file of the game. b2d looks inside the program if it was packed, then in the folder
+/// where the player is, then in the folder of the program.
 pub fn read_file(path: str) -> Vec<u8> needs { Host } fails { Error } {
     let n: u64 = 0
     let file = Shim.file(std.bytes.of_str(path), mut n)

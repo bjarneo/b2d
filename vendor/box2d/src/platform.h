@@ -31,9 +31,10 @@
 #endif
 
 #if ( defined( __GNUC__ ) || defined( __clang__ ) ) && ( defined( __i386__ ) || defined( __x86_64__ ) )
+// Changed for b2d: no inline assembly.
 static inline void b2Pause( void )
 {
-	__asm__ __volatile__( "pause\n" );
+	__builtin_ia32_pause();
 }
 #elif ( defined( __arm__ ) && defined( __ARM_ARCH ) && __ARM_ARCH >= 7 ) || defined( __aarch64__ )
 static inline void b2Pause( void )

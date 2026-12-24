@@ -77,14 +77,7 @@ int b2d_retitle(unsigned long window, const char *title, unsigned long n) {
 	return SDL_SetWindowTitle((SDL_Window *)window, name);
 }
 
-/* A whole file. The caller gives it back with b2d_file_done. */
-unsigned long b2d_file(const char *path, unsigned long n, unsigned long *size) {
-	char name[4096];
-	if (n > 4095) return 0;
-	memcpy(name, path, n);
-	name[n] = 0;
-	return (unsigned long)SDL_LoadFile(name, size);
-}
+/* The rest of a file that b2d_file in files.c opened. */
 void b2d_file_take(unsigned long file, char *to, unsigned long n) { memcpy(to, (void *)file, n); SDL_free((void *)file); }
 int b2d_file_save(const char *path, unsigned long n, const char *data, unsigned long size) {
 	char name[4096];

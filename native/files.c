@@ -1,0 +1,131 @@
+/* A game's files: inside the program itself if it was packed, or in a folder. */
+#include <SDL3/SDL.h>
+#include <string.h>
+#include <sys/stat.h>
+
+/* A packed game is the program, then the files, then a list of them, then this. */
+typedef struct { Uint64 list, count; char magic[8]; } Tail;
+typedef struct { Uint64 at, size, name; } Entry; /* followed by `name` bytes */
+static const char MAGIC[8] = { 'B', '2', 'D', 'P', 'A', 'C', 'K', '1' };
+
+static struct { int looked; SDL_IOStream *io; char *list; Uint64 size, count; } pack;
+
+static void look(void) {
+	Tail t;
+	Sint64 end;
+	pack.looked = 1;
+	pack.io = SDL_IOFromFile("/proc/self/exe", "rb");
+	if (!pack.io) return;
+	end = SDL_GetIOSize(pack.io) - (Sint64)sizeof t;
+	if (end > 0 && SDL_SeekIO(pack.io, end, SDL_IO_SEEK_SET) == end && SDL_ReadIO(pack.io, &t, sizeof t) == sizeof t
+		&& !memcmp(t.magic, MAGIC, 8) && t.list < (Uint64)end) {
+		pack.size = (Uint64)end - t.list;
+		pack.list = SDL_malloc(pack.size);
+		pack.count = t.count;
+		if (SDL_SeekIO(pack.io, (Sint64)t.list, SDL_IO_SEEK_SET) >= 0 && SDL_ReadIO(pack.io, pack.list, pack.size) == pack.size) return;
+		SDL_free(pack.list);
+		pack.list = 0;
+	}
+	SDL_CloseIO(pack.io);
+	pack.io = 0;
+}
+
+static void *from_pack(const char *name, size_t *size) {
+	size_t want = strlen(name);
+	char *p = pack.list, *end = pack.list + pack.size;
+	for (Uint64 i = 0; i < pack.count && p + sizeof(Entry) <= end; i++) {
+		Entry e;
+		memcpy(&e, p, sizeof e);
+		p += sizeof e;
+		if (e.name > (Uint64)(end - p)) return 0;
+		if (e.name == want && !memcmp(p, name, want)) {
+			char *data = SDL_malloc(e.size + 1);
+			if (SDL_SeekIO(pack.io, (Sint64)e.at, SDL_IO_SEEK_SET) < 0 || SDL_ReadIO(pack.io, data, e.size) != e.size) { SDL_free(data); return 0; }
+			*size = e.size;
+			return data;
+		}
+		p += e.name;
+	}
+	return 0;
+}
+
+/* A whole file: from the pack, else where the player is, else next to the program. */
+unsigned long b2d_file(const char *path, unsigned long n, unsigned long *size) {
+	char name[4096], beside[8192];
+	void *data = 0;
+	size_t got = 0;
+	if (n > 4095) return 0;
+	memcpy(name, path, n);
+	name[n] = 0;
+	if (!pack.looked) look();
+	if (pack.list) data = from_pack(name, &got);
+	if (!data) data = SDL_LoadFile(name, &got);
+	if (!data && name[0] != '/' && SDL_GetBasePath()) {
+		SDL_snprintf(beside, sizeof beside, "%s%s", SDL_GetBasePath(), name);
+		data = SDL_LoadFile(beside, &got);
+	}
+	*size = got;
+	return (unsigned long)data;
+}
+
+static int copy(SDL_IOStream *to, const char *path, Uint64 *at, Uint64 most) {
+	size_t size;
+	char *data = SDL_LoadFile(path, &size);
+	int ok = data != 0;
+	if (ok && size > most) size = most;
+	if (ok) ok = SDL_WriteIO(to, data, size) == size;
+	*at += size;
+	SDL_free(data);
+	return ok;
+}
+
+/* B2D_PACK=folder:game.b2d writes this program and the files of a folder as one program.
+   Returns 0 if nobody asked for it, 1 if it is done, 2 if it failed. */
+int b2d_pack(void) {
+	const char *ask = SDL_getenv("B2D_PACK"), *out = ask ? strchr(ask, ':') : 0;
+	char folder[4096], path[8300];
+	char **all;
+	char *list;
+	Uint64 at = 0, size = 0, most = ~0ull;
+	int n = 0, ok;
+	SDL_IOStream *to;
+	Tail t;
+	if (!out || !out[1]) return 0;
+	SDL_strlcpy(folder, ask, (size_t)(out - ask) + 1 < sizeof folder ? (size_t)(out - ask) + 1 : sizeof folder);
+	out++;
+	to = SDL_IOFromFile(out, "wb");
+	if (!to) { SDL_Log("b2d: cannot write %s", out); return 2; }
+	/* A game that is packed already gives only its program. */
+	if (!pack.looked) look();
+	if (pack.list && pack.count) memcpy(&most, pack.list, 8);
+	ok = copy(to, "/proc/self/exe", &at, most);
+	all = folder[0] ? SDL_GlobDirectory(folder, 0, 0, &n) : 0;
+	if (folder[0] && !all) { SDL_Log("b2d: there is no folder %s", folder); ok = 0; }
+	for (int i = 0; i < n; i++) size += sizeof(Entry) + strlen(all[i]) + strlen(folder) + 1;
+	list = SDL_malloc(size + 1);
+	size = 0;
+	memset(&t, 0, sizeof t);
+	for (int i = 0; ok && i < n; i++) {
+		SDL_PathInfo info;
+		Entry e;
+		SDL_snprintf(path, sizeof path, "%s/%s", folder, all[i]);
+		if (!SDL_GetPathInfo(path, &info) || info.type != SDL_PATHTYPE_FILE) continue;
+		e.at = at;
+		if (!copy(to, path, &at, ~0ull)) { SDL_Log("b2d: cannot read %s", path); ok = 0; break; }
+		e.size = at - e.at;
+		e.name = strlen(path);
+		memcpy(list + size, &e, sizeof e);
+		memcpy(list + size + sizeof e, path, e.name);
+		size += sizeof e + e.name;
+		t.count++;
+	}
+	t.list = at;
+	memcpy(t.magic, MAGIC, 8);
+	if (ok) ok = SDL_WriteIO(to, list, size) == size && SDL_WriteIO(to, &t, sizeof t) == sizeof t;
+	ok = SDL_CloseIO(to) && ok;
+	SDL_free(list);
+	SDL_free(all);
+	if (ok) { chmod(out, 0755); SDL_Log("b2d: wrote %s with %d files", out, (int)t.count); }
+	else SDL_RemovePath(out);
+	return ok ? 1 : 2;
+}
