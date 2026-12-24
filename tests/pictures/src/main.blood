@@ -86,6 +86,39 @@ pub fn main() fails { b2d.Error } {
         g.no_shader()
         g.image(c.image, 260.0, 340.0)
         g.screenshot("canvas.png")?
+
+        // Four free corners. One image comes first, so that the pairs of quads start at an odd place.
+        let _ = g.next()
+        let dots: Vec<u8> = []
+        for i in 0..64u32 { for c in 0..4u32 { dots.push(if c == 3 || (i / 8 + i) % 2 == 0 { 255 } else { 90 }) } }
+        let check = g.make_image(8, 8, dots)
+        g.image(check, 0.0, 0.0)
+        for i in 0..2000u32 {
+            let x = (i % 50).to_f32() * 18.0
+            let y = (i / 50).to_f32() * 14.0 + 20.0
+            let c = b2d.Color { r: (i % 50).to_f32() / 50.0, g: (i / 50).to_f32() / 40.0, b: 0.6 }
+            g.quad(check, b2d.Corner { x: x + 8.0, y, color: c }, b2d.Corner { x: x + 16.0, y: y + 6.0, u: 8.0 }, b2d.Corner { x: x + 8.0, y: y + 12.0, u: 8.0, v: 8.0, color: c }, b2d.Corner { x, y: y + 6.0, v: 8.0, color: c.with_alpha(0.0) })
+        }
+        g.screenshot("quads.png")?
+
+        // Added light, with and without a shader of the game. Both halves must look the same.
+        let _ = g.next()
+        let same = g.make_shader("vec4 pixel(vec4 c, vec2 uv) { return c; }")?
+        g.color(b2d.hex(0x404060))
+        g.rect(0.0, 0.0, 900.0, 600.0)
+        g.blend(.Add)
+        for side in 0..2u32 {
+            let x = side.to_f32() * 450.0
+            if side == 1 { g.shader(same) }
+            g.color(b2d.hex(0xFF8030).with_alpha(0.5))
+            g.circle(x + 150.0, 200.0, 100.0)
+            g.circle(x + 250.0, 200.0, 100.0)
+            g.color(b2d.hex(0x205080))
+            g.place(check, b2d.Place { x: x + 100.0, y: 340.0, sx: 25.0, sy: 25.0 })
+        }
+        g.no_shader()
+        g.blend(.Alpha)
+        g.screenshot("light.png")?
         assert (try g.make_shader("vec4 pixel(vec4 color, vec2 uv) { return oops; }")) is .Err(_)
     }
 }

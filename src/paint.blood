@@ -231,6 +231,29 @@ pub fn Game.place(mut g: Game, i: Image, p: Place) needs { Host } {
     })
 }
 
+/// A corner for `quad`: its place, the point of the image that goes there in pixels, and its colour.
+@derive(Copy)
+pub struct Corner { x: f32, y: f32, u: f32 = 0.0, v: f32 = 0.0, color: Color = Color { r: 1.0, g: 1.0, b: 1.0 } }
+
+/// Draw a part of an image between four corners, in a circle. Colours flow from corner to corner.
+/// Use it for ground with hills, for shadows and for anything that bends. It does not use `Game.color`.
+@inline
+pub fn Game.quad(mut g: Game, i: Image, p: Corner, q: Corner, r: Corner, s: Corner) needs { Host } {
+    g.s.pick(i.t)
+    let m = g.m
+    let left = (i.q0 & 0xFFFF).to_f32() * 0.25
+    let top = (i.q0 >> 16).to_f32() * 0.25
+    let kind = g.s.slot | g.flags
+    g.s.put_pair(One {
+        a: m.a * p.x + m.c * p.y + m.x, b: m.b * p.x + m.d * p.y + m.y, c: m.a * q.x + m.c * q.y + m.x, d: m.b * q.x + m.d * q.y + m.y
+        x: m.a * r.x + m.c * r.y + m.x, y: m.b * r.x + m.d * r.y + m.y
+        q0: quarter(left + p.u) | (quarter(top + p.v) << 16), q1: quarter(left + q.u) | (quarter(top + q.v) << 16), color: pack(p.color), kind: QUAD | kind
+    }, One {
+        a: m.a * s.x + m.c * s.y + m.x, b: m.b * s.x + m.d * s.y + m.y, c: std.f32.from_bits(pack(r.color)), d: std.f32.from_bits(pack(s.color)), x: 0.0, y: 0.0
+        q0: quarter(left + r.u) | (quarter(top + r.v) << 16), q1: quarter(left + s.u) | (quarter(top + s.v) << 16), color: pack(q.color), kind: REST | kind
+    })
+}
+
 // Shapes.
 
 @inline fn sixteenth(x: f32) -> u32 { (std.f32.min(std.f32.max(x, 0.0), 4095.0) * 16.0 + 0.5).to_u32() }

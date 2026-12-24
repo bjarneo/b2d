@@ -2,13 +2,16 @@
 namespace b2d
 
 const VERTEX: str = "#version 450 core
-struct One { float a, b, c, d, x, y; uint q0, q1, color, kind; };
+struct One { float a, b; uint c, d, x; float y; uint q0, q1, color, kind; };
 layout(std430, binding = 0) readonly buffer Ones { One ones[]; };
 layout(location = 0) uniform vec4 view;
 layout(std140, binding = 0) uniform Sizes { vec4 size[16]; };
 out vec2 at;
 noperspective out vec3 edge;
 flat out vec4 tint;
+noperspective out vec4 shade;
+// 1, or 0 for what is added to the picture.
+flat out float cover_up;
 flat out vec4 form;
 flat out vec2 middle;
 flat out uint kind;
@@ -16,20 +19,35 @@ flat out uint slot;
 void main() {
     One o = ones[gl_VertexID >> 2];
     vec2 k = vec2(gl_VertexID & 1, (gl_VertexID >> 1) & 1);
-    vec2 ex = vec2(o.a, o.b), ey = vec2(o.c, o.d), p = vec2(o.x, o.y);
+    vec2 ex = vec2(o.a, o.b), ey = uintBitsToFloat(uvec2(o.c, o.d)), p = vec2(uintBitsToFloat(o.x), o.y);
     kind = (o.kind >> 8) & 255u;
     slot = o.kind & 255u;
     tint = unpackUnorm4x8(o.color);
     tint.rgb *= tint.a;
-    if ((o.kind & 0x10000u) != 0u) tint.a = 0.0;
+    cover_up = (o.kind & 0x10000u) != 0u ? 0.0 : 1.0;
     vec4 q = vec4(o.q0 & 0xffffu, o.q0 >> 16, o.q1 & 0xffffu, o.q1 >> 16);
     edge = vec3(1.0);
     form = vec4(0.0);
     middle = vec2(0.0);
+    shade = tint;
     vec2 to;
     if (kind < 2u) {
         at = mix(q.xy, q.zw, k) * 0.25 / size[slot].xy;
         to = p + ex * k.x + ey * k.y;
+    } else if (kind == 8u) {
+        // Four free corners, in a circle. They meet on the line from the first to the third.
+        One r = ones[(gl_VertexID >> 2) + 1];
+        int i = gl_VertexID & 3;
+        uint c = i == 0 ? r.color : i == 1 ? o.color : i == 2 ? r.c : r.d;
+        uint t = i == 0 ? o.q1 : i == 1 ? o.q0 : i == 2 ? r.q0 : r.q1;
+        to = i == 0 ? ey : i == 1 ? ex : i == 2 ? p : vec2(r.a, r.b);
+        at = vec2(t & 0xffffu, t >> 16) * 0.25 / size[slot].xy;
+        shade = unpackUnorm4x8(c);
+        shade.rgb *= shade.a;
+    } else if (kind == 9u) {
+        // The rest of the quad before it.
+        at = vec2(0.0);
+        to = vec2(0.0);
     } else if (kind == 6u) {
         // Three corners. Each part of `edge` counts pixels from one side, where that side is drawn soft.
         int i = gl_VertexID & 3;
@@ -60,6 +78,8 @@ layout(binding = 0) uniform sampler2D b2d_tex[16];
 in vec2 at;
 noperspective in vec3 edge;
 flat in vec4 tint;
+noperspective in vec4 shade;
+flat in float cover_up;
 flat in vec4 form;
 flat in vec2 middle;
 flat in uint kind;
@@ -125,7 +145,7 @@ float b2d_cover() {
     return c;
 }
 vec4 b2d_plain() {
-    if (kind == 0u) return b2d_pick(at) * tint;
+    if (kind == 0u || kind == 8u) return b2d_pick(at) * shade;
     if (kind == 1u) return tint * b2d_pick(at).r;
     return tint * b2d_cover();
 }
@@ -136,17 +156,18 @@ const PIXEL_OWN: str = "layout(location = 32) uniform vec4 b2d_values[32];
 vec4 b2d_screen() { return gl_FragCoord; }
 vec4 look(vec2 uv) { vec4 c = b2d_pick(uv); return c.a > 0.0 ? vec4(c.rgb / c.a, c.a) : vec4(0.0); }
 #define value(i) b2d_values[i]
+vec4 brush() { return shade.a > 0.0 ? vec4(shade.rgb / shade.a, shade.a) : shade; }
 #line 1
 "
 const PIXEL_OWN_END: str = "
 void main() {
-    vec4 t = tint.a > 0.0 ? vec4(tint.rgb / tint.a, tint.a) : tint;
+    vec4 t = brush();
     vec4 c;
-    if (kind == 0u) c = pixel(look(at) * t, at);
+    if (kind == 0u || kind == 8u) c = pixel(look(at) * t, at);
     else c = pixel(vec4(t.rgb, t.a * (kind == 1u ? b2d_pick(at).r : b2d_cover())), at);
-    result = vec4(c.rgb * c.a, c.a);
+    result = vec4(c.rgb * c.a, c.a * cover_up);
 }
 "
 
-const PIXEL_MAIN: str = "void main() { result = b2d_plain(); }
+const PIXEL_MAIN: str = "void main() { result = b2d_plain() * vec4(1.0, 1.0, 1.0, cover_up); }
 "

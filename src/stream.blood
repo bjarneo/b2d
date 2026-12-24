@@ -29,6 +29,9 @@ const BOX: u32 = 0x400
 const FRAME: u32 = 0x500
 const CORNERS: u32 = 0x600
 const PIE: u32 = 0x700
+/// Four free corners take two places: the second one, `REST`, draws nothing itself.
+const QUAD: u32 = 0x800
+const REST: u32 = 0x900
 const ADD: u32 = 0x10000
 
 /// Quads wait here, in the cache, before they go to the GPU's memory together.
@@ -83,6 +86,19 @@ fn Stream.put(mut s: Stream, o: One) needs { Host } {
     if s.few >= FEW { s.spill() }
     s.ones[s.few] = o
     s.few += 1
+}
+
+/// Add two quads that must lie side by side.
+@inline
+fn Stream.put_pair(mut s: Stream, o: One, rest: One) needs { Host } {
+    if s.few + 2 > FEW {
+        // The copy to the GPU's memory needs full rows of quads, so an empty one fills the last place.
+        if s.few < FEW { s.put(One { kind: REST, ..ZERO }) }
+        s.spill()
+    }
+    s.ones[s.few] = o
+    s.ones[s.few + 1] = rest
+    s.few += 2
 }
 
 /// Make the ring, or replace it by a larger one. OpenGL keeps the old one while the GPU uses it.

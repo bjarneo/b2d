@@ -78,6 +78,20 @@ g.image(sheet.part(0.0, 16.0, 32.0, 16.0), 200.0, 200.0)
 
 An `Image` is only a small handle. A copy or a part of it does not use more memory.
 
+### Four corners
+
+`quad` puts an image between four corners that you choose. Give the corners in a circle. Each corner has its place, the point of the image that goes there, and its colour:
+
+```blood
+g.quad(ship,
+    b2d.Corner { x: 300.0, y: 200.0 },
+    b2d.Corner { x: 380.0, y: 180.0, u: 32.0 },
+    b2d.Corner { x: 390.0, y: 260.0, u: 32.0, v: 32.0, color: b2d.hex(0x405060) },
+    b2d.Corner { x: 300.0, y: 250.0, v: 32.0, color: b2d.hex(0x405060) })
+```
+
+`u` and `v` count the pixels of the image. The colours flow from corner to corner. Use `quad` for ground with hills, for long shadows and for flags. It does not use `g.color`.
+
 ## Text
 
 ```blood
@@ -195,6 +209,7 @@ g.no_shader()
 - `color` is the colour that b2d would draw.
 - `uv` is the place in the image, from 0 to 1.
 - `look(uv)` reads another place of the image.
+- `brush()` is the colour from your game at this pixel, without the image.
 - `value(0)` to `value(31)` are numbers from your game. `shader_value` sets four numbers at a time.
 
 If the shader has a mistake, `make_shader` fails with the message and the line.

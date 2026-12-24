@@ -199,6 +199,13 @@ fn Game.image(mut g: Game, i: Image, x: f32, y: f32)
 /// Draw an image turned or scaled.
 fn Game.place(mut g: Game, i: Image, p: Place)
 
+/// A corner for `quad`: its place, the point of the image that goes there in pixels, and its colour.
+struct Corner { x: f32, y: f32, u: f32 = 0.0, v: f32 = 0.0, color: Color = Color { r: 1.0, g: 1.0, b: 1.0 } }
+
+/// Draw a part of an image between four corners, in a circle. Colours flow from corner to corner.
+/// Use it for ground with hills, for shadows and for anything that bends. It does not use `Game.color`.
+fn Game.quad(mut g: Game, i: Image, p: Corner, q: Corner, r: Corner, s: Corner)
+
 /// A filled rectangle.
 fn Game.rect(mut g: Game, x: f32, y: f32, w: f32, h: f32)
 
