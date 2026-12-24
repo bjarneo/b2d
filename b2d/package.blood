@@ -9,8 +9,54 @@ Package {
     ffi: Ffi {
         symbols: ["SDL_*", "b2d_*", "gl*"]
         linux: Link {
-            c_sources: ["native/shim.c", "native/vera.c"]
-            c_flags: ["-O3", "-DNDEBUG", "-I/usr/include/freetype2"]
+            c_sources: [
+                "native/shim.c", "native/vera.c", "native/physics.c"
+                "vendor/box2d/src/aabb.c"
+                "vendor/box2d/src/arena_allocator.c"
+                "vendor/box2d/src/bitset.c"
+                "vendor/box2d/src/body.c"
+                "vendor/box2d/src/broad_phase.c"
+                "vendor/box2d/src/constraint_graph.c"
+                "vendor/box2d/src/contact.c"
+                "vendor/box2d/src/contact_solver.c"
+                "vendor/box2d/src/contact_solver_w4.c"
+                "vendor/box2d/src/contact_solver_w8.c"
+                "vendor/box2d/src/core.c"
+                "vendor/box2d/src/distance.c"
+                "vendor/box2d/src/distance_joint.c"
+                "vendor/box2d/src/dynamic_tree.c"
+                "vendor/box2d/src/geometry.c"
+                "vendor/box2d/src/hull.c"
+                "vendor/box2d/src/id_pool.c"
+                "vendor/box2d/src/island.c"
+                "vendor/box2d/src/joint.c"
+                "vendor/box2d/src/manifold.c"
+                "vendor/box2d/src/math_functions.c"
+                "vendor/box2d/src/motor_joint.c"
+                "vendor/box2d/src/mover.c"
+                "vendor/box2d/src/mover_joint.c"
+                "vendor/box2d/src/parallel_for.c"
+                "vendor/box2d/src/physics_world.c"
+                "vendor/box2d/src/pogo_joint.c"
+                "vendor/box2d/src/prismatic_joint.c"
+                "vendor/box2d/src/recording.c"
+                "vendor/box2d/src/replay.c"
+                "vendor/box2d/src/revolute_joint.c"
+                "vendor/box2d/src/scheduler.c"
+                "vendor/box2d/src/sensor.c"
+                "vendor/box2d/src/shape.c"
+                "vendor/box2d/src/simd.c"
+                "vendor/box2d/src/snapshot.c"
+                "vendor/box2d/src/solver.c"
+                "vendor/box2d/src/solver_set.c"
+                "vendor/box2d/src/table.c"
+                "vendor/box2d/src/timer.c"
+                "vendor/box2d/src/types.c"
+                "vendor/box2d/src/weld_joint.c"
+                "vendor/box2d/src/wheel_joint.c"
+            ]
+            include_dirs: ["vendor/box2d/include"]
+            c_flags: ["-O3", "-DNDEBUG", "-DB2_SIMD_WIDTH=8", "-I/usr/include/freetype2"]
             libs: ["SDL3", "OpenGL", "freetype", "vorbisfile", "mpg123", "m"]
         }
     }

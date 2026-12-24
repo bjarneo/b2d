@@ -98,8 +98,32 @@ pub shareable extern service Shim {
     fn poll(mut e: Event) -> bool = "b2d_poll"
 }
 
+/// Box2D, in `native/physics.c`.
+pub shareable extern service Box {
+    fn world(gx: f32, gy: f32, cores: i32) -> u32 = "b2d_world"
+    fn world_done(w: u32) = "b2d_world_done"
+    fn gravity(w: u32, x: f32, y: f32) = "b2d_gravity"
+    fn body(w: u32, x: f32, y: f32, at: u32, s: RawSolid) -> u64 = "b2d_body"
+    fn box(b: u64, w: f32, h: f32, round: f32, s: RawSolid) = "b2d_box"
+    fn circle(b: u64, x: f32, y: f32, r: f32, s: RawSolid) = "b2d_circle"
+    fn polygon(b: u64, xy: [f32], s: RawSolid) -> i32 = "b2d_polygon"
+    fn segment(b: u64, x0: f32, y0: f32, x1: f32, y1: f32, s: RawSolid) = "b2d_segment"
+    fn body_done(b: u64) = "b2d_body_done"
+    fn step(w: u32, dt: f32, mut to: [Moved]) -> i32 = "b2d_step"
+    fn touches(w: u32, mut to: [RawTouch]) -> i32 = "b2d_touches"
+    fn place(b: u64, x: f32, y: f32, angle: f32) = "b2d_place"
+    fn speed(b: u64, mut x: f32, mut y: f32, mut spin: f32) = "b2d_speed"
+    fn set_speed(b: u64, x: f32, y: f32) = "b2d_set_speed"
+    fn set_spin(b: u64, s: f32) = "b2d_set_spin"
+    fn push(b: u64, x: f32, y: f32) = "b2d_push"
+    fn mass(b: u64) -> f32 = "b2d_mass"
+    fn ray(w: u32, x0: f32, y0: f32, x1: f32, y1: f32, mut to: RawSeen) -> i32 = "b2d_ray"
+    fn find(w: u32, x: f32, y: f32) -> u32 = "b2d_find"
+    fn join(w: u32, a: u64, b: u64, kind: u32, x: f32, y: f32, hertz: f32) = "b2d_join"
+}
+
 /// What b2d uses of the system. `main` provides it one time; a function that calls b2d needs it.
-pub bundle Host = { Gl, Sdl, Shim }
+pub bundle Host = { Gl, Sdl, Shim, Box }
 
 /// What can go wrong when a game opens a window or loads something.
 @derive(Show, Eq)

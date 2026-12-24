@@ -1,0 +1,306 @@
+/// Physics: worlds with bodies that fall, hit each other and hang together. Distances are the game's own units.
+namespace b2d
+
+@repr(C) @derive(Copy)
+pub struct RawSolid {
+    kind: u32, sensor: u32, still: u32, bullet: u32
+    angle: f32, density: f32, friction: f32, bounce: f32, drag: f32, spin_drag: f32, gravity: f32
+    group: u32, hits: u32
+}
+@repr(C) @derive(Copy)
+pub struct Moved { at: u32, x: f32, y: f32, angle: f32 }
+@repr(C) @derive(Copy)
+pub struct RawTouch { a: u32, b: u32, x: f32, y: f32, speed: f32 }
+@repr(C) @derive(Copy)
+pub struct RawSeen { at: u32, x: f32, y: f32, nx: f32, ny: f32 }
+
+/// A body in a world. It is small, so copy it freely. After `remove` it is nothing, and no longer moves.
+@derive(Copy, Eq)
+pub struct Body { priv id: u64, priv at: u32 }
+
+@derive(Copy, Eq)
+pub enum Motion {
+    /// It falls, and others push it.
+    Free
+    /// It never moves: ground and walls.
+    Fixed
+    /// It moves with the speed that you give it, and nothing stops it: lifts and doors.
+    Driven
+}
+
+/// What a body is made of. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Solid {
+    motion: Motion = Motion.Free
+    angle: f32 = 0.0
+    density: f32 = 1.0
+    friction: f32 = 0.6
+    /// How much it bounces: 0 is not at all, 1 is for ever.
+    bounce: f32 = 0.0
+    /// How round the corners of a box are.
+    round: f32 = 0.0
+    /// How quickly it loses speed, and how quickly it stops turning.
+    drag: f32 = 0.0
+    spin_drag: f32 = 0.0
+    /// How much gravity it feels.
+    gravity: f32 = 1.0
+    /// It never turns, as most heroes do not.
+    upright: bool = false
+    /// It does not stop others, but you hear who touches it: coins and doors.
+    sensor: bool = false
+    /// It is small and quick, and must not pass through others.
+    bullet: bool = false
+    /// Its group, 0 to 31, and a bit for each group that it hits.
+    group: u32 = 0
+    hits: u32 = 0xFFFFFFFF
+}
+
+/// Two bodies that began to touch.
+@derive(Copy)
+pub struct Touch {
+    a: Body
+    b: Body
+    /// Where, and how quickly they came together.
+    x: f32
+    y: f32
+    speed: f32
+}
+
+/// What a ray hit first: the place, and the direction away from the surface.
+@derive(Copy)
+pub struct Seen { body: Body, x: f32, y: f32, nx: f32, ny: f32 }
+
+@derive(Copy)
+struct Pose { id: u64, x: f32, y: f32, angle: f32, was_x: f32, was_y: f32, was_angle: f32 }
+
+pub linear struct World {
+    priv id: u32
+    /// Where every body is now and where it was one step ago.
+    priv poses: Vec<Pose>
+    priv free: Vec<u32>
+    /// The bodies that moved in the last step.
+    priv moved: Vec<Moved>
+    priv n_moved: u64
+    priv raw: Vec<RawTouch>
+    priv touches: Vec<Touch>
+    /// Time that has passed and is not in the world yet.
+    priv late: f32
+    priv blend: f32
+}
+
+/// The world moves in steps of this time, so that it does the same on every computer.
+const STEP: f32 = 0.016666668
+const NOBODY: Body = Body { id: 0, at: 0xFFFFFFFF }
+
+/// Make a world with this gravity. 900 downwards feels right for a game where a hero is 64 units high.
+pub fn World.open(gravity_x: f32, gravity_y: f32) -> World needs { Host } { World.open_wide(gravity_x, gravity_y, 1) }
+
+/// The same for worlds with thousands of bodies: several cores work on it.
+pub fn World.open_wide(gravity_x: f32, gravity_y: f32, cores: i32) -> World needs { Host } {
+    World {
+        id: Box.world(gravity_x, gravity_y, cores), poses: [], free: [], moved: [], n_moved: 0, raw: Vec.filled<RawTouch>(1024, RawTouch { a: 0, b: 0, x: 0.0, y: 0.0, speed: 0.0 })
+        touches: [], late: 0.0, blend: 1.0
+    }
+}
+pub fn World.close(move w: World) needs { Host } {
+    let World { id, .. } = move w
+    Box.world_done(id)
+}
+
+fn raw(s: Solid) -> RawSolid {
+    RawSolid {
+        kind: match s.motion { .Free => 0, .Fixed => 1, .Driven => 2 }, sensor: if s.sensor { 1 } else { 0 }, still: if s.upright { 1 } else { 0 }
+        bullet: if s.bullet { 1 } else { 0 }, angle: s.angle, density: s.density, friction: s.friction, bounce: s.bounce, drag: s.drag, spin_drag: s.spin_drag
+        gravity: s.gravity, group: s.group, hits: s.hits
+    }
+}
+
+/// A body without a shape yet.
+fn World.body(mut w: World, x: f32, y: f32, s: Solid) -> Body needs { Host } {
+    let at = w.free.pop() ?? w.poses.len().to_u32()
+    let id = Box.body(w.id, x, y, at, raw(s))
+    let p = Pose { id, x, y, angle: s.angle, was_x: x, was_y: y, was_angle: s.angle }
+    if at.to_u64() == w.poses.len() {
+        w.poses.push(p)
+        w.moved.push(Moved { at: 0, x: 0.0, y: 0.0, angle: 0.0 })
+    } else { w.poses[at.to_u64()] = p }
+    Body { id, at }
+}
+
+/// Add a box with its middle at a point.
+pub fn World.add_box(mut w: World, x: f32, y: f32, width: f32, height: f32, s: Solid) -> Body needs { Host } {
+    let b = w.body(x, y, s)
+    Box.box(b.id, width, height, s.round, raw(s))
+    b
+}
+/// Add a ball.
+pub fn World.add_circle(mut w: World, x: f32, y: f32, r: f32, s: Solid) -> Body needs { Host } {
+    let b = w.body(x, y, s)
+    Box.circle(b.id, 0.0, 0.0, r, raw(s))
+    b
+}
+/// Add a shape without dents. The points, 3 to 8, are x and y in turn, seen from the body's own point.
+pub fn World.add_polygon(mut w: World, x: f32, y: f32, points: [f32], s: Solid) -> Body needs { Host } {
+    let b = w.body(x, y, s)
+    assert Box.polygon(b.id, points, raw(s)) != 0
+    b
+}
+/// Add ground: lines from point to point, x and y in turn. It never moves.
+pub fn World.add_ground(mut w: World, points: [f32], s: Solid) -> Body needs { Host } {
+    let still = Solid { motion: .Fixed, ..s }
+    let b = w.body(0.0, 0.0, still)
+    let i: u64 = 3
+    while i < points.len() {
+        Box.segment(b.id, points[i - 3], points[i - 2], points[i - 1], points[i], raw(still))
+        i += 2
+    }
+    b
+}
+
+/// Whether a body is still in the world.
+@inline
+pub fn World.has(w: World, b: Body) -> bool { b.at.to_u64() < w.poses.len() && w.poses[b.at.to_u64()].id == b.id }
+
+/// Take a body out of the world, with everything that holds it.
+pub fn World.remove(mut w: World, b: Body) needs { Host } {
+    if !w.has(b) { return }
+    Box.body_done(b.id)
+    w.poses[b.at.to_u64()].id = 0
+    w.free.push(b.at)
+}
+
+/// Let time pass: give it `game.dt()`. Then ask what happened with `touches`.
+pub fn World.step(mut w: World, dt: f32) needs { Host } {
+    w.touches.clear()
+    w.late += dt
+    let steps: u32 = 0
+    // At most 6 steps at a time, or a slow computer would never catch up.
+    while w.late >= STEP && steps < 6 {
+        w.late -= STEP
+        steps += 1
+        w.settle()
+        w.n_moved = Box.step(w.id, STEP, mut w.moved).to_u64()
+        for i in 0..w.n_moved {
+            let m = w.moved[i]
+            let at = m.at.to_u64()
+            // The short way round, for the place between two steps.
+            let turn = m.angle - w.poses[at].angle
+            w.poses[at].was_angle = if turn > 3.1415927 { w.poses[at].angle + TAU } else if turn < -3.1415927 { w.poses[at].angle - TAU } else { w.poses[at].angle }
+            w.poses[at].x = m.x
+            w.poses[at].y = m.y
+            w.poses[at].angle = m.angle
+        }
+        let n = Box.touches(w.id, mut w.raw).to_u64()
+        for i in 0..n {
+            let t = w.raw[i]
+            w.touches.push(Touch { a: w.who(t.a), b: w.who(t.b), x: t.x, y: t.y, speed: t.speed })
+        }
+    }
+    if steps == 6 { w.late = 0.0 }
+    w.blend = w.late / STEP
+}
+
+/// What moved is now where it was.
+fn World.settle(mut w: World) {
+    for i in 0..w.n_moved {
+        let at = w.moved[i].at.to_u64()
+        w.poses[at].was_x = w.poses[at].x
+        w.poses[at].was_y = w.poses[at].y
+        w.poses[at].was_angle = w.poses[at].angle
+    }
+    w.n_moved = 0
+}
+
+fn World.who(w: World, at: u32) -> Body { if at.to_u64() < w.poses.len() { Body { id: w.poses[at.to_u64()].id, at } } else { NOBODY } }
+
+/// Who began to touch whom in the last `step`.
+pub fn World.touches(w: World) -> Vec<Touch> { w.touches.clone() }
+
+/// Where to draw a body, which is between two steps. Give it to `game.place`.
+@inline
+pub fn World.place(w: World, b: Body) -> Place {
+    if !w.has(b) { return Place {} }
+    let p = w.poses[b.at.to_u64()]
+    let k = w.blend
+    Place { x: p.was_x + (p.x - p.was_x) * k, y: p.was_y + (p.y - p.was_y) * k, angle: p.was_angle + (p.angle - p.was_angle) * k }
+}
+@inline pub fn World.x(w: World, b: Body) -> f32 { w.place(b).x }
+@inline pub fn World.y(w: World, b: Body) -> f32 { w.place(b).y }
+@inline pub fn World.angle(w: World, b: Body) -> f32 { w.place(b).angle }
+
+/// Put a body somewhere else at once.
+pub fn World.move_to(mut w: World, b: Body, x: f32, y: f32, angle: f32) needs { Host } {
+    if !w.has(b) { return }
+    Box.place(b.id, x, y, angle)
+    w.poses[b.at.to_u64()] = Pose { id: b.id, x, y, angle, was_x: x, was_y: y, was_angle: angle }
+}
+
+/// The speed of a body in units a second.
+pub fn World.speed(w: World, b: Body) -> (f32, f32) needs { Host } {
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let spin: f32 = 0.0
+    if w.has(b) { Box.speed(b.id, mut x, mut y, mut spin) }
+    (x, y)
+}
+pub fn World.set_speed(mut w: World, b: Body, x: f32, y: f32) needs { Host } { if w.has(b) { Box.set_speed(b.id, x, y) } }
+/// How quickly a body turns, in radians a second.
+pub fn World.spin(w: World, b: Body) -> f32 needs { Host } {
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let spin: f32 = 0.0
+    if w.has(b) { Box.speed(b.id, mut x, mut y, mut spin) }
+    spin
+}
+pub fn World.set_spin(mut w: World, b: Body, spin: f32) needs { Host } { if w.has(b) { Box.set_spin(b.id, spin) } }
+/// Hit a body: its speed changes at once by this much. Heavy and light bodies change the same.
+pub fn World.kick(mut w: World, b: Body, x: f32, y: f32) needs { Host } {
+    let (vx, vy) = w.speed(b)
+    w.set_speed(b, vx + x, vy + y)
+}
+/// Push a body for this step: call it in every frame, as wind and rockets do. The numbers are
+/// what gravity is measured in, so `0, -900` lifts what a gravity of `0, 900` pulls.
+pub fn World.push(mut w: World, b: Body, x: f32, y: f32) needs { Host } {
+    if w.has(b) {
+        let m = Box.mass(b.id)
+        Box.push(b.id, x * m, y * m)
+    }
+}
+pub fn World.set_gravity(mut w: World, x: f32, y: f32) needs { Host } { Box.gravity(w.id, x, y) }
+
+/// What a line from one point to another meets first.
+pub fn World.ray(w: World, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<Seen> needs { Host } {
+    let r = RawSeen { at: 0, x: 0.0, y: 0.0, nx: 0.0, ny: 0.0 }
+    if Box.ray(w.id, x0, y0, x1, y1, mut r) == 0 { return .None }
+    .Some(Seen { body: w.who(r.at), x: r.x, y: r.y, nx: r.nx, ny: r.ny })
+}
+/// The body at a point, such as under the mouse.
+pub fn World.find(w: World, x: f32, y: f32) -> Option<Body> needs { Host } {
+    let at = Box.find(w.id, x, y)
+    if at == 0xFFFFFFFF { .None } else { .Some(w.who(at)) }
+}
+
+/// How two bodies hold on to each other.
+@derive(Copy)
+pub enum Joint {
+    /// They turn around this point, as a wheel or a hinge does.
+    Pin { x: f32, y: f32 }
+    /// They become one, held together at this point.
+    Weld { x: f32, y: f32 }
+    /// Their middles never get further apart than now.
+    Rope
+    /// Their middles keep the distance of now.
+    Rod
+    /// The same, but it gives: swings in a second.
+    Spring { hertz: f32 }
+}
+pub fn World.join(mut w: World, a: Body, b: Body, how: Joint) needs { Host } {
+    if !w.has(a) || !w.has(b) { return }
+    match how {
+        .Pin { x, y } => Box.join(w.id, a.id, b.id, 0, x, y, 0.0)
+        .Weld { x, y } => Box.join(w.id, a.id, b.id, 1, x, y, 0.0)
+        .Rope => Box.join(w.id, a.id, b.id, 2, 0.0, 0.0, 0.0)
+        .Rod => Box.join(w.id, a.id, b.id, 3, 0.0, 0.0, 0.0)
+        .Spring { hertz } => Box.join(w.id, a.id, b.id, 4, 0.0, 0.0, hertz)
+    }
+}
