@@ -1,0 +1,251 @@
+/// Bézier curves and polygons for `love.math`.
+///
+/// These follow LÖVE's BezierCurve.cpp and MathModule.cpp, and are altered: ported to
+/// Blood, and made to work in place, on memory that Lua owns.
+namespace b2d
+
+@repr(C) @derive(Copy)
+pub struct Dot { x: f32, y: f32 }
+
+@inline fn dot_at(p: u64, i: u64) -> Dot needs { std.Unsafe } { std.ffi.Ptr.from_raw<Dot>(p).read_at(i) }
+@inline fn dot_put(p: u64, i: u64, v: Dot) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<Dot>(p).write_at(i, v) }
+
+/// The point of a curve at `t`. `p` has `n` points and is used up.
+@export("b2d_curve_at")
+@overflow(wrap)
+pub fn b2d_curve_at(p: u64, n: u64, t: f64, mut out: Dot) {
+    provide { std.Unsafe } {
+        let a = (1.0 - t).to_f32()
+        let b = t.to_f32()
+        let left = n
+        while left > 1 {
+            left -= 1
+            let v = dot_at(p, 0)
+            for i in 0..left {
+                let w = dot_at(p, i + 1)
+                dot_put(p, i, Dot { x: v.x * a + w.x * b, y: v.y * a + w.y * b })
+                v = w
+            }
+        }
+        out = dot_at(p, 0)
+    }
+}
+
+/// Draw a curve of `n` points as `(n - 1) * 2^depth + 1` points in `out`. `s` has room for `n`.
+@export("b2d_curve_render")
+@overflow(wrap)
+pub fn b2d_curve_render(from: u64, n: u64, depth: u32, work: u64, out: u64) -> u64 {
+    provide { std.Unsafe } {
+        let d = n - 1
+        // The control points of each piece lie `step` apart in their final place. Halving a
+        // piece fills in the points between, so nothing has to be moved afterwards.
+        let step: u64 = 1 << depth.to_u64()
+        for i in 0..n { dot_put(out, i * step, dot_at(from, i)) }
+        let pieces: u64 = 1
+        while step > 1 {
+            let half = step / 2
+            for k in 0..pieces {
+                let at = k * d * step
+                for i in 0..n { dot_put(work, i, dot_at(out, at + i * step)) }
+                for i in 0..d {
+                    dot_put(out, at + i * half, dot_at(work, 0))
+                    dot_put(out, at + (2 * d - i) * half, dot_at(work, d - i))
+                    let v = dot_at(work, 0)
+                    for j in 0..d - i {
+                        let w = dot_at(work, j + 1)
+                        dot_put(work, j, Dot { x: (v.x + w.x) * 0.5, y: (v.y + w.y) * 0.5 })
+                        v = w
+                    }
+                }
+                dot_put(out, at + d * half, dot_at(work, 0))
+            }
+            pieces *= 2
+            step = half
+        }
+        d * pieces + 1
+    }
+}
+
+/// Turn the points into those of the part from `a` to `b`. `work` has room for `n`.
+@export("b2d_curve_part")
+@overflow(wrap)
+pub fn b2d_curve_part(p: u64, n: u64, a: f64, b: f64, work: u64) {
+    provide { std.Unsafe } {
+        let t = b.to_f32()
+        let s = (a / b).to_f32()
+        let left = n
+        while left > 0 {
+            dot_put(work, n - left, dot_at(p, 0))
+            left -= 1
+            for i in 0..left { nudge(p, i, t) }
+        }
+        left = n
+        while left > 0 {
+            left -= 1
+            dot_put(p, left, dot_at(work, left))
+            for i in 0..left { nudge(work, i, s) }
+        }
+    }
+}
+
+@inline
+fn nudge(p: u64, i: u64, t: f32) needs { std.Unsafe } {
+    let v = dot_at(p, i)
+    let w = dot_at(p, i + 1)
+    dot_put(p, i, Dot { x: v.x + (w.x - v.x) * t, y: v.y + (w.y - v.y) * t })
+}
+
+/// Turn or scale points around `(ox, oy)`.
+@export("b2d_curve_turn")
+pub fn b2d_curve_turn(p: u64, n: u64, c: f32, s: f32, ox: f32, oy: f32) {
+    provide { std.Unsafe } {
+        for i in 0..n {
+            let v = dot_at(p, i)
+            let x = v.x - ox
+            let y = v.y - oy
+            dot_put(p, i, Dot { x: c * x - s * y + ox, y: s * x + c * y + oy })
+        }
+    }
+}
+
+@inline
+fn left_turn(a: Dot, b: Dot, c: Dot) -> bool { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) >= 0.0 }
+
+/// The side of the line `c`-`d` that `a` is on.
+@derive(Copy)
+struct Side { px: f32, py: f32, x: f32, y: f32, m: f32 }
+
+@inline
+fn side(a: Dot, c: Dot, d: Dot) -> Side {
+    let px = d.x - c.x
+    let py = d.y - c.y
+    Side { px, py, x: c.x, y: c.y, m: px * (a.y - c.y) - py * (a.x - c.x) }
+}
+
+@inline
+fn with(s: Side, x: f32, y: f32) -> bool { (s.px * (y - s.y) - s.py * (x - s.x)) * s.m >= 0.0 }
+
+/// Cut a polygon of `n` points into `n - 2` triangles, six floats each, at `out`.
+/// `work` has room for `n * 6` numbers. Returns the number of triangles, or 0.
+@export("b2d_triangulate")
+@overflow(wrap)
+pub fn b2d_triangulate(p: u64, n: u64, out: u64, work: u64) -> u64 {
+    provide { std.Unsafe } {
+        if n == 3 {
+            for i in 0..3 { dot_put(out, i, dot_at(p, i)) }
+            return 1
+        }
+        let after = work
+        let before = work + n * 4
+        // The corners that turn the other way: only these can be inside an ear.
+        let cx = work + n * 8
+        let cy = work + n * 12
+        let ci = work + n * 16
+        let place = work + n * 20
+        let first = dot_at(p, 0)
+        let at: u64 = 0
+        for i in 0..n {
+            let v = dot_at(p, i)
+            if v.x < first.x || v.x == first.x && v.y < first.y {
+                first = v
+                at = i
+            }
+            w32(after + i * 4, (if i + 1 == n { 0 } else { i + 1 }).to_u32())
+            w32(before + i * 4, (if i == 0 { n - 1 } else { i - 1 }).to_u32())
+        }
+        if !left_turn(dot_at(p, r32(before + at * 4).to_u64()), first, dot_at(p, r32(after + at * 4).to_u64())) {
+            let t = after
+            after = before
+            before = t
+        }
+        let hollow: u64 = 0
+        for i in 0..n {
+            let v = dot_at(p, i)
+            w32(place + i * 4, 0xFFFFFFFF)
+            if !left_turn(dot_at(p, r32(before + i * 4).to_u64()), v, dot_at(p, r32(after + i * 4).to_u64())) {
+                wf(cx + hollow * 4, v.x)
+                wf(cy + hollow * 4, v.y)
+                w32(ci + hollow * 4, i.to_u32())
+                w32(place + i * 4, hollow.to_u32())
+                hollow += 1
+            }
+        }
+        let left = n
+        let skipped: u64 = 0
+        let made: u64 = 0
+        at = 1
+        loop {
+            let i = r32(before + at * 4)
+            let k = r32(after + at * 4)
+            let a = dot_at(p, i.to_u64())
+            let b = dot_at(p, at)
+            let c = dot_at(p, k.to_u64())
+            let ear = left == 3
+            if !ear && left_turn(a, b, c) {
+                let s0 = side(a, b, c)
+                let s1 = side(b, a, c)
+                let s2 = side(c, a, b)
+                let me = at.to_u32()
+                let j: u64 = 0
+                let hit = false
+                while j < hollow && !hit {
+                    let x = rf(cx + j * 4)
+                    let y = rf(cy + j * 4)
+                    if with(s0, x, y) && with(s1, x, y) && with(s2, x, y) {
+                        let q = r32(ci + j * 4)
+                        hit = q != i && q != me && q != k
+                    }
+                    j += 1
+                }
+                ear = !hit
+            }
+            if ear {
+                dot_put(out, made * 3, a)
+                dot_put(out, made * 3 + 1, b)
+                dot_put(out, made * 3 + 2, c)
+                made += 1
+                if left == 3 { return made }
+                w32(after + i.to_u64() * 4, k)
+                w32(before + k.to_u64() * 4, i)
+                let here = r32(place + at * 4)
+                if here != 0xFFFFFFFF {
+                    // Fill the hole with the last one.
+                    hollow -= 1
+                    let to = here.to_u64() * 4
+                    let last = r32(ci + hollow * 4)
+                    w32(cx + to, r32(cx + hollow * 4))
+                    w32(cy + to, r32(cy + hollow * 4))
+                    w32(ci + to, last)
+                    w32(place + last.to_u64() * 4, here)
+                    w32(place + at * 4, 0xFFFFFFFF)
+                }
+                left -= 1
+                skipped = 0
+            } else {
+                skipped += 1
+                if skipped > left { return 0 }
+            }
+            at = k.to_u64()
+        }
+        0
+    }
+}
+
+/// Whether all the corners of a polygon turn the same way.
+@export("b2d_convex")
+@overflow(wrap)
+pub fn b2d_convex(p: u64, n: u64) -> u32 {
+    provide { std.Unsafe } {
+        let a = dot_at(p, n - 2)
+        let b = dot_at(p, n - 1)
+        let first: f32 = 0.0
+        for i in 0..n {
+            let c = dot_at(p, i)
+            let turn = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+            if i == 0 { first = turn } else if turn * first < 0.0 { return 0 }
+            a = b
+            b = c
+        }
+        1
+    }
+}

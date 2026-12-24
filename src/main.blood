@@ -1,0 +1,94 @@
+/// The b2d program: open Lua, hand it the engine, run the game.
+namespace b2d
+
+pub shareable extern service Lua {
+    fn newstate() -> u64 = "luaL_newstate"
+    fn openlibs(l: u64) = "luaL_openlibs"
+    fn loadbuffer(l: u64, code: u64, n: u64, name: std.ffi.CStr) -> i32 = "luaL_loadbuffer"
+    fn pcall(l: u64, args: i32, results: i32, handler: i32) -> i32 = "lua_pcall"
+    fn pushnumber(l: u64, n: f64) = "lua_pushnumber"
+    fn pushbytes(l: u64, s: [u8]) = "lua_pushlstring"
+    fn tolstring_len(l: u64, i: i32, mut n: u64) -> u64 = "lua_tolstring"
+    fn tointeger(l: u64, i: i32) -> i64 = "lua_tointeger"
+    fn checkstack(l: u64, n: i32) -> i32 = "lua_checkstack"
+    fn close(l: u64) = "lua_close"
+    fn physics(l: u64) = "b2d_physics_open"
+}
+
+pub shareable extern service Out {
+    fn exit(code: i32) = "_exit"
+    fn flush(f: u64) -> i32 = "fflush"
+}
+
+pub fn open_state() -> u64 needs { Lua } {
+    let l = Lua.newstate()
+    assert l != 0
+    Lua.openlibs(l)
+    l
+}
+
+/// Run lua/core.lua with the root object and, in a thread, the thread. True if it failed.
+pub fn run_core(l: u64, root: u64, thread: u64) -> bool needs { std.Unsafe, C, Copy, Lua } {
+    if load_core(l) != 0 { return true }
+    Lua.pushnumber(l, root.to_f64())
+    Lua.pushnumber(l, thread.to_f64())
+    Lua.physics(l)
+    Lua.pcall(l, 3, 1, 0) != 0
+}
+
+/// Declare the interface with lua/api.lua, then leave lua/core.lua on the stack.
+fn load_core(l: u64) -> i32 needs { std.Unsafe, C, Copy, Lua } {
+    let n: u64 = 0
+    let api = asset(b"api", mut n)
+    let bad = Lua.loadbuffer(l, api, n, c"=b2d/api.lua")
+    C.free(api)
+    if bad == 0 { bad = Lua.pcall(l, 0, 0, 0) }
+    if bad != 0 { return bad }
+    let code = asset(b"core", mut n)
+    bad = Lua.loadbuffer(l, code, n, c"=b2d/core.lua")
+    C.free(code)
+    bad
+}
+
+/// Look up a file that was built into the program; returns its address and length.
+@export("b2d_asset")
+pub fn b2d_asset(name: [u8], mut n: u64) -> u64 { provide { std.Unsafe, C, Copy } { asset(name, mut n) } }
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    provide { std.Unsafe, C, Sdl, Lua, Out, Table, Copy } {
+        let e = C.calloc(1, std.mem.size_of<Engine>())
+        let r = C.calloc(1, std.mem.size_of<Root>())
+        std.ffi.MutPtr.from_raw<Root>(r).write(Root { engine: e, api: table(), lock: Sdl.create_mutex(), names: 0, audio: 0, freetype: 0 })
+        let l = open_state()
+        let code: i32 = 1
+        if load_core(l) == 0 {
+            Lua.checkstack(l, args.len().to_i32() + 8)
+            Lua.pushnumber(l, r.to_f64())
+            Lua.pushnumber(l, 0.0)
+            Lua.physics(l)
+            for a in args { Lua.pushbytes(l, a) }
+            if Lua.pcall(l, args.len().to_i32() + 3, 1, 0) == 0 {
+                code = Lua.tointeger(l, -1).to_i32()
+            } else {
+                tell(l)?
+            }
+        } else {
+            tell(l)?
+        }
+        // Threads may still be running: leave without unloading what they use.
+        // Files that the game left open still get their last bytes.
+        let _ = Out.flush(0)
+        Sdl.quit()
+        Out.exit(code)
+    }
+}
+
+fn tell(l: u64) needs { std.Unsafe, Lua, C, std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 0
+    let s = Lua.tolstring_len(l, -1, mut n)
+    let text = std.bytes.Bytes.new()
+    for i in 0..n { text.push_byte(r8(s + i)) }
+    text.push_byte('\n')
+    std.sys.Stdio.write_err_bytes(text)?
+}

@@ -1,0 +1,5 @@
+PLEASE NOTE, this version of Box2D is NOT original, it has been MODIFIED by the LÖVE Development Team.
+
+It was modified again for b2d: the check b2Assert is inline and calls b2Fail, contacts
+have a slot (m_slot), and contact listeners hear when such a contact goes (Gone).
+The Rope folder is left out.

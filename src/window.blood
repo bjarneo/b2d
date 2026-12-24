@@ -1,0 +1,131 @@
+/// The window, its OpenGL context, and putting frames on screen.
+namespace b2d
+
+pub shareable extern service Sdl {
+    fn init_sub(flags: u32) -> bool = "SDL_InitSubSystem"
+    fn hint(name: std.ffi.CStr, value: std.ffi.CStr) -> bool = "SDL_SetHint"
+    fn error() -> u64 = "SDL_GetError"
+    fn quit() = "SDL_Quit"
+    fn create_window(title: u64, w: i32, h: i32, flags: u64) -> u64 = "SDL_CreateWindow"
+    fn destroy_window(w: u64) = "SDL_DestroyWindow"
+    fn attribute(a: u32, v: i32) -> bool = "SDL_GL_SetAttribute"
+    fn create_context(w: u64) -> u64 = "SDL_GL_CreateContext"
+    fn destroy_context(c: u64) -> bool = "SDL_GL_DestroyContext"
+    fn current(w: u64, c: u64) -> bool = "SDL_GL_MakeCurrent"
+    fn swap(w: u64) -> bool = "SDL_GL_SwapWindow"
+    fn pixels(w: u64, mut x: i32, mut y: i32) -> bool = "SDL_GetWindowSizeInPixels"
+    fn ticks() -> u64 = "SDL_GetTicksNS"
+    fn create_mutex() -> u64 = "SDL_CreateMutex"
+    fn lock(m: u64) = "SDL_LockMutex"
+    fn unlock(m: u64) = "SDL_UnlockMutex"
+    fn destroy_mutex(m: u64) = "SDL_DestroyMutex"
+    fn create_cond() -> u64 = "SDL_CreateCondition"
+    fn broadcast(c: u64) = "SDL_BroadcastCondition"
+    fn wait(c: u64, m: u64) = "SDL_WaitCondition"
+    fn wait_ms(c: u64, m: u64, ms: i32) -> bool = "SDL_WaitConditionTimeout"
+    fn destroy_cond(c: u64) = "SDL_DestroyCondition"
+    fn count(p: u64, by: i32) -> i32 = "SDL_AddAtomicInt"
+    fn thread(f: std.ffi.CFn<fn(u64) -> i32>, name: std.ffi.CStr, data: u64, begin: u64, end: u64) -> u64 = "SDL_CreateThreadRuntime"
+    fn join(t: u64, mut status: i32) = "SDL_WaitThread"
+    fn detach(t: u64) = "SDL_DetachThread"
+}
+
+/// Open the window. Flags are SDL's. Returns 0, or 1 with a message.
+@export("b2d_window_open")
+pub fn b2d_window_open(mut e: Engine, title: u64, w: i32, h: i32, flags: u64, msaa: i32, depth: i32, stencil: i32, checked: u32) -> u32 {
+    provide { std.Unsafe, C, Gl, Sdl } {
+        Sdl.attribute(0x5, 1)
+        Sdl.attribute(0x3, 0)
+        Sdl.attribute(0x6, depth)
+        Sdl.attribute(0x7, stencil)
+        Sdl.attribute(0xD, if msaa > 0 { 1 } else { 0 })
+        Sdl.attribute(0xE, msaa)
+        Sdl.attribute(0x11, 4)
+        Sdl.attribute(0x12, 5)
+        Sdl.attribute(0x14, 1)
+        Sdl.attribute(0x16, e.gamma.to_i32())
+        // b2d checks what it asks of OpenGL, so the driver does not have to.
+        Sdl.attribute(0x19, if checked != 0 { 0 } else { 1 })
+        e.window = Sdl.create_window(title, w, h, flags | 2)
+        if e.window != 0 { e.context = Sdl.create_context(e.window) }
+        if e.context == 0 {
+            note(mut e, Sdl.error())
+            if e.window != 0 { Sdl.destroy_window(e.window) }
+            e.window = 0
+            return 1
+        }
+        if !gpu_open(mut e) {
+            fail_with(mut e, "b2d needs OpenGL 4.5, and this system does not have it.")
+            return 1
+        }
+        if e.gamma != 0 {
+            Gl.enable(0x8DB9)
+            e.srgb = 1
+            e.live_srgb = 1
+        }
+        resized(mut e)
+        0
+    }
+}
+
+/// Put a new window behind the same context. SDL's offscreen driver cannot resize one.
+@export("b2d_window_again")
+pub fn b2d_window_again(mut e: Engine, title: u64, w: i32, h: i32, flags: u64) -> u32 {
+    provide { std.Unsafe, C, Gl, Sdl } {
+        submit(mut e)
+        let old = e.window
+        let new = Sdl.create_window(title, w, h, flags | 2)
+        if new == 0 { return 1 }
+        Sdl.current(new, e.context)
+        e.window = new
+        Sdl.destroy_window(old)
+        resized(mut e)
+        e.live_fbo = NO_FBO
+        e.live_w = 0
+        e.clean = 0
+        e.dirty = 1
+        0
+    }
+}
+
+fn resized(mut e: Engine) needs { Sdl } {
+    Sdl.pixels(e.window, mut e.ww, mut e.wh)
+    if e.canvas == 0 {
+        e.tw = e.ww
+        e.th = e.wh
+    }
+}
+
+/// Follow the window to a new size.
+@export("b2d_window_sized")
+pub fn b2d_window_sized(mut e: Engine) {
+    provide { std.Unsafe, C, Gl, Sdl } {
+        submit(mut e)
+        resized(mut e)
+        e.dirty = 1
+    }
+}
+
+@export("b2d_present")
+pub fn b2d_present(mut e: Engine) {
+    provide { std.Unsafe, C, Gl, Sdl } {
+        submit(mut e)
+        Sdl.swap(e.window)
+        // The window has no depth or stencil left after this, so there is nothing to clear.
+        if e.fbo == 0 { e.clean = 0 }
+        e.draws = 0
+        e.batched = 0
+        e.switches = 0
+        e.canvas_switches = 0
+    }
+}
+
+/// One of OpenGL's own strings.
+@export("b2d_gl_string")
+pub fn b2d_gl_string(name: u32) -> u64 {
+    provide { Gl } { if Gl.get_string(name) is .Some(s) { s.as_ptr() } else { 0 } }
+}
+
+/// Seconds since the program started.
+@export("b2d_time")
+pub fn b2d_time() -> f64 { provide { Sdl } { Sdl.ticks().to_f64() / 1000000000.0 } }

@@ -1,0 +1,483 @@
+/// Ogg Theora video, decoded on a thread of its own.
+///
+/// How streams are read and handed over follows LÖVE 11.5's TheoraVideoStream and
+/// OggDemuxer (zlib licence, see NOTICE). Timing and seeking are b2d's own.
+namespace b2d
+
+pub shareable extern service Ogg {
+    fn sync_init(y: u64) -> i32 = "ogg_sync_init"
+    fn sync_clear(y: u64) -> i32 = "ogg_sync_clear"
+    fn sync_reset(y: u64) -> i32 = "ogg_sync_reset"
+    fn sync_buffer(y: u64, n: i64) -> u64 = "ogg_sync_buffer"
+    fn sync_wrote(y: u64, n: i64) -> i32 = "ogg_sync_wrote"
+    fn page_out(y: u64, page: u64) -> i32 = "ogg_sync_pageout"
+    fn page_seek(y: u64, page: u64) -> i64 = "ogg_sync_pageseek"
+    fn page_bos(page: u64) -> i32 = "ogg_page_bos"
+    fn page_eos(page: u64) -> i32 = "ogg_page_eos"
+    fn page_serial(page: u64) -> i32 = "ogg_page_serialno"
+    fn page_packets(page: u64) -> i32 = "ogg_page_packets"
+    fn stream_init(s: u64, serial: i32) -> i32 = "ogg_stream_init"
+    fn stream_clear(s: u64) -> i32 = "ogg_stream_clear"
+    fn stream_reset(s: u64) -> i32 = "ogg_stream_reset"
+    fn page_in(s: u64, page: u64) -> i32 = "ogg_stream_pagein"
+    fn packet_out(s: u64, packet: u64) -> i32 = "ogg_stream_packetout"
+    fn packet_peek(s: u64, packet: u64) -> i32 = "ogg_stream_packetpeek"
+    fn info_init(i: u64) = "th_info_init"
+    fn info_clear(i: u64) = "th_info_clear"
+    fn comment_init(c: u64) = "th_comment_init"
+    fn comment_clear(c: u64) = "th_comment_clear"
+    fn header(i: u64, c: u64, setup: u64, packet: u64) -> i32 = "th_decode_headerin"
+    fn setup_free(s: u64) = "th_setup_free"
+    fn decoder(i: u64, setup: u64) -> u64 = "th_decode_alloc"
+    fn decoder_free(d: u64) = "th_decode_free"
+    fn control(d: u64, what: i32, value: u64, n: u64) -> i32 = "th_decode_ctl"
+    fn packet_in(d: u64, packet: u64, position: u64) -> i32 = "th_decode_packetin"
+    fn picture(d: u64, planes: u64) -> i32 = "th_decode_ycbcr_out"
+    fn time(d: u64, position: i64) -> f64 = "th_granule_time"
+}
+
+/// What the thread and the game share. Everything below `lock` in the block is
+/// only touched while it is held, except by whoever owns it as noted.
+@repr(C) @derive(Copy)
+pub struct Video {
+    w: i32
+    h: i32
+    cw: i32
+    ch: i32
+    eos: u32
+    ready: u32
+    quit: u32
+    playing: u32
+    /// Where the clock stood, in nanoseconds, at the moment `at`.
+    pos: i64
+    at: u64
+    /// Pictures as three planes in a row. The game reads `front`.
+    front: u64
+    back: u64
+    lock: u64
+    cond: u64
+    thread: u64
+    blob: u64
+}
+
+const EOS: u64 = 16
+const READY: u64 = 20
+const QUIT: u64 = 24
+const PLAYING: u64 = 28
+const POS: u64 = 32
+const AT: u64 = 40
+const FRONT: u64 = 48
+const BACK: u64 = 56
+
+/// What only the thread uses once it runs, kept behind the shared part.
+@derive(Copy)
+struct Demux {
+    v: u64
+    data: u64
+    size: u64
+    at: u64
+    sync: u64
+    stream: u64
+    page: u64
+    packet: u64
+    info: u64
+    decoder: u64
+    serial: i32
+    eos: bool
+    last: f64
+    next: f64
+    /// Where the picture starts in the luma and chroma planes.
+    x: i32
+    y: i32
+    cx: i32
+    cy: i32
+}
+
+const SHARED: u64 = 112
+const GRANULE: u64 = 32
+
+fn read_page(mut d: Demux) -> bool needs { std.Unsafe, C, Ogg } {
+    while Ogg.page_out(d.sync, d.page) != 1 {
+        let to = Ogg.sync_buffer(d.sync, 8192)
+        let left = d.size - d.at
+        let n: u64 = if left > 8192 { 8192 } else { left }
+        if n == 0 { return false }
+        C.memcpy(to, d.data + d.at, n)
+        d.at += n
+        Ogg.sync_wrote(d.sync, n.to_i64())
+    }
+    true
+}
+
+/// The next packet of the video. True at the end of the file.
+fn read_packet(mut d: Demux, must: bool) -> bool needs { std.Unsafe, C, Ogg } {
+    while Ogg.packet_out(d.stream, d.packet) != 1 {
+        loop {
+            if Ogg.page_serial(d.page) == d.serial && Ogg.page_eos(d.page) != 0 && !must || !read_page(mut d) {
+                d.eos = true
+                return true
+            }
+            if Ogg.page_serial(d.page) == d.serial { break }
+        }
+        Ogg.page_in(d.stream, d.page)
+    }
+    d.eos = false
+    false
+}
+
+fn resync(mut d: Demux, at: u64) needs { Ogg } {
+    d.at = at
+    Ogg.sync_reset(d.sync)
+    Ogg.page_seek(d.sync, d.page)
+    let _ = Ogg.stream_reset(d.stream)
+}
+
+/// A page in the file: its length, or 0 if there is none here.
+fn page_length(d: Demux, at: u64) -> u64 needs { std.Unsafe } {
+    if at + 27 > d.size || r32(d.data + at) != 0x5367674F { return 0 }
+    let parts = r8(d.data + at + 26).to_u64()
+    if at + 27 + parts > d.size { return 0 }
+    let n = 27 + parts
+    for i in 0..parts { n += r8(d.data + at + 27 + i).to_u64() }
+    n
+}
+
+/// When the picture at a position is due. (The library says when it is over. LÖVE
+/// takes that for its start, and shows every picture late by one or two.)
+fn begins(d: Demux, position: i64) -> f64 needs { std.Unsafe, Ogg } {
+    Ogg.time(d.decoder, position) - r32(d.info + 32).to_f64() / r32(d.info + 28).to_f64()
+}
+
+/// Go to `target`. A picture is made from the ones before it, back to the last
+/// key picture, so that is where decoding starts. LÖVE starts right at the target,
+/// and shows smeared pictures until the next key picture comes by.
+/// With `ahead`, stays if decoding on is no slower. Returns whether it moved.
+fn seek_video(mut d: Demux, target: f64, ahead: bool) -> bool needs { std.Unsafe, C, Ogg } {
+    // A position is the number of a key picture, then how many came after it.
+    let shift = r32(d.info + 60).to_i64()
+    let here: i64 = 0
+    let at: u64 = 0
+    loop {
+        let n = page_length(d, at)
+        if n == 0 { break }
+        if ri32(d.data + at + 14) == d.serial {
+            let g = r64(d.data + at + 6).to_i64()
+            if g > 0 {
+                if begins(d, g) > target { break }
+                here = g
+            }
+        }
+        at += n
+    }
+    let first: i64 = 1
+    let key = here >> shift
+    let mark = key << shift
+    if ahead && (here == 0 || begins(d, mark) <= d.next) { return false }
+    d.eos = false
+    let found = false
+    if here != 0 {
+        // The first page that ends at the key picture or after it holds its end.
+        let before: u64 = 0
+        at = 0
+        loop {
+            let n = page_length(d, at)
+            if n == 0 { break }
+            if ri32(d.data + at + 14) == d.serial {
+                if r64(d.data + at + 6).to_i64() >= mark { break }
+                before = at
+            }
+            at += n
+        }
+        if page_length(d, at) != 0 {
+            if r8(d.data + at + 5) & 1 != 0 {
+                // It begins on the page before.
+                resync(mut d, before)
+                read_page(mut d)
+                Ogg.page_in(d.stream, d.page)
+                while Ogg.packet_out(d.stream, d.packet) != 0 {}
+                d.at = at
+                Ogg.sync_reset(d.sync)
+            } else {
+                resync(mut d, at)
+            }
+            read_page(mut d)
+            Ogg.page_in(d.stream, d.page)
+            let last = r64(d.data + at + 6).to_i64()
+            let left = (last >> shift) + (last - ((last >> shift) << shift)) - key
+            // `left` pictures end on this page after the one that is wanted.
+            let skip = Ogg.page_packets(d.page).to_i64() - 1 - left
+            loop {
+                let got = Ogg.packet_out(d.stream, d.packet)
+                if got == 0 { break }
+                if got == 1 {
+                    if skip == 0 {
+                        found = true
+                        break
+                    }
+                    skip -= 1
+                }
+            }
+        }
+    }
+    if found {
+        w64(d.info + 136, mark.to_u64())
+    } else {
+        resync(mut d, 0)
+        read_packet(mut d, true)
+        w64(d.info + 136, (first << shift).to_u64())
+    }
+    Ogg.control(d.decoder, 5, d.info + 136, 8)
+    d.last = -1.0
+    d.next = target
+    while Ogg.packet_in(d.decoder, d.packet, d.info + 136) != 0 {
+        if read_packet(mut d, false) { return true }
+    }
+    let t = begins(d, r64(d.info + 136).to_i64())
+    if t < target { d.next = t }
+    true
+}
+
+fn copy_plane(to: u64, from: u64, w: i32, h: i32, x: i32, y: i32) needs { std.Unsafe, C } {
+    let stride = ri32(from + 8).to_i64()
+    let data = r64(from + 16).to_i64()
+    for row in 0..h {
+        C.memcpy(to + (row.to_i64() * w.to_i64()).to_u64(), (data + stride * (row + y).to_i64() + x.to_i64()).to_u64(), w.to_u64())
+    }
+}
+
+/// Decode up to the picture for `position`, and hand it over.
+fn fill_picture(mut d: Demux, position: f64) needs { std.Unsafe, Host, Ogg } {
+    if position < d.last { seek_video(mut d, position, false) }
+    // Three planes of 24 bytes, then the position of the packet.
+    let planes = d.info + 64
+    let where = planes + 72
+    let found = false
+    let behind: i32 = 0
+    let sought = false
+    while !d.eos && position >= d.next {
+        behind += 1
+        if behind > 6 && !sought {
+            seek_video(mut d, position, true)
+            sought = true
+        }
+        Ogg.picture(d.decoder, planes)
+        found = true
+        loop {
+            if read_packet(mut d, false) { return }
+            if Ogg.packet_in(d.decoder, d.packet, where) == 0 { break }
+        }
+        d.last = d.next
+        d.next = begins(d, r64(where).to_i64())
+    }
+    if !found { return }
+    let s = std.ffi.Ptr.from_raw<Video>(d.v).read()
+    Sdl.lock(s.lock)
+    w32(d.v + READY, 0)
+    let to = r64(d.v + BACK)
+    Sdl.unlock(s.lock)
+    let luma = s.w.to_u64() * s.h.to_u64()
+    let chroma = s.cw.to_u64() * s.ch.to_u64()
+    copy_plane(to, planes, s.w, s.h, d.x, d.y)
+    copy_plane(to + luma, planes + 24, s.cw, s.ch, d.cx, d.cy)
+    copy_plane(to + luma + chroma, planes + 48, s.cw, s.ch, d.cx, d.cy)
+    Sdl.lock(s.lock)
+    w32(d.v + READY, 1)
+    Sdl.unlock(s.lock)
+}
+
+/// Where the clock stands now. The caller holds the lock.
+@overflow(wrap)
+fn clock(v: u64) -> i64 needs { std.Unsafe, Sdl } {
+    let pos = r64(v + POS).to_i64()
+    if r32(v + PLAYING) != 0 { pos + (Sdl.ticks() - r64(v + AT)).to_i64() } else { pos }
+}
+
+pub extern service VideoEntry {
+    @c_symbol("b2d_video_main")
+    fn video_entry() -> std.ffi.CFn<fn(u64) -> i32>;
+}
+
+@c_fn("b2d_video_main")
+fn video_main(v: u64) -> i32 {
+    provide { std.Unsafe, Host, Ogg } {
+        let s = std.ffi.Ptr.from_raw<Video>(v).read()
+        let p = std.ffi.MutPtr.from_raw<Demux>(v + SHARED)
+        let d = p.read()
+        Sdl.lock(s.lock)
+        while r32(v + QUIT) == 0 {
+            let pos = clock(v).to_f64() / 1000000000.0
+            if pos < d.last || !d.eos && pos >= d.next {
+                Sdl.unlock(s.lock)
+                fill_picture(mut d, pos)
+                Sdl.lock(s.lock)
+                w32(v + EOS, if d.eos { 1 } else { 0 })
+            } else if r32(v + PLAYING) != 0 && !d.eos {
+                // Sleep until the next picture is due, or until the clock is changed.
+                let ms = ((d.next - pos) * 1000.0).to_i32() + 1
+                let _ = Sdl.wait_ms(s.cond, s.lock, if ms > 1000 { 1000 } else { ms })
+            } else {
+                Sdl.wait(s.cond, s.lock)
+            }
+        }
+        Sdl.unlock(s.lock)
+        p.write(d)
+        0
+    }
+}
+
+fn find_stream(mut d: Demux) -> bool needs { std.Unsafe, C, Ogg } {
+    while read_page(mut d) && Ogg.page_bos(d.page) != 0 {
+        d.serial = Ogg.page_serial(d.page)
+        Ogg.stream_init(d.stream, d.serial)
+        Ogg.page_in(d.stream, d.page)
+        if Ogg.packet_peek(d.stream, d.packet) == 1 && r64(d.packet + 8) >= 7 {
+            let b = r64(d.packet)
+            // A header packet that says "theora".
+            if r8(b) >= 0x80 && r32(b + 1) == 0x6F656874 && r16(b + 5) == 0x6172 { return true }
+        }
+        Ogg.stream_clear(d.stream)
+    }
+    false
+}
+
+/// Free everything that `open` made; the thread is gone or never ran.
+fn close_video(v: u64) needs { std.Unsafe, Host, Ogg } {
+    let s = std.ffi.Ptr.from_raw<Video>(v).read()
+    let d = std.ffi.Ptr.from_raw<Demux>(v + SHARED).read()
+    if d.decoder != 0 {
+        Ogg.decoder_free(d.decoder)
+        Ogg.stream_clear(d.stream)
+    }
+    Ogg.info_clear(d.info)
+    Ogg.sync_clear(d.sync)
+    C.free(d.sync)
+    C.free(s.front)
+    C.free(s.back)
+    if s.lock != 0 { Sdl.destroy_mutex(s.lock) }
+    if s.cond != 0 { Sdl.destroy_cond(s.cond) }
+    drop_blob(s.blob)
+    C.free(v)
+}
+
+/// Open a video held in a block. Returns 0 if it has no Theora in it.
+@export("b2d_video_open")
+pub fn b2d_video_open(b: Blob, blob_at: u64) -> u64 {
+    provide { std.Unsafe, Host, Ogg, VideoEntry } {
+        let v = C.calloc(1, SHARED + std.mem.size_of<Demux>())
+        // The libraries' own state: sync, stream, page, packet, info, planes and a position.
+        let work = C.calloc(1, 1024)
+        let d = Demux {
+            v, data: b.data, size: b.size, at: 0, sync: work, stream: work + 64, page: work + 512, packet: work + 576, info: work + 640
+            decoder: 0, serial: 0, eos: false, last: 0.0, next: 0.0, x: 0, y: 0, cx: 0, cy: 0
+        }
+        let s = Video { w: 0, h: 0, cw: 0, ch: 0, eos: 0, ready: 0, quit: 0, playing: 0, pos: 0, at: 0, front: 0, back: 0, lock: 0, cond: 0, thread: 0, blob: blob_at }
+        let shared = std.ffi.MutPtr.from_raw<Video>(v)
+        let own = std.ffi.MutPtr.from_raw<Demux>(v + SHARED)
+        let _ = Sdl.count(blob_at, 1)
+        Ogg.sync_init(d.sync)
+        Ogg.info_init(d.info)
+        let good = find_stream(mut d)
+        if good {
+            let comment = work + 896
+            let setup = work + 960
+            Ogg.comment_init(comment)
+            let more: i32 = 1
+            while more > 0 {
+                if read_packet(mut d, false) {
+                    more = -1
+                } else {
+                    more = Ogg.header(d.info, comment, setup, d.packet)
+                }
+            }
+            Ogg.comment_clear(comment)
+            if more == 0 { d.decoder = Ogg.decoder(d.info, r64(setup)) }
+            if r64(setup) != 0 { Ogg.setup_free(r64(setup)) }
+            if d.decoder == 0 { Ogg.stream_clear(d.stream) }
+        }
+        if d.decoder == 0 {
+            shared.write(s)
+            own.write(d)
+            close_video(v)
+            return 0
+        }
+        s.w = ri32(d.info + 12)
+        s.h = ri32(d.info + 16)
+        d.x = ri32(d.info + 20)
+        d.y = ri32(d.info + 24)
+        // How much smaller the colour planes are: 4:2:0, 4:2:2 or not at all.
+        let kind = r32(d.info + 48)
+        let across: i32 = if kind == 3 { 1 } else { 2 }
+        let down: i32 = if kind == 0 { 2 } else { 1 }
+        s.cw = s.w / across
+        s.ch = s.h / down
+        d.cx = d.x / across
+        d.cy = d.y / down
+        let luma = s.w.to_u64() * s.h.to_u64()
+        let chroma = s.cw.to_u64() * s.ch.to_u64()
+        s.front = C.malloc(luma + chroma * 2 + 16)
+        s.back = C.malloc(luma + chroma * 2 + 16)
+        // Black, until there is a picture.
+        C.memset(s.front, 16, luma)
+        C.memset(s.front + luma, 128, chroma * 2)
+        C.memset(s.back, 16, luma)
+        C.memset(s.back + luma, 128, chroma * 2)
+        Ogg.packet_in(d.decoder, d.packet, 0)
+        s.lock = Sdl.create_mutex()
+        s.cond = Sdl.create_cond()
+        shared.write(s)
+        own.write(d)
+        w64(v + 80, Sdl.thread(VideoEntry.video_entry(), c"b2d video", v, 0, 0))
+        v
+    }
+}
+
+@export("b2d_video_free")
+pub fn b2d_video_free(v: u64) {
+    provide { std.Unsafe, Host, Ogg } {
+        let s = std.ffi.Ptr.from_raw<Video>(v).read()
+        Sdl.lock(s.lock)
+        w32(v + QUIT, 1)
+        Sdl.broadcast(s.cond)
+        Sdl.unlock(s.lock)
+        let status: i32 = 0
+        Sdl.join(s.thread, mut status)
+        close_video(v)
+    }
+}
+
+/// Tell the thread where the clock stands, if that is not where it thinks.
+@export("b2d_video_clock")
+@overflow(wrap)
+pub fn b2d_video_clock(v: u64, seconds: f64, playing: u32) {
+    provide { std.Unsafe, Sdl } {
+        let lock = r64(v + 64)
+        let pos = (seconds * 1000000000.0).to_i64()
+        Sdl.lock(lock)
+        let off = pos - clock(v)
+        if r32(v + PLAYING) != playing || off > 3000000 || off < -3000000 {
+            w64(v + POS, pos.to_u64())
+            w64(v + AT, Sdl.ticks())
+            w32(v + PLAYING, playing)
+            Sdl.broadcast(r64(v + 72))
+        }
+        Sdl.unlock(lock)
+    }
+}
+
+/// Bring a new picture to the front. Returns 1 if there was one.
+@export("b2d_video_take")
+pub fn b2d_video_take(v: u64) -> u32 {
+    provide { std.Unsafe, Sdl } {
+        let lock = r64(v + 64)
+        Sdl.lock(lock)
+        let new = r32(v + READY) != 0 && r32(v + EOS) == 0
+        if new {
+            w32(v + READY, 0)
+            let front = r64(v + FRONT)
+            w64(v + FRONT, r64(v + BACK))
+            w64(v + BACK, front)
+        }
+        Sdl.unlock(lock)
+        if new { 1 } else { 0 }
+    }
+}

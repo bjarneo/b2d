@@ -1,0 +1,8 @@
+/build/
+/.blood/
+# Written by tools/gen.lua
+/src/table.blood
+/src/entry.blood
+/src/assets.blood
+/lua/api.lua
+/native/physics_table.h

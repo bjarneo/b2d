@@ -1,0 +1,269 @@
+/// Pictures, compression, hashes, and text encodings.
+namespace b2d
+
+
+/// Move bytes to memory that Lua frees with `b2d_free`.
+fn give(v: [u8], mut n: u64) -> u64 needs { std.Unsafe, C, Copy } {
+    n = v.len()
+    let p = C.malloc(n + 1)
+    w8(p + n, 0)
+    if n > 0 { Copy.bytes(p, v) }
+    p
+}
+
+/// Decode a picture into an ImageData block; 0 if it cannot be read.
+@export("b2d_image_decode")
+pub fn b2d_image_decode(bytes: [u8]) -> u64 {
+    provide { std.Unsafe, Host, Copy, Exr } {
+        if bytes.len() > 4 && bytes[0] == 0x76 && bytes[1] == 0x2F && bytes[2] == 0x31 && bytes[3] == 1 { return read_exr(bytes) }
+        match try image.decode(bytes, image.Caps { max_pixels: 1073741824 }) {
+            .Ok(im) => {
+                let b = blob(2, im.w.to_u64() * im.h.to_u64() * 4)
+                if b == 0 { return 0 }
+                let p = std.ffi.MutPtr.from_raw<Blob>(b)
+                let v = p.read()
+                v.w = im.w.to_i32()
+                v.h = im.h.to_i32()
+                v.format = 2
+                p.write(v)
+                Copy.bytes(v.data, im.pixels[..])
+                b
+            }
+            .Err(_) => 0
+        }
+    }
+}
+
+pub extern service Exr {
+    /// In native/exr.cpp.
+    fn read(bytes: u64, size: u64, w: u64, h: u64, wide: u64) -> u64 = "b2d_exr_read"
+}
+
+/// OpenEXR: 16-bit or 32-bit floats.
+fn read_exr(bytes: [u8]) -> u64 needs { std.Unsafe, C, Copy, Exr } {
+    let copy = C.malloc(bytes.len())
+    Copy.bytes(copy, bytes)
+    let out = C.calloc(3, 4)
+    let pixels = Exr.read(copy, bytes.len(), out, out + 4, out + 8)
+    let w = r32(out)
+    let h = r32(out + 4)
+    let wide = r32(out + 8)
+    C.free(copy)
+    C.free(out)
+    if pixels == 0 { return 0 }
+    let size = w.to_u64() * h.to_u64() * 4 * wide.to_u64()
+    let b = blob(2, size)
+    if b != 0 {
+        let p = std.ffi.MutPtr.from_raw<Blob>(b)
+        let v = p.read()
+        v.w = w.to_i32()
+        v.h = h.to_i32()
+        v.format = if wide == 2 { 9 } else { 12 }
+        p.write(v)
+        C.memcpy(v.data, pixels, size)
+    }
+    C.free(pixels)
+    b
+}
+
+/// Encode RGBA pixels as PNG.
+@export("b2d_png")
+pub fn b2d_png(pixels: [u8], w: u32, h: u32, mut n: u64) -> u64 {
+    provide { std.Unsafe, C, Copy } {
+        let keep: Vec<u8> = []
+        keep.push_bytes(pixels)
+        match try image.png_encode(image.Image { w, h, pixels: move keep }) {
+            .Ok(out) => give(out[..], mut n)
+            .Err(_) => 0
+        }
+    }
+}
+
+/// Compress. Formats: 0 lz4, 1 zlib, 2 gzip, 3 deflate. The level is -1, or 0 to 9.
+@export("b2d_compress")
+pub fn b2d_compress(format: u32, from: [u8], level: i32, mut n: u64) -> u64 {
+    provide { std.Unsafe, C, Copy } {
+        let hard: u8 = if level < 0 { 6 } else if level > 9 { 9 } else { level.to_u8() }
+        if format == 0 {
+            // LÖVE writes the plain size, then one block.
+            let room = from.len() + from.len() / 255 + 32
+            let out = Vec.zeroed_u8(room)
+            let scratch = lz4.CompressScratch.new()
+            let wrote = (try lz4.compress_block_slice_accel(from, mut out[..], 1, mut scratch)).ok() ?? 0
+            if wrote == 0 { return 0 }
+            n = wrote + 4
+            let p = C.malloc(n + 1)
+            w32(p, from.len().to_u32())
+            Copy.bytes(p + 4, out[0..wrote])
+            return p
+        }
+        let out: Vec<u8> = if format == 1 { std.compress.deflate.deflate_zlib_level(from, hard) } else if format == 2 { std.compress.gzip.compress_level(from, hard) } else { std.compress.deflate.deflate_level(from, hard) }
+        give(out[..], mut n)
+    }
+}
+
+const MOST: u64 = 4294967296
+
+@export("b2d_decompress")
+pub fn b2d_decompress(format: u32, from: [u8], mut n: u64) -> u64 {
+    provide { std.Unsafe, C, Copy } {
+        if format == 0 {
+            if from.len() < 5 { return 0 }
+            let size = from[0].to_u64() | from[1].to_u64() << 8 | from[2].to_u64() << 16 | from[3].to_u64() << 24
+            let out = Vec.zeroed_u8(size)
+            let got = (try lz4.decompress_block_slice_at(from[4..], mut out[..], 0)).ok() ?? MOST
+            if got != size { return 0 }
+            return give(out[..], mut n)
+        }
+        let options = std.compress.deflate.Options { max_out: MOST, max_blocks: MOST }
+        let out: Option<Vec<u8>> = if format == 1 {
+            (try std.compress.deflate.inflate_zlib(from, options)).ok()
+        } else if format == 2 {
+            (try std.compress.gzip.decompress(from, MOST)).ok()
+        } else {
+            (try std.compress.deflate.inflate(from, options)).ok()
+        }
+        if out is .Some(v) { give(v[..], mut n) } else { 0 }
+    }
+}
+
+const SHA2: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]
+
+@inline @overflow(wrap) fn turn_right(v: u32, n: u32) -> u32 { (v >> n) | (v << (32 - n)) }
+
+/// SHA-224, which the standard library does not have. Bytes 28 to 31 mean nothing.
+@overflow(wrap)
+fn sha224(from: [u8]) -> [u8; 32] {
+    let h: [u32; 8] = [0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4]
+    let n = from.len()
+    let blocks = (n + 72) / 64
+    for block in 0..blocks {
+        let w: [u32; 64] = [0; 64]
+        for i in 0..64 {
+            let at = block * 64 + i
+            let v: u32 = if at < n { from[at].to_u32() } else if at == n { 0x80 } else if at >= blocks * 64 - 8 { ((n * 8) >> ((blocks * 64 - 1 - at) * 8).to_u32() & 255).to_u32() } else { 0 }
+            w[i / 4] = w[i / 4] << 8 | v
+        }
+        for i in 16..64 {
+            let a = w[i - 15]
+            let b = w[i - 2]
+            w[i] = w[i - 16] + (turn_right(a, 7) ^ turn_right(a, 18) ^ (a >> 3)) + w[i - 7] + (turn_right(b, 17) ^ turn_right(b, 19) ^ (b >> 10))
+        }
+        let s = h
+        for i in 0..64 {
+            let e = s[4]
+            let one = s[7] + (turn_right(e, 6) ^ turn_right(e, 11) ^ turn_right(e, 25)) + ((e & s[5]) ^ (~e & s[6])) + SHA2[i] + w[i]
+            let a = s[0]
+            let two = (turn_right(a, 2) ^ turn_right(a, 13) ^ turn_right(a, 22)) + ((a & s[1]) ^ (a & s[2]) ^ (s[1] & s[2]))
+            s = [one + two, a, s[1], s[2], s[3] + one, e, s[5], s[6]]
+        }
+        for i in 0..8 { h[i] += s[i] }
+    }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = (h[i / 4] >> (24 - (i % 4) * 8).to_u32() & 255).to_u8() }
+    out
+}
+
+/// Hash into `out`, which has room for 64 bytes. Returns the length.
+/// Kinds: 0 md5, 1 sha1, 2 sha224, 3 sha256, 4 sha384, 5 sha512.
+@export("b2d_hash")
+pub fn b2d_hash(kind: u32, from: [u8], out: u64) -> u32 {
+    provide { std.Unsafe, Copy } {
+        if kind == 0 {
+            Copy.bytes(out, std.crypto.md5(from))
+            16
+        } else if kind == 1 {
+            Copy.bytes(out, std.crypto.sha1(from))
+            20
+        } else if kind == 2 {
+            Copy.bytes(out, sha224(from)[0..28])
+            28
+        } else if kind == 3 {
+            Copy.bytes(out, std.crypto.sha256(from))
+            32
+        } else if kind == 4 {
+            Copy.bytes(out, std.crypto.sha384(from))
+            48
+        } else if kind == 5 {
+            Copy.bytes(out, std.crypto.sha512(from))
+            64
+        } else {
+            0
+        }
+    }
+}
+
+@export("b2d_base64")
+pub fn b2d_base64(from: [u8], mut n: u64) -> u64 {
+    provide { std.Unsafe, C, Copy } { give(std.bytes.of_str(std.enc.base64_str(from, .Standard))[..], mut n) }
+}
+
+@export("b2d_base64_decode")
+pub fn b2d_base64_decode(from: [u8], mut n: u64) -> u64 {
+    provide { std.Unsafe, C, Copy } {
+        if (try std.enc.base64_decode_vec(from, .Standard)).ok() is .Some(v) { give(v[..], mut n) } else { 0 }
+    }
+}
+
+/// Write each byte as two hexadecimal digits.
+@export("b2d_hex")
+@overflow(wrap)
+pub fn b2d_hex(from: [u8], out: u64) {
+    provide { std.Unsafe } {
+        let i: u64 = 0
+        for b in from {
+            let v = b.to_u32()
+            let pair = v >> 4 | (v & 15) << 8
+            // Adds 6 to each digit: only those above 9 carry into bit 4.
+            let high = (pair + 0x0606) >> 4 & 0x0101
+            w16(out + i, (pair + 0x3030 + high * 39).to_u16())
+            i += 2
+        }
+    }
+}
+
+@inline @overflow(wrap)
+fn nibble(c: u8) -> u8 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    let l = c | 32
+    if l >= 97 && l <= 102 { l - 87 } else { 0 }
+}
+
+/// Read hexadecimal digits; returns the number of bytes. Anything else counts as 0.
+@export("b2d_unhex")
+@overflow(wrap)
+pub fn b2d_unhex(from: u64, n: u64, out: u64) -> u64 {
+    provide { std.Unsafe } {
+        for i in 0..n / 2 { w8(out + i, nibble(r8(from + i * 2)) << 4 | nibble(r8(from + i * 2 + 1))) }
+        if n % 2 != 0 { w8(out + n / 2, nibble(r8(from + n - 1)) << 4) }
+        (n + 1) / 2
+    }
+}
+
+/// Convert to and from 16-bit floats, for ImageData.
+@export("b2d_half")
+@overflow(wrap)
+pub fn b2d_half(v: f32) -> u32 {
+    // Rounds towards zero, like LÖVE.
+    let u = std.f32.to_bits(v)
+    let sign = u >> 16 & 0x8000
+    let e = (u >> 23 & 255).to_i32() - 127
+    let m = u & 0x7FFFFF
+    if e < -24 { return sign }
+    if e < -14 { return sign | (0x400 >> (-e - 14).to_u32()) + (m >> (-e - 1).to_u32()) }
+    if e <= 15 { return sign | ((e + 15) << 10).to_u32() | m >> 13 }
+    if e < 128 { return sign | 0x7C00 }
+    sign | 0x7C00 | m >> 13
+}
+
+@export("b2d_unhalf")
+pub fn b2d_unhalf(v: u32) -> f32 { std.f16.from_bits((v & 0xFFFF).to_u16()).to_f32() }

@@ -1,0 +1,990 @@
+/// The mixer. SDL asks for sound on a thread of its own; Lua changes sources meanwhile.
+///
+/// The list of playing sources, and everything a source reads from, changes only
+/// while the stream is locked. Plain numbers such as the volume are written freely:
+/// the mixer glides to them.
+namespace b2d
+
+pub shareable extern service Aud {
+    fn open(device: u32, spec: u64, fill: std.ffi.CFn<fn(u64, u64, i32, i32) -> ()>, data: u64) -> u64 = "SDL_OpenAudioDeviceStream"
+    fn resume(s: u64) -> bool = "SDL_ResumeAudioStreamDevice"
+    fn pause(s: u64) -> bool = "SDL_PauseAudioStreamDevice"
+    fn put(s: u64, p: u64, n: i32) -> bool = "SDL_PutAudioStreamData"
+    fn hold(s: u64) -> bool = "SDL_LockAudioStream"
+    fn let_go(s: u64) -> bool = "SDL_UnlockAudioStream"
+    fn powf(x: f32, y: f32) -> f32 = "powf"
+    fn recorders(count: u64) -> u64 = "SDL_GetAudioRecordingDevices"
+    fn name(device: u32) -> u64 = "SDL_GetAudioDeviceName"
+    fn waiting(s: u64) -> i32 = "SDL_GetAudioStreamAvailable"
+    fn take(s: u64, to: u64, n: i32) -> i32 = "SDL_GetAudioStreamData"
+    fn clear(s: u64) -> bool = "SDL_ClearAudioStream"
+    fn close(s: u64) = "SDL_DestroyAudioStream"
+    // These two are b2d's own: a call by address lends the object behind it.
+    fn voice(s: u64, m: u64, n: u32) -> u32 = "b2d_mix_voice"
+    fn effect(f: u64, out: u64, n: u32) = "b2d_mix_effect"
+}
+
+pub extern service Fill {
+    @c_symbol("b2d_audio_fill")
+    fn fill_entry() -> std.ffi.CFn<fn(u64, u64, i32, i32) -> ()>;
+    @c_symbol("b2d_audio_heard")
+    fn heard_entry() -> std.ffi.CFn<fn(u64, u64, i32, i32) -> ()>;
+}
+
+const RATE: f32 = 48000.0
+/// Frames mixed at a time.
+const STEP: u32 = 512
+/// Frames of decoded sound that a stream holds, and how many it reads at once.
+const WINDOW: u64 = 16384
+const CHUNK: u64 = 4096
+const QUEUE: u64 = 64
+
+@repr(C) @derive(Copy)
+pub struct Mixer {
+    stream: u64
+    head: u64
+    /// Stereo output, and one voice before its volume.
+    out: u64
+    voice: u64
+    fx: [u64; 4]
+    active: i32
+    model: i32
+    volume: f32
+    doppler: f32
+    x: f32
+    y: f32
+    z: f32
+    vx: f32
+    vy: f32
+    vz: f32
+    front_x: f32
+    front_y: f32
+    front_z: f32
+    up_x: f32
+    up_y: f32
+    up_z: f32
+}
+
+/// A sound being played. `at` counts frames of the window in 32.32 fixed point.
+@repr(C) @derive(Copy)
+pub struct Source {
+    next: u64
+    /// 0 static, 1 stream, 2 queue.
+    kind: u32
+    /// 0 stopped, 1 playing, 2 paused; 3 and 4 fade out towards those.
+    state: i32
+    listed: i32
+    looping: i32
+    relative: i32
+    channels: i32
+    rate: i32
+    fresh: i32
+    /// The samples, their number of frames, and who owns them.
+    data: u64
+    frames: u64
+    blob: u64
+    decoder: u64
+    at: u64
+    /// Streams: frames played before the window, and whether the file has ended.
+    base: i64
+    ended: i32
+    waiting: i32
+    queue: [u64; 64]
+    volume: f32
+    pitch: f32
+    least: f32
+    most: f32
+    x: f32
+    y: f32
+    z: f32
+    vx: f32
+    vy: f32
+    vz: f32
+    dx: f32
+    dy: f32
+    dz: f32
+    /// Cosines of half the inner and the outer angle.
+    cone_in: f32
+    cone_out: f32
+    cone_volume: f32
+    cone_high: f32
+    near: f32
+    far: f32
+    rolloff: f32
+    /// Filter: 0 none, 1 lowpass, 2 highpass, 3 bandpass.
+    filter: i32
+    filter_volume: f32
+    filter_low: f32
+    filter_high: f32
+    low: [f32; 8]
+    left: f32
+    right: f32
+    wet: f32
+    send: [f32; 4]
+    /// Each send has a filter of its own, as `filter` above.
+    send_filter: [i32; 4]
+    send_low: [f32; 4]
+    send_high: [f32; 4]
+    send_z: [f32; 16]
+}
+
+@export("b2d_audio_open")
+pub fn b2d_audio_open(mut r: Root) -> u32 {
+    provide { std.Unsafe, Host, Aud, Fill } {
+        Sdl.lock(r.lock)
+        if r.audio == 0 {
+            let m = C.calloc(1, std.mem.size_of<Mixer>())
+            std.ffi.MutPtr.from_raw<Mixer>(m).write(Mixer {
+                stream: 0, head: 0, out: C.calloc(STEP.to_u64(), 8), voice: C.calloc(STEP.to_u64(), 8), fx: [0; 4], active: 0, model: 2, volume: 1.0, doppler: 1.0
+                x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, front_x: 0.0, front_y: 0.0, front_z: -1.0, up_x: 0.0, up_y: 1.0, up_z: 0.0
+            })
+            r.audio = m
+            Sdl.hint(c"SDL_AUDIO_DEVICE_SAMPLE_FRAMES", c"512")
+            Sdl.init_sub(0x10)
+            // An SDL_AudioSpec: 32-bit floats, two channels, 48 kHz.
+            let spec = C.calloc(1, 16)
+            w32(spec, 0x8120)
+            w32(spec + 4, 2)
+            w32(spec + 8, 48000)
+            let s = Aud.open(0xFFFFFFFF, spec, Fill.fill_entry(), m)
+            C.free(spec)
+            w64(m, s)
+            if s != 0 { Aud.resume(s) }
+        }
+        Sdl.unlock(r.lock)
+        if r64(r.audio) != 0 { 1 } else { 0 }
+    }
+}
+
+@c_fn("b2d_audio_fill")
+fn fill(m: u64, stream: u64, more: i32, total: i32) {
+    provide { std.Unsafe, C, Aud } {
+        let left = more / 8
+        while left > 0 {
+            let n: u32 = if left > STEP.to_i32() { STEP } else { left.to_u32() }
+            let mixer = std.ffi.Ptr.from_raw<Mixer>(m).read()
+            C.memset(mixer.out, 0, n.to_u64() * 8)
+            // Each voice says whether it stays in the list.
+            let from: u64 = 0
+            let at = mixer.head
+            while at != 0 {
+                let next = r64(at)
+                if Aud.voice(at, m, n) != 0 {
+                    from = at
+                } else if from != 0 {
+                    w64(from, next)
+                } else {
+                    w64(m + 8, next)
+                }
+                at = next
+            }
+            for i in 0..4 { if mixer.fx[i] != 0 { Aud.effect(mixer.fx[i], mixer.out, n) } }
+            Aud.put(stream, mixer.out, n.to_i32() * 8)
+            left -= n.to_i32()
+        }
+    }
+}
+
+@inline
+fn clamp(v: f32, a: f32, b: f32) -> f32 { if v < a { a } else if v > b { b } else { v } }
+
+/// How loud a source is at a distance, by the listener's distance model.
+fn distance_gain(model: i32, away: f32, near: f32, far: f32, rolloff: f32) -> f32 needs { Aud } {
+    if model == 0 { return 1.0 }
+    let d = away
+    // The even ones are clamped.
+    if model & 1 == 0 {
+        if far < near { return 1.0 }
+        d = clamp(d, near, far)
+    }
+    let v = if model <= 2 {
+        let under = near + rolloff * (d - near)
+        if near <= 0.0 || under <= 0.0 { 1.0 } else { near / under }
+    } else if model <= 4 {
+        if far == near { 1.0 } else { clamp(1.0 - rolloff * (d - near) / (far - near), 0.0, 1.0) }
+    } else if d <= 0.0 || near <= 0.0 {
+        1.0
+    } else {
+        Aud.powf(d / near, 0.0 - rolloff)
+    }
+    v
+}
+
+/// Mix one source into the output. Returns 0 when it is done.
+@export("b2d_mix_voice")
+pub fn b2d_mix_voice(mut s: Source, mut m: Mixer, n: u32) -> u32 {
+    provide { std.Unsafe, Host, Codec, Aud } {
+        let ending = s.state == 3 || s.state == 4
+        let begin = s.at
+        let base = s.base
+        let gain = clamp(s.volume, s.least, s.most) * m.volume
+        let left = gain
+        let right = gain
+        let shift: f32 = 1.0
+        if s.channels == 1 {
+            let x = s.x
+            let y = s.y
+            let z = s.z
+            // Which way the listener hears it: along their right-hand side.
+            let side = x
+            let ahead = 0.0 - z
+            if s.relative == 0 {
+                x -= m.x
+                y -= m.y
+                z -= m.z
+                let rx = m.front_y * m.up_z - m.front_z * m.up_y
+                let ry = m.front_z * m.up_x - m.front_x * m.up_z
+                let rz = m.front_x * m.up_y - m.front_y * m.up_x
+                let len = C.sqrtf(rx * rx + ry * ry + rz * rz)
+                side = if len > 0.0 { (x * rx + y * ry + z * rz) / len } else { x }
+                let face = C.sqrtf(m.front_x * m.front_x + m.front_y * m.front_y + m.front_z * m.front_z)
+                ahead = if face > 0.0 { (x * m.front_x + y * m.front_y + z * m.front_z) / face } else { 0.0 - z }
+            }
+            let d = C.sqrtf(x * x + y * y + z * z)
+            gain = gain * distance_gain(m.model, d, s.near, s.far, s.rolloff)
+            if d > 0.0 {
+                let toward = 0.0 - (s.dx * x + s.dy * y + s.dz * z)
+                let dir = C.sqrtf(s.dx * s.dx + s.dy * s.dy + s.dz * s.dz)
+                if dir > 0.0 && s.cone_in > -1.0 {
+                    let c = toward / (dir * d)
+                    let k = if c >= s.cone_in { 1.0 } else if c <= s.cone_out || s.cone_in <= s.cone_out { s.cone_volume } else { s.cone_volume + (1.0 - s.cone_volume) * (c - s.cone_out) / (s.cone_in - s.cone_out) }
+                    gain = gain * k
+                }
+                if m.doppler > 0.0 {
+                    let speed: f32 = 343.3
+                    let vs = clamp((0.0 - (s.vx * x + s.vy * y + s.vz * z)) / d * m.doppler, -300.0, 300.0)
+                    let vl = if s.relative != 0 { 0.0 } else { clamp((0.0 - (m.vx * x + m.vy * y + m.vz * z)) / d * m.doppler, -300.0, 300.0) }
+                    shift = (speed - vl) / (speed - vs)
+                }
+            }
+            // The stereo gains of OpenAL Soft, so that games keep their balance.
+            let pan = if d > 0.0 { side / d } else { 0.0 }
+            let near = 0.5 + 0.0957 * (if d > 0.0 { ahead / d } else { 1.0 })
+            left = gain * clamp(near - 0.5 * pan, 0.0, 1.0)
+            right = gain * clamp(near + 0.5 * pan, 0.0, 1.0)
+        }
+        if ending {
+            left = 0.0
+            right = 0.0
+            gain = 0.0
+        }
+        if s.fresh != 0 {
+            s.fresh = 0
+            s.left = left
+            s.right = right
+            s.wet = gain
+        }
+        let speed = s.pitch * shift * s.rate.to_f32() / RATE
+        let step = (clamp(speed, 0.0001, 64.0).to_f64() * 4294967296.0).to_u64()
+        let made = render(mut s, m.voice, n, step)
+        feed_effects(mut s, m, made, n, gain)
+        filter(mut s, m.voice, made)
+        blend_voice(mut s, m, made, n, left, right)
+        if ending {
+            // The fade was only for the ear: a paused source goes on from where it was.
+            if s.state == 4 && s.kind == 0 {
+                s.at = begin
+                s.base = base
+            }
+            s.state = if s.state == 4 { 2 } else { 0 }
+            s.listed = 0
+            if s.state == 0 { rewind(mut s) }
+            return 0
+        }
+        if made < n && (s.kind != 2 || s.waiting == 0) {
+            s.state = 0
+            s.listed = 0
+            rewind(mut s)
+            return 0
+        }
+        1
+    }
+}
+
+/// Take `n` output frames from the window by cubic interpolation. Returns how many there were.
+@overflow(wrap)
+fn render(mut s: Source, to: u64, n: u32, step: u64) -> u32 needs { std.Unsafe, Host, Codec } {
+    let ch: u64 = if s.channels == 1 { 1 } else { 2 }
+    let wide = s.channels.to_u64()
+    let scale: f32 = 1.0 / 32768.0
+    for i in 0..n {
+        let k = s.at >> 32
+        if s.kind == 0 {
+            if k >= s.frames {
+                if s.looping == 0 || s.frames == 0 { return i }
+                s.at = (k % s.frames) << 32 | (s.at & 0xFFFFFFFF)
+                k = s.at >> 32
+            }
+        } else if k + 3 >= s.frames {
+            if s.ended == 0 { refill(mut s) }
+            k = s.at >> 32
+            if k >= s.frames { return i }
+        }
+        let t = (s.at & 0xFFFFFFFF).to_f32() * 0.00000000023283064
+        for c in 0..ch {
+            let p = s.data + (k * wide + c) * 2
+            let b = sample(p)
+            if step == 4294967296 && t == 0.0 {
+                wf(to + (i.to_u64() * ch + c) * 4, b * scale)
+                continue
+            }
+            // Past the ends the sound repeats if it loops, and holds its last value if not.
+            let a = if k > 0 { sample(p - wide * 2) } else if s.kind == 0 && s.looping != 0 { sample(p + (s.frames - 1) * wide * 2) } else { b }
+            let e = near_end(s, p, k, c, 1, b)
+            let f = near_end(s, p, k, c, 2, e)
+            let v = b + 0.5 * t * (e - a + t * (2.0 * a - 5.0 * b + 4.0 * e - f + t * (3.0 * (b - e) + f - a)))
+            wf(to + (i.to_u64() * ch + c) * 4, v * scale)
+        }
+        s.at += step
+    }
+    n
+}
+
+@inline
+fn sample(p: u64) -> f32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<i16>(p).read().to_f32() }
+
+@inline @overflow(wrap)
+fn near_end(s: Source, p: u64, k: u64, c: u64, by: u64, last: f32) -> f32 needs { std.Unsafe } {
+    let wide = s.channels.to_u64()
+    if k + by < s.frames { return sample(p + by * wide * 2) }
+    if s.kind == 0 && s.looping != 0 { return sample(s.data + ((k + by) % s.frames * wide + c) * 2) }
+    last
+}
+
+/// Drop what a stream has played and read on.
+@inline(never) @overflow(wrap)
+fn refill(mut s: Source) needs { std.Unsafe, Host, Codec } {
+    let bytes = s.channels.to_u64() * 2
+    let k = s.at >> 32
+    let old = if k > 1 { if k - 1 > s.frames { s.frames } else { k - 1 } } else { 0 }
+    if old > 0 {
+        C.memmove(s.data, s.data + old * bytes, (s.frames - old) * bytes)
+        s.frames -= old
+        s.at -= old << 32
+        s.base += old.to_i64()
+    }
+    while s.frames + CHUNK <= WINDOW && s.ended == 0 && s.frames < CHUNK {
+        let to = s.data + s.frames * bytes
+        if s.kind == 2 {
+            if s.waiting == 0 { break }
+            // The first queued block, from its own read position on.
+            let p = std.ffi.MutPtr.from_raw<Blob>(s.queue[0])
+            let b = p.read()
+            let left = b.size / bytes - b.rate.to_u64()
+            let n = if left > CHUNK { CHUNK } else { left }
+            C.memcpy(to, b.data + b.rate.to_u64() * bytes, n * bytes)
+            b.rate += n.to_i32()
+            p.write(b)
+            s.frames += n
+            if n == left { shift_queue(mut s) }
+        } else {
+            let d = std.ffi.MutPtr.from_raw<Decoder>(s.decoder)
+            let v = d.read()
+            let n = read_sound(mut v, to, CHUNK)
+            if n == 0 {
+                if s.looping != 0 && v.pos > 0 { seek(mut v, 0) } else { s.ended = 1 }
+            }
+            d.write(v)
+            s.frames += n
+        }
+    }
+}
+
+fn shift_queue(mut s: Source) needs { std.Unsafe, Host } {
+    drop_blob(s.queue[0])
+    s.waiting -= 1
+    for i in 0..s.waiting.to_u64() { s.queue[i] = s.queue[i + 1] }
+}
+
+fn rewind(mut s: Source) needs { std.Unsafe, Host, Codec } {
+    s.at = 0
+    s.base = 0
+    s.ended = 0
+    if s.kind != 0 { s.frames = 0 }
+    if s.kind == 1 { seek_file(s, 0) }
+    if s.kind == 2 { while s.waiting > 0 { shift_queue(mut s) } }
+}
+
+fn seek_file(s: Source, to: i64) needs { std.Unsafe, Codec } {
+    let d = std.ffi.MutPtr.from_raw<Decoder>(s.decoder)
+    let v = d.read()
+    seek(mut v, to)
+    d.write(v)
+}
+
+/// The numbers of a shelf filter that has `gain` at its corner, given by the
+/// cosine and sine of its angle, as OpenAL Soft makes them.
+fn shelf(high: bool, gain: f32, cosine: f32, sine: f32) -> [f32; 5] needs { std.Unsafe } {
+    let g = if gain > 0.001 { gain } else { 0.001 }
+    let c = if high { 0.0 - cosine } else { cosine }
+    let s = std.f32.sqrt(g) * sine * 1.4142135
+    let turn: f32 = if high { -1.0 } else { 1.0 }
+    let a0 = g + 1.0 + (g - 1.0) * c + s
+    [
+        g * (g + 1.0 - (g - 1.0) * c + s) / a0
+        2.0 * g * turn * (g - 1.0 - (g + 1.0) * c) / a0
+        g * (g + 1.0 - (g - 1.0) * c - s) / a0
+        -2.0 * turn * (g - 1.0 + (g + 1.0) * c) / a0
+        (g + 1.0 + (g - 1.0) * c - s) / a0
+    ]
+}
+
+/// Turn the highs above 5 kHz and the lows below 250 Hz up or down.
+fn filter(mut s: Source, p: u64, n: u32) needs { std.Unsafe } {
+    if s.filter == 0 { return }
+    let ch: u64 = if s.channels == 1 { 1 } else { 2 }
+    for i in 0..n.to_u64() * ch { wf(p + i * 4, rf(p + i * 4) * s.filter_volume) }
+    if s.filter != 2 { run_shelf(mut s, 0, shelf(true, s.filter_high, 0.7933533, 0.6087614), p, n, ch) }
+    if s.filter != 1 { run_shelf(mut s, 4, shelf(false, s.filter_low, 0.9994646, 0.0327191), p, n, ch) }
+}
+
+fn run_shelf(mut s: Source, slot: u64, k: [f32; 5], p: u64, n: u32, ch: u64) needs { std.Unsafe } {
+    for c in 0..ch {
+        let z1 = s.low[slot + c * 2]
+        let z2 = s.low[slot + c * 2 + 1]
+        for i in 0..n.to_u64() {
+            let at = p + (i * ch + c) * 4
+            let v = rf(at)
+            let o = v * k[0] + z1
+            z1 = v * k[1] - o * k[3] + z2
+            z2 = v * k[2] - o * k[4]
+            wf(at, o)
+        }
+        s.low[slot + c * 2] = z1
+        s.low[slot + c * 2 + 1] = z2
+    }
+}
+
+/// Add a voice, before its own filter, to the effects that it feeds.
+fn feed_effects(mut s: Source, m: Mixer, made: u32, n: u32, wet: f32) needs { std.Unsafe } {
+    let mono = s.channels == 1
+    let by = (wet - s.wet) / n.to_f32()
+    for k in 0..4 {
+        if s.send[k] <= 0.0 || m.fx[k] == 0 { continue }
+        let bus = r64(m.fx[k])
+        let w = s.wet
+        let how = s.send_filter[k]
+        let highs = shelf(true, s.send_high[k], 0.7933533, 0.6087614)
+        let lows = shelf(false, s.send_low[k], 0.9994646, 0.0327191)
+        for i in 0..made.to_u64() {
+            let a = if mono { rf(m.voice + i * 4) } else { (rf(m.voice + i * 8) + rf(m.voice + i * 8 + 4)) * 0.5 }
+            if how == 1 || how == 3 { a = send_shelf(mut s, k * 4, highs, a) }
+            if how >= 2 { a = send_shelf(mut s, k * 4 + 2, lows, a) }
+            w += by
+            wf(bus + i * 4, rf(bus + i * 4) + a * w * s.send[k])
+        }
+    }
+    s.wet = wet
+}
+
+@inline
+fn send_shelf(mut s: Source, slot: u64, k: [f32; 5], v: f32) -> f32 {
+    let o = v * k[0] + s.send_z[slot]
+    s.send_z[slot] = v * k[1] - o * k[3] + s.send_z[slot + 1]
+    s.send_z[slot + 1] = v * k[2] - o * k[4]
+    o
+}
+
+/// Add a voice to the output, gliding to its new volume.
+fn blend_voice(mut s: Source, m: Mixer, made: u32, n: u32, left: f32, right: f32) needs { std.Unsafe } {
+    let mono = s.channels == 1
+    let by = 1.0 / n.to_f32()
+    let dl = (left - s.left) * by
+    let dr = (right - s.right) * by
+    let l = s.left
+    let r = s.right
+    for i in 0..made.to_u64() {
+        let a = rf(m.voice + (if mono { i } else { i * 2 }) * 4)
+        let b = if mono { a } else { rf(m.voice + i * 8 + 4) }
+        l += dl
+        r += dr
+        wf(m.out + i * 8, rf(m.out + i * 8) + a * l)
+        wf(m.out + i * 8 + 4, rf(m.out + i * 8 + 4) + b * r)
+    }
+    s.left = left
+    s.right = right
+}
+
+// Sources ------------------------------------------------------------------
+
+/// Make a source from a SoundData block, a decoder, or neither for a queue.
+@export("b2d_source_new")
+pub fn b2d_source_new(kind: u32, blob_at: u64, decoder: u64, channels: i32, rate: i32) -> u64 {
+    provide { std.Unsafe, Host } {
+        let s = C.calloc(1, std.mem.size_of<Source>())
+        let data: u64 = 0
+        let frames: u64 = 0
+        if kind == 0 {
+            let b = std.ffi.Ptr.from_raw<Blob>(blob_at).read()
+            let _ = Sdl.count(blob_at, 1)
+            data = b.data
+            frames = b.size / (channels.to_u64() * 2)
+        } else {
+            data = C.malloc(WINDOW * channels.to_u64() * 2)
+        }
+        std.ffi.MutPtr.from_raw<Source>(s).write(Source {
+            next: 0, kind, state: 0, listed: 0, looping: 0, relative: 0, channels, rate, fresh: 1, data, frames, blob: blob_at, decoder, at: 0, base: 0, ended: 0, waiting: 0, queue: [0; 64]
+            volume: 1.0, pitch: 1.0, least: 0.0, most: 1.0, x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, dx: 0.0, dy: 0.0, dz: 0.0
+            cone_in: -1.0, cone_out: -1.0, cone_volume: 0.0, cone_high: 1.0, near: 1.0, far: 340282300000000000000000000000000000000.0, rolloff: 1.0
+            filter: 0, filter_volume: 1.0, filter_low: 1.0, filter_high: 1.0, low: [0.0; 8], left: 0.0, right: 0.0, wet: 0.0, send: [0.0; 4], send_filter: [0; 4], send_low: [1.0; 4], send_high: [1.0; 4], send_z: [0.0; 16]
+        })
+        s
+    }
+}
+
+/// Start or go on. Returns 0 if there is nothing to play.
+@export("b2d_source_play")
+pub fn b2d_source_play(mut m: Mixer, mut s: Source, at: u64) -> u32 {
+    provide { std.Unsafe, Host, Codec, Aud } {
+        Aud.hold(m.stream)
+        // Stopped a moment ago: begin again.
+        if s.state == 3 { rewind(mut s) }
+        if s.state != 1 { s.fresh = if s.listed != 0 { 0 } else { 1 } }
+        s.state = 1
+        if s.listed == 0 {
+            s.listed = 1
+            s.next = m.head
+            m.head = at
+        }
+        Aud.let_go(m.stream)
+        1
+    }
+}
+
+/// Stop, or pause. The sound fades within one step of the mixer.
+@export("b2d_source_halt")
+pub fn b2d_source_halt(mut m: Mixer, mut s: Source, pause: u32) {
+    provide { std.Unsafe, Host, Codec, Aud } {
+        Aud.hold(m.stream)
+        if s.listed != 0 {
+            s.state = if pause != 0 { 4 } else { 3 }
+        } else if pause == 0 {
+            s.state = 0
+            rewind(mut s)
+        }
+        let _ = Aud.let_go(m.stream)
+    }
+}
+
+@export("b2d_source_seek")
+pub fn b2d_source_seek(mut m: Mixer, mut s: Source, frame: f64) {
+    provide { std.Unsafe, Host, Codec, Aud } {
+        Aud.hold(m.stream)
+        let to = if frame < 0.0 { 0.0 } else { frame }
+        if s.kind == 0 {
+            s.at = (to * 4294967296.0).to_u64()
+        } else if s.kind == 1 {
+            s.frames = 0
+            s.at = 0
+            s.ended = 0
+            s.base = to.to_i64()
+            seek_file(s, s.base)
+        }
+        let _ = Aud.let_go(m.stream)
+    }
+}
+
+/// Where a source is, in frames.
+@export("b2d_source_tell")
+pub fn b2d_source_tell(m: Mixer, s: Source) -> f64 {
+    provide { std.Unsafe, Aud } {
+        Aud.hold(m.stream)
+        let at = s.at.to_f64() / 4294967296.0 + s.base.to_f64()
+        if s.kind == 1 {
+            let whole = std.ffi.Ptr.from_raw<Decoder>(s.decoder).read().frames.to_f64()
+            while whole > 0.0 && at > whole { at -= whole }
+        }
+        Aud.let_go(m.stream)
+        at
+    }
+}
+
+/// Queue a copy of 16-bit samples. Returns 0 if the queue is full.
+@export("b2d_source_queue")
+pub fn b2d_source_queue(mut m: Mixer, mut s: Source, from: u64, bytes: u64) -> u32 {
+    provide { std.Unsafe, Host, Aud } {
+        if s.waiting >= QUEUE.to_i32() { return 0 }
+        let b = blob(1, bytes)
+        C.memcpy(r64(b + 8), from, bytes)
+        Aud.hold(m.stream)
+        s.queue[s.waiting.to_u64()] = b
+        s.waiting += 1
+        Aud.let_go(m.stream)
+        1
+    }
+}
+
+@export("b2d_source_free")
+pub fn b2d_source_free(mut m: Mixer, at: u64) {
+    provide { std.Unsafe, Host, Codec, Aud } {
+        Aud.hold(m.stream)
+        // Take it out of the list. `next` is the first field.
+        if m.head == at {
+            m.head = r64(at)
+        } else {
+            let p = m.head
+            while p != 0 {
+                if r64(p) == at {
+                    w64(p, r64(at))
+                    break
+                }
+                p = r64(p)
+            }
+        }
+        Aud.let_go(m.stream)
+        let s = std.ffi.Ptr.from_raw<Source>(at).read()
+        while s.waiting > 0 { shift_queue(mut s) }
+        if s.kind == 0 { drop_blob(s.blob) } else { C.free(s.data) }
+        if s.decoder != 0 {
+            let d = std.ffi.Ptr.from_raw<Decoder>(s.decoder).read()
+            close(mut d)
+            C.free(s.decoder)
+        }
+        C.free(at)
+    }
+}
+
+/// Whether sound goes out at all: 0 while the game is in the background, if it wants that.
+@export("b2d_audio_pause")
+pub fn b2d_audio_pause(m: Mixer, on: u32) {
+    provide { Aud } { if on != 0 { let _ = Aud.pause(m.stream) } else { let _ = Aud.resume(m.stream) } }
+}
+
+// Recording ----------------------------------------------------------------
+
+/// The devices that record: how many, and in `list` the address of their numbers,
+/// which the caller frees.
+@export("b2d_recorders")
+pub fn b2d_recorders(list: u64) -> i32 {
+    provide { std.Unsafe, C, Aud } {
+        let n = C.calloc(1, 8)
+        w64(list, Aud.recorders(n))
+        let count = r32(n)
+        C.free(n)
+        count.to_i32()
+    }
+}
+
+/// The address of a device's name, or 0.
+@export("b2d_recorder_name")
+pub fn b2d_recorder_name(device: u32) -> u64 { provide { Aud } { Aud.name(device) } }
+
+/// SDL keeps what it hears until it is taken: nothing to do here.
+@c_fn("b2d_audio_heard")
+fn heard(m: u64, stream: u64, more: i32, total: i32) {}
+
+/// Record from a device. Returns a stream, or 0.
+@export("b2d_record")
+pub fn b2d_record(device: u32, bits: u32, channels: u32, rate: u32) -> u64 {
+    provide { std.Unsafe, C, Aud, Fill } {
+        let spec = C.calloc(1, 16)
+        w32(spec, if bits == 8 { 8 } else { 0x8010 })
+        w32(spec + 4, channels)
+        w32(spec + 8, rate)
+        let s = Aud.open(device, spec, Fill.heard_entry(), 0)
+        C.free(spec)
+        if s != 0 { let _ = Aud.resume(s) }
+        s
+    }
+}
+
+/// How many bytes it has heard.
+@export("b2d_recorded")
+pub fn b2d_recorded(stream: u64) -> i32 { provide { Aud } { Aud.waiting(stream) } }
+
+/// Move the oldest `n` bytes to `to`. What did not fit in the game's buffer is dropped if `rest`.
+@export("b2d_record_take")
+pub fn b2d_record_take(stream: u64, to: u64, n: i32, rest: u32) -> i32 {
+    provide { Aud } {
+        let got = Aud.take(stream, to, n)
+        if rest != 0 { let _ = Aud.clear(stream) }
+        got
+    }
+}
+
+@export("b2d_record_end")
+pub fn b2d_record_end(stream: u64) { provide { Aud } { Aud.close(stream) } }
+
+// Effects ------------------------------------------------------------------
+
+const LINE: u64 = 16384
+const LINES: u64 = 8
+
+/// A scene effect. Its sources add to `bus`, which it empties.
+@repr(C) @derive(Copy)
+pub struct Effect {
+    bus: u64
+    memory: u64
+    /// 0 reverb, 1 echo, 2 chorus or flanger, 3 distortion, 4 ring modulator,
+    /// 5 compressor, 6 equalizer. From 2 on, `p` holds its settings and `z` its memory.
+    kind: i32
+    at: u32
+    gain: f32
+    high: f32
+    early: f32
+    early_delay: f32
+    late: f32
+    late_delay: f32
+    decay: f32
+    decay_high: f32
+    spread: f32
+    first: f32
+    damp: [f32; 8]
+    p: [f32; 10]
+    z: [f32; 16]
+    phase: f32
+    /// 0 sine, 1 triangle, 2 sawtooth, 3 square.
+    wave: i32
+}
+
+@export("b2d_effect_new")
+pub fn b2d_effect_new(mut m: Mixer, slot: u32) -> u64 {
+    provide { std.Unsafe, C, Aud } {
+        let old = m.fx[slot.to_u64()]
+        if old != 0 { return old }
+        let f = C.calloc(1, std.mem.size_of<Effect>())
+        w64(f, C.calloc(STEP.to_u64(), 4))
+        w64(f + 8, C.calloc(LINE * (LINES + 1), 4))
+        Aud.hold(m.stream)
+        m.fx[slot.to_u64()] = f
+        Aud.let_go(m.stream)
+        f
+    }
+}
+
+@export("b2d_effect_free")
+pub fn b2d_effect_free(mut m: Mixer, slot: u32) {
+    provide { std.Unsafe, C, Aud } {
+        let f = m.fx[slot.to_u64()]
+        if f == 0 { return }
+        Aud.hold(m.stream)
+        m.fx[slot.to_u64()] = 0
+        Aud.let_go(m.stream)
+        C.free(r64(f))
+        C.free(r64(f + 8))
+        C.free(f)
+    }
+}
+
+/// One turn of a slow wave, from -1 to 1. `at` counts turns.
+fn swing(wave: i32, at: f32) -> f32 needs { std.Unsafe, C } {
+    let t = at - std.f32.floor(at)
+    if wave == 0 {
+        C.sinf(t * 6.2831853)
+    } else if wave == 1 {
+        // Starts at 0 and rises, like the sine.
+        if t < 0.25 { t * 4.0 } else if t < 0.75 { 2.0 - t * 4.0 } else { t * 4.0 - 4.0 }
+    } else if wave == 2 {
+        t * 2.0 - 1.0
+    } else if t < 0.5 {
+        1.0
+    } else {
+        -1.0
+    }
+}
+
+/// The angle of a frequency, and the width of a filter around it.
+@derive(Copy)
+struct Tune { c: f32, alpha: f32 }
+
+fn tune(hz: f32, q: f32) -> Tune needs { C } {
+    let w = 6.2831853 * clamp(hz, 10.0, RATE * 0.49) / RATE
+    Tune { c: C.cosf(w), alpha: C.sinf(w) / (2.0 * q) }
+}
+
+// The filters of Robert Bristow-Johnson's Audio EQ Cookbook, as b0 b1 b2 a1 a2.
+fn low_pass(t: Tune) -> [f32; 5] {
+    let a = 1.0 + t.alpha
+    [(1.0 - t.c) * 0.5 / a, (1.0 - t.c) / a, (1.0 - t.c) * 0.5 / a, -2.0 * t.c / a, (1.0 - t.alpha) / a]
+}
+fn high_pass(t: Tune) -> [f32; 5] {
+    let a = 1.0 + t.alpha
+    [(1.0 + t.c) * 0.5 / a, 0.0 - (1.0 + t.c) / a, (1.0 + t.c) * 0.5 / a, -2.0 * t.c / a, (1.0 - t.alpha) / a]
+}
+fn band_pass(t: Tune) -> [f32; 5] {
+    let a = 1.0 + t.alpha
+    [t.alpha / a, 0.0, 0.0 - t.alpha / a, -2.0 * t.c / a, (1.0 - t.alpha) / a]
+}
+fn peak(t: Tune, gain: f32) -> [f32; 5] needs { std.Unsafe } {
+    let g = std.f32.sqrt(gain)
+    let a = 1.0 + t.alpha / g
+    [(1.0 + t.alpha * g) / a, -2.0 * t.c / a, (1.0 - t.alpha * g) / a, -2.0 * t.c / a, (1.0 - t.alpha / g) / a]
+}
+
+/// One sample through filter `k`, whose memory is at `slot`.
+@inline
+fn run(mut f: Effect, slot: u64, k: [f32; 5], v: f32) -> f32 {
+    let o = v * k[0] + f.z[slot]
+    f.z[slot] = v * k[1] - o * k[3] + f.z[slot + 1]
+    f.z[slot + 1] = v * k[2] - o * k[4]
+    o
+}
+
+/// The effects that need little memory.
+@overflow(wrap)
+fn mix_simple(mut f: Effect, out: u64, n: u32) needs { std.Unsafe, C, Aud } {
+    let frames = n.to_u64()
+    if f.kind == 2 {
+        // p: rate, depth, feedback, delay, phase in turns.
+        let line = f.memory
+        let mask = LINE.to_u32() - 1
+        let middle = f.p[3] * RATE
+        let step = f.p[0] / RATE
+        for i in 0..frames {
+            let a = tap(line, f.at, middle + middle * f.p[1] * swing(f.wave, f.phase))
+            let b = tap(line, f.at, middle + middle * f.p[1] * swing(f.wave, f.phase + f.p[4]))
+            let back = rf(line + (f.at - middle.to_u32() - 1 & mask).to_u64() * 4)
+            wf(line + (f.at & mask).to_u64() * 4, rf(f.bus + i * 4) + back * f.p[2])
+            add_both(out, i, a * f.gain, b * f.gain)
+            f.phase += step
+            f.at += 1
+        }
+        f.phase -= std.f32.floor(f.phase)
+    } else if f.kind == 3 {
+        // p: edge, lowpass, centre, bandwidth.
+        let edge = C.sinf(f.p[0] * 1.5707963)
+        let hard = 2.0 * (if edge < 0.99 { edge } else { 0.99 }) / (1.0 - (if edge < 0.99 { edge } else { 0.99 }))
+        let first = low_pass(tune(f.p[1], f.p[1] / (f.p[1] * 0.67)))
+        let last = band_pass(tune(f.p[2], f.p[2] / (f.p[3] * 0.67)))
+        for i in 0..frames {
+            let v = run(mut f, 0, first, rf(f.bus + i * 4))
+            for k in 0..3 {
+                let size = if v < 0.0 { 0.0 - v } else { v }
+                v = (1.0 + hard) * v / (1.0 + hard * size)
+                if k == 0 { v = 0.0 - v }
+            }
+            let o = run(mut f, 2, last, v) * f.gain
+            add_both(out, i, o, o)
+        }
+    } else if f.kind == 4 {
+        // p: frequency, highpass.
+        let first = high_pass(tune(f.p[1], 2.8))
+        let step = f.p[0] / RATE
+        for i in 0..frames {
+            let o = run(mut f, 0, first, rf(f.bus + i * 4)) * swing(f.wave, f.phase) * f.gain
+            f.phase += step
+            add_both(out, i, o, o)
+        }
+        f.phase -= std.f32.floor(f.phase)
+    } else if f.kind == 5 {
+        // Turns quiet sounds up to twice and loud ones down to half, over a tenth of a second.
+        let level = if f.z[0] > 0.0 { f.z[0] } else { 1.0 }
+        let up = Aud.powf(4.0, 1.0 / (RATE * 0.1))
+        let down = Aud.powf(0.25, 1.0 / (RATE * 0.2))
+        for i in 0..frames {
+            let v = rf(f.bus + i * 4)
+            let size: f32 = if f.p[0] == 0.0 { 1.0 } else { clamp(if v < 0.0 { 0.0 - v } else { v }, 0.5, 2.0) }
+            if size > level { level = if level * up < size { level * up } else { size } } else { level = if level * down > size { level * down } else { size } }
+            let o = v / level * f.gain
+            add_both(out, i, o, o)
+        }
+        f.z[0] = level
+    } else {
+        // p: low gain and corner, two middles with gain, centre and width in octaves, high gain and corner.
+        let l = tune(f.p[1], 0.70710678)
+        let h = tune(f.p[9], 0.70710678)
+        let low = shelf(false, std.f32.sqrt(f.p[0]), l.c, l.alpha * 1.4142135)
+        let one = peak(tune(f.p[3], octaves(f.p[4])), f.p[2])
+        let two = peak(tune(f.p[6], octaves(f.p[7])), f.p[5])
+        let high = shelf(true, std.f32.sqrt(f.p[8]), h.c, h.alpha * 1.4142135)
+        for i in 0..frames {
+            let v = run(mut f, 0, low, rf(f.bus + i * 4))
+            let v2 = run(mut f, 4, two, run(mut f, 2, one, v))
+            let o = run(mut f, 6, high, v2) * f.gain
+            add_both(out, i, o, o)
+        }
+    }
+}
+
+/// The Q of a filter that is this many octaves wide.
+fn octaves(width: f32) -> f32 needs { C } { 1.0 / (2.0 * sinh(0.34657359 * width)) }
+fn sinh(x: f32) -> f32 needs { C } { (C.expf(x) - C.expf(0.0 - x)) * 0.5 }
+
+@inline
+fn add_both(out: u64, i: u64, l: f32, r: f32) needs { std.Unsafe } {
+    wf(out + i * 8, rf(out + i * 8) + l)
+    wf(out + i * 8 + 4, rf(out + i * 8 + 4) + r)
+}
+
+/// Read a delay line `back` frames ago, between samples.
+@inline @overflow(wrap)
+fn tap(line: u64, at: u32, back: f32) -> f32 needs { std.Unsafe } {
+    let mask = LINE.to_u32() - 1
+    let d = clamp(back, 0.0, 16000.0) + 1.0
+    let whole = d.to_u32()
+    let t = d - whole.to_f32()
+    let a = rf(line + (at - whole & mask).to_u64() * 4)
+    let b = rf(line + (at - whole - 1 & mask).to_u64() * 4)
+    a + (b - a) * t
+}
+
+/// Frame counts without common factors, so that the echoes never line up.
+const SPANS: [f32; 8] = [1423.0, 1777.0, 2137.0, 2503.0, 2833.0, 3181.0, 3557.0, 3907.0]
+
+@export("b2d_mix_effect")
+@overflow(wrap)
+pub fn b2d_mix_effect(mut f: Effect, out: u64, n: u32) {
+    provide { std.Unsafe, C, Aud } {
+        let mask = LINE.to_u32() - 1
+        let pre = f.memory + LINE * LINES * 4
+        let dull = 1.0 - clamp(f.high, 0.0, 1.0) * 0.52
+        if f.kind >= 2 {
+            mix_simple(mut f, out, n)
+        } else if f.kind == 1 {
+            let a = (f.early_delay * RATE).to_u32() + 1
+            let b = a + (f.late_delay * RATE).to_u32()
+            for i in 0..n.to_u64() {
+                let x = rf(f.bus + i * 4)
+                let l = rf(pre + (f.at - a & mask).to_u64() * 4)
+                let r = rf(pre + (f.at - b & mask).to_u64() * 4)
+                f.damp[0] += (r - f.damp[0]) * (1.0 - f.decay_high)
+                wf(pre + (f.at & mask).to_u64() * 4, x + f.damp[0] * f.decay)
+                let w = 0.5 * clamp(f.spread, -1.0, 1.0)
+                wf(out + i * 8, rf(out + i * 8) + (l * (0.5 + w) + r * (0.5 - w)) * f.gain)
+                wf(out + i * 8 + 4, rf(out + i * 8 + 4) + (l * (0.5 - w) + r * (0.5 + w)) * f.gain)
+                f.at += 1
+            }
+        } else {
+            // Each line loses 60 dB in the decay time, and high notes sooner.
+            let keep: [f32; 8] = [0.0; 8]
+            let soft: [f32; 8] = [0.0; 8]
+            let span: [u32; 8] = [0; 8]
+            let sum: f32 = 0.0
+            for k in 0..LINES {
+                let len = SPANS[k] * (0.6 + 0.4 * f.spread)
+                span[k] = len.to_u32()
+                keep[k] = Aud.powf(10.0, -3.0 * len / RATE / f.decay)
+                let high = Aud.powf(10.0, -3.0 * len / RATE / (f.decay * f.decay_high))
+                soft[k] = clamp(high / keep[k], 0.05, 1.0)
+                sum += keep[k] * keep[k]
+            }
+            // Short decays are quieter than long ones by as much as in OpenAL Soft.
+            let level = C.sqrtf(1.0 - sum / 8.0) * Aud.powf(C.sqrtf(sum / 8.0), 0.75) * f.gain * f.late * 0.7
+            let near = f.gain * f.early * 0.5
+            let e = (f.early_delay * RATE).to_u32() + 1
+            let d = e + (f.late_delay * RATE).to_u32()
+            for i in 0..n.to_u64() {
+                f.first += (rf(f.bus + i * 4) - f.first) * dull
+                let x = rf(f.bus + i * 4) * f.high + f.first * (1.0 - f.high)
+                wf(pre + (f.at & mask).to_u64() * 4, x)
+                let late = rf(pre + (f.at - d & mask).to_u64() * 4)
+                let v: [f32; 8] = [0.0; 8]
+                let all: f32 = 0.0
+                for k in 0..LINES {
+                    let y = rf(f.memory + (k * LINE + (f.at - span[k] & mask).to_u64()) * 4)
+                    f.damp[k] += (y - f.damp[k]) * soft[k]
+                    v[k] = f.damp[k] * keep[k]
+                    all += v[k]
+                }
+                all = all * 0.25
+                for k in 0..LINES { wf(f.memory + (k * LINE + (f.at & mask).to_u64()) * 4, v[k] - all + late * 0.35) }
+                let l = near * (rf(pre + (f.at - e & mask).to_u64() * 4) + 0.7 * rf(pre + (f.at - e - 389 & mask).to_u64() * 4)) + level * (v[0] - v[2] + v[4] - v[6])
+                let r = near * (rf(pre + (f.at - e - 211 & mask).to_u64() * 4) + 0.7 * rf(pre + (f.at - e - 601 & mask).to_u64() * 4)) + level * (v[1] - v[3] + v[5] - v[7])
+                wf(out + i * 8, rf(out + i * 8) + l)
+                wf(out + i * 8 + 4, rf(out + i * 8 + 4) + r)
+                f.at += 1
+            }
+        }
+        let _ = C.memset(f.bus, 0, n.to_u64() * 4)
+    }
+}

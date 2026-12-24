@@ -1,0 +1,598 @@
+/// Particle systems. The rules follow LÖVE's ParticleSystem.cpp (zlib licence, see
+/// NOTICE), altered: each property has an array of its own, and eight particles are
+/// worked on at a time. The colour, size and corners are only found when they are drawn.
+namespace b2d
+
+@repr(C) @derive(Copy)
+pub struct Particles {
+    /// `cap * 2` places for particles, in drawing order. The `n` that are alive are among
+    /// the `span` places from `first`; everywhere else `LIFE` is 0 or less.
+    data: u64
+    /// Where the arrays begin, and the bytes from one to the next.
+    base: u64
+    stride: u64
+    /// The quads that a particle shows during its life.
+    quads: u64
+    cap: u32
+    first: u32
+    n: u32
+    span: u32
+    n_quads: u32
+    n_sizes: u32
+    n_colors: u32
+    active: u32
+    /// Where a new particle goes: 0 on top, 1 at the bottom, 2 anywhere.
+    insert: u32
+    /// 0 none, 1 uniform, 2 normal, 3 ellipse, 4 border ellipse, 5 border rectangle.
+    area: u32
+    area_relative: u32
+    turned: u32
+    /// What a particle has had since there were none: 1 a pull from its
+    /// origin, 2 damping, 4 spin, 8 a turn.
+    uses: u32
+    rate: f32
+    counter: f32
+    lifetime: f32
+    life: f32
+    x: f32
+    y: f32
+    old_x: f32
+    old_y: f32
+    area_x: f32
+    area_y: f32
+    area_angle: f32
+    life_min: f32
+    life_max: f32
+    direction: f32
+    spread: f32
+    speed_min: f32
+    speed_max: f32
+    ax_min: f32
+    ay_min: f32
+    ax_max: f32
+    ay_max: f32
+    radial_min: f32
+    radial_max: f32
+    tangent_min: f32
+    tangent_max: f32
+    damping_min: f32
+    damping_max: f32
+    size_variation: f32
+    rotation_min: f32
+    rotation_max: f32
+    spin_start: f32
+    spin_end: f32
+    spin_variation: f32
+    ox: f32
+    oy: f32
+    sizes: [f32; 8]
+    colors: [f32; 32]
+}
+
+/// A new particle. The order is that of the arrays.
+@repr(C) @derive(Copy)
+struct Particle {
+    life: f32
+    whole: f32
+    x: f32
+    y: f32
+    from_x: f32
+    from_y: f32
+    vx: f32
+    vy: f32
+    ax: f32
+    ay: f32
+    radial: f32
+    tangent: f32
+    damping: f32
+    size_from: f32
+    size_step: f32
+    rotation: f32
+    spin_start: f32
+    spin_end: f32
+}
+
+const ARRAYS: u64 = 18
+
+@inline fn array(s: Particles, k: u64) -> u64 { s.base + k * s.stride }
+@inline fn eight(s: Particles, k: u64, at: u64) -> simd<f32, 8> needs { std.Unsafe } { std.ffi.Ptr.from_raw<simd<f32, 8>>(s.base + k * s.stride + at).read() }
+@inline fn put_eight(s: Particles, k: u64, at: u64, v: simd<f32, 8>) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<simd<f32, 8>>(s.base + k * s.stride + at).write(v) }
+@inline fn all(v: f32) -> simd<f32, 8> { std.simd.f32x8.splat(v) }
+
+@inline
+fn between(mut r: Rng, low: f32, high: f32) -> f32 {
+    (next_random(mut r) * (high.to_f64() - low.to_f64()) + low.to_f64()).to_f32()
+}
+
+fn gauss(mut r: Rng, deviation: f32) -> f32 needs { C } {
+    if r.spare != 0 {
+        r.spare = 0
+        return (r.normal * deviation.to_f64()).to_f32()
+    }
+    let far = std.f64.sqrt(-2.0 * C.log(1.0 - next_random(mut r)))
+    let phi = 6.283185307179586 * (1.0 - next_random(mut r))
+    r.normal = far * C.cos(phi)
+    r.spare = 1
+    (far * C.sin(phi) * deviation.to_f64()).to_f32()
+}
+
+fn varied(mut r: Rng, inner: f32, outer: f32, amount: f32) -> f32 {
+    let low = inner - outer / 2.0 * amount
+    let high = inner + outer / 2.0 * amount
+    let k = next_random(mut r).to_f32()
+    low * (1.0 - k) + high * k
+}
+
+fn born(s: Particles, mut r: Rng, t: f32) -> Particle needs { C } {
+    let px = s.old_x + (s.x - s.old_x) * t
+    let py = s.old_y + (s.y - s.old_y) * t
+    let life = if s.life_min == s.life_max { s.life_min } else { between(mut r, s.life_min, s.life_max) }
+    let dir = between(mut r, s.direction - s.spread / 2.0, s.direction + s.spread / 2.0)
+    let dx: f32 = 0.0
+    let dy: f32 = 0.0
+    let w = s.area_x
+    let h = s.area_y
+    if s.area == 1 {
+        dx = between(mut r, -w, w)
+        dy = between(mut r, -h, h)
+    } else if s.area == 2 {
+        dx = gauss(mut r, w)
+        dy = gauss(mut r, h)
+    } else if s.area == 3 {
+        let a = between(mut r, -1.0, 1.0).to_f64()
+        let b = between(mut r, -1.0, 1.0).to_f64()
+        dx = (w.to_f64() * (a * std.f64.sqrt(1.0 - 0.5 * b * b))).to_f32()
+        dy = (h.to_f64() * (b * std.f64.sqrt(1.0 - 0.5 * a * a))).to_f32()
+    } else if s.area == 4 {
+        let a = between(mut r, 0.0, 6.2831855)
+        dx = C.cosf(a) * w
+        dy = C.sinf(a) * h
+    } else if s.area == 5 {
+        let a = between(mut r, (w + h) * -2.0, (w + h) * 2.0)
+        let side = h * 2.0
+        if a < -side {
+            dx = a + side + w
+            dy = -h
+        } else if a < 0.0 {
+            dx = -w
+            dy = a + h
+        } else if a < side {
+            dx = w
+            dy = a - h
+        } else {
+            dx = a - side - w
+            dy = h
+        }
+    }
+    let x = px
+    let y = py
+    if s.area != 0 {
+        let c = C.cosf(s.area_angle)
+        let k = C.sinf(s.area_angle)
+        x += c * dx - k * dy
+        y += k * dx + c * dy
+    }
+    if s.area_relative != 0 { dir += C.atan2f(y - py, x - px) }
+    let speed = between(mut r, s.speed_min, s.speed_max)
+    let vx = C.cosf(dir) * speed
+    let vy = C.sinf(dir) * speed
+    let ax = between(mut r, s.ax_min, s.ax_max)
+    let ay = between(mut r, s.ay_min, s.ay_max)
+    let radial = between(mut r, s.radial_min, s.radial_max)
+    let tangent = between(mut r, s.tangent_min, s.tangent_max)
+    let damping = between(mut r, s.damping_min, s.damping_max)
+    let size_from = between(mut r, 0.0, s.size_variation)
+    let size_step = 1.0 - between(mut r, 0.0, s.size_variation) - size_from
+    let spin_start = varied(mut r, s.spin_start, s.spin_end, s.spin_variation)
+    let spin_end = varied(mut r, s.spin_end, s.spin_start, s.spin_variation)
+    let rotation = between(mut r, s.rotation_min, s.rotation_max)
+    Particle {
+        life, whole: life, x, y, from_x: px, from_y: py, vx, vy, ax, ay, radial, tangent, damping
+        size_from, size_step, rotation, spin_start, spin_end
+    }
+}
+
+/// Move `n` particles from one place to another, and leave dead ones behind.
+@overflow(wrap)
+fn shift(s: Particles, to: u32, from: u32, n: u32) needs { std.Unsafe, C } {
+    let bytes = n.to_u64() * 4
+    for k in 0..ARRAYS { let _ = C.memmove(array(s, k) + to.to_u64() * 4, array(s, k) + from.to_u64() * 4, bytes) }
+    for i in from..from + n { if i < to || i >= to + n { wf(s.base + i.to_u64() * 4, 0.0) } }
+}
+
+/// Close the gaps that dead particles left.
+@inline(never) @overflow(wrap)
+fn tidy(mut s: Particles) needs { std.Unsafe, C } {
+    // New ones come at the far end, so begin at the start again; or else stay here.
+    let to = if s.insert == 1 { s.first } else { 0 }
+    if s.span != s.n || s.first != to {
+        // The numbers of the living, in the spare array after the others.
+        let list = array(s, ARRAYS)
+        let n: u64 = 0
+        for i in s.first..s.first + s.span {
+            w32(list + n * 4, i)
+            if rf(s.base + i.to_u64() * 4) > 0.0 { n += 1 }
+        }
+        for k in 0..ARRAYS {
+            let from = std.ffi.Ptr.from_raw<f32>(array(s, k))
+            let into = std.ffi.MutPtr.from_raw<f32>(array(s, k) + to.to_u64() * 4)
+            for i in 0..n { into.write_at(i, from.read_at(r32(list + i * 4).to_u64())) }
+        }
+        let i = to + s.n
+        while i < s.first + s.span {
+            wf(s.base + i.to_u64() * 4, 0.0)
+            i += 1
+        }
+    }
+    s.first = to
+    s.span = s.n
+}
+
+/// Add one particle, `t` of the way from the emitter's old place to its new one.
+@overflow(wrap)
+fn add(mut s: Particles, mut r: Rng, t: f32) needs { std.Unsafe, C } {
+    if s.n >= s.cap { return }
+    let one = born(s, mut r, t)
+    let places = s.cap * 2
+    let at: u32 = 0
+    if s.insert == 1 {
+        if s.first == 0 {
+            tidy(mut s)
+            let n = s.n
+            shift(s, places - n, 0, n)
+            s.first = places - n
+        }
+        s.first -= 1
+        at = s.first
+    } else {
+        if s.first + s.span == places || s.insert == 2 && s.span != s.n { tidy(mut s) }
+        at = s.first + s.span
+        if s.insert == 2 {
+            let k = (next_random(mut r) * (s.n + 1).to_f64()).to_u32()
+            at = s.first + k
+            shift(s, at + 1, at, s.n - k)
+        }
+    }
+    // By way of the spare array, to get at the fields by number.
+    let from = array(s, ARRAYS)
+    std.ffi.MutPtr.from_raw<Particle>(from).write(one)
+    for k in 0..ARRAYS { wf(array(s, k) + at.to_u64() * 4, rf(from + k * 4)) }
+    if one.radial != 0.0 || one.tangent != 0.0 { s.uses |= 1 }
+    if one.damping != 0.0 { s.uses |= 2 }
+    if one.spin_start != 0.0 || one.spin_end != 0.0 { s.uses |= 4 }
+    if one.rotation != 0.0 { s.uses |= 8 }
+    s.n += 1
+    s.span += 1
+}
+
+/// Make room for `cap` particles, and forget those there are.
+@export("b2d_particles_room")
+@overflow(wrap)
+pub fn b2d_particles_room(mut s: Particles, cap: u32) {
+    provide { std.Unsafe, C } {
+        C.free(s.data)
+        s.data = 0
+        s.base = 0
+        if cap != 0 {
+            let bytes = (cap.to_u64() * 8 + 127) & ~63
+            // Arrays at the same place in a page would push each other out of the cache.
+            s.stride = if bytes > 4096 { ((bytes + 4095) & ~4095) + 192 } else { bytes }
+            s.data = C.calloc(s.stride * (ARRAYS + 1) + 64, 1)
+            s.base = (s.data + 63) & ~63
+        }
+        s.cap = cap
+        s.n = 0
+        s.uses = 0
+        s.span = 0
+        s.first = 0
+        s.life = s.lifetime
+        s.counter = 0.0
+    }
+}
+
+/// Forget every particle and begin again.
+@export("b2d_particles_reset")
+@overflow(wrap)
+pub fn b2d_particles_reset(mut s: Particles) {
+    provide { std.Unsafe } {
+        for i in s.first..s.first + s.span { wf(s.base + i.to_u64() * 4, 0.0) }
+    }
+    s.n = 0
+    s.uses = 0
+    s.span = 0
+    s.first = 0
+    s.life = s.lifetime
+    s.counter = 0.0
+}
+
+@export("b2d_particles_emit")
+pub fn b2d_particles_emit(mut s: Particles, mut r: Rng, n: u32) {
+    provide { std.Unsafe, C } {
+        if s.active == 0 { return }
+        let some = if n < s.cap - s.n { n } else { s.cap - s.n }
+        for _i in 0..some { add(mut s, mut r, 1.0) }
+    }
+}
+
+/// Move every particle, and count those that are left.
+@overflow(wrap)
+fn move_all(mut s: Particles, dt: f32) needs { std.Unsafe, C } {
+    let one = all(1.0)
+    let zero = all(0.0)
+    let d = all(dt)
+    let pulled = s.uses & 1 != 0
+    let damped = s.uses & 2 != 0
+    let spins = s.uses & 4 != 0
+    let n: u32 = 0
+    let at = (s.first & ~7).to_u64() * 4
+    let end = (s.first + s.span).to_u64() * 4
+    while at < end {
+        let life = eight(s, 0, at) - d
+        put_eight(s, 0, at, life)
+        n += std.simd.boolx8.bitmask(life > zero).popcount()
+        let x = eight(s, 2, at)
+        let y = eight(s, 3, at)
+        let fx = eight(s, 8, at)
+        let fy = eight(s, 9, at)
+        if pulled {
+            let rx = x - eight(s, 4, at)
+            let ry = y - eight(s, 5, at)
+            let far = std.simd.f32x8.sqrt(rx * rx + ry * ry)
+            let k = std.simd.f32x8.select(far > zero, one / far, one)
+            rx = rx * k
+            ry = ry * k
+            let radial = eight(s, 10, at)
+            let tangent = eight(s, 11, at)
+            fx = rx * radial - ry * tangent + fx
+            fy = ry * radial + rx * tangent + fy
+        }
+        let vx = eight(s, 6, at) + fx * d
+        let vy = eight(s, 7, at) + fy * d
+        if damped {
+            let slow = one / (one + eight(s, 12, at) * d)
+            vx = vx * slow
+            vy = vy * slow
+        }
+        put_eight(s, 6, at, vx)
+        put_eight(s, 7, at, vy)
+        put_eight(s, 2, at, x + vx * d)
+        put_eight(s, 3, at, y + vy * d)
+        if spins {
+            let t = one - life / eight(s, 1, at)
+            put_eight(s, 15, at, eight(s, 15, at) + (eight(s, 16, at) * (one - t) + eight(s, 17, at) * t) * d)
+        }
+        at += 32
+    }
+    s.n = n
+    if n == 0 { s.uses = 0 }
+    if n == 0 || s.span - n > n / 8 + 32 { tidy(mut s) }
+}
+
+@export("b2d_particles_update")
+@overflow(wrap)
+pub fn b2d_particles_update(mut s: Particles, mut r: Rng, dt: f32) {
+    provide { std.Unsafe, C } {
+        if s.data == 0 || dt == 0.0 { return }
+        if s.n != 0 { move_all(mut s, dt) }
+
+        if s.active != 0 {
+            if s.rate > 0.0 {
+                let gap = 1.0 / s.rate
+                s.counter += dt
+                let total = s.counter - gap
+                while s.counter > gap {
+                    add(mut s, mut r, 1.0 - (s.counter - gap) / total)
+                    s.counter -= gap
+                }
+            } else {
+                s.counter += dt
+            }
+            s.life -= dt
+            if s.lifetime != -1.0 && s.life < 0.0 {
+                s.active = 0
+                s.life = s.lifetime
+                s.counter = 0.0
+            }
+        }
+        s.old_x = s.x
+        s.old_y = s.y
+    }
+}
+
+/// The bits of eight floats.
+@inline
+fn bits(v: simd<f32, 8>) -> simd<u32, 8> {
+    let b: [u8; 32] = [0; 32]
+    std.simd.f32x8.store(v, mut b, 0)
+    std.simd.u32x8.load(b, 0)
+}
+
+// The library turns floats into whole numbers one by one, with checks. For numbers from
+// 0 to 2^22 it takes no more than a few additions: a float of 2^23 and more has no room
+// for a fraction, so its lowest bits are the number itself.
+const BIG: f32 = 8388608.0
+
+/// Eight positive numbers without their fractions.
+@inline
+fn whole(v: simd<f32, 8>) -> simd<f32, 8> {
+    let near = (v + all(BIG)) - all(BIG)
+    std.simd.f32x8.select(near > v, near - all(1.0), near)
+}
+
+/// Sine and cosine of eight angles, by the Cephes library's way: to within a rounding.
+@inline
+fn turns(a: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>) {
+    // 1.5 * 2^23, so that it goes for negative numbers too.
+    let near = a * all(0.63661975) + all(12582912.0)
+    let q = near - all(12582912.0)
+    let turn = bits(near)
+    let r = a - q * all(1.5703125) - q * all(0.0004837512969970703) - q * all(0.00000007549789948768648)
+    let z = r * r
+    let s = r + r * z * (all(-0.16666655) + z * (all(0.008332161) + z * all(-0.00019515296)))
+    let c = all(1.0) - z * all(0.5) + z * z * (all(0.041666646) + z * (all(-0.0013887316) + z * all(0.000024433157)))
+    let one = std.simd.u32x8.splat(1)
+    let two = std.simd.u32x8.splat(2)
+    let none = std.simd.u32x8.splat(0)
+    let odd = (turn & one) != none
+    let sine = std.simd.f32x8.select(odd, c, s)
+    let cosine = std.simd.f32x8.select(odd, s, c)
+    let down = (turn & two) != none
+    let back = ((turn & two) ^ ((turn & one) << 1)) != none
+    (std.simd.f32x8.select(down, all(0.0) - sine, sine), std.simd.f32x8.select(back, all(0.0) - cosine, cosine))
+}
+
+@inline(never) @overflow(wrap)
+fn show(mut e: Engine, s: Particles, q: Quad, tex: u32, m: Mat) needs { std.Unsafe, Gfx } {
+    let one = all(1.0)
+    let zero = all(0.0)
+    let last_size = (s.n_sizes - 1).to_f32()
+    let last_color = (s.n_colors - 1).to_f32()
+    let looks = std.ffi.Ptr.from_raw<Quad>(s.quads)
+    let look = q
+    let one_color = pack(s.colors[0], s.colors[1], s.colors[2], s.colors[3])
+    let still = s.turned == 0 && s.uses & 12 == 0
+    let at = (s.first & ~7).to_u64() * 4
+    let end = (s.first + s.span).to_u64() * 4
+    while at < end {
+        let life = eight(s, 0, at)
+        let living = std.simd.boolx8.bitmask(life > zero)
+        if living == 0 {
+            at += 32
+            continue
+        }
+        let t = one - life / eight(s, 1, at)
+        let size = all(s.sizes[0])
+        if s.n_sizes > 1 {
+            let k = std.simd.f32x8.max((eight(s, 13, at) + t * eight(s, 14, at)) * all(last_size), zero)
+            let low = size
+            let high = all(s.sizes[1])
+            if s.n_sizes > 2 {
+                let a = step(mut k, last_size)
+                let from: [f32; 8] = [0.0; 8]
+                let to: [f32; 8] = [0.0; 8]
+                for i in 0..8 {
+                    let j = (a[i] & 7).to_u64()
+                    from[i] = s.sizes[j]
+                    to[i] = s.sizes[(j + 1) & 7]
+                }
+                low = std.simd.f32x8.from_array(from)
+                high = std.simd.f32x8.from_array(to)
+            }
+            // One that has not moved yet still has the first size.
+            size = std.simd.f32x8.select(t == zero, size, low * (one - k) + high * k)
+        }
+        let c = size
+        let n = zero
+        if !still {
+            let (sine, cosine) = turns(eight(s, 15, at))
+            if s.turned != 0 {
+                // Turned on by the direction of flight, which needs no arc tangent.
+                let vx = eight(s, 6, at)
+                let vy = eight(s, 7, at)
+                let far = std.simd.f32x8.sqrt(vx * vx + vy * vy)
+                let moves = far > zero
+                let dx = std.simd.f32x8.select(moves, vx / far, one)
+                let dy = std.simd.f32x8.select(moves, vy / far, zero)
+                let old = sine
+                sine = sine * dx + cosine * dy
+                cosine = cosine * dx - old * dy
+            }
+            c = cosine * size
+            n = sine * size
+        }
+        // The place of the picture's corner, and its two sides for a length of 1.
+        let ox = all(s.ox)
+        let oy = all(s.oy)
+        let x = eight(s, 2, at) - ox * c + oy * n
+        let y = eight(s, 3, at) - ox * n - oy * c
+        let px = std.simd.f32x8.to_array(x * all(m.a) + y * all(m.c) + all(m.x))
+        let py = std.simd.f32x8.to_array(x * all(m.b) + y * all(m.d) + all(m.y))
+        let ax = std.simd.f32x8.to_array(c * all(m.a) + n * all(m.c))
+        let ay = std.simd.f32x8.to_array(c * all(m.b) + n * all(m.d))
+        let bx = std.simd.f32x8.to_array(c * all(m.c) - n * all(m.a))
+        let by = std.simd.f32x8.to_array(c * all(m.d) - n * all(m.b))
+        let age = std.simd.f32x8.to_array(t)
+        let inks: [u32; 8] = [one_color; 8]
+        if s.n_colors > 1 {
+            let k = t * all(last_color)
+            let from: [u32; 8] = [0; 8]
+            if s.n_colors > 2 { from = step(mut k, last_color) }
+            let low = shade(s, from, k, 0) + shade(s, from, k, 1) * all(256.0) + all(BIG)
+            let high = shade(s, from, k, 2) + shade(s, from, k, 3) * all(256.0) + all(BIG)
+            inks = std.simd.u32x8.to_array(bits(low) & std.simd.u32x8.splat(0xFFFF) | bits(high) << 16)
+        }
+        let p = room(mut e, living.popcount() * 4, tex, 0)
+        while living != 0 {
+            let i = living.trailing_zeros().to_u64()
+            living &= living - 1
+            if s.n_quads > 0 {
+                let k = (age[i] * s.n_quads.to_f32()).to_u32()
+                look = looks.read_at((if k < s.n_quads { k } else { s.n_quads - 1 }).to_u64())
+            }
+            let w = look.w.to_f32()
+            let h = look.h.to_f32()
+            let ink = inks[i]
+            let wx = ax[i] * w
+            let wy = ay[i] * w
+            let hx = bx[i] * h
+            let hy = by[i] * h
+            let x0 = px[i]
+            let y0 = py[i]
+            four(p,
+                Vtx { x: x0, y: y0, u: look.u0, v: look.v0, c: ink }
+                Vtx { x: hx + x0, y: hy + y0, u: look.u0, v: look.v1, c: ink }
+                Vtx { x: wx + x0, y: wy + y0, u: look.u1, v: look.v0, c: ink }
+                Vtx { x: wx + hx + x0, y: wy + hy + y0, u: look.u1, v: look.v1, c: ink })
+            p += STRIDE * 4
+        }
+        at += 32
+    }
+}
+
+/// Split a position among `last + 1` things into the step it is on and how far along that.
+@inline
+fn step(mut k: simd<f32, 8>, last: f32) -> [u32; 8] {
+    let a = whole(std.simd.f32x8.min(k, all(last - 1.0)))
+    k = k - a
+    std.simd.u32x8.to_array(bits(a + all(BIG)))
+}
+
+/// One channel of eight colours, from 0 to 255.
+@inline @overflow(wrap)
+fn shade(s: Particles, from: [u32; 8], k: simd<f32, 8>, c: u64) -> simd<f32, 8> {
+    let low = all(s.colors[c])
+    let high = all(s.colors[c + 4])
+    if s.n_colors > 2 {
+        let a: [f32; 8] = [0.0; 8]
+        let b: [f32; 8] = [0.0; 8]
+        for i in 0..8 {
+            let j = ((from[i] & 7) * 4).to_u64() + c
+            a[i] = s.colors[j]
+            b[i] = s.colors[(j + 4) & 31]
+        }
+        low = std.simd.f32x8.from_array(a)
+        high = std.simd.f32x8.from_array(b)
+    }
+    let v = low * (all(1.0) - k) + high * k
+    whole(std.simd.f32x8.min(std.simd.f32x8.max(v, all(0.0)), all(1.0)) * all(255.0))
+}
+
+/// Draw every particle under a transform, in the current colour.
+@export("b2d_particles_draw")
+@overflow(wrap)
+pub fn b2d_particles_draw(mut e: Engine, s: Particles, q: Quad, tex: u32, x: f32, y: f32, r: f32, sx: f32, sy: f32, ox: f32, oy: f32, kx: f32, ky: f32) {
+    provide { std.Unsafe, Gfx } {
+        if s.n == 0 { return }
+        let t = place(e.m, x, y, r, sx, sy, ox, oy, kx, ky)
+        let alone = e.st.rgba != 0xFFFFFFFF
+        if alone {
+            submit(mut e)
+            e.solo = 1
+        }
+        show(mut e, s, q, tex, t)
+        if alone {
+            submit(mut e)
+            e.solo = 0
+        }
+    }
+}

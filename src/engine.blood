@@ -1,0 +1,255 @@
+/// The engine block: one flat struct that Lua and Blood share.
+///
+/// Lua holds a pointer to it, so a getter is a memory read that LuaJIT compiles
+/// into the game's own trace. Setters that must break a batch call in here.
+namespace b2d
+
+/// An affine 2D transform, columns first: `x' = a*x + c*y + tx`.
+@repr(C) @derive(Copy)
+pub struct Mat {
+    a: f32
+    b: f32
+    c: f32
+    d: f32
+    x: f32
+    y: f32
+    /// Average scale, which decides how round a circle has to be.
+    scale: f64
+}
+
+/// The drawing state that `love.graphics.push("all")` saves.
+@repr(C) @derive(Copy)
+pub struct State {
+    color: [f32; 4]
+    back: [f32; 4]
+    rgba: u32
+    /// Blend mode, with 256 added for premultiplied alpha.
+    blend: u32
+    mask: u32
+    scissor: u32
+    sx: i32
+    sy: i32
+    sw: i32
+    sh: i32
+    depth: u32
+    depth_write: u32
+    stencil: u32
+    stencil_value: i32
+    cull: u32
+    /// 0 is counter-clockwise, 1 is clockwise.
+    winding: u32
+    wire: u32
+    line_style: u32
+    line_join: u32
+    line_width: f32
+    point: f32
+    pad: u32
+}
+
+/// A linked shader program and the values its built-in uniforms hold now.
+@repr(C) @derive(Copy)
+pub struct Prog {
+    id: u32
+    /// Units 1 and up belong to the shader's own samplers.
+    units: u32
+    view: i32
+    proj: i32
+    tp: i32
+    normal: i32
+    screen: i32
+    fresh: u32
+    m: Mat
+    tw: f32
+    th: f32
+    flip: u32
+    deep: u32
+    tex: [u32; 32]
+}
+
+/// A texture, canvas or render buffer.
+@repr(C) @derive(Copy)
+pub struct Tex {
+    id: u32
+    target: u32
+    w: i32
+    h: i32
+    layers: i32
+    mips: i32
+    format: u32
+    fbo: u32
+    rb: u32
+    msaa: i32
+}
+
+/// The part of a texture to draw, as corner positions and coordinates.
+@repr(C) @derive(Copy)
+pub struct Quad {
+    x: f64
+    y: f64
+    w: f64
+    h: f64
+    sw: f64
+    sh: f64
+    u0: f32
+    v0: f32
+    u1: f32
+    v1: f32
+    layer: f32
+    pad: f32
+}
+
+/// One vertex of the shared stream.
+@repr(C) @derive(Copy)
+pub struct Vtx { x: f32, y: f32, u: f32, v: f32, c: u32 }
+
+@repr(C) @derive(Copy)
+pub struct Engine {
+    st: State
+    m: Mat
+    // The batch being built.
+    verts: u64
+    head: u64
+    first: u64
+    limit: u64
+    count: u32
+    mode: u32
+    tex: u32
+    layered: u32
+    layer: f32
+    dirty: u32
+    // A batch may use several textures. Then `slots` lists them, and `marks` holds the
+    // slot of each vertex; `mark` is where the next one goes.
+    several: u32
+    slot: u32
+    n_slots: u32
+    /// Whether the shader places its vertices itself.
+    placed: u32
+    marks: u64
+    mark: u64
+    marks_vbo: u32
+    pad_marks: u32
+    slots: [u32; 16]
+    // Where drawing goes.
+    canvas: u32
+    fbo: u32
+    tw: i32
+    th: i32
+    ww: i32
+    wh: i32
+    stencil_draw: u32
+    /// What OpenGL has now: it hears about another target when something is drawn there.
+    live_fbo: u32
+    live_srgb: u32
+    live_w: i32
+    live_h: i32
+    live_face: u32
+    /// Clearing depth (2) and stencil (4) waits until something looks at them.
+    clean: u32
+    clean_stencil: i32
+    pad_clean: u32
+    clean_depth: f64
+    stencil_ref: i32
+    // Programs.
+    prog: u64
+    live: u64
+    plain: u64
+    arrays: u64
+    many: u64
+    white: u32
+    // What OpenGL holds now.
+    cap: u32
+    now: State
+    bound: [u32; 32]
+    white_const: u32
+    vao: u32
+    stream_vao: u32
+    stream_vbo: u32
+    /// The vertex array for vertices that stay on the GPU, and the buffer it reads.
+    held_vao: u32
+    held: u32
+    quad_ibo: u32
+    seg: u32
+    /// Counts segments used, so that staged meshes know when to move.
+    serial: u32
+    culled: u32
+    /// The batch is tinted by a constant instead of its vertices.
+    solo: u32
+    /// Colours are mixed in linear light (`t.gammacorrect`).
+    gamma: u32
+    /// Whether what is drawn to stores sRGB.
+    srgb: u32
+    /// Not 0 while drawing goes through a transform that is not flat, such as one with
+    /// perspective: `full`, which comes after `m`. Counts up whenever that changes.
+    deep: u32
+    full: [f32; 16]
+    fences: [u64; 4]
+    /// Bytes in a segment of the ring, and how often it has grown.
+    span: u64
+    grown: u64
+    // Working memory for shapes and text.
+    pts: u64
+    pts_cap: u64
+    edge: u64
+    edge_cap: u64
+    /// Directions around circles and corners, by their number of points.
+    wheels: [u64; 512]
+    bends: [u64; 128]
+    text: u64
+    text_cap: u64
+    text_len: u64
+    runs: u64
+    runs_cap: u64
+    runs_len: u64
+    lines: u64
+    lines_cap: u64
+    lines_len: u64
+    /// Glyphs in place, before they are drawn.
+    stamps: u64
+    stamps_cap: u64
+    /// Strings that were drawn lately: a table, and what they and their glyphs are kept in.
+    said: u64
+    words: u64
+    words_len: u64
+    /// Counts atlases made.
+    fonts: u64
+    // Counters for this frame.
+    draws: u32
+    batched: u32
+    switches: u32
+    canvas_switches: u32
+    texture_bytes: u64
+    // Window and events.
+    window: u64
+    context: u64
+    events: u64
+    event_count: u32
+    visible: u32
+    fail_len: u32
+    max_texture: i32
+    fail: [u8; 4096]
+}
+
+/// Bytes in one stream vertex.
+pub const STRIDE: u64 = 20
+/// The stream is a ring. It has four segments, which start small and double when the GPU falls behind.
+pub const SEG_FIRST: u64 = 1048576
+pub const SEG: u64 = 8388608
+/// One draw reaches this many vertices through 16-bit indices.
+pub const BATCH: u32 = 65532
+
+/// Keep a message for Lua to raise.
+pub fn fail_with(mut e: Engine, s: [u8]) {
+    let n = if s.len() > 4095 { 4095 } else { s.len() }
+    for i in 0..n { e.fail[i] = s[i] }
+    e.fail_len = n.to_u32()
+}
+
+/// Grow a block of raw memory to hold `need` bytes, at least doubling it.
+pub fn grow(mut p: u64, mut cap: u64, need: u64) needs { C } {
+    if need > cap {
+        let n = if cap * 2 > need { cap * 2 } else { need + 1024 }
+        p = C.realloc(p, n)
+        assert p != 0
+        cap = n
+    }
+}
