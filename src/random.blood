@@ -5,6 +5,7 @@ namespace b2d
 @derive(Copy)
 pub struct Random { priv s: u64 }
 
+/// A row of random numbers. The same seed gives the same row.
 pub fn Random.new(seed: u64) -> Random {
     let r = Random { s: seed ^ 0x9E3779B97F4A7C15 }
     let _ = r.next()

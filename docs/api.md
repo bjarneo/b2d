@@ -35,6 +35,7 @@ enum Fit {
     Scale { width: f32, height: f32 }
 }
 
+/// How images look in another size: soft, or with square pixels as pixel art wants.
 enum Filter { Smooth, Sharp }
 
 /// How a colour goes over what is there.
@@ -45,6 +46,7 @@ enum Blend {
     Add
     /// Darker, as a shadow or a stained glass does.
     Multiply
+    /// Lighter, but softer than `Add`.
     Screen
     /// In its place, transparency included.
     Replace
@@ -74,8 +76,10 @@ fn Game.time(g: Game) -> f64
 /// Frames in a second, measured twice a second.
 fn Game.fps(g: Game) -> f32
 
-/// The size of the picture in the game's units.
+/// The width of the picture in the game's units.
 fn Game.width(g: Game) -> f32
+
+/// The height of the picture in the game's units.
 fn Game.height(g: Game) -> f32
 
 /// What the last frame cost.
@@ -86,11 +90,16 @@ struct Stats {
     draws: u64
 }
 
+/// What the last frame cost.
 fn Game.stats(g: Game) -> Stats
 
 /// The name of the graphics card, for reports of problems.
 fn Game.graphics(g: Game) -> str
+
+/// Change the text on the window.
 fn Game.set_title(mut g: Game, title: str)
+
+/// Fill the screen, or go back to a window.
 fn Game.set_fullscreen(mut g: Game, on: bool)
 
 /// The picture so far, as a PNG file.
@@ -123,6 +132,8 @@ fn Game.line_width(mut g: Game, w: f32)
 
 /// Keep the transform, to come back to it with `pop`.
 fn Game.push(mut g: Game)
+
+/// Go back to the transform that the last `push` kept.
 fn Game.pop(mut g: Game)
 
 /// Move everything that is drawn after this.
@@ -202,7 +213,11 @@ fn Game.circle(mut g: Game, x: f32, y: f32, r: f32)
 
 /// The outline of a circle.
 fn Game.circle_line(mut g: Game, x: f32, y: f32, r: f32)
+
+/// A filled ellipse: `rx` is half its width, and `ry` half its height.
 fn Game.ellipse(mut g: Game, x: f32, y: f32, rx: f32, ry: f32)
+
+/// The outline of an ellipse.
 fn Game.ellipse_line(mut g: Game, x: f32, y: f32, rx: f32, ry: f32)
 
 /// A slice of a circle, from one angle to another, clockwise from the right.
@@ -291,7 +306,7 @@ fn Game.clip(mut g: Game, x: f32, y: f32, w: f32, h: f32)
 fn Game.no_clip(mut g: Game)
 
 /// A program for the graphics card that decides the colour of each pixel.
-struct Shader { priv id: u32 }
+struct Shader { .. }
 
 /// Make a shader from GLSL with this function: `vec4 pixel(vec4 color, vec2 uv)`.
 /// It gets the colour that b2d would use, and returns another one. `look(uv)` reads the image,
@@ -322,6 +337,7 @@ enum Key {
     LeftCtrl, LeftShift, LeftAlt, RightCtrl, RightShift, RightAlt
 }
 
+/// The buttons of a mouse.
 enum Button { Left, Middle, Right, Back, Forward }
 
 /// Whether a key is down now.
@@ -335,9 +351,17 @@ fn Game.released(g: Game, k: Key) -> bool
 
 /// The mouse in this frame, in the game's units.
 struct Mouse { x: f32, y: f32, dx: f32, dy: f32, wheel: f32 }
+
+/// Where the mouse is, how far it moved, and how far its wheel turned.
 fn Game.mouse(g: Game) -> Mouse
+
+/// Whether a mouse button is down now.
 fn Game.mouse_down(g: Game, b: Button) -> bool
+
+/// Whether a mouse button went down since the last frame.
 fn Game.mouse_pressed(g: Game, b: Button) -> bool
+
+/// Whether a mouse button went up since the last frame.
 fn Game.mouse_released(g: Game, b: Button) -> bool
 
 /// Hide the arrow over the window, or show it again.
@@ -348,14 +372,26 @@ fn Game.capture_mouse(mut g: Game, on: bool)
 
 /// Whether the player types text now. Then `typed` has what they typed since the last frame.
 fn Game.type_text(mut g: Game, on: bool)
+
+/// The text that the player typed since the last frame.
 fn Game.typed(g: Game) -> str
+
+/// The buttons of a gamepad, with the names of an Xbox controller.
 enum PadButton { A, B, X, Y, Back, Guide, Start, LeftStick, RightStick, LeftShoulder, RightShoulder, Up, Down, Left, Right }
+
+/// Which stick or trigger.
 enum Side { Left, Right }
 
 /// Whether gamepad `p`, from 0 to 3, is there.
 fn Game.has_pad(g: Game, p: u64) -> bool
+
+/// Whether a button of gamepad `p` is down now.
 fn Game.pad_down(g: Game, p: u64, b: PadButton) -> bool
+
+/// Whether a button of gamepad `p` went down since the last frame.
 fn Game.pad_pressed(g: Game, p: u64, b: PadButton) -> bool
+
+/// Whether a button of gamepad `p` went up since the last frame.
 fn Game.pad_released(g: Game, p: u64, b: PadButton) -> bool
 
 /// Where a stick is: x and y from -1 to 1. A stick that nobody touches is at 0.
@@ -372,7 +408,7 @@ fn Game.rumble(mut g: Game, p: u64, strength: f32, seconds: f32)
 
 ```text
 /// A sound in memory. It is small, so copy it freely.
-struct Sound { priv at: u32 }
+struct Sound { .. }
 
 /// How to play a sound. Leave out what is fine as it is.
 struct Play {
@@ -401,6 +437,8 @@ fn Game.sound_volume(mut g: Game, volume: f32)
 
 /// Play music from a file, over and over. Other music stops.
 fn Game.play_music(mut g: Game, path: str) fails
+
+/// Stop the music.
 fn Game.stop_music(mut g: Game)
 
 /// How loud the music is, from 0 to 1.
@@ -411,8 +449,9 @@ fn Game.music_volume(mut g: Game, volume: f32)
 
 ```text
 /// A body in a world. It is small, so copy it freely. After `remove` it is nothing, and no longer moves.
-struct Body { priv id: u64, priv at: u32 }
+struct Body { .. }
 
+/// How a body moves.
 enum Motion {
     /// It falls, and others push it.
     Free
@@ -467,6 +506,8 @@ fn World.open(gravity_x: f32, gravity_y: f32) -> World
 
 /// The same for worlds with thousands of bodies: several cores work on it.
 fn World.open_wide(gravity_x: f32, gravity_y: f32, cores: i32) -> World
+
+/// Give the world and its bodies back.
 fn World.close(move w: World)
 
 /// Add a box with its middle at a point.
@@ -495,8 +536,14 @@ fn World.touches(w: World) -> Vec<Touch>
 
 /// Where to draw a body, which is between two steps. Give it to `game.place`.
 fn World.place(w: World, b: Body) -> Place
+
+/// Where the middle of a body is, from left to right.
 fn World.x(w: World, b: Body) -> f32
+
+/// Where the middle of a body is, from top to bottom.
 fn World.y(w: World, b: Body) -> f32
+
+/// How far a body is turned, in radians.
 fn World.angle(w: World, b: Body) -> f32
 
 /// Put a body somewhere else at once.
@@ -504,10 +551,14 @@ fn World.move_to(mut w: World, b: Body, x: f32, y: f32, angle: f32)
 
 /// The speed of a body in units a second.
 fn World.speed(w: World, b: Body) -> (f32, f32)
+
+/// Set the speed of a body, in units a second.
 fn World.set_speed(mut w: World, b: Body, x: f32, y: f32)
 
 /// How quickly a body turns, in radians a second.
 fn World.spin(w: World, b: Body) -> f32
+
+/// Set how fast a body turns, in radians a second.
 fn World.set_spin(mut w: World, b: Body, spin: f32)
 
 /// Hit a body: its speed changes at once by this much. Heavy and light bodies change the same.
@@ -516,6 +567,8 @@ fn World.kick(mut w: World, b: Body, x: f32, y: f32)
 /// Push a body for this step: call it in every frame, as wind and rockets do. The numbers are
 /// what gravity is measured in, so `0, -900` lifts what a gravity of `0, 900` pulls.
 fn World.push(mut w: World, b: Body, x: f32, y: f32)
+
+/// Change the gravity of the world.
 fn World.set_gravity(mut w: World, x: f32, y: f32)
 
 /// What a line from one point to another meets first.
@@ -538,6 +591,7 @@ enum Joint {
     Spring { hertz: f32 }
 }
 
+/// Join two bodies. The joint goes when one of them is removed.
 fn World.join(mut w: World, a: Body, b: Body, how: Joint)
 ```
 
@@ -572,6 +626,7 @@ struct Spray {
     most: u64 = 10000
 }
 
+/// A source of particles. Change `x`, `y` and `spray` at any time.
 struct Particles {
     /// You can change this at any time.
     spray: Spray
@@ -579,6 +634,7 @@ struct Particles {
     y: f32
 }
 
+/// Make a source of particles.
 fn Particles.new(s: Spray) -> Particles
 
 /// How many there are now.
@@ -601,7 +657,9 @@ fn Game.particles_as(mut g: Game, p: Particles, i: Image)
 
 ```text
 /// A row of random numbers. The same seed always gives the same row.
-struct Random { priv s: u64 }
+struct Random { .. }
+
+/// A row of random numbers. The same seed gives the same row.
 fn Random.new(seed: u64) -> Random
 
 /// A number from `lo` up to `hi`.

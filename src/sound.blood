@@ -156,6 +156,7 @@ pub fn Game.play_music(mut g: Game, path: str) needs { Host } fails { Error } {
     if g.audio.song_voice != 0 { let _ = Sdl.audio_gain(g.audio.song_voice, g.audio.song_volume) }
     g.audio.feed()
 }
+/// Stop the music.
 pub fn Game.stop_music(mut g: Game) needs { Host } {
     if g.audio.song_voice != 0 { Sdl.close_audio(g.audio.song_voice) }
     if g.audio.song != 0 { Shim.song_done(g.audio.song) }

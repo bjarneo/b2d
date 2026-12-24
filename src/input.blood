@@ -31,6 +31,7 @@ fn Key.code(k: Key) -> u64 {
     }
 }
 
+/// The buttons of a mouse.
 @derive(Copy, Eq)
 pub enum Button { Left, Middle, Right, Back, Forward }
 fn Button.code(b: Button) -> u64 { match b { .Left => 1, .Middle => 2, .Right => 3, .Back => 4, .Forward => 5 } }
@@ -121,6 +122,7 @@ pub fn Game.released(g: Game, k: Key) -> bool { g.in.keys[k.code()] & 4 != 0 }
 /// The mouse in this frame, in the game's units.
 @derive(Copy)
 pub struct Mouse { x: f32, y: f32, dx: f32, dy: f32, wheel: f32 }
+/// Where the mouse is, how far it moved, and how far its wheel turned.
 pub fn Game.mouse(g: Game) -> Mouse needs { Host } {
     // SDL counts in the units of the desktop.
     let k = Sdl.density(g.window) / g.base.a
@@ -128,8 +130,11 @@ pub fn Game.mouse(g: Game) -> Mouse needs { Host } {
         x: g.in.x * k - g.base.x / g.base.a, y: g.in.y * k - g.base.y / g.base.a, dx: g.in.dx * k, dy: g.in.dy * k, wheel: g.in.wheel_y
     }
 }
+/// Whether a mouse button is down now.
 pub fn Game.mouse_down(g: Game, b: Button) -> bool { g.in.buttons[b.code()] & 1 != 0 }
+/// Whether a mouse button went down since the last frame.
 pub fn Game.mouse_pressed(g: Game, b: Button) -> bool { g.in.buttons[b.code()] & 2 != 0 }
+/// Whether a mouse button went up since the last frame.
 pub fn Game.mouse_released(g: Game, b: Button) -> bool { g.in.buttons[b.code()] & 4 != 0 }
 
 /// Hide the arrow over the window, or show it again.
@@ -139,6 +144,7 @@ pub fn Game.capture_mouse(mut g: Game, on: bool) needs { Host } { let _ = Sdl.re
 
 /// Whether the player types text now. Then `typed` has what they typed since the last frame.
 pub fn Game.type_text(mut g: Game, on: bool) needs { Host } { let _ = if on { Sdl.start_text(g.window) } else { Sdl.stop_text(g.window) } }
+/// The text that the player typed since the last frame.
 pub fn Game.typed(g: Game) -> str { g.in.text.clone() }
 
 /// A gamepad, with the names of an Xbox controller.
@@ -146,6 +152,7 @@ pub fn Game.typed(g: Game) -> str { g.in.text.clone() }
 struct Pad { id: u32, buttons: [u8; 32], axes: [f32; 8] }
 const NO_PAD: Pad = Pad { id: 0, buttons: [0; 32], axes: [0.0; 8] }
 
+/// The buttons of a gamepad, with the names of an Xbox controller.
 @derive(Copy, Eq)
 pub enum PadButton { A, B, X, Y, Back, Guide, Start, LeftStick, RightStick, LeftShoulder, RightShoulder, Up, Down, Left, Right }
 fn PadButton.code(b: PadButton) -> u64 {
@@ -154,13 +161,17 @@ fn PadButton.code(b: PadButton) -> u64 {
         .Up => 11, .Down => 12, .Left => 13, .Right => 14
     }
 }
+/// Which stick or trigger.
 @derive(Copy, Eq)
 pub enum Side { Left, Right }
 
 /// Whether gamepad `p`, from 0 to 3, is there.
 pub fn Game.has_pad(g: Game, p: u64) -> bool { p < 4 && g.in.pads[p].id != 0 }
+/// Whether a button of gamepad `p` is down now.
 pub fn Game.pad_down(g: Game, p: u64, b: PadButton) -> bool { p < 4 && g.in.pads[p].buttons[b.code()] & 1 != 0 }
+/// Whether a button of gamepad `p` went down since the last frame.
 pub fn Game.pad_pressed(g: Game, p: u64, b: PadButton) -> bool { p < 4 && g.in.pads[p].buttons[b.code()] & 2 != 0 }
+/// Whether a button of gamepad `p` went up since the last frame.
 pub fn Game.pad_released(g: Game, p: u64, b: PadButton) -> bool { p < 4 && g.in.pads[p].buttons[b.code()] & 4 != 0 }
 
 /// Where a stick is: x and y from -1 to 1. A stick that nobody touches is at 0.

@@ -29,6 +29,7 @@ pub enum Fit {
     Scale { width: f32, height: f32 }
 }
 
+/// How images look in another size: soft, or with square pixels as pixel art wants.
 @derive(Copy, Eq)
 pub enum Filter { Smooth, Sharp }
 
@@ -41,6 +42,7 @@ pub enum Blend {
     Add
     /// Darker, as a shadow or a stained glass does.
     Multiply
+    /// Lighter, but softer than `Add`.
     Screen
     /// In its place, transparency included.
     Replace
@@ -302,8 +304,9 @@ pub fn Game.quit(mut g: Game) { g.open = false }
 @inline pub fn Game.time(g: Game) -> f64 { g.time }
 /// Frames in a second, measured twice a second.
 @inline pub fn Game.fps(g: Game) -> f32 { g.fps }
-/// The size of the picture in the game's units.
+/// The width of the picture in the game's units.
 @inline pub fn Game.width(g: Game) -> f32 { g.w }
+/// The height of the picture in the game's units.
 @inline pub fn Game.height(g: Game) -> f32 { g.h }
 
 /// What the last frame cost.
@@ -314,6 +317,7 @@ pub struct Stats {
     /// Orders to the graphics card. Fewer is faster.
     draws: u64
 }
+/// What the last frame cost.
 pub fn Game.stats(g: Game) -> Stats { Stats { quads: g.s.was_drawn, draws: g.s.was_draws } }
 
 /// The name of the graphics card, for reports of problems.
@@ -323,7 +327,9 @@ pub fn Game.graphics(g: Game) -> str needs { Host } {
     said(to, n)
 }
 
+/// Change the text on the window.
 pub fn Game.set_title(mut g: Game, title: str) needs { Host } { let _ = Shim.retitle(g.window, std.bytes.of_str(title)) }
+/// Fill the screen, or go back to a window.
 pub fn Game.set_fullscreen(mut g: Game, on: bool) needs { Host } { let _ = Sdl.fullscreen(g.window, on) }
 
 /// The picture so far, as a PNG file.

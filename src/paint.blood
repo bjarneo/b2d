@@ -68,6 +68,7 @@ fn sin_cos(angle: f32) -> (f32, f32) {
 
 /// Keep the transform, to come back to it with `pop`.
 pub fn Game.push(mut g: Game) { g.stack.push(g.m) }
+/// Go back to the transform that the last `push` kept.
 pub fn Game.pop(mut g: Game) { 
     assert g.stack.len() > 0
     g.m = g.stack.pop() ?? g.base
@@ -259,7 +260,9 @@ pub fn Game.circle(mut g: Game, x: f32, y: f32, r: f32) needs { Host } { g.boxed
 /// The outline of a circle.
 @inline
 pub fn Game.circle_line(mut g: Game, x: f32, y: f32, r: f32) needs { Host } { g.boxed(RING, x - r, y - r, r * 2.0, r * 2.0, 0.0, g.width) }
+/// A filled ellipse: `rx` is half its width, and `ry` half its height.
 pub fn Game.ellipse(mut g: Game, x: f32, y: f32, rx: f32, ry: f32) needs { Host } { g.boxed(DISC, x - rx, y - ry, rx * 2.0, ry * 2.0, 0.0, 0.0) }
+/// The outline of an ellipse.
 pub fn Game.ellipse_line(mut g: Game, x: f32, y: f32, rx: f32, ry: f32) needs { Host } { g.boxed(RING, x - rx, y - ry, rx * 2.0, ry * 2.0, 0.0, g.width) }
 
 const TAU: f32 = 6.2831855

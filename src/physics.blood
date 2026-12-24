@@ -18,6 +18,7 @@ pub struct RawSeen { at: u32, x: f32, y: f32, nx: f32, ny: f32 }
 @derive(Copy, Eq)
 pub struct Body { priv id: u64, priv at: u32 }
 
+/// How a body moves.
 @derive(Copy, Eq)
 pub enum Motion {
     /// It falls, and others push it.
@@ -102,6 +103,7 @@ pub fn World.open_wide(gravity_x: f32, gravity_y: f32, cores: i32) -> World need
         touches: [], late: 0.0, blend: 1.0
     }
 }
+/// Give the world and its bodies back.
 pub fn World.close(move w: World) needs { Host } {
     let World { id, .. } = move w
     Box.world_done(id)
@@ -224,8 +226,11 @@ pub fn World.place(w: World, b: Body) -> Place {
     let k = w.blend
     Place { x: p.was_x + (p.x - p.was_x) * k, y: p.was_y + (p.y - p.was_y) * k, angle: p.was_angle + (p.angle - p.was_angle) * k }
 }
+/// Where the middle of a body is, from left to right.
 @inline pub fn World.x(w: World, b: Body) -> f32 { w.place(b).x }
+/// Where the middle of a body is, from top to bottom.
 @inline pub fn World.y(w: World, b: Body) -> f32 { w.place(b).y }
+/// How far a body is turned, in radians.
 @inline pub fn World.angle(w: World, b: Body) -> f32 { w.place(b).angle }
 
 /// Put a body somewhere else at once.
@@ -243,6 +248,7 @@ pub fn World.speed(w: World, b: Body) -> (f32, f32) needs { Host } {
     if w.has(b) { Box.speed(b.id, mut x, mut y, mut spin) }
     (x, y)
 }
+/// Set the speed of a body, in units a second.
 pub fn World.set_speed(mut w: World, b: Body, x: f32, y: f32) needs { Host } { if w.has(b) { Box.set_speed(b.id, x, y) } }
 /// How quickly a body turns, in radians a second.
 pub fn World.spin(w: World, b: Body) -> f32 needs { Host } {
@@ -252,6 +258,7 @@ pub fn World.spin(w: World, b: Body) -> f32 needs { Host } {
     if w.has(b) { Box.speed(b.id, mut x, mut y, mut spin) }
     spin
 }
+/// Set how fast a body turns, in radians a second.
 pub fn World.set_spin(mut w: World, b: Body, spin: f32) needs { Host } { if w.has(b) { Box.set_spin(b.id, spin) } }
 /// Hit a body: its speed changes at once by this much. Heavy and light bodies change the same.
 pub fn World.kick(mut w: World, b: Body, x: f32, y: f32) needs { Host } {
@@ -266,6 +273,7 @@ pub fn World.push(mut w: World, b: Body, x: f32, y: f32) needs { Host } {
         Box.push(b.id, x * m, y * m)
     }
 }
+/// Change the gravity of the world.
 pub fn World.set_gravity(mut w: World, x: f32, y: f32) needs { Host } { Box.gravity(w.id, x, y) }
 
 /// What a line from one point to another meets first.
@@ -294,6 +302,7 @@ pub enum Joint {
     /// The same, but it gives: swings in a second.
     Spring { hertz: f32 }
 }
+/// Join two bodies. The joint goes when one of them is removed.
 pub fn World.join(mut w: World, a: Body, b: Body, how: Joint) needs { Host } {
     if !w.has(a) || !w.has(b) { return }
     match how {

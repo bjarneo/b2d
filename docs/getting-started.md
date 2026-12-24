@@ -48,7 +48,7 @@ pub fn main() fails { b2d.Error } {
 }
 ```
 
-Get b2d one time. Then start the game:
+`blood pkg lock` gets b2d. Do it one time, and again when you change `package.blood`. Then start the game:
 
 ```sh
 blood pkg lock
@@ -125,6 +125,10 @@ fn draw_score(mut g: b2d.Game, score: u32) needs { b2d.Host } {
 ```sh
 blood run --release
 ```
+
+## Change the version of b2d
+
+Write another `tag` in `package.blood`. Then run `blood pkg lock` again. Keep the file `package.lock` with your game, so that everyone builds the same version.
 
 ## Next
 

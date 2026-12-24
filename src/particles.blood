@@ -33,6 +33,7 @@ pub struct Spray {
 @derive(Copy)
 struct Speck { x: f32, y: f32, vx: f32, vy: f32, age: f32, pace: f32 }
 
+/// A source of particles. Change `x`, `y` and `spray` at any time.
 pub struct Particles {
     /// You can change this at any time.
     spray: Spray
@@ -43,6 +44,7 @@ pub struct Particles {
     priv dice: Random
 }
 
+/// Make a source of particles.
 pub fn Particles.new(s: Spray) -> Particles { Particles { spray: s, x: 0.0, y: 0.0, specks: [], due: 0.0, dice: Random.new(1) } }
 
 /// How many there are now.

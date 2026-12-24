@@ -26,7 +26,7 @@ for name, title in PAGES:
         if l.startswith('///'):
             doc.append(l)
         elif l.startswith('pub ') and not HIDDEN.search(l):
-            body = [signature(l)] if l.startswith('pub fn') else [l[4:]]
+            body = [signature(l)] if l.startswith('pub fn') else [re.sub(r'\{.*\bpriv\b.*\}', '{ .. }', l[4:])]
             if not l.startswith('pub fn') and l.rstrip().endswith('{'):
                 notes = []
                 while lines[i] != '}':

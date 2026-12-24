@@ -12,6 +12,16 @@
 | `service_wiring`, from the compiler | Add `needs { b2d.Host }` to the function. |
 | `linear_not_consumed`, from the compiler | Write `defer g.close()` after `open`. Do the same for a `World`. |
 
+## The game does not build
+
+| Message | What to do |
+|---|---|
+| `blood: command not found` | Add the compiler to your path. See [Install](../README.md#install). |
+| `could not start clang` | Install `clang` and `lld`. |
+| `unable to get password from user` | Git cannot open the repository. If you use the GitHub program `gh`, run `gh auth setup-git`. |
+| `external dependency needs blood pkg lock` | Run `blood pkg lock` in the folder of the game. |
+| `source was superseded by a newer owner` | Two builds ran in one folder at the same time. Build again. |
+
 ## Nothing is on the screen
 
 - Set the colour before you draw. A colour with alpha 0 cannot be seen.

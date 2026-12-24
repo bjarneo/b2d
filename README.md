@@ -15,7 +15,7 @@
   <a href="skills/b2d/SKILL.md">Skill for AI agents</a>
 </p>
 
-![Boxes and balls that fell into a pile](docs/images/tumble.png)
+![Boxes and balls that fell into a pile](docs/images/tumble.jpg)
 
 ## A complete game
 
@@ -71,7 +71,18 @@ So 100,000 images take half a millisecond. Measure your own computer with `blood
 
 You need Linux, an x86-64 processor with AVX2, and a graphics driver with OpenGL 4.5.
 
-1. Install the compiler, version 0.0.22, from [blood-lang.org](https://blood-lang.org).
+1. Install the compiler, version 0.0.22, from [blood-lang.org](https://blood-lang.org). Then check that your terminal finds it:
+
+   ```sh
+   blood --version
+   ```
+
+   If it does not, add this line to `~/.bashrc` and open a new terminal:
+
+   ```sh
+   export PATH="$HOME/.blood/bin:$PATH"
+   ```
+
 2. Install the libraries. On Arch Linux:
 
    ```sh
