@@ -46,7 +46,7 @@ pub fn main() fails { b2d.Error } {
             }
             g.blend(.Alpha)
             g.color(b2d.hex(0x000000).with_alpha(0.6))
-            g.round_rect(12.0, 12.0, 270.0, 58.0, 8.0)
+            g.round_rect(12.0, 12.0, 295.0, 58.0, 8.0)
             g.color(b2d.hex(0xFFFFFF))
             g.text("${orbs.len()} orbs, ${g.fps().to_u32()} frames a second\nUp and Down change the number", 24.0, 20.0)
         }

@@ -1,0 +1,200 @@
+# Drawing
+
+(0, 0) is the top left of the picture. x goes right and y goes down. Angles are in radians and go clockwise.
+
+What you draw later goes on top.
+
+## Colour
+
+Set the colour. Then draw.
+
+```blood
+g.color(b2d.hex(0x3BC9FF))
+g.circle(200.0, 200.0, 40.0)
+g.color(b2d.hex(0x3BC9FF).with_alpha(0.5))
+g.circle(300.0, 200.0, 40.0)
+```
+
+Each frame starts with white. White does not change images.
+
+## Shapes
+
+```blood
+g.rect(20.0, 20.0, 100.0, 60.0)
+g.round_rect(140.0, 20.0, 100.0, 60.0, 12.0)
+g.circle(300.0, 50.0, 30.0)
+g.ellipse(400.0, 50.0, 50.0, 25.0)
+g.pie(500.0, 50.0, 30.0, 0.0, 4.0)
+g.triangle(560.0, 80.0, 600.0, 20.0, 640.0, 80.0)
+g.polygon([680.0, 20.0, 740.0, 30.0, 750.0, 70.0, 690.0, 80.0])
+```
+
+A polygon must not have dents. Make a shape with dents from more than one polygon.
+
+Lines and outlines use the line width. An outline stays inside its shape.
+
+```blood
+g.line_width(4.0)
+g.line(20.0, 120.0, 200.0, 160.0)
+g.lines([220.0, 160.0, 260.0, 120.0, 300.0, 160.0, 340.0, 120.0])
+g.rect_line(360.0, 110.0, 100.0, 60.0, 8.0)
+g.circle_line(520.0, 140.0, 30.0)
+g.arc(600.0, 140.0, 30.0, 0.0, 4.0)
+```
+
+The last number of `rect_line` is the radius of the corners. 0 gives sharp corners.
+
+## Images
+
+Load images before the loop. PNG, JPEG, WebP, GIF and BMP files work.
+
+```blood
+let hero = g.load_image("art/hero.png")?
+```
+
+Draw in the loop. The simple way takes a position. `place` also turns and scales:
+
+```blood
+g.image(ship, 100.0, 100.0)
+g.place(ship.centered(), b2d.Place { x: 300.0, y: 100.0, angle: 0.5, sx: 2.0, sy: 2.0 })
+```
+
+An image turns around its anchor. The anchor is also the point that goes to `x` and `y`. It starts at the top left:
+
+- `ship.centered()` puts it in the middle.
+- `ship.anchored(0.5, 1.0)` puts it at the middle of the bottom, where the feet are.
+
+A negative `sx` mirrors the image.
+
+### Sheets
+
+`part` cuts a piece from an image. `cell` counts pieces of one size, from the top left:
+
+```blood
+let frame = (g.time() * 10.0).to_u32() % 4
+g.image(sheet.cell(frame, 16.0, 16.0), 100.0, 200.0)
+g.image(sheet.part(0.0, 16.0, 32.0, 16.0), 200.0, 200.0)
+```
+
+An `Image` is only a small handle. A copy or a part of it does not use more memory.
+
+## Text
+
+```blood
+g.font_size(24.0)
+g.text("Hello", 20.0, 20.0)
+g.text_in("Long text continues on the next line.", 20.0, 60.0, 300.0, .Center)
+```
+
+`text_in` needs the width of the column, and `.Left`, `.Center` or `.Right`.
+
+Use your own font:
+
+```blood
+let title = g.load_font("art/title.ttf", 48.0)?
+g.font(title)
+g.text("My game", 20.0, 20.0)
+g.font(title.sized(20.0))
+g.text("Press Enter", 20.0, 80.0)
+```
+
+Each frame starts with the font of b2d, in size 16. `text_width`, `text_height` and `line_height` measure text in the current font.
+
+Text stays sharp when you zoom.
+
+## Move, turn and zoom
+
+These change everything that you draw after them. `pop` goes back to the last `push`.
+
+```blood
+g.push()
+g.move_by(400.0, 300.0)
+g.turn(0.3)
+g.scale(2.0, 2.0)
+g.rect(-20.0, -10.0, 40.0, 20.0)
+g.pop()
+```
+
+For a camera, give the point to look at, the zoom and the angle:
+
+```blood
+g.camera(player_x, player_y, 2.0, 0.0)
+g.image(ship, player_x, player_y)
+g.reset()
+g.text("Score", 20.0, 20.0)
+```
+
+`reset` goes back to the plain picture. Draw the score and the menus after it.
+
+To find what is under the mouse in the world, ask while the camera is set:
+
+```blood
+let m = g.mouse()
+let (wx, wy) = g.to_world(m.x, m.y)
+g.circle(wx, wy, 5.0)
+```
+
+## Blend
+
+```blood
+g.blend(.Add)
+g.circle(300.0, 300.0, 60.0)
+g.blend(.Alpha)
+```
+
+| Mode | Use it for |
+|---|---|
+| `.Alpha` | Normal drawing. |
+| `.Add` | Light, fire and sparks. |
+| `.Multiply` | Shadows and coloured glass. |
+| `.Screen` | Soft light. |
+| `.Replace` | Holes in a canvas. |
+
+## Clip
+
+Draw only inside a box:
+
+```blood
+g.clip(100.0, 100.0, 200.0, 50.0)
+g.text("This text ends at the edge of the box.", 100.0, 100.0)
+g.no_clip()
+```
+
+## Canvases
+
+A canvas is an image that you can draw on. Use it for a picture that changes seldom, or to give the whole game an effect.
+
+```blood
+let map = g.make_canvas(256, 256)
+g.begin_canvas(map)
+g.clear(b2d.hex(0x203040))
+g.circle(128.0, 128.0, 100.0)
+g.end_canvas()
+g.image(map.image, 20.0, 20.0)
+```
+
+A canvas keeps its picture until you draw on it again.
+
+## Shaders
+
+A shader changes the colour of each pixel. Write one GLSL function, `pixel`:
+
+```blood
+let gray = g.make_shader("
+vec4 pixel(vec4 color, vec2 uv) {
+    float light = dot(color.rgb, vec3(0.3, 0.6, 0.1));
+    return vec4(mix(color.rgb, vec3(light), value(0).x), color.a);
+}
+")?
+g.shader_value(gray, 0, 0.8, 0.0, 0.0, 0.0)
+g.shader(gray)
+g.image(ship, 100.0, 100.0)
+g.no_shader()
+```
+
+- `color` is the colour that b2d would draw.
+- `uv` is the place in the image, from 0 to 1.
+- `look(uv)` reads another place of the image.
+- `value(0)` to `value(31)` are numbers from your game. `shader_value` sets four numbers at a time.
+
+If the shader has a mistake, `make_shader` fails with the message and the line.

@@ -1,0 +1,67 @@
+# Input
+
+For keys and buttons there are three questions:
+
+| Question | Function |
+|---|---|
+| Is it down now? | `down` |
+| Did it go down since the last frame? | `pressed` |
+| Did it go up since the last frame? | `released` |
+
+Use `down` to walk and `pressed` to jump.
+
+## Keyboard
+
+```blood
+if g.down(.Left) || g.down(.A) { x -= 300.0 * g.dt() }
+if g.pressed(.Space) { g.play(jump) }
+if g.pressed(.Escape) { g.quit() }
+```
+
+A key is a place on the keyboard. `.W` is above `.S` on each keyboard, also if other letters are printed there.
+
+The [function reference](api.md#input) has all the names. The keys for digits are `.N0` to `.N9`.
+
+## Mouse
+
+```blood
+let m = g.mouse()
+g.circle(m.x, m.y, 5.0)
+if g.mouse_pressed(.Left) { g.play(jump) }
+```
+
+`m.dx` and `m.dy` tell how far the mouse moved. `m.wheel` tells how far the wheel turned.
+
+- `g.show_mouse(false)` hides the arrow.
+- `g.capture_mouse(true)` keeps the mouse in the window. Use it for games that only need the movement.
+
+## Gamepads
+
+Gamepads have the numbers 0 to 3. A player can connect one while the game runs.
+
+```blood
+let (sx, sy) = g.stick(0, .Left)
+x += sx * 300.0 * g.dt()
+y += sy * 300.0 * g.dt()
+if g.pad_pressed(0, .A) {
+    g.play(jump)
+    g.rumble(0, 0.5, 0.2)
+}
+```
+
+Buttons have the names of an Xbox controller. On other controllers, `.A` is the button in the same place.
+
+You do not have to remove small wrong movements of a stick. b2d does that.
+
+## Typed text
+
+For names and chat, turn on typing. Then each frame has the text that the player typed:
+
+```blood
+g.type_text(true)
+let typed = g.typed()
+if typed.len() > 0 { name = "${name}${typed}" }
+g.text(name, 20.0, 20.0)
+```
+
+Call `type_text(true)` one time, when the text field opens. Call `type_text(false)` when it closes.

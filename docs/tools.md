@@ -1,0 +1,73 @@
+# More tools
+
+## Particles
+
+`b2d.Spray` tells what the particles are like. Write only what you want to change:
+
+```blood
+let fire = b2d.Particles.new(b2d.Spray {
+    rate: 200.0
+    life: 0.4, life_most: 1.0
+    angle: -1.57, spread: 0.3
+    speed: 60.0, speed_most: 160.0
+    size: 24.0, size_end: 4.0
+    color: b2d.hex(0xFFD23B), color_end: b2d.hex(0xFF3B4E).with_alpha(0.0)
+})
+fire.x = 400.0
+fire.y = 500.0
+
+while g.next() {
+    fire.update(g.dt())
+    g.blend(.Add)
+    g.particles(fire)
+}
+```
+
+- `burst(50)` makes 50 particles at once. Use it with `rate: 0.0` for an explosion.
+- `g.particles_as(fire, image)` draws each one as an image.
+- You can change `fire.spray` at any time.
+
+## Random numbers
+
+```blood
+let speed = g.random(100.0, 200.0)
+let color = colors[g.random_below(colors.len())]
+if g.chance(0.25) { g.play(jump) }
+```
+
+These numbers are different each time. For a world that you can make again, use your own row:
+
+```blood
+let dice = b2d.Random.new(1234)
+let height = dice.range(10.0, 50.0)
+```
+
+`b2d.noise` gives smooth numbers from 0 to 1, for hills and clouds:
+
+```blood
+for i in 0..100u32 {
+    let h = b2d.noise(i.to_f32() * 0.1, 0.0, 7) * 200.0
+    g.rect(i.to_f32() * 10.0, 600.0 - h, 10.0, h)
+}
+```
+
+## Saved files
+
+`save` keeps text. `load` gives it back, or `.None` if there is no such file.
+
+```blood
+g.save("best.txt", "${score}")?
+if g.load("best.txt")? is .Some(text) { g.text("Best: ${text}", 20.0, 20.0) }
+```
+
+The file goes to `~/.local/share`, in a folder with the title of the game. If the computer stops in the middle, the old file is still there.
+
+A name must not contain `/`.
+
+## Files of the game
+
+`load_image`, `load_sound`, `load_font`, `play_music` and `b2d.read_file` look in this order:
+
+1. Inside the program, if it is [packed](sharing.md).
+2. In the folder where you started it.
+3. In the folder of the program.

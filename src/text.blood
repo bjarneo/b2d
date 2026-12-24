@@ -50,15 +50,18 @@ struct Type {
     /// Counts how often the texture was made again, which moves every letter.
     turns: u64
     pixels: Vec<u8>
+    /// The spacing of pairs of plain characters, 128 by 128 for each font. `UNKNOWN` was not asked for yet.
+    pairs: Vec<f32>
 }
 
+const UNKNOWN: f32 = 1000.0
 const NO_LETTER: Letter = Letter { there: 0, index: 0, q0: 0, q1: 0, w: 0.0, h: 0.0, left: 0.0, top: 0.0, advance: 0.0 }
 /// Up to this many pixels, letters are kept in four places between two pixels.
 const SMALL: u32 = 28
 const LARGE: u32 = 256
 
 fn Type.new() -> Type {
-    Type { faces: [], strikes: [], now: 0, t: Texture { id: 0, w: 1.0, h: 1.0 }, x: 1, y: 1, row: 0, size: 0, turns: 0, pixels: [] }
+    Type { faces: [], strikes: [], now: 0, t: Texture { id: 0, w: 1.0, h: 1.0 }, x: 1, y: 1, row: 0, size: 0, turns: 0, pixels: [], pairs: [] }
 }
 
 /// Load a font: TrueType or OpenType.
@@ -77,6 +80,7 @@ fn Type.add(mut t: Type, bytes: [u8]) -> bool needs { Host } {
     let line: f32 = 0.0
     let kerned: i32 = 0
     Shim.face_info(at, mut ascent, mut line, mut kerned)
+    for _ in 0..16384u32 { t.pairs.push(UNKNOWN) }
     t.faces.push(Face { at, ascent, line, kerned: kerned != 0 })
     true
 }
@@ -185,6 +189,22 @@ fn Game.new_letter(mut g: Game, code: u32, sub: u32) -> Letter needs { Host } {
     l
 }
 
+/// How much closer or further apart two letters are than usual, for a size of one.
+@inline
+fn Game.pair(mut g: Game, face: u32, a: u32, b: u32, one: u32, two: u32) -> f32 needs { Host } {
+    if a < 128 && b < 128 {
+        let k = g.type.pairs[(face * 16384 + a * 128 + b).to_u64()]
+        if k != UNKNOWN { return k }
+    }
+    g.new_pair(face, a, b, one, two)
+}
+@inline(never)
+fn Game.new_pair(mut g: Game, face: u32, a: u32, b: u32, one: u32, two: u32) -> f32 needs { Host } {
+    let k = Shim.kern(g.type.faces[face.to_u64()].at, one, two)
+    if a < 128 && b < 128 { g.type.pairs[(face * 16384 + a * 128 + b).to_u64()] = k }
+    k
+}
+
 /// The character that starts at byte `i`, which moves on to the next one.
 @inline
 fn character(s: str, mut i: u64) -> u32 {
@@ -244,7 +264,8 @@ fn Game.run(mut g: Game, s: str, mut i: u64, end: u64, x: f32, y: f32) needs { H
     let m = g.m
     let size = g.font.size
     let pixels = g.type.strikes[g.type.now].pixels
-    let face = g.type.faces[g.type.strikes[g.type.now].face.to_u64()]
+    let at_face = g.type.strikes[g.type.now].face
+    let face = g.type.faces[at_face.to_u64()]
     // From the pixels of a letter to the game's units.
     let k = size / pixels.to_f32()
     let flat = m.b == 0.0 && m.c == 0.0 && m.a > 0.0 && m.d > 0.0 && std.f32.abs(m.a * k - 1.0) < 0.02 && std.f32.abs(m.d * k - 1.0) < 0.02
@@ -253,6 +274,7 @@ fn Game.run(mut g: Game, s: str, mut i: u64, end: u64, x: f32, y: f32) needs { H
     let base = y + face.ascent * size
     let pen = x
     let before: u32 = 0
+    let last: u32 = 0
     while i < end {
         if s.byte(i) == '\n' { return }
         let c = character(s, mut i)
@@ -272,7 +294,7 @@ fn Game.run(mut g: Game, s: str, mut i: u64, end: u64, x: f32, y: f32) needs { H
         let l = g.letter(c, sub)
         if g.type.turns != turns { g.s.pick(g.type.t) }
         if face.kerned && before != 0 {
-            let more = Shim.kern(face.at, before, l.index) * size
+            let more = g.pair(at_face, last, c, before, l.index) * size
             if more != 0.0 {
                 pen += more
                 px += if flat { std.f32.floor(m.a * more + 0.5) } else { m.a * more }
@@ -280,6 +302,7 @@ fn Game.run(mut g: Game, s: str, mut i: u64, end: u64, x: f32, y: f32) needs { H
             }
         }
         before = l.index
+        last = c
         if l.w > 0.0 {
             let kind = GLYPH | g.s.slot | g.flags
             if flat {
@@ -316,6 +339,7 @@ fn Game.fit_line(mut g: Game, s: str, from: u64, width: f32) -> Fitted needs { H
     let i = from
     let pen: f32 = 0.0
     let before: u32 = 0
+    let last: u32 = 0
     // The end of the last whole word, its width, and where the next one starts.
     let word = Fitted { end: from, next: from, width: 0.0 }
     while i < s.len() {
@@ -323,8 +347,9 @@ fn Game.fit_line(mut g: Game, s: str, from: u64, width: f32) -> Fitted needs { H
         let c = character(s, mut i)
         if c == 10 { return Fitted { end: at, next: i, width: pen } }
         let l = g.letter(c, 0)
-        if face.kerned && before != 0 { pen += Shim.kern(face.at, before, l.index) * size }
+        if face.kerned && before != 0 { pen += g.pair(g.font.face, last, c, before, l.index) * size }
         before = l.index
+        last = c
         if c == 32 { word = Fitted { end: at, next: i, width: pen } }
         pen += l.advance * size
         if pen > width && c != 32 {

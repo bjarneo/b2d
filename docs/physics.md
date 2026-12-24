@@ -1,0 +1,122 @@
+# Physics
+
+A world has bodies. They fall, hit each other and hang together. Distances are the same units as in drawing.
+
+```blood
+let w = b2d.World.open(0.0, 900.0)
+defer w.close()
+let _ = w.add_ground([0.0, 600.0, 1280.0, 600.0], b2d.Solid {})
+let box = w.add_box(300.0, 100.0, 40.0, 40.0, b2d.Solid { bounce: 0.3 })
+
+while g.next() {
+    w.step(g.dt())
+    g.place(ship.centered(), w.place(box))
+}
+```
+
+- `World.open` takes the gravity. 900 downwards is right for many games.
+- `w.step(g.dt())` lets time pass. Call it one time in each frame.
+- `w.place(box)` is the position and the angle. Give it to `g.place`.
+
+b2d counts in steps of 1/60 second, on each computer. Between the steps it moves the picture smoothly.
+
+## Bodies
+
+| Function | Shape |
+|---|---|
+| `add_box` | A box. `x` and `y` are its middle. |
+| `add_circle` | A ball. |
+| `add_polygon` | A shape with 3 to 8 corners and no dents. |
+| `add_ground` | Lines from point to point. They never move. |
+
+`b2d.Solid` tells what a body is like. Write only what you want to change:
+
+```blood
+let wall = b2d.Solid { motion: .Fixed }
+let lift = b2d.Solid { motion: .Driven }
+let hero = b2d.Solid { upright: true, friction: 0.2 }
+let coin = b2d.Solid { motion: .Fixed, sensor: true }
+let shot = b2d.Solid { bullet: true, density: 3.0 }
+```
+
+- `.Free` falls, `.Fixed` never moves, and `.Driven` moves only with the speed that you set.
+- `upright` stops a body from turning.
+- A `sensor` does not stop others, but it tells you who touches it.
+- `bullet` is for small, quick things. They do not pass through walls.
+
+## Move a body
+
+```blood
+w.set_speed(hero, 200.0, 0.0)
+w.kick(hero, 0.0, -500.0)
+w.push(hero, 0.0, -300.0)
+```
+
+- `kick` changes the speed one time. Use it to jump.
+- `push` is a force. Call it in each frame, for wind or a rocket.
+- `move_to` puts a body in another place at once.
+
+## Who hit whom
+
+Ask after `step`:
+
+```blood
+for t in w.touches() {
+    if t.a == hero || t.b == hero {
+        if t.speed > 300.0 { g.play(jump) }
+    }
+}
+```
+
+`t.x` and `t.y` are the place. For a sensor, `t.a` is the sensor and `t.b` is the visitor.
+
+It is safe to call `w.remove(body)` in this loop.
+
+## Look around
+
+A ray finds the first body on a line. Use it to know if the hero stands on something:
+
+```blood
+let (hx, hy) = (w.x(hero), w.y(hero))
+let on_ground = w.ray(hx, hy + 21.0, hx, hy + 26.0) is .Some(_)
+if on_ground && g.pressed(.Space) { w.kick(hero, 0.0, -500.0) }
+```
+
+`w.find(x, y)` gives the body at a point, such as the mouse.
+
+## Join bodies
+
+```blood
+w.join(a, b, .Rope)
+w.join(a, b, .Spring { hertz: 2.0 })
+w.join(a, b, .Pin { x: 300.0, y: 100.0 })
+```
+
+| Joint | What it does |
+|---|---|
+| `.Pin { x, y }` | The bodies turn around a point, as on a hinge. |
+| `.Weld { x, y }` | They become one. |
+| `.Rope` | They never get further apart than now. |
+| `.Rod` | They keep the distance of now. |
+| `.Spring { hertz }` | The same, but it swings. |
+
+When you remove a body, its joints go too.
+
+## Groups
+
+Give a body a group from 0 to 31. `hits` has one bit for each group that it hits:
+
+```blood
+let ghost = b2d.Solid { group: 2, hits: 1 << 0 }
+```
+
+This body hits only group 0. Both bodies must agree, or they pass through each other.
+
+## Large worlds
+
+5,000 boxes in a pile take about 2 ms in each step. `World.open_wide` uses more than one core:
+
+```blood
+let big = b2d.World.open_wide(0.0, 900.0, 2)
+defer big.close()
+```

@@ -26,6 +26,7 @@ fn put(mut g: b2d.Game, k: u64, i: u64, one: b2d.Image, two: b2d.Image) needs { 
         8 => g.line(x, y, x + 9.0, y + 5.0)
         9 => { g.color(b2d.Color { r: x * 0.001, g: 0.5, b: 1.0 }); g.rect(x, y, 8.0, 8.0) }
         10 => g.triangle(x, y, x + 8.0, y, x, y + 8.0)
+        11 => { if i % 100 == 0 { g.text("The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. 0123456789", 10.0, y) } }
         _ => { g.push(); g.move_by(x, y); g.turn(0.3); g.image(one, 0.0, 0.0); g.pop() }
     }
 }
@@ -37,7 +38,7 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
         std.sys.Stdio.write_out("${g.graphics()}\n")?
         let one = g.make_image(16, 16, Vec.filled<u8>(1024, 200))
         let two = g.make_image(16, 16, Vec.filled<u8>(1024, 90))
-        let names = ["image", "image, two in turn", "place turned", "place scaled", "rect", "rect_line", "circle", "circle_line", "line", "colour and rect", "triangle", "push move turn image pop"]
+        let names = ["image", "image, two in turn", "place turned", "place scaled", "rect", "rect_line", "circle", "circle_line", "line", "colour and rect", "triangle", "text, for each letter", "push move turn image pop"]
         for k in 0..names.len() {
             let all: [u64; 40] = [0; 40]
             for f in 0..FRAMES {

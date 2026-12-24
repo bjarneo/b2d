@@ -1,0 +1,24 @@
+# b2d documentation
+
+Start with [Get started](getting-started.md). After that, read the pages in any order.
+
+## Learn
+
+1. [Get started](getting-started.md): make a small game.
+2. [The game loop](game-loop.md): the window, time and settings.
+3. [Drawing](drawing.md): shapes, images, text, canvases and shaders.
+4. [Input](input.md): keys, the mouse and gamepads.
+5. [Sound](sound.md): sounds and music.
+6. [Physics](physics.md): things that fall, hit and join.
+7. [More tools](tools.md): particles, random numbers and saved files.
+
+## Finish
+
+- [Make it fast](performance.md): what costs time, and what does not.
+- [Share your game](sharing.md): one file that starts.
+- [Solve problems](troubleshooting.md): messages and what to do.
+
+## Look up
+
+- [Function reference](api.md): every name in b2d.
+- [Work on b2d](contributing.md): source files and tests.
