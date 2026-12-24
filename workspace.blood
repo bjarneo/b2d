@@ -1,0 +1,3 @@
+Workspace {
+    members: ["b2d", "examples/*", "bench"]
+}

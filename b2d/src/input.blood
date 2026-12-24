@@ -1,0 +1,110 @@
+/// Keys, the mouse and gamepads.
+namespace b2d
+
+/// What happened, as `native/shim.c` tells it.
+@repr(C) @derive(Copy)
+pub struct Event { kind: u32, code: u32, down: u32, which: u32, x: f32, y: f32, dx: f32, dy: f32 }
+
+/// A key by its place on the keyboard: `W` is above `S` on every layout.
+@derive(Copy, Eq)
+pub enum Key {
+    A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z
+    N1, N2, N3, N4, N5, N6, N7, N8, N9, N0
+    Enter, Escape, Backspace, Tab, Space, Minus, Equals, LeftBracket, RightBracket, Backslash
+    Semicolon, Quote, Backquote, Comma, Period, Slash
+    F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12
+    Insert, Home, PageUp, Delete, End, PageDown, Right, Left, Down, Up
+    LeftCtrl, LeftShift, LeftAlt, RightCtrl, RightShift, RightAlt
+}
+
+/// The number that SDL has for a key.
+fn Key.code(k: Key) -> u64 {
+    match k {
+        .A => 4, .B => 5, .C => 6, .D => 7, .E => 8, .F => 9, .G => 10, .H => 11, .I => 12, .J => 13, .K => 14, .L => 15, .M => 16
+        .N => 17, .O => 18, .P => 19, .Q => 20, .R => 21, .S => 22, .T => 23, .U => 24, .V => 25, .W => 26, .X => 27, .Y => 28, .Z => 29
+        .N1 => 30, .N2 => 31, .N3 => 32, .N4 => 33, .N5 => 34, .N6 => 35, .N7 => 36, .N8 => 37, .N9 => 38, .N0 => 39
+        .Enter => 40, .Escape => 41, .Backspace => 42, .Tab => 43, .Space => 44, .Minus => 45, .Equals => 46, .LeftBracket => 47
+        .RightBracket => 48, .Backslash => 49, .Semicolon => 51, .Quote => 52, .Backquote => 53, .Comma => 54, .Period => 55, .Slash => 56
+        .F1 => 58, .F2 => 59, .F3 => 60, .F4 => 61, .F5 => 62, .F6 => 63, .F7 => 64, .F8 => 65, .F9 => 66, .F10 => 67, .F11 => 68, .F12 => 69
+        .Insert => 73, .Home => 74, .PageUp => 75, .Delete => 76, .End => 77, .PageDown => 78, .Right => 79, .Left => 80, .Down => 81, .Up => 82
+        .LeftCtrl => 224, .LeftShift => 225, .LeftAlt => 226, .RightCtrl => 228, .RightShift => 229, .RightAlt => 230
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Button { Left, Middle, Right, Back, Forward }
+fn Button.code(b: Button) -> u64 { match b { .Left => 1, .Middle => 2, .Right => 3, .Back => 4, .Forward => 5 } }
+
+/// For each key: 1 is down now, 2 went down since the last frame, 4 went up since then.
+struct Input {
+    keys: [u8; 512]
+    buttons: [u8; 8]
+    x: f32
+    y: f32
+    dx: f32
+    dy: f32
+    wheel_x: f32
+    wheel_y: f32
+}
+fn Input.new() -> Input { Input { keys: [0; 512], buttons: [0; 8], x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, wheel_x: 0.0, wheel_y: 0.0 } }
+
+fn change(was: u8, down: bool) -> u8 { if down { was & 4 | 3 } else { was & 2 | 4 } }
+
+/// Take in what happened since the last frame.
+fn Game.listen(mut g: Game) needs { Host } {
+    for k in mut g.in.keys { k &= 1 }
+    for b in mut g.in.buttons { b &= 1 }
+    g.in.dx = 0.0
+    g.in.dy = 0.0
+    g.in.wheel_x = 0.0
+    g.in.wheel_y = 0.0
+    let e = Event { kind: 0, code: 0, down: 0, which: 0, x: 0.0, y: 0.0, dx: 0.0, dy: 0.0 }
+    while Shim.poll(mut e) {
+        let i = e.code.to_u64()
+        match e.kind {
+            1 => g.open = false
+            2 => { if i < 512 { g.in.keys[i] = change(g.in.keys[i], e.down != 0) } }
+            3 => { if i < 8 { g.in.buttons[i] = change(g.in.buttons[i], e.down != 0) } }
+            4 => {
+                g.in.x = e.x
+                g.in.y = e.y
+                g.in.dx += e.dx
+                g.in.dy += e.dy
+            }
+            5 => {
+                g.in.wheel_x += e.x
+                g.in.wheel_y += e.y
+            }
+            6 => g.measure()
+            // Without the keyboard, no key stays down.
+            7 => { if e.down == 0 { for k in mut g.in.keys { if k & 1 != 0 { k = 4 } } } }
+            _ => {}
+        }
+    }
+}
+
+/// Whether a key is down now.
+pub fn Game.down(g: Game, k: Key) -> bool { g.in.keys[k.code()] & 1 != 0 }
+/// Whether a key went down since the last frame.
+pub fn Game.pressed(g: Game, k: Key) -> bool { g.in.keys[k.code()] & 2 != 0 }
+/// Whether a key went up since the last frame.
+pub fn Game.released(g: Game, k: Key) -> bool { g.in.keys[k.code()] & 4 != 0 }
+
+/// The mouse in this frame, in the game's units.
+@derive(Copy)
+pub struct Mouse { x: f32, y: f32, dx: f32, dy: f32, wheel: f32 }
+pub fn Game.mouse(g: Game) -> Mouse needs { Host } {
+    // SDL counts in the units of the desktop.
+    let k = Sdl.density(g.window) / g.base.a
+    Mouse {
+        x: g.in.x * k - g.base.x / g.base.a, y: g.in.y * k - g.base.y / g.base.a, dx: g.in.dx * k, dy: g.in.dy * k, wheel: g.in.wheel_y
+    }
+}
+pub fn Game.mouse_down(g: Game, b: Button) -> bool { g.in.buttons[b.code()] & 1 != 0 }
+pub fn Game.mouse_pressed(g: Game, b: Button) -> bool { g.in.buttons[b.code()] & 2 != 0 }
+pub fn Game.mouse_released(g: Game, b: Button) -> bool { g.in.buttons[b.code()] & 4 != 0 }
+
+/// Hide the arrow over the window, or show it again.
+pub fn Game.show_mouse(mut g: Game, on: bool) needs { Host } { let _ = if on { Sdl.show_cursor() } else { Sdl.hide_cursor() } }
+/// Keep the mouse inside the window and hidden, for games that only use its movement.
+pub fn Game.capture_mouse(mut g: Game, on: bool) needs { Host } { let _ = Sdl.relative(g.window, on) }

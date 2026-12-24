@@ -1,0 +1,194 @@
+/// Everything on screen goes through here: quads of 40 bytes, written to memory that the GPU reads.
+namespace b2d
+
+/// One quad. `a` to `y` place it on the target; the rest depends on its kind.
+@repr(C) @derive(Copy)
+pub struct One {
+    a: f32
+    b: f32
+    c: f32
+    d: f32
+    x: f32
+    y: f32
+    /// Images: the corners of the part, in quarters of a pixel. Shapes: corner radius and line
+    /// width in sixteenths of a pixel, then the start and the size of an angle.
+    q0: u32
+    q1: u32
+    color: u32
+    /// The texture slot, the kind shifted by 8, and `ADD` if it is added to what is there.
+    kind: u32
+}
+
+const ZERO: One = One { a: 0.0, b: 0.0, c: 0.0, d: 0.0, x: 0.0, y: 0.0, q0: 0, q1: 0, color: 0, kind: 0 }
+
+const IMAGE: u32 = 0
+const GLYPH: u32 = 0x100
+const DISC: u32 = 0x200
+const RING: u32 = 0x300
+const BOX: u32 = 0x400
+const FRAME: u32 = 0x500
+const CORNERS: u32 = 0x600
+const PIE: u32 = 0x700
+const ADD: u32 = 0x10000
+
+/// Quads wait here, in the cache, before they go to the GPU's memory together.
+const FEW: u64 = 256
+const SIZE: u64 = 40
+/// A ring has four parts of this many quads. They grow when the GPU falls behind.
+const PART_FIRST: u64 = 32768
+const PART_MOST: u64 = 524288
+/// One draw reaches this many quads through 16-bit indices.
+const MOST: u64 = 16384
+const SLOTS: u64 = 16
+
+/// Where quads go, and what the GPU has been told.
+pub struct Stream {
+    ones: Vec<One>
+    few: u64
+    /// The ring: its address, the part in use, and the quads in it that were not drawn yet.
+    ring: u64
+    buffer: u32
+    part: u64
+    span: u64
+    first: u64
+    head: u64
+    limit: u64
+    fences: [u64; 4]
+    /// Which texture each slot has, and the slot of the last one that was used.
+    slots: [u32; 16]
+    n_slots: u64
+    /// The buffer that tells the shader how large they are.
+    sizes: u32
+    tex: u32
+    slot: u32
+    /// Counted for this frame, and for the last one.
+    drawn: u64
+    draws: u64
+    was_drawn: u64
+    was_draws: u64
+}
+
+fn Stream.new() -> Stream {
+    Stream {
+        ones: Vec.filled<One>(FEW, ZERO), few: 0, ring: 0, buffer: 0, part: 0, span: 0, first: 0, head: 0, limit: 0, fences: [0; 4]
+        slots: [0; 16], n_slots: 0, sizes: 0, tex: 0, slot: 0, drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
+    }
+}
+
+@inline fn least(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+/// Add a quad.
+@inline
+fn Stream.put(mut s: Stream, o: One) needs { Host } {
+    if s.few >= FEW { s.spill() }
+    s.ones[s.few] = o
+    s.few += 1
+}
+
+/// Make the ring, or replace it by a larger one. OpenGL keeps the old one while the GPU uses it.
+fn Stream.make(mut s: Stream, span: u64) needs { Host } {
+    // GL_MAP_WRITE_BIT, PERSISTENT and COHERENT.
+    let flags: u32 = 0xC2
+    let buf: u32 = 0
+    Gl.create_buffers(1, mut buf)
+    Gl.buffer_empty(buf, span * 4 * SIZE, 0, flags)
+    s.ring = Gl.map_range(buf, 0, span * 4 * SIZE, flags)
+    for i in 0..4 {
+        if s.fences[i] != 0 { Gl.delete_sync(s.fences[i]) }
+        s.fences[i] = 0
+    }
+    if s.buffer != 0 { Gl.delete_buffers(1, [s.buffer]) }
+    s.buffer = buf
+    // GL_SHADER_STORAGE_BUFFER
+    Gl.buffer_base(0x90D2, 0, buf)
+    s.span = span
+    s.part = 0
+    s.first = 0
+    s.head = 0
+    s.limit = span
+}
+
+/// Move the waiting quads to the ring.
+@inline(never)
+fn Stream.spill(mut s: Stream) needs { Host } {
+    let n = s.few
+    if n == 0 { return }
+    if s.head + n > s.limit { s.next_part() }
+    Shim.stream(s.ring + s.head * SIZE, s.ones, n * SIZE)
+    s.head += n
+    s.few = 0
+}
+
+/// Draw what is in the ring.
+fn Stream.flush(mut s: Stream) needs { Host } {
+    let n = s.head - s.first
+    if n == 0 { return }
+    let at = s.first
+    while at < s.head {
+        let k = least(s.head - at, MOST)
+        Gl.draw(4, (k * 6).to_i32(), 0x1403, 0, (at * 4).to_i32())
+        at += k
+        s.draws += 1
+    }
+    s.drawn += n
+    // Copies start on whole blocks of 32 bytes, which is every 8 quads at least.
+    s.head = least((s.head + 7) / 8 * 8, s.limit)
+    s.first = s.head
+}
+
+/// Go on to the next part of the ring, which the GPU may still be reading.
+fn Stream.next_part(mut s: Stream) needs { Host } {
+    s.flush()
+    s.fences[s.part] = Gl.fence(0x9117, 0)
+    let next = (s.part + 1) % 4
+    if s.fences[next] != 0 {
+        if Gl.wait_sync(s.fences[next], 1, 0) == 0x911B {
+            // The GPU is behind: more room is better than waiting.
+            if s.span < PART_MOST {
+                s.make(s.span * 2)
+                return
+            }
+            let _ = Gl.wait_sync(s.fences[next], 1, 1000000000)
+        }
+        Gl.delete_sync(s.fences[next])
+        s.fences[next] = 0
+    }
+    s.part = next
+    s.head = next * s.span
+    s.first = s.head
+    s.limit = s.head + s.span
+}
+
+/// Draw everything that waits. This must happen before anything changes how quads are drawn.
+fn Stream.submit(mut s: Stream) needs { Host } {
+    s.spill()
+    s.flush()
+}
+
+/// The slot of a texture, which takes a free one if it has none.
+@inline
+fn Stream.pick(mut g: Stream, t: Texture) needs { Host } {
+    if g.tex != t.id { g.find(t) }
+}
+
+@inline(never)
+fn Stream.find(mut s: Stream, t: Texture) needs { Host } {
+    s.tex = t.id
+    for i in 0..s.n_slots {
+        if s.slots[i] == t.id {
+            s.slot = i.to_u32()
+            return
+        }
+    }
+    // More than 16 textures: draw what waits, and start again.
+    if s.n_slots == SLOTS {
+        s.submit()
+        s.n_slots = 0
+    }
+    let i = s.n_slots
+    s.slots[i] = t.id
+    s.slot = i.to_u32()
+    s.n_slots += 1
+    Gl.bind_unit(s.slot, t.id)
+    Gl.buffer_floats(s.sizes, i * 16, 16, [t.w, t.h, 0.0, 0.0])
+}

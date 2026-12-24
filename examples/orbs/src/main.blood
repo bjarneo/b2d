@@ -1,0 +1,35 @@
+namespace orbs
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Shapes" })?
+        defer g.close()
+        while g.next() {
+            if g.pressed(.Escape) { g.quit() }
+            g.color(b2d.hex(0xFF3B4E))
+            g.circle(200.0, 200.0, 80.0)
+            g.rect(320.0, 120.0, 160.0, 160.0)
+            g.round_rect(520.0, 120.0, 160.0, 160.0, 30.0)
+            g.line_width(6.0)
+            g.color(b2d.hex(0xFFFFFF))
+            g.circle_line(200.0, 200.0, 90.0)
+            g.rect_line(320.0, 120.0, 160.0, 160.0, 0.0)
+            g.rect_line(520.0, 120.0, 160.0, 160.0, 30.0)
+            g.line(100.0, 400.0, 400.0, 330.0)
+            g.pie(500.0, 400.0, 70.0, 0.5, 2.0)
+            g.arc(700.0, 400.0, 70.0, 0.5, 5.5)
+            g.color(b2d.hex(0x3BC9FF))
+            g.polygon([800.0, 300.0, 900.0, 330.0, 930.0, 420.0, 850.0, 470.0, 780.0, 400.0])
+            g.ellipse(1000.0, 200.0, 90.0, 40.0)
+            g.line_width(1.0)
+            g.ellipse_line(1000.0, 200.0, 100.0, 50.0)
+            g.push()
+            g.move_by(1050.0, 400.0)
+            g.turn(0.4)
+            g.rect(-60.0, -40.0, 120.0, 80.0)
+            g.pop()
+            g.screenshot("shapes.png")?
+            g.quit()
+        }
+    }
+}

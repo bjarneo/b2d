@@ -1,0 +1,17 @@
+/// b2d: a 2D game engine for Linux.
+Package {
+    name: "b2d"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "image", source: .Blood, caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["SDL_*", "b2d_*", "gl*"]
+        linux: Link {
+            c_sources: ["native/shim.c"]
+            c_flags: ["-O3", "-DNDEBUG"]
+            libs: ["SDL3", "OpenGL", "m"]
+        }
+    }
+}

@@ -1,0 +1,54 @@
+/// How long each kind of drawing takes, in nanoseconds for one call.
+namespace bench
+
+const N: u64 = 50000
+const FRAMES: u64 = 40
+
+/// The quickest frame: what is left is noise from the rest of the computer.
+fn best(all: [u64; 40]) -> f64 {
+    let least = all[8]
+    for i in 8..FRAMES { if all[i] < least { least = all[i] } }
+    least.to_f64() / N.to_f64()
+}
+
+fn put(mut g: b2d.Game, k: u64, i: u64, one: b2d.Image, two: b2d.Image) needs { b2d.Host } {
+    let x = (i & 1023).to_f32()
+    let y = (i % 700).to_f32()
+    match k {
+        0 => g.image(one, x, y)
+        1 => g.image(if i & 1 == 0 { one } else { two }, x, y)
+        2 => g.place(one, b2d.Place { x, y, angle: x * 0.01 })
+        3 => g.place(one, b2d.Place { x, y, angle: x * 0.01, sx: 0.5, sy: 0.5 })
+        4 => g.rect(x, y, 8.0, 8.0)
+        5 => g.rect_line(x, y, 8.0, 8.0, 0.0)
+        6 => g.circle(x, y, 5.0)
+        7 => g.circle_line(x, y, 5.0)
+        8 => g.line(x, y, x + 9.0, y + 5.0)
+        9 => { g.color(b2d.Color { r: x * 0.001, g: 0.5, b: 1.0 }); g.rect(x, y, 8.0, 8.0) }
+        10 => g.triangle(x, y, x + 8.0, y, x, y + 8.0)
+        _ => { g.push(); g.move_by(x, y); g.turn(0.3); g.image(one, 0.0, 0.0); g.pop() }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "bench", vsync: false })?
+        defer g.close()
+        std.sys.Stdio.write_out("${g.graphics()}\n")?
+        let one = g.make_image(16, 16, Vec.filled<u8>(1024, 200))
+        let two = g.make_image(16, 16, Vec.filled<u8>(1024, 90))
+        let names = ["image", "image, two in turn", "place turned", "place scaled", "rect", "rect_line", "circle", "circle_line", "line", "colour and rect", "triangle", "push move turn image pop"]
+        for k in 0..names.len() {
+            let all: [u64; 40] = [0; 40]
+            for f in 0..FRAMES {
+                let _ = g.next()
+                let t = std.perf.now_ns()
+                for i in 0..N { put(mut g, k, i, one, two) }
+                all[f] = std.perf.now_ns() - t
+            }
+            let _ = g.next()
+            let s = g.stats()
+            std.sys.Stdio.write_out("${names[k]}: ${best(all)} ns, ${s.quads} quads in ${s.draws} draws\n")?
+        }
+    }
+}
