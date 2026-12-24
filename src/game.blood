@@ -71,6 +71,7 @@ pub linear struct Game {
     priv type: Type
     priv font: Font
     priv audio: Audio
+    priv dice: Random
     priv in: Input
     priv set: Setup
     priv base: Mat
@@ -93,6 +94,9 @@ pub linear struct Game {
     priv time: f64
     priv then: u64
     priv frames: u64
+    /// For tests: keep a picture of this frame here, and stop. Time then goes in steps of 1/60 second.
+    priv shot: str
+    priv shot_frame: u32
     priv fps: f32
     priv fps_frames: u64
     priv fps_time: f64
@@ -134,10 +138,15 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     s.start()
     let program = make_program(PIXEL_MAIN)?
     Gl.use_program(program)
+    let at: [u8; 1024] = [0; 1024]
+    let shot_frame: u32 = 0
+    let shot_len = Shim.shot(mut at, mut shot_frame)
+    let shot = said(at, shot_len)
+    let seed = if shot.len() > 0 { 1 } else { Sdl.ticks() ^ context }
     let g = Game {
-        s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, blend: .Alpha, stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), in: Input.new(), set: move set
+        s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, blend: .Alpha, stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), set: move set
         window, context, program, plain: program, programs: [], target: Target { fbo: 0, w: 0, h: 0 }, clipped: false, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
-        frames: 0, fps: 0.0, fps_frames: 0, fps_time: 0.0
+        frames: 0, shot: move shot, shot_frame, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
     g.measure()
     g.begin()
@@ -250,6 +259,10 @@ fn Game.begin(mut g: Game) needs { Host } {
 pub fn Game.next(mut g: Game) -> bool needs { Host } {
     if g.started {
         g.s.submit()
+        if g.shot.len() > 0 && g.frames + 1 == g.shot_frame.to_u64() {
+            let _ = try g.screenshot(g.shot.clone())
+            g.open = false
+        }
         g.s.was_drawn = g.s.drawn
         g.s.was_draws = g.s.draws
         g.s.drawn = 0
@@ -265,7 +278,7 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
     let took = (now - g.then).to_f64() / 1000000000.0
     g.then = now
     // After a long pause, such as a moved window, the game goes on as if it were short.
-    g.dt = if took > 0.1 { 0.1 } else { took.to_f32() }
+    g.dt = if g.shot.len() > 0 { 1.0 / 60.0 } else if took > 0.1 { 0.1 } else { took.to_f32() }
     g.time += g.dt.to_f64()
     g.fps_frames += 1
     g.fps_time += took

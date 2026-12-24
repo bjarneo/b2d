@@ -95,8 +95,8 @@ int b2d_file_save(const char *path, unsigned long n, const char *data, unsigned 
 }
 
 /* What b2d needs to know of an event. */
-typedef struct { unsigned kind, code, down, which; float x, y, dx, dy; } Event;
-enum { NOTHING, QUIT, KEY, BUTTON, MOTION, WHEEL, SIZED, FOCUS, PAD, AXIS, PAD_ADDED, PAD_GONE };
+typedef struct { unsigned kind, code, down, which; float x, y, dx, dy; unsigned char text[32]; } Event;
+enum { NOTHING, QUIT, KEY, BUTTON, MOTION, WHEEL, SIZED, FOCUS, PAD, AXIS, PAD_ADDED, PAD_GONE, TEXT };
 
 int b2d_poll(Event *to) {
 	SDL_Event e;
@@ -119,8 +119,14 @@ int b2d_poll(Event *to) {
 		*to = (Event){ PAD, e.gbutton.button, e.gbutton.down, e.gbutton.which }; break;
 	case SDL_EVENT_GAMEPAD_AXIS_MOTION:
 		*to = (Event){ AXIS, e.gaxis.axis, 0, e.gaxis.which, e.gaxis.value / 32767.0f }; break;
-	case SDL_EVENT_GAMEPAD_ADDED: *to = (Event){ PAD_ADDED, 0, 0, e.gdevice.which }; break;
-	case SDL_EVENT_GAMEPAD_REMOVED: *to = (Event){ PAD_GONE, 0, 0, e.gdevice.which }; break;
+	case SDL_EVENT_TEXT_INPUT:
+		to->kind = TEXT;
+		to->code = (unsigned)strlen(e.text.text);
+		if (to->code > 32) to->code = 0;
+		memcpy(to->text, e.text.text, to->code);
+		break;
+	case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e.gdevice.which); *to = (Event){ PAD_ADDED, 0, 0, e.gdevice.which }; break;
+	case SDL_EVENT_GAMEPAD_REMOVED: SDL_CloseGamepad(SDL_GetGamepadFromID(e.gdevice.which)); *to = (Event){ PAD_GONE, 0, 0, e.gdevice.which }; break;
 	}
 	return 1;
 }
@@ -316,4 +322,41 @@ unsigned long b2d_voice(int rate, int channels) {
 	v = SDL_CreateAudioStream(&spec, 0);
 	if (v && !SDL_BindAudioStream(speakers, v)) { SDL_DestroyAudioStream(v); v = 0; }
 	return (unsigned long)v;
+}
+
+int b2d_rumble(unsigned which, float low, float high, unsigned ms) {
+	return SDL_RumbleGamepad(SDL_GetGamepadFromID(which), (Uint16)(low * 65535), (Uint16)(high * 65535), ms);
+}
+
+/* The folder for a game's own files, which this makes. */
+unsigned long b2d_folder(const char *game, unsigned long n, char *to, unsigned long cap) {
+	char name[256];
+	char *path;
+	unsigned long size;
+	if (n > 255) n = 255;
+	memcpy(name, game, n);
+	name[n] = 0;
+	path = SDL_GetPrefPath(0, name);
+	size = give(path, to, cap);
+	SDL_free(path);
+	return size;
+}
+/* Write next to the old file first, so that a crash never leaves half of one. */
+int b2d_file_swap(const char *path, unsigned long n, const char *data, unsigned long size) {
+	char name[4096], next[4100];
+	if (n > 4095) return 0;
+	memcpy(name, path, n);
+	name[n] = 0;
+	SDL_snprintf(next, sizeof next, "%s.new", name);
+	if (!SDL_SaveFile(next, data, size)) return 0;
+	return SDL_RenamePath(next, name);
+}
+
+/* B2D_SHOT=60:picture.png asks for a picture of frame 60. Returns the length of the path. */
+unsigned long b2d_shot(char *to, unsigned long cap, unsigned *frame) {
+	const char *s = SDL_getenv("B2D_SHOT");
+	const char *path = s ? strchr(s, ':') : 0;
+	if (!path || !path[1]) return 0;
+	*frame = (unsigned)SDL_atoi(s);
+	return give(path + 1, to, cap);
 }

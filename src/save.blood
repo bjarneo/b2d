@@ -1,0 +1,26 @@
+/// The game's own files: scores, settings and saved games.
+namespace b2d
+
+/// Where a file with this name goes. A name is only a name, without folders.
+fn Game.saved(g: Game, name: str) -> str needs { Host } fails { Error } {
+    let bad = name.len() == 0 || name.eq(".") || name.eq("..")
+    for i in 0..name.len() { if name.byte(i) == '/' || name.byte(i) == 0 { bad = true } }
+    if bad { fail .NoFile { path: name.clone() } }
+    let to: [u8; 2048] = [0; 2048]
+    let n = Shim.folder(std.bytes.of_str(g.set.title), mut to)
+    if n == 0 { fail .NoFile { path: name.clone() } }
+    "${said(to, n)}${name}"
+}
+
+/// Keep text in a file, in the player's folder for games with this title. If the computer stops
+/// halfway, the old file is still there.
+pub fn Game.save(mut g: Game, name: str, text: str) needs { Host } fails { Error } {
+    let path = g.saved(name)?
+    if !Shim.file_swap(std.bytes.of_str(path), std.bytes.of_str(text)) { fail .NoFile { path } }
+}
+/// The text that `save` kept, or `.None` if there is no such file.
+pub fn Game.load(g: Game, name: str) -> Option<str> needs { Host } fails { Error } {
+    let path = g.saved(name)?
+    let bytes = try { read_file(path)? } catch { _ => return .None }
+    .Some(std.text.from_utf8_lossy(bytes))
+}

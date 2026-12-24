@@ -1,0 +1,122 @@
+/// Particles: fire, smoke, sparks and rain.
+namespace b2d
+
+/// What particles are like. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Spray {
+    /// New particles in a second.
+    rate: f32 = 50.0
+    /// How long each lives, in seconds: a random time between the two.
+    life: f32 = 1.0
+    life_most: f32 = 1.0
+    /// The direction and how far to both sides of it, in radians.
+    angle: f32 = 0.0
+    spread: f32 = 3.1415927
+    speed: f32 = 50.0
+    speed_most: f32 = 100.0
+    /// New ones start in a box of this size around the place.
+    width: f32 = 0.0
+    height: f32 = 0.0
+    /// What pulls them, and how quickly they slow down.
+    pull_x: f32 = 0.0
+    pull_y: f32 = 0.0
+    drag: f32 = 0.0
+    /// The size at the start and at the end.
+    size: f32 = 8.0
+    size_end: f32 = 0.0
+    color: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    color_end: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0 }
+    /// The most particles at one time.
+    most: u64 = 10000
+}
+
+@derive(Copy)
+struct Speck { x: f32, y: f32, vx: f32, vy: f32, age: f32, pace: f32 }
+
+pub struct Particles {
+    /// You can change this at any time.
+    spray: Spray
+    x: f32
+    y: f32
+    priv specks: Vec<Speck>
+    priv due: f32
+    priv dice: Random
+}
+
+pub fn Particles.new(s: Spray) -> Particles { Particles { spray: s, x: 0.0, y: 0.0, specks: [], due: 0.0, dice: Random.new(1) } }
+
+/// How many there are now.
+pub fn Particles.count(p: Particles) -> u64 { p.specks.len() }
+
+/// Add this many at once: an explosion.
+pub fn Particles.burst(mut p: Particles, n: u64) {
+    let s = p.spray
+    for _ in 0..n {
+        if p.specks.len() >= s.most { return }
+        let (sin, cos) = sin_cos(s.angle + p.dice.range(-s.spread, s.spread))
+        let v = p.dice.range(s.speed, s.speed_most)
+        let life = std.f32.max(p.dice.range(s.life, s.life_most), 0.001)
+        let x = p.x + p.dice.range(-0.5, 0.5) * s.width
+        let y = p.y + p.dice.range(-0.5, 0.5) * s.height
+        p.specks.push(Speck { x, y, vx: cos * v, vy: sin * v, age: 0.0, pace: 1.0 / life })
+    }
+}
+
+/// Let time pass: give it `game.dt()`.
+pub fn Particles.update(mut p: Particles, dt: f32) {
+    let ax = p.spray.pull_x * dt
+    let ay = p.spray.pull_y * dt
+    let slow = 1.0 / (1.0 + p.spray.drag * dt)
+    // The old ones close up, so that nothing is left between them.
+    let to: u64 = 0
+    for i in 0..p.specks.len() {
+        let s = p.specks[i]
+        s.age += s.pace * dt
+        if s.age < 1.0 {
+            s.vx = (s.vx + ax) * slow
+            s.vy = (s.vy + ay) * slow
+            s.x += s.vx * dt
+            s.y += s.vy * dt
+            p.specks[to] = s
+            to += 1
+        }
+    }
+    p.specks.truncate(to)
+    p.due += p.spray.rate * dt
+    let n = std.f32.floor(p.due)
+    p.due -= n
+    if n > 0.0 { p.burst(n.to_u64()) }
+}
+
+/// Draw particles as soft circles.
+pub fn Game.particles(mut g: Game, p: Particles) needs { Host } {
+    let color = g.color
+    for s in p.specks {
+        let r = (p.spray.size + (p.spray.size_end - p.spray.size) * s.age) * 0.5
+        g.color(p.spray.color.mix(p.spray.color_end, s.age))
+        g.circle(s.x, s.y, r)
+    }
+    g.color = color
+}
+/// Draw particles as an image.
+pub fn Game.particles_as(mut g: Game, p: Particles, i: Image) needs { Host } {
+    let color = g.color
+    let middle = i.centered()
+    for s in p.specks {
+        let k = (p.spray.size + (p.spray.size_end - p.spray.size) * s.age) / i.w
+        g.color(p.spray.color.mix(p.spray.color_end, s.age))
+        g.place(middle, Place { x: s.x, y: s.y, sx: k, sy: k })
+    }
+    g.color = color
+}
+
+test "particles live as long as they should" {
+    let p = Particles.new(Spray { rate: 100.0, life: 0.5, life_most: 0.5, pull_y: 100.0 })
+    for _ in 0..100u32 { p.update(0.01) }
+    assert p.count() >= 48 && p.count() <= 52
+    p.spray.rate = 0.0
+    for _ in 0..51u32 { p.update(0.01) }
+    assert p.count() == 0
+    p.burst(20)
+    assert p.count() == 20
+}

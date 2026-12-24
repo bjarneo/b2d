@@ -1,0 +1,25 @@
+/// The smallest useful game: a circle that you move with the arrow keys.
+namespace hello
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Hello" })?
+        defer g.close()
+        let x = g.width() / 2.0
+        let y = g.height() / 2.0
+
+        while g.next() {
+            let step = 400.0 * g.dt()
+            if g.down(.Left) { x -= step }
+            if g.down(.Right) { x += step }
+            if g.down(.Up) { y -= step }
+            if g.down(.Down) { y += step }
+            if g.pressed(.Escape) { g.quit() }
+
+            g.color(b2d.hex(0xFF3B4E))
+            g.circle(x, y, 50.0)
+            g.color(b2d.hex(0xFFFFFF))
+            g.text("Hello from b2d. Press the arrow keys.", 20.0, 20.0)
+        }
+    }
+}
