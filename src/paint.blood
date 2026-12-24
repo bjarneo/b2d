@@ -1,0 +1,354 @@
+/// Drawing: colours, transforms, images and shapes.
+namespace b2d
+
+/// A colour. Each part goes from 0 to 1, and `a` is how solid it is.
+@derive(Copy, Eq)
+pub struct Color { r: f32, g: f32, b: f32, a: f32 = 1.0 }
+
+/// A colour from its hexadecimal number, such as `0xFF3B4E`.
+pub fn hex(rgb: u32) -> Color {
+    Color { r: ((rgb >> 16) & 255).to_f32() / 255.0, g: ((rgb >> 8) & 255).to_f32() / 255.0, b: (rgb & 255).to_f32() / 255.0 }
+}
+/// The same colour, more or less solid.
+pub fn Color.with_alpha(c: Color, a: f32) -> Color { Color { a, ..c } }
+/// A colour between this one (0) and another (1).
+pub fn Color.mix(c: Color, to: Color, k: f32) -> Color {
+    Color { r: c.r + (to.r - c.r) * k, g: c.g + (to.g - c.g) * k, b: c.b + (to.b - c.b) * k, a: c.a + (to.a - c.a) * k }
+}
+
+@inline
+fn part(v: f32) -> u32 { (std.f32.min(std.f32.max(v, 0.0), 1.0) * 255.0 + 0.5).to_u32() }
+@inline
+fn pack(c: Color) -> u32 { part(c.r) | (part(c.g) << 8) | (part(c.b) << 16) | (part(c.a) << 24) }
+
+/// Draw in this colour from now on. Images are tinted by it.
+@inline
+pub fn Game.color(mut g: Game, c: Color) { g.color = pack(c) }
+
+/// How colours go over what is there, from now on.
+pub fn Game.blend(mut g: Game, b: Blend) needs { Host } {
+    // `Alpha` and `Add` are the same to OpenGL, so they mix freely.
+    let was = blend_code(g.blend)
+    let code = blend_code(b)
+    g.blend = b
+    g.flags = if b is .Add { ADD } else { 0 }
+    if code == was { return }
+    g.s.submit()
+    Gl.blend_func(code >> 16, code & 0xFFFF)
+}
+fn blend_code(b: Blend) -> u32 {
+    match b {
+        .Alpha | .Add => 0x10303
+        .Multiply => 0x3060303
+        .Screen => 0x10301
+        .Replace => 0x10000
+    }
+}
+
+/// The width of outlines and lines from now on.
+@inline
+pub fn Game.line_width(mut g: Game, w: f32) { g.width = w }
+
+// Transforms.
+
+/// Sine and cosine together, right to about 1 part in 10 million. Without branches, so it is quick.
+@inline
+fn sin_cos(angle: f32) -> (f32, f32) {
+    if angle == 0.0 { return (0.0, 1.0) }
+    // Far from 0 there are too few digits left for the short way.
+    if !(std.f32.abs(angle) < 8192.0) { return std.f32.sin_cos(angle) }
+    let k = std.f32.floor(angle * 0.63661975 + 0.5)
+    let r = angle - k * 1.5703125 - k * 0.00048351288 - k * 0.00000031385570
+    let z = r * r
+    let s = r + r * z * (-0.16666655 + z * (0.0083321609 - z * 0.00019515296))
+    let c = 1.0 - z * 0.5 + z * z * (0.041666646 + z * (-0.0013887316 + z * 0.000024433157))
+    let q = k.to_i32() & 3
+    if q == 0 { (s, c) } else if q == 1 { (c, -s) } else if q == 2 { (-s, -c) } else { (-c, s) }
+}
+
+/// Keep the transform, to come back to it with `pop`.
+pub fn Game.push(mut g: Game) { g.stack.push(g.m) }
+pub fn Game.pop(mut g: Game) { 
+    assert g.stack.len() > 0
+    g.m = g.stack.pop() ?? g.base
+ }
+/// Move everything that is drawn after this.
+@inline
+pub fn Game.move_by(mut g: Game, x: f32, y: f32) {
+    g.m.x += g.m.a * x + g.m.c * y
+    g.m.y += g.m.b * x + g.m.d * y
+}
+/// Turn everything that is drawn after this, clockwise, in radians.
+pub fn Game.turn(mut g: Game, angle: f32) {
+    let (s, c) = sin_cos(angle)
+    let m = g.m
+    g.m.a = m.a * c + m.c * s
+    g.m.b = m.b * c + m.d * s
+    g.m.c = m.c * c - m.a * s
+    g.m.d = m.d * c - m.b * s
+}
+/// Make everything that is drawn after this larger or smaller.
+pub fn Game.scale(mut g: Game, x: f32, y: f32) {
+    g.m.a *= x
+    g.m.b *= x
+    g.m.c *= y
+    g.m.d *= y
+    g.m.scale *= std.f32.sqrt(std.f32.abs(x * y))
+}
+/// Look at a point: it goes to the middle of the picture.
+pub fn Game.camera(mut g: Game, x: f32, y: f32, zoom: f32, angle: f32) {
+    g.m = g.base
+    g.move_by(g.w * 0.5, g.h * 0.5)
+    if angle != 0.0 { g.turn(-angle) }
+    g.scale(zoom, zoom)
+    g.move_by(-x, -y)
+}
+/// Back to the plain picture, for scores and menus over the world.
+pub fn Game.reset(mut g: Game) { g.m = g.base }
+
+/// Where a point of the picture is in the world, as the transform is now.
+pub fn Game.to_world(g: Game, x: f32, y: f32) -> (f32, f32) {
+    let px = g.base.a * x + g.base.x - g.m.x
+    let py = g.base.d * y + g.base.y - g.m.y
+    let k = 1.0 / (g.m.a * g.m.d - g.m.b * g.m.c)
+    ((g.m.d * px - g.m.c * py) * k, (g.m.a * py - g.m.b * px) * k)
+}
+
+// Images.
+
+/// A texture on the graphics card.
+@derive(Copy)
+struct Texture { id: u32, w: f32, h: f32 }
+
+/// An image, or a part of one. It is small, so copy it freely.
+@derive(Copy)
+pub struct Image {
+    priv t: Texture
+    priv q0: u32
+    priv q1: u32
+    priv x: f32
+    priv y: f32
+    /// Its size.
+    w: f32
+    h: f32
+    /// The point that goes to the place where you draw it, and that it turns around.
+    ox: f32
+    oy: f32
+}
+
+/// How to place an image. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Place {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// Clockwise, in radians.
+    angle: f32 = 0.0
+    /// Its size against the file's. A negative number mirrors it.
+    sx: f32 = 1.0
+    sy: f32 = 1.0
+}
+
+/// Load an image: PNG, JPEG, WebP, GIF or BMP.
+pub fn Game.load_image(mut g: Game, path: str) -> Image needs { Host } fails { Error } {
+    let bytes = read_file(path)?
+    let i = try { image.decode(bytes, image.Caps {})? } catch { _ => fail .BadFile { path: path.clone() } }
+    g.make_image(i.w, i.h, move i.pixels)
+}
+
+/// An image from its pixels: 4 bytes each, red, green, blue and alpha.
+pub fn Game.make_image(mut g: Game, w: u32, h: u32, move pixels: Vec<u8>) -> Image needs { Host } {
+    assert pixels.len() == w.to_u64() * h.to_u64() * 4 && w <= 16383 && h <= 16383
+    // Colours are kept multiplied by their alpha, so that edges stay clean.
+    for i in 0..pixels.len() / 4 {
+        let a = pixels[i * 4 + 3].to_u32()
+        if a != 255 { for k in 0..3 { pixels[i * 4 + k] = ((pixels[i * 4 + k].to_u32() * a + 127) / 255).to_u8() } }
+    }
+    let id: u32 = 0
+    Gl.create_textures(0x0DE1, 1, mut id)
+    let sharp = g.set.filter is .Sharp
+    let levels: i32 = 1
+    let most = if w > h { w } else { h }
+    if !sharp { while most >> levels.to_u32() != 0 { levels += 1 } }
+    Gl.tex_storage(id, levels, 0x8058, w.to_i32(), h.to_i32())
+    Gl.tex_sub(id, 0, 0, 0, w.to_i32(), h.to_i32(), 0x1908, 0x1401, pixels)
+    if levels > 1 { Gl.tex_mips(id) }
+    Gl.tex_param(id, 0x2801, if sharp { 0x2600 } else { 0x2703 })
+    Gl.tex_param(id, 0x2800, if sharp { 0x2600 } else { 0x2601 })
+    Gl.tex_param(id, 0x2802, 0x812F)
+    Gl.tex_param(id, 0x2803, 0x812F)
+    let t = Texture { id, w: w.to_f32(), h: h.to_f32() }
+    Image { t, q0: 0, q1: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, ox: 0.0, oy: 0.0 }.part(0.0, 0.0, t.w, t.h)
+}
+
+@inline fn quarter(x: f32) -> u32 { (std.f32.min(std.f32.max(x, 0.0), 16383.0) * 4.0 + 0.5).to_u32() }
+
+/// A part of the image, such as one picture of a sheet.
+pub fn Image.part(i: Image, x: f32, y: f32, w: f32, h: f32) -> Image {
+    let left = i.x + x
+    let top = i.y + y
+    Image { x: left, y: top, w, h, ox: 0.0, oy: 0.0, q0: quarter(left) | (quarter(top) << 16), q1: quarter(left + w) | (quarter(top + h) << 16), ..i }
+}
+/// Picture number `n` of a sheet with pictures of this size, from the top left, row by row.
+pub fn Image.cell(i: Image, n: u32, w: f32, h: f32) -> Image {
+    let across = (i.w / w).to_u32()
+    i.part((n % across).to_f32() * w, (n / across).to_f32() * h, w, h)
+}
+/// The same image, placed and turned by another point of it: (0, 0) is its top left, (1, 1) its bottom right.
+pub fn Image.anchored(i: Image, x: f32, y: f32) -> Image { Image { ox: i.w * x, oy: i.h * y, ..i } }
+/// The same image, placed and turned by its middle.
+pub fn Image.centered(i: Image) -> Image { i.anchored(0.5, 0.5) }
+
+/// Draw an image at a point.
+@inline
+pub fn Game.image(mut g: Game, i: Image, x: f32, y: f32) needs { Host } {
+    g.s.pick(i.t)
+    let m = g.m
+    let px = x - i.ox
+    let py = y - i.oy
+    g.s.put(One {
+        a: m.a * i.w, b: m.b * i.w, c: m.c * i.h, d: m.d * i.h, x: m.a * px + m.c * py + m.x, y: m.b * px + m.d * py + m.y
+        q0: i.q0, q1: i.q1, color: g.color, kind: g.s.slot | g.flags
+    })
+}
+
+/// Draw an image turned or scaled.
+@inline
+pub fn Game.place(mut g: Game, i: Image, p: Place) needs { Host } {
+    g.s.pick(i.t)
+    let m = g.m
+    let (s, c) = sin_cos(p.angle)
+    let a = m.a * c + m.c * s
+    let b = m.b * c + m.d * s
+    let e = m.c * c - m.a * s
+    let f = m.d * c - m.b * s
+    let ox = i.ox * p.sx
+    let oy = i.oy * p.sy
+    g.s.put(One {
+        a: a * p.sx * i.w, b: b * p.sx * i.w, c: e * p.sy * i.h, d: f * p.sy * i.h
+        x: m.a * p.x + m.c * p.y + m.x - a * ox - e * oy, y: m.b * p.x + m.d * p.y + m.y - b * ox - f * oy
+        q0: i.q0, q1: i.q1, color: g.color, kind: g.s.slot | g.flags
+    })
+}
+
+// Shapes.
+
+@inline fn sixteenth(x: f32) -> u32 { (std.f32.min(std.f32.max(x, 0.0), 4095.0) * 16.0 + 0.5).to_u32() }
+
+/// A shape in a box. `radius` and `thick` are in the game's units.
+@inline
+fn Game.boxed(mut g: Game, kind: u32, x: f32, y: f32, w: f32, h: f32, radius: f32, thick: f32) needs { Host } {
+    let m = g.m
+    g.s.put(One {
+        a: m.a * w, b: m.b * w, c: m.c * h, d: m.d * h, x: m.a * x + m.c * y + m.x, y: m.b * x + m.d * y + m.y
+        q0: sixteenth(radius * m.scale) | (sixteenth(thick * m.scale) << 16), q1: 0, color: g.color, kind: kind | g.flags
+    })
+}
+
+/// A filled rectangle.
+@inline
+pub fn Game.rect(mut g: Game, x: f32, y: f32, w: f32, h: f32) needs { Host } { g.boxed(BOX, x, y, w, h, 0.0, 0.0) }
+/// A filled rectangle with round corners.
+@inline
+pub fn Game.round_rect(mut g: Game, x: f32, y: f32, w: f32, h: f32, radius: f32) needs { Host } { g.boxed(BOX, x, y, w, h, radius, 0.0) }
+/// The outline of a rectangle. A radius makes the corners round. Every outline stays inside its shape.
+@inline
+pub fn Game.rect_line(mut g: Game, x: f32, y: f32, w: f32, h: f32, radius: f32) needs { Host } { g.boxed(FRAME, x, y, w, h, radius, g.width) }
+/// A filled circle.
+@inline
+pub fn Game.circle(mut g: Game, x: f32, y: f32, r: f32) needs { Host } { g.boxed(DISC, x - r, y - r, r * 2.0, r * 2.0, 0.0, 0.0) }
+/// The outline of a circle.
+@inline
+pub fn Game.circle_line(mut g: Game, x: f32, y: f32, r: f32) needs { Host } { g.boxed(RING, x - r, y - r, r * 2.0, r * 2.0, 0.0, g.width) }
+pub fn Game.ellipse(mut g: Game, x: f32, y: f32, rx: f32, ry: f32) needs { Host } { g.boxed(DISC, x - rx, y - ry, rx * 2.0, ry * 2.0, 0.0, 0.0) }
+pub fn Game.ellipse_line(mut g: Game, x: f32, y: f32, rx: f32, ry: f32) needs { Host } { g.boxed(RING, x - rx, y - ry, rx * 2.0, ry * 2.0, 0.0, g.width) }
+
+const TAU: f32 = 6.2831855
+
+/// Part of a full turn as a 16-bit number.
+fn sixteen(angle: f32) -> u32 {
+    let k = angle / TAU
+    ((k - std.f32.floor(k)) * 65535.0 + 0.5).to_u32()
+}
+fn Game.slice(mut g: Game, x: f32, y: f32, r: f32, from: f32, to: f32, thick: f32) needs { Host } {
+    let size = std.f32.abs(to - from)
+    if size == 0.0 { return }
+    let start = if to < from { to } else { from }
+    let m = g.m
+    let left = x - r
+    let top = y - r
+    g.s.put(One {
+        a: m.a * r * 2.0, b: m.b * r * 2.0, c: m.c * r * 2.0, d: m.d * r * 2.0, x: m.a * left + m.c * top + m.x, y: m.b * left + m.d * top + m.y
+        q0: sixteenth(thick * m.scale) << 16, q1: sixteen(start) | ((if size >= TAU { 65535 } else { (size / TAU * 65535.0 + 0.5).to_u32() }) << 16)
+        color: g.color, kind: PIE | g.flags
+    })
+}
+/// A slice of a circle, from one angle to another, clockwise from the right.
+pub fn Game.pie(mut g: Game, x: f32, y: f32, r: f32, from: f32, to: f32) needs { Host } { g.slice(x, y, r, from, to, 0.0) }
+/// A part of the outline of a circle.
+pub fn Game.arc(mut g: Game, x: f32, y: f32, r: f32, from: f32, to: f32) needs { Host } { g.slice(x, y, r, from, to, g.width) }
+
+/// A line with round ends.
+@inline
+pub fn Game.line(mut g: Game, x0: f32, y0: f32, x1: f32, y1: f32) needs { Host } {
+    let m = g.m
+    let half = g.width * 0.5
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    // Half the width, along the line and across it.
+    let ux = if len > 0.0 { dx / len * half } else { half }
+    let uy = if len > 0.0 { dy / len * half } else { 0.0 }
+    let ax = dx + ux * 2.0
+    let ay = dy + uy * 2.0
+    let bx = uy * -2.0
+    let by = ux * 2.0
+    let x = x0 - ux + uy
+    let y = y0 - uy - ux
+    g.s.put(One {
+        a: m.a * ax + m.c * ay, b: m.b * ax + m.d * ay, c: m.a * bx + m.c * by, d: m.b * bx + m.d * by, x: m.a * x + m.c * y + m.x, y: m.b * x + m.d * y + m.y
+        q0: sixteenth(half * m.scale), q1: 0, color: g.color, kind: BOX | g.flags
+    })
+}
+/// Lines from point to point. The list holds x and y in turn.
+pub fn Game.lines(mut g: Game, points: [f32]) needs { Host } {
+    let i: u64 = 3
+    while i < points.len() {
+        g.line(points[i - 3], points[i - 2], points[i - 1], points[i])
+        i += 2
+    }
+}
+
+/// A filled triangle.
+pub fn Game.triangle(mut g: Game, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32) needs { Host } { g.corners(x0, y0, x1, y1, x2, y2, 7) }
+
+/// A triangle where only the sides in `soft` get a soft edge: 1 is opposite the first corner, 2 the second, 4 the third.
+fn Game.corners(mut g: Game, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, soft: u32) needs { Host } {
+    let m = g.m
+    g.s.put(One {
+        a: m.a * x0 + m.c * y0 + m.x, b: m.b * x0 + m.d * y0 + m.y, c: m.a * x1 + m.c * y1 + m.x, d: m.b * x1 + m.d * y1 + m.y
+        x: m.a * x2 + m.c * y2 + m.x, y: m.b * x2 + m.d * y2 + m.y, q0: soft, q1: 0, color: g.color, kind: CORNERS | g.flags
+    })
+}
+
+/// A filled shape with corners at these points: x and y in turn. It must not have dents.
+pub fn Game.polygon(mut g: Game, points: [f32]) needs { Host } {
+    let n = points.len() / 2
+    if n < 3 { return }
+    for i in 1..n - 1 {
+        let soft: u32 = 1
+        if i == 1 { soft |= 4 }
+        if i == n - 2 { soft |= 2 }
+        g.corners(points[0], points[1], points[i * 2], points[i * 2 + 1], points[i * 2 + 2], points[i * 2 + 3], soft)
+    }
+}
+
+test "sin_cos is close everywhere" {
+    let worst: f32 = 0.0
+    for i in 0..400000 {
+        let x = (i.to_f32() - 200000.0) * 0.0007
+        let (s, c) = sin_cos(x)
+        let (s1, c1) = std.f32.sin_cos(x)
+        worst = std.f32.max(worst, std.f32.max(std.f32.abs(s - s1), std.f32.abs(c - c1)))
+    }
+    assert worst < 0.000001
+}

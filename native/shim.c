@@ -1,0 +1,355 @@
+/* The few things that need raw memory: b2d's own code has none. */
+#include <SDL3/SDL.h>
+#include <immintrin.h>
+#include <string.h>
+#include <mpg123.h>
+#include <vorbis/vorbisfile.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include FT_OUTLINE_H
+
+typedef unsigned int GLenum;
+extern GLenum glCreateShader(GLenum);
+extern void glShaderSource(GLenum, int, const char *const *, const int *);
+extern void glCompileShader(GLenum);
+extern void glGetShaderiv(GLenum, GLenum, int *);
+extern void glGetShaderInfoLog(GLenum, int, int *, char *);
+extern void glDeleteShader(GLenum);
+extern void glLinkProgram(GLenum);
+extern void glGetProgramiv(GLenum, GLenum, int *);
+extern void glGetProgramInfoLog(GLenum, int, int *, char *);
+extern const unsigned char *glGetString(GLenum);
+
+/* Copy to memory that the GPU reads, past the cache. Whole blocks of 64 bytes; `to` is aligned to 32. */
+__attribute__((target("avx2"))) void b2d_stream(char *to, const char *from, unsigned long n) {
+	for (unsigned long i = 0; i < n; i += 64) {
+		_mm256_stream_si256((__m256i *)(to + i), _mm256_loadu_si256((const __m256i *)(from + i)));
+		_mm256_stream_si256((__m256i *)(to + i + 32), _mm256_loadu_si256((const __m256i *)(from + i + 32)));
+	}
+	_mm_sfence();
+}
+
+/* Compile one stage. Returns 0 and a message in `log` if it fails. */
+unsigned b2d_shader(GLenum kind, const char *src, unsigned long n, char *log, unsigned long cap, int *len) {
+	GLenum s = glCreateShader(kind);
+	int size = (int)n, ok = 0;
+	glShaderSource(s, 1, &src, &size);
+	glCompileShader(s);
+	glGetShaderiv(s, 0x8B81, &ok);
+	*len = 0;
+	if (ok) return s;
+	glGetShaderInfoLog(s, (int)cap, len, log);
+	glDeleteShader(s);
+	return 0;
+}
+
+int b2d_link(GLenum p, char *log, unsigned long cap, int *len) {
+	int ok = 0;
+	glLinkProgram(p);
+	glGetProgramiv(p, 0x8B82, &ok);
+	*len = 0;
+	if (!ok) glGetProgramInfoLog(p, (int)cap, len, log);
+	return ok;
+}
+
+/* Text that a library keeps, copied out. Returns its length. */
+static unsigned long give(const char *s, char *to, unsigned long cap) {
+	unsigned long n = s ? strlen(s) : 0;
+	if (n > cap) n = cap;
+	memcpy(to, s ? s : "", n);
+	return n;
+}
+unsigned long b2d_sdl_error(char *to, unsigned long cap) { return give(SDL_GetError(), to, cap); }
+unsigned long b2d_gl_name(GLenum what, char *to, unsigned long cap) { return give((const char *)glGetString(what), to, cap); }
+
+unsigned long b2d_window(const char *title, unsigned long n, int w, int h, unsigned long flags) {
+	char name[256];
+	if (n > 255) n = 255;
+	memcpy(name, title, n);
+	name[n] = 0;
+	return (unsigned long)SDL_CreateWindow(name, w, h, flags);
+}
+int b2d_retitle(unsigned long window, const char *title, unsigned long n) {
+	char name[256];
+	if (n > 255) n = 255;
+	memcpy(name, title, n);
+	name[n] = 0;
+	return SDL_SetWindowTitle((SDL_Window *)window, name);
+}
+
+/* The rest of a file that b2d_file in files.c opened. */
+void b2d_file_take(unsigned long file, char *to, unsigned long n) { memcpy(to, (void *)file, n); SDL_free((void *)file); }
+int b2d_file_save(const char *path, unsigned long n, const char *data, unsigned long size) {
+	char name[4096];
+	if (n > 4095) return 0;
+	memcpy(name, path, n);
+	name[n] = 0;
+	return SDL_SaveFile(name, data, size);
+}
+
+/* What b2d needs to know of an event. */
+typedef struct { unsigned kind, code, down, which; float x, y, dx, dy; unsigned char text[32]; } Event;
+enum { NOTHING, QUIT, KEY, BUTTON, MOTION, WHEEL, SIZED, FOCUS, PAD, AXIS, PAD_ADDED, PAD_GONE, TEXT };
+
+int b2d_poll(Event *to) {
+	SDL_Event e;
+	if (!SDL_PollEvent(&e)) return 0;
+	*to = (Event){ 0 };
+	switch (e.type) {
+	case SDL_EVENT_QUIT: to->kind = QUIT; break;
+	case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
+		if (e.key.repeat) break;
+		*to = (Event){ KEY, e.key.scancode, e.key.down, 0 }; break;
+	case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP:
+		*to = (Event){ BUTTON, e.button.button, e.button.down, 0, e.button.x, e.button.y }; break;
+	case SDL_EVENT_MOUSE_MOTION:
+		*to = (Event){ MOTION, 0, 0, 0, e.motion.x, e.motion.y, e.motion.xrel, e.motion.yrel }; break;
+	case SDL_EVENT_MOUSE_WHEEL: *to = (Event){ WHEEL, 0, 0, 0, e.wheel.x, e.wheel.y }; break;
+	case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: to->kind = SIZED; break;
+	case SDL_EVENT_WINDOW_FOCUS_GAINED: *to = (Event){ FOCUS, 0, 1 }; break;
+	case SDL_EVENT_WINDOW_FOCUS_LOST: *to = (Event){ FOCUS, 0, 0 }; break;
+	case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
+		*to = (Event){ PAD, e.gbutton.button, e.gbutton.down, e.gbutton.which }; break;
+	case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+		*to = (Event){ AXIS, e.gaxis.axis, 0, e.gaxis.which, e.gaxis.value / 32767.0f }; break;
+	case SDL_EVENT_TEXT_INPUT:
+		to->kind = TEXT;
+		to->code = (unsigned)strlen(e.text.text);
+		if (to->code > 32) to->code = 0;
+		memcpy(to->text, e.text.text, to->code);
+		break;
+	case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e.gdevice.which); *to = (Event){ PAD_ADDED, 0, 0, e.gdevice.which }; break;
+	case SDL_EVENT_GAMEPAD_REMOVED: SDL_CloseGamepad(SDL_GetGamepadFromID(e.gdevice.which)); *to = (Event){ PAD_GONE, 0, 0, e.gdevice.which }; break;
+	}
+	return 1;
+}
+
+/* Fonts. A face keeps its own copy of the file. */
+extern const unsigned char b2d_vera[];
+extern const unsigned long b2d_vera_size;
+static FT_Library type;
+
+unsigned long b2d_face(const unsigned char *data, unsigned long n) {
+	FT_Face face;
+	unsigned char *own;
+	if (!type && FT_Init_FreeType(&type)) return 0;
+	if (!n) { data = b2d_vera; n = b2d_vera_size; }
+	own = SDL_malloc(n);
+	memcpy(own, data, n);
+	if (FT_New_Memory_Face(type, own, (FT_Long)n, 0, &face)) { SDL_free(own); return 0; }
+	face->generic.data = own;
+	return (unsigned long)face;
+}
+void b2d_face_done(unsigned long at) {
+	FT_Face face = (FT_Face)at;
+	void *own = face->generic.data;
+	FT_Done_Face(face);
+	SDL_free(own);
+}
+
+/* Measures for a size of one, so that they hold for every size. */
+void b2d_face_info(unsigned long at, float *ascent, float *line, int *kerned) {
+	FT_Face f = (FT_Face)at;
+	float em = f->units_per_EM ? f->units_per_EM : 1;
+	*ascent = f->ascender / em;
+	*line = f->height / em;
+	*kerned = FT_HAS_KERNING(f) != 0;
+}
+
+typedef struct { unsigned index; int w, h, left, top; float advance; } Drawn;
+
+/* Draw a letter, `pixels` high and `sub` quarters of a pixel to the right, in 8-bit grey.
+   Returns 0 if the font does not have it. */
+int b2d_letter(unsigned long at, unsigned pixels, unsigned code, unsigned sub, Drawn *to, unsigned char *out, unsigned long cap) {
+	FT_Face f = (FT_Face)at;
+	unsigned i = FT_Get_Char_Index(f, code);
+	FT_Bitmap *b;
+	*to = (Drawn){ i };
+	FT_Set_Pixel_Sizes(f, 0, pixels);
+	if (FT_Load_Glyph(f, i, FT_LOAD_TARGET_LIGHT)) return 0;
+	to->advance = f->glyph->linearHoriAdvance / 65536.0f / pixels;
+	if (f->glyph->format == FT_GLYPH_FORMAT_OUTLINE && sub) FT_Outline_Translate(&f->glyph->outline, sub * 16, 0);
+	if (FT_Render_Glyph(f->glyph, FT_RENDER_MODE_NORMAL)) return 0;
+	b = &f->glyph->bitmap;
+	if (b->pixel_mode != FT_PIXEL_MODE_GRAY || (unsigned long)b->width * b->rows > cap) return i != 0;
+	to->w = (int)b->width;
+	to->h = (int)b->rows;
+	to->left = f->glyph->bitmap_left;
+	to->top = f->glyph->bitmap_top;
+	for (unsigned y = 0; y < b->rows; y++) memcpy(out + y * b->width, b->buffer + (long)y * b->pitch, b->width);
+	return i != 0;
+}
+
+/* Kerning for a size of one. */
+float b2d_kern(unsigned long at, unsigned a, unsigned b) {
+	FT_Face f = (FT_Face)at;
+	FT_Vector v = { 0 };
+	FT_Get_Kerning(f, a, b, FT_KERNING_UNSCALED, &v);
+	return (float)v.x / f->units_per_EM;
+}
+
+/* Sound files. A song reads its file from its own copy of it, a piece at a time, as 16-bit numbers. */
+typedef struct {
+	enum { WAV, VORBIS, MP3 } kind;
+	int rate, channels;
+	char *data;
+	size_t size, at;
+	OggVorbis_File ogg;
+	mpg123_handle *mp3;
+} Song;
+
+static size_t song_read(void *to, size_t size, size_t n, void *from) {
+	Song *s = from;
+	size_t left = (s->size - s->at) / size;
+	if (n > left) n = left;
+	memcpy(to, s->data + s->at, n * size);
+	s->at += n * size;
+	return n;
+}
+static int song_seek(void *from, ogg_int64_t to, int whence) {
+	Song *s = from;
+	ogg_int64_t at = whence == SEEK_SET ? to : whence == SEEK_CUR ? (ogg_int64_t)s->at + to : (ogg_int64_t)s->size + to;
+	if (at < 0 || at > (ogg_int64_t)s->size) return -1;
+	s->at = (size_t)at;
+	return 0;
+}
+static long song_tell(void *from) { return (long)((Song *)from)->at; }
+static ssize_t mp3_read(void *from, void *to, size_t n) { return (ssize_t)song_read(to, 1, n, from); }
+static off_t mp3_seek(void *from, off_t to, int whence) { return song_seek(from, to, whence) ? -1 : (off_t)((Song *)from)->at; }
+
+void b2d_song_done(unsigned long at) {
+	Song *s = (Song *)at;
+	if (s->kind == VORBIS) ov_clear(&s->ogg);
+	if (s->kind == MP3 && s->mp3) mpg123_delete(s->mp3);
+	SDL_free(s->data);
+	SDL_free(s);
+}
+
+unsigned long b2d_song(const char *data, unsigned long n, int *rate, int *channels) {
+	Song *s = SDL_calloc(1, sizeof *s);
+	if (n > 12 && !memcmp(data, "RIFF", 4)) {
+		SDL_AudioSpec spec, want;
+		Uint8 *raw, *out;
+		Uint32 size;
+		int len;
+		if (!SDL_LoadWAV_IO(SDL_IOFromConstMem(data, n), 1, &spec, &raw, &size)) goto bad;
+		want = spec;
+		want.format = SDL_AUDIO_S16;
+		if (want.channels > 2) want.channels = 2;
+		if (!SDL_ConvertAudioSamples(&spec, raw, (int)size, &want, &out, &len)) { SDL_free(raw); goto bad; }
+		SDL_free(raw);
+		*s = (Song){ WAV, want.freq, want.channels, (char *)out, (size_t)len };
+	} else {
+		s->data = SDL_malloc(n + 1);
+		memcpy(s->data, data, n);
+		s->size = n;
+		if (n > 4 && !memcmp(data, "OggS", 4)) {
+			vorbis_info *info;
+			if (ov_open_callbacks(s, &s->ogg, 0, 0, (ov_callbacks){ song_read, song_seek, 0, song_tell })) goto bad;
+			s->kind = VORBIS;
+			info = ov_info(&s->ogg, -1);
+			s->rate = (int)info->rate;
+			s->channels = info->channels;
+		} else {
+			long hz;
+			int encoding;
+			s->kind = MP3;
+			mpg123_init();
+			s->mp3 = mpg123_new(0, 0);
+			if (!s->mp3) goto bad;
+			mpg123_param(s->mp3, MPG123_ADD_FLAGS, MPG123_QUIET, 0);
+			mpg123_replace_reader_handle(s->mp3, mp3_read, mp3_seek, 0);
+			if (mpg123_open_handle(s->mp3, s) || mpg123_getformat(s->mp3, &hz, &s->channels, &encoding)) goto bad;
+			mpg123_format_none(s->mp3);
+			mpg123_format(s->mp3, hz, s->channels, MPG123_ENC_SIGNED_16);
+			s->rate = (int)hz;
+		}
+	}
+	if (s->channels < 1 || s->channels > 2 || s->rate < 1) goto bad;
+	*rate = s->rate;
+	*channels = s->channels;
+	return (unsigned long)s;
+bad:
+	b2d_song_done((unsigned long)s);
+	return 0;
+}
+
+/* Fill `to` with up to `n` numbers. Fewer means that the song has ended. */
+unsigned long b2d_song_more(unsigned long at, short *to, unsigned long n) {
+	Song *s = (Song *)at;
+	char *p = (char *)to;
+	size_t want = n * 2, have = 0;
+	if (s->kind == WAV) return song_read(p, 2, n, s);
+	while (have < want) {
+		if (s->kind == VORBIS) {
+			int part, got = (int)ov_read(&s->ogg, p + have, (int)(want - have > 65536 ? 65536 : want - have), 0, 2, 1, &part);
+			if (got == OV_HOLE) continue;
+			if (got <= 0) break;
+			have += (size_t)got;
+		} else {
+			size_t got = 0;
+			int r = mpg123_read(s->mp3, (void *)(p + have), want - have, &got);
+			have += got;
+			if (r != MPG123_OK && r != MPG123_NEW_FORMAT) break;
+		}
+	}
+	return have / 2;
+}
+void b2d_song_again(unsigned long at) {
+	Song *s = (Song *)at;
+	if (s->kind == VORBIS) ov_pcm_seek(&s->ogg, 0);
+	else if (s->kind == MP3) mpg123_seek(s->mp3, 0, SEEK_SET);
+	else s->at = 0;
+}
+
+/* A way to the speakers for sound of this kind. SDL mixes all that are open. */
+unsigned long b2d_voice(int rate, int channels) {
+	static SDL_AudioDeviceID speakers;
+	SDL_AudioSpec spec = { SDL_AUDIO_S16, channels, rate };
+	SDL_AudioStream *v;
+	if (!speakers) {
+		if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0;
+		speakers = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, 0);
+		if (!speakers) return 0;
+	}
+	v = SDL_CreateAudioStream(&spec, 0);
+	if (v && !SDL_BindAudioStream(speakers, v)) { SDL_DestroyAudioStream(v); v = 0; }
+	return (unsigned long)v;
+}
+
+int b2d_rumble(unsigned which, float low, float high, unsigned ms) {
+	return SDL_RumbleGamepad(SDL_GetGamepadFromID(which), (Uint16)(low * 65535), (Uint16)(high * 65535), ms);
+}
+
+/* The folder for a game's own files, which this makes. */
+unsigned long b2d_folder(const char *game, unsigned long n, char *to, unsigned long cap) {
+	char name[256];
+	char *path;
+	unsigned long size;
+	if (n > 255) n = 255;
+	memcpy(name, game, n);
+	name[n] = 0;
+	path = SDL_GetPrefPath(0, name);
+	size = give(path, to, cap);
+	SDL_free(path);
+	return size;
+}
+/* Write next to the old file first, so that a crash never leaves half of one. */
+int b2d_file_swap(const char *path, unsigned long n, const char *data, unsigned long size) {
+	char name[4096], next[4100];
+	if (n > 4095) return 0;
+	memcpy(name, path, n);
+	name[n] = 0;
+	SDL_snprintf(next, sizeof next, "%s.new", name);
+	if (!SDL_SaveFile(next, data, size)) return 0;
+	return SDL_RenamePath(next, name);
+}
+
+/* B2D_SHOT=60:picture.png asks for a picture of frame 60. Returns the length of the path. */
+unsigned long b2d_shot(char *to, unsigned long cap, unsigned *frame) {
+	const char *s = SDL_getenv("B2D_SHOT");
+	const char *path = s ? strchr(s, ':') : 0;
+	if (!path || !path[1]) return 0;
+	*frame = (unsigned)SDL_atoi(s);
+	return give(path + 1, to, cap);
+}

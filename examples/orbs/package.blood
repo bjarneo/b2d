@@ -1,0 +1,7 @@
+Package {
+    name: "orbs"
+    src: "src"
+    entry: "orbs.main"
+    caps: []
+    deps: [Dep { name: "b2d", allow_ffi: true, caps: [] }]
+}

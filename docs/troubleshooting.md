@@ -1,36 +1,42 @@
 # Solve problems
 
-## b2d does not start
+## Messages
 
 | Message | What to do |
 |---|---|
-| `error while loading shared libraries: libSDL3.so.0` | Install SDL3. The other names of libraries work in the same way. |
-| `Illegal instruction` | The processor does not have AVX2. b2d needs it. |
-| The window does not open | Make sure that the graphics driver has OpenGL 4.5: `glxinfo -B` shows the version. |
-| `b2d needs … to build` | Install the tool with this name. See [Get started](getting-started.md). |
+| `NoWindow` | The system could not open a window. The message has its reason. |
+| `OldDriver` | Update the graphics driver. b2d needs OpenGL 4.5. |
+| `NoFile` | Check the name and the folder. Large and small letters are different. |
+| `BadFile` | Save the file in another format, such as PNG or Ogg. |
+| `BadShader` | The message tells the line and the mistake. |
+| `service_wiring`, from the compiler | Add `needs { b2d.Host }` to the function. |
+| `linear_not_consumed`, from the compiler | Write `defer g.close()` after `open`. Do the same for a `World`. |
 
-## The game does not start
+## Nothing is on the screen
 
-| Message | What to do |
-|---|---|
-| `Cannot load game at path` | The path is wrong. Give the folder, not `main.lua`. |
-| `No code to run` | `main.lua` is not at the top of the folder or archive. |
-| `Could not open file` | Look at the letters in the name. `Hero.png` and `hero.png` are different files. |
+- Set the colour before you draw. A colour with alpha 0 cannot be seen.
+- Check the order. A large box that you draw last hides everything.
+- Call `g.reset()` after `g.camera`, before you draw the score.
+- Check that `pop` comes after each `push`.
 
-## The picture is wrong
+## Images are blurred
 
-- **Everything has a strange colour.** You set a colour before. Call `love.graphics.setColor(1, 1, 1)`.
-- **Pixel art is not sharp.** Call `love.graphics.setDefaultFilter('nearest', 'nearest')` before you load images.
-- **Nothing appears on a canvas.** Call `love.graphics.setCanvas()` before you draw the canvas.
-- **Everything moves away.** A `push` has no `pop`, or a translation is outside of both.
+Use `filter: .Sharp` in `b2d.Setup` for pixel art.
 
-To ask the graphics driver for its messages, start the game with `B2D_DEBUG=1 b2d mygame`. This is slower.
+## The game is slow
+
+Use `blood run --release`. Then read [Make it fast](performance.md).
+
+## Take a picture without playing
+
+This starts the game, saves frame 60 as a picture, and stops:
+
+```sh
+B2D_SHOT=60:frame.png ./catch
+```
+
+Each frame is then exactly 1/60 second, and the random numbers are the same each time. Add `SDL_VIDEO_DRIVER=offscreen` to do it without a window. This is good for tests.
 
 ## Report a problem
 
-[Open an issue](https://github.com/bjarneo/b2d/issues) with:
-
-1. a small `main.lua` that shows the problem
-2. the complete message
-3. the result of `b2d --version`
-4. your graphics card and driver
+Open an issue on GitHub. Add the text of `g.graphics()`, your Linux version, and a small game that shows the problem.

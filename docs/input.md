@@ -1,83 +1,67 @@
 # Input
 
-There are two ways to read input:
+For keys and buttons there are three questions:
 
-- **Ask** in `love.update`: "Is this key down now?" Use this for movement.
-- **Wait** for a callback: "This key went down." Use this for one action, such as a jump.
+| Question | Function |
+|---|---|
+| Is it down now? | `down` |
+| Did it go down since the last frame? | `pressed` |
+| Did it go up since the last frame? | `released` |
+
+Use `down` to walk and `pressed` to jump.
 
 ## Keyboard
 
-```lua
-function love.update(dt)
-	if love.keyboard.isDown('left', 'a') then hero.x = hero.x - 200 * dt end
-	if love.keyboard.isDown('right', 'd') then hero.x = hero.x + 200 * dt end
-end
-
-function love.keypressed(key)
-	if key == 'space' then jump() end
-end
+```blood
+if g.down(.Left) || g.down(.A) { x -= 300.0 * g.dt() }
+if g.pressed(.Space) { g.play(jump) }
+if g.pressed(.Escape) { g.quit() }
 ```
 
-`key` depends on the keyboard layout. A scancode is the position of the key and does not depend on it.
-Use scancodes for movement:
+A key is a place on the keyboard. `.W` is above `.S` on each keyboard, also if other letters are printed there.
 
-```lua
-if love.keyboard.isScancodeDown 'w' then moveUp() end
-```
-
-To read text, such as a name, use `love.textinput`. It gives the correct letters for each language:
-
-```lua
-local utf8 = require 'utf8'
-local name = ''
-
-function love.textinput(text) name = name .. text end
-
-function love.keypressed(key)
-	if key == 'backspace' then
-		local last = utf8.offset(name, -1)
-		if last then name = name:sub(1, last - 1) end
-	end
-end
-```
+The [function reference](api.md#input) has all the names. The keys for digits are `.N0` to `.N9`.
 
 ## Mouse
 
-```lua
-local x, y = love.mouse.getPosition()
-
-function love.mousepressed(x, y, button)
-	if button == 1 then shoot(x, y) end      -- 1 left, 2 right, 3 middle
-end
-
-function love.wheelmoved(x, y) zoom = zoom + y * 0.1 end
+```blood
+let m = g.mouse()
+g.circle(m.x, m.y, 5.0)
+if g.mouse_pressed(.Left) { g.play(jump) }
 ```
 
-For a first-person or drawing game, `love.mouse.setRelativeMode(true)` hides the pointer and gives movement only.
-Read the movement in `love.mousemoved(x, y, dx, dy)`.
+`m.dx` and `m.dy` tell how far the mouse moved. `m.wheel` tells how far the wheel turned.
 
-## Gamepad
+- `g.show_mouse(false)` hides the arrow.
+- `g.capture_mouse(true)` keeps the mouse in the window. Use it for games that only need the movement.
 
-```lua
-local pad
+## Gamepads
 
-function love.joystickadded(joystick)
-	if joystick:isGamepad() then pad = joystick end
-end
+Gamepads have the numbers 0 to 3. A player can connect one while the game runs.
 
-function love.joystickremoved(joystick)
-	if joystick == pad then pad = nil end
-end
-
-function love.update(dt)
-	if not pad then return end
-	local x = pad:getGamepadAxis 'leftx'
-	if math.abs(x) > 0.2 then hero.x = hero.x + x * 200 * dt end
-end
-
-function love.gamepadpressed(joystick, button)
-	if button == 'a' then jump() end
-end
+```blood
+let (sx, sy) = g.stick(0, .Left)
+x += sx * 300.0 * g.dt()
+y += sy * 300.0 * g.dt()
+if g.pad_pressed(0, .A) {
+    g.play(jump)
+    g.rumble(0, 0.5, 0.2)
+}
 ```
 
-A stick is never exactly at zero. Ignore small values, as `0.2` does here.
+Buttons have the names of an Xbox controller. On other controllers, `.A` is the button in the same place.
+
+You do not have to remove small wrong movements of a stick. b2d does that.
+
+## Typed text
+
+For names and chat, turn on typing. Then each frame has the text that the player typed:
+
+```blood
+g.type_text(true)
+let typed = g.typed()
+if typed.len() > 0 { name = "${name}${typed}" }
+g.text(name, 20.0, 20.0)
+```
+
+Call `type_text(true)` one time, when the text field opens. Call `type_text(false)` when it closes.

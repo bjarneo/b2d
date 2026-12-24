@@ -1,0 +1,85 @@
+/// Random numbers and noise.
+namespace b2d
+
+/// A row of random numbers. The same seed always gives the same row.
+@derive(Copy)
+pub struct Random { priv s: u64 }
+
+pub fn Random.new(seed: u64) -> Random {
+    let r = Random { s: seed ^ 0x9E3779B97F4A7C15 }
+    let _ = r.next()
+    r
+}
+/// The next 32 random bits (SplitMix64).
+@overflow(wrap)
+fn Random.next(mut r: Random) -> u32 {
+    r.s = r.s + 0x9E3779B97F4A7C15
+    let z = r.s
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    ((z ^ (z >> 31)) >> 32).to_u32()
+}
+/// A number from `lo` up to `hi`.
+pub fn Random.range(mut r: Random, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * ((r.next() >> 8).to_f32() / 16777216.0) }
+/// A whole number from 0 up to, but not including, `n`: a place in a list.
+pub fn Random.below(mut r: Random, n: u64) -> u64 {
+    assert n > 0 && n <= 0xFFFFFFFF
+    (r.next().to_u64() * n) >> 32
+}
+/// True this often: 0.25 is one time in four.
+pub fn Random.chance(mut r: Random, p: f32) -> bool { r.range(0.0, 1.0) < p }
+
+/// A random number from `lo` up to `hi`. For a row that you can repeat, use `b2d.Random`.
+pub fn Game.random(mut g: Game, lo: f32, hi: f32) -> f32 { g.dice.range(lo, hi) }
+/// A random whole number from 0 up to, but not including, `n`.
+pub fn Game.random_below(mut g: Game, n: u64) -> u64 { g.dice.below(n) }
+/// True this often: 0.25 is one time in four.
+pub fn Game.chance(mut g: Game, p: f32) -> bool { g.dice.chance(p) }
+
+@overflow(wrap)
+fn grid(x: i32, y: i32, seed: u32) -> f32 {
+    let h = std.i32.cast_unsigned(x) * 374761393 + std.i32.cast_unsigned(y) * 668265263 + seed * 2246822519
+    h = (h ^ (h >> 13)) * 1274126177
+    h = h ^ (h >> 16)
+    (h >> 8).to_f32() / 16777216.0
+}
+/// Smooth noise from 0 to 1, for hills, clouds and shaking: near points give near numbers.
+pub fn noise(x: f32, y: f32, seed: u32) -> f32 {
+    let x0 = std.f32.floor(x)
+    let y0 = std.f32.floor(y)
+    let i = x0.to_i32()
+    let j = y0.to_i32()
+    let u = x - x0
+    let v = y - y0
+    let u = u * u * (3.0 - 2.0 * u)
+    let v = v * v * (3.0 - 2.0 * v)
+    let a = grid(i, j, seed)
+    let b = grid(i + 1, j, seed)
+    let c = grid(i, j + 1, seed)
+    let d = grid(i + 1, j + 1, seed)
+    a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v
+}
+
+test "random numbers fill their range evenly" {
+    let r = Random.new(7)
+    let again = Random.new(7)
+    let n: [u32; 6] = [0; 6]
+    for _ in 0..60000u32 {
+        let k = r.below(6)
+        assert k == again.below(6)
+        n[k] += 1
+    }
+    for k in n { assert k > 9500 && k < 10500 }
+    for _ in 0..1000u32 {
+        let x = r.range(-2.0, 3.0)
+        assert x >= -2.0 && x < 3.0
+    }
+}
+test "noise is smooth and stays in range" {
+    let was = noise(-5.0, 0.3, 1)
+    for i in 0..10000u32 {
+        let x = noise(i.to_f32() * 0.001 - 5.0, 0.3, 1)
+        assert x >= 0.0 && x <= 1.0 && std.f32.abs(x - was) < 0.01
+        was = x
+    }
+}

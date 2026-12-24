@@ -1,0 +1,351 @@
+/// The game: its window, its loop and its drawing state.
+namespace b2d
+
+/// What a game asks for when it opens. Leave out what is fine as it is.
+pub struct Setup {
+    /// The text on the window.
+    title: str = "b2d"
+    /// The size of the window.
+    width: i32 = 1280
+    height: i32 = 720
+    /// How the picture fits the window.
+    fit: Fit = Fit.Window
+    /// How images look when they are larger or smaller than their files.
+    filter: Filter = Filter.Smooth
+    /// The colour behind everything.
+    background: Color = Color { r: 0.05, g: 0.05, b: 0.07, a: 1.0 }
+    /// Show one frame for each picture of the screen.
+    vsync: bool = true
+    resizable: bool = true
+    fullscreen: bool = false
+}
+
+/// How the picture fits the window.
+@derive(Copy, Eq)
+pub enum Fit {
+    /// One unit is one pixel of the window, whatever its size.
+    Window
+    /// The game always sees the same size, and b2d scales the picture to the window.
+    Scale { width: f32, height: f32 }
+}
+
+@derive(Copy, Eq)
+pub enum Filter { Smooth, Sharp }
+
+/// How a colour goes over what is there.
+@derive(Copy, Eq)
+pub enum Blend {
+    /// Over it, as paint does.
+    Alpha
+    /// Light on light: for glows and fire.
+    Add
+    /// Darker, as a shadow or a stained glass does.
+    Multiply
+    Screen
+    /// In its place, transparency included.
+    Replace
+}
+
+/// A flat 2D transform: `x' = a*x + c*y + tx`.
+@derive(Copy)
+struct Mat {
+    a: f32
+    b: f32
+    c: f32
+    d: f32
+    x: f32
+    y: f32
+    /// Pixels for each unit, for the width of lines.
+    scale: f32
+}
+
+/// An open game. Everything that b2d does goes through it.
+pub linear struct Game {
+    priv s: Stream
+    priv m: Mat
+    priv color: u32
+    priv flags: u32
+    priv width: f32
+    priv blend: Blend
+    priv stack: Vec<Mat>
+    priv type: Type
+    priv font: Font
+    priv audio: Audio
+    priv dice: Random
+    priv in: Input
+    priv set: Setup
+    priv base: Mat
+    priv window: u64
+    priv context: u64
+    priv program: u32
+    /// The programs that were made, and which is in use.
+    priv plain: u32
+    priv programs: Vec<u32>
+    priv target: Target
+    priv clipped: bool
+    /// The size of the window in pixels, and of the picture in the game's own units.
+    priv pw: i32
+    priv ph: i32
+    priv w: f32
+    priv h: f32
+    priv started: bool
+    priv open: bool
+    priv dt: f32
+    priv time: f64
+    priv then: u64
+    priv frames: u64
+    /// For tests: keep a picture of this frame here, and stop. Time then goes in steps of 1/60 second.
+    priv shot: str
+    priv shot_frame: u32
+    priv fps: f32
+    priv fps_frames: u64
+    priv fps_time: f64
+}
+
+const STILL: Mat = Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: 0.0, y: 0.0, scale: 1.0 }
+const WHITE: u32 = 0xFFFFFFFF
+
+/// Open the window.
+pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
+    let packed = Shim.pack()
+    if packed != 0 { Shim.stop(packed - 1) }
+    // SDL_INIT_VIDEO and GAMEPAD.
+    if !Sdl.init(0x2020) { fail .NoWindow { why: sdl_error() } }
+    let _ = Sdl.attribute(0x5, 1)
+    let _ = Sdl.attribute(0x6, 0)
+    let _ = Sdl.attribute(0x7, 0)
+    let _ = Sdl.attribute(0x11, 4)
+    let _ = Sdl.attribute(0x12, 5)
+    let _ = Sdl.attribute(0x14, 1)
+    // b2d checks what it asks of OpenGL, so the driver does not have to.
+    let _ = Sdl.attribute(0x19, 1)
+    // SDL_WINDOW_OPENGL and HIGH_PIXEL_DENSITY.
+    let flags: u64 = 0x2002
+    if set.resizable { flags |= 0x20 }
+    if set.fullscreen { flags |= 1 }
+    let window = Shim.window(std.bytes.of_str(set.title), set.width, set.height, flags)
+    if window == 0 { fail .NoWindow { why: sdl_error() } }
+    let context = Sdl.create_context(window)
+    if context == 0 {
+        Sdl.destroy_window(window)
+        fail .OldDriver
+    }
+    let major: i32 = 0
+    let minor: i32 = 0
+    Gl.get_integer(0x821B, mut major)
+    Gl.get_integer(0x821C, mut minor)
+    if major * 10 + minor < 45 { fail .OldDriver }
+    let _ = Sdl.vsync(if set.vsync { 1 } else { 0 })
+    let s = Stream.new()
+    s.start()
+    let program = make_program(PIXEL_MAIN)?
+    Gl.use_program(program)
+    let at: [u8; 1024] = [0; 1024]
+    let shot_frame: u32 = 0
+    let shot_len = Shim.shot(mut at, mut shot_frame)
+    let shot = said(at, shot_len)
+    let seed = if shot.len() > 0 { 1 } else { Sdl.ticks() ^ context }
+    let g = Game {
+        s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, blend: .Alpha, stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), set: move set
+        window, context, program, plain: program, programs: [], target: Target { fbo: 0, w: 0, h: 0 }, clipped: false, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
+        frames: 0, shot: move shot, shot_frame, fps: 0.0, fps_frames: 0, fps_time: 0.0
+    }
+    g.measure()
+    g.begin()
+    move g
+}
+
+/// The parts of OpenGL that stay the same.
+fn Stream.start(mut s: Stream) needs { Host } {
+    Gl.enable(0x0BE2)
+    Gl.blend_func(1, 0x0303)
+    Gl.pixel_store(0x0CF5, 1)
+    Gl.pixel_store(0x0D05, 1)
+    s.make(PART_FIRST)
+    let idx: Vec<u16> = Vec.with_capacity(MOST * 6)
+    for q in 0..MOST {
+        let b = (q * 4).to_u16()
+        for k in [0u16, 1, 2, 2, 1, 3] { idx.push(b + k) }
+    }
+    let ibo: u32 = 0
+    Gl.create_buffers(1, mut ibo)
+    Gl.buffer_indices(ibo, MOST * 12, idx, 0)
+    let vao: u32 = 0
+    Gl.create_vaos(1, mut vao)
+    Gl.vao_elements(vao, ibo)
+    Gl.bind_vao(vao)
+    Gl.create_buffers(1, mut s.sizes)
+    // GL_DYNAMIC_STORAGE_BIT, and GL_UNIFORM_BUFFER.
+    Gl.buffer_empty(s.sizes, 256, 0, 0x100)
+    Gl.buffer_base(0x8A11, 0, s.sizes)
+}
+
+/// Compile the program with this end of its pixel shader.
+fn make_program(end: str) -> u32 needs { Host } fails { Error } {
+    let log: [u8; 2048] = [0; 2048]
+    let n: i32 = 0
+    let v = Shim.shader(0x8B31, std.bytes.of_str(VERTEX), mut log, mut n)
+    if v == 0 { fail .BadShader { why: said(log, n.to_u64()) } }
+    let source = "${PIXEL_HEAD}${end}"
+    let f = Shim.shader(0x8B30, std.bytes.of_str(source), mut log, mut n)
+    if f == 0 {
+        Gl.delete_shader(v)
+        fail .BadShader { why: said(log, n.to_u64()) }
+    }
+    let p = Gl.create_program()
+    Gl.attach(p, v)
+    Gl.attach(p, f)
+    let ok = Shim.link(p, mut log, mut n)
+    Gl.delete_shader(v)
+    Gl.delete_shader(f)
+    if ok == 0 {
+        Gl.delete_program(p)
+        fail .BadShader { why: said(log, n.to_u64()) }
+    }
+    p
+}
+
+/// Close the window and give everything back.
+pub fn Game.close(move g: Game) needs { Host } {
+    let Game { context, window, type, audio, .. } = move g
+    audio.close()
+    for f in type.faces { Shim.face_done(f.at) }
+    let _ = Sdl.destroy_context(context)
+    Sdl.destroy_window(window)
+    Sdl.quit()
+}
+
+/// Follow the size of the window.
+fn Game.measure(mut g: Game) needs { Host } {
+    let _ = Sdl.pixels(g.window, mut g.pw, mut g.ph)
+    let pw = g.pw.to_f32()
+    let ph = g.ph.to_f32()
+    let base = STILL
+    match g.set.fit {
+        .Window => {
+            let k = Sdl.density(g.window)
+            base.a = if k > 0.0 { k } else { 1.0 }
+            g.w = pw / base.a
+            g.h = ph / base.a
+        }
+        .Scale { width, height } => {
+            base.a = std.f32.min(pw / width, ph / height)
+            base.x = std.f32.floor((pw - width * base.a) * 0.5)
+            base.y = std.f32.floor((ph - height * base.a) * 0.5)
+            g.w = width
+            g.h = height
+        }
+    }
+    base.d = base.a
+    base.scale = base.a
+    g.base = base
+    g.aim(Target { fbo: 0, w: g.pw, h: g.ph })
+}
+
+/// Start a frame: a clear picture, and drawing state as new.
+fn Game.begin(mut g: Game) needs { Host } {
+    g.no_clip()
+    g.no_shader()
+    let c = g.set.background
+    Gl.clear_color(c.r * c.a, c.g * c.a, c.b * c.a, c.a)
+    Gl.clear(0x4000)
+    g.m = g.base
+    g.stack.clear()
+    g.color = WHITE
+    g.width = 1.0
+    g.font = Font { face: 0, size: 16.0 }
+    g.blend(.Alpha)
+}
+
+/// Show the frame and start the next one. Returns `false` when the player closes the window, or after `quit`.
+pub fn Game.next(mut g: Game) -> bool needs { Host } {
+    if g.started {
+        g.s.submit()
+        if g.shot.len() > 0 && g.frames + 1 == g.shot_frame.to_u64() {
+            let _ = try g.screenshot(g.shot.clone())
+            g.open = false
+        }
+        g.s.was_drawn = g.s.drawn
+        g.s.was_draws = g.s.draws
+        g.s.drawn = 0
+        g.s.draws = 0
+        assert g.target.fbo == 0
+        let _ = Sdl.swap(g.window)
+        g.frames += 1
+    }
+    g.started = true
+    g.listen()
+    g.audio.feed()
+    let now = Sdl.ticks()
+    let took = (now - g.then).to_f64() / 1000000000.0
+    g.then = now
+    // After a long pause, such as a moved window, the game goes on as if it were short.
+    g.dt = if g.shot.len() > 0 { 1.0 / 60.0 } else if took > 0.1 { 0.1 } else { took.to_f32() }
+    g.time += g.dt.to_f64()
+    g.fps_frames += 1
+    g.fps_time += took
+    if g.fps_time >= 0.5 {
+        g.fps = (g.fps_frames.to_f64() / g.fps_time).to_f32()
+        g.fps_frames = 0
+        g.fps_time = 0.0
+    }
+    g.begin()
+    g.open
+}
+
+/// End the loop: the next `next` returns `false`.
+pub fn Game.quit(mut g: Game) { g.open = false }
+
+/// Seconds since the last frame, at most 0.1.
+@inline pub fn Game.dt(g: Game) -> f32 { g.dt }
+/// Seconds that the game has run.
+@inline pub fn Game.time(g: Game) -> f64 { g.time }
+/// Frames in a second, measured twice a second.
+@inline pub fn Game.fps(g: Game) -> f32 { g.fps }
+/// The size of the picture in the game's units.
+@inline pub fn Game.width(g: Game) -> f32 { g.w }
+@inline pub fn Game.height(g: Game) -> f32 { g.h }
+
+/// What the last frame cost.
+@derive(Copy, Show)
+pub struct Stats {
+    /// Images, letters and shapes.
+    quads: u64
+    /// Orders to the graphics card. Fewer is faster.
+    draws: u64
+}
+pub fn Game.stats(g: Game) -> Stats { Stats { quads: g.s.was_drawn, draws: g.s.was_draws } }
+
+/// The name of the graphics card, for reports of problems.
+pub fn Game.graphics(g: Game) -> str needs { Host } {
+    let to: [u8; 256] = [0; 256]
+    let n = Shim.gl_name(0x1F01, mut to)
+    said(to, n)
+}
+
+pub fn Game.set_title(mut g: Game, title: str) needs { Host } { let _ = Shim.retitle(g.window, std.bytes.of_str(title)) }
+pub fn Game.set_fullscreen(mut g: Game, on: bool) needs { Host } { let _ = Sdl.fullscreen(g.window, on) }
+
+/// The picture so far, as a PNG file.
+pub fn Game.screenshot(mut g: Game, path: str) needs { Host } fails { Error } {
+    g.s.submit()
+    let w = g.pw.to_u64()
+    let h = g.ph.to_u64()
+    let from = Vec.zeroed_u8(w * h * 4)
+    Gl.read_pixels(0, 0, g.pw, g.ph, 0x1908, 0x1401, mut from)
+    let to = Vec.zeroed_u8(w * h * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4
+            let o = ((h - 1 - y) * w + x) * 4
+            to[o] = from[i]
+            to[o + 1] = from[i + 1]
+            to[o + 2] = from[i + 2]
+            to[o + 3] = 255
+        }
+    }
+    match try image.png_encode(image.Image { w: g.pw.to_u32(), h: g.ph.to_u32(), pixels: move to }) {
+        .Ok(out) => write_file(path, out)?
+        .Err(_) => fail .BadFile { path: path.clone() }
+    }
+}

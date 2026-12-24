@@ -1,66 +1,42 @@
 # Work on b2d
 
-## Folders
+```sh
+git clone https://github.com/bjarneo/b2d
+cd b2d
+blood run hello.main
+sh tests/run.sh
+```
 
-| Folder | Contents |
+`tests/run.sh` builds and runs every test, without a window or speakers. It also needs `ffmpeg`. Give it a folder to keep the pictures that it makes.
+
+## Where things are
+
+| File | What it does |
 |---|---|
-| `src/` | the engine: drawing, sound, particles, fonts, data and threads |
-| `lua/` | the API: names, default values, checks and messages |
-| `native/` | the interface to Box2D and OpenEXR |
-| `vendor/` | LuaJIT, Box2D and tinyexr, with small changes |
-| `tools/gen.lua` | writes the table that connects `lua/` to `src/` |
-| `tests/` | tests |
-| `bench/` | measurements |
+| `src/game.blood` | The window, the loop and the state of a frame |
+| `src/stream.blood` | Collects quads and sends them to the graphics card |
+| `src/shaders.blood` | The one shader program that draws everything |
+| `src/paint.blood` | Colours, transforms, images and shapes |
+| `src/text.blood` | Fonts and text |
+| `src/target.blood` | Canvases, clipping and the game's shaders |
+| `src/input.blood` | Keys, mouse and gamepads |
+| `src/sound.blood` | Sounds and music |
+| `src/physics.blood` | Worlds and bodies |
+| `src/particles.blood`, `random.blood`, `save.blood` | Smaller tools |
+| `src/host.blood` | The system functions that b2d calls |
+| `native/` | C code: the only place that touches raw memory |
+| `vendor/box2d/` | Box2D 3.2, with two small changes |
 
-`src/stream.blood` collects what you draw. `src/gpu.blood` has textures, canvases, shaders and meshes.
-`src/shape.blood` makes shapes and lines. `src/audio.blood` mixes sound.
+## How drawing works
 
-## How a call goes through b2d
-
-`love.graphics.draw` is a small Lua function in `lua/graphics.lua`. It reads the engine's state from memory and calls
-an engine function through a pointer. LuaJIT compiles this into the machine code of the game's loop. The engine
-writes four vertices to memory that the graphics card reads. Nothing more occurs until the batch ends.
-
-To add an engine function, mark it with `@export("b2d_name")` in `src/`. `tools/gen.lua` finds it, and Lua can call `api.name`.
-
-## Build
-
-```sh
-./build.sh
-```
-
-The build runs `tools/gen.lua`, compiles `native/` and `vendor/` if they changed, and then compiles `src/`.
-
-## Test
-
-```sh
-tests/same.sh build/b2d /path/to/love              # everything
-tests/same.sh build/b2d /path/to/love drawing font # some parts
-build/b2d tests/input                              # keys, mouse and gamepads
-tests/ring.sh build/b2d                            # large amounts of vertices
-```
-
-`tests/same.sh` runs one program in b2d and in LÖVE 11.5 and prints each line that differs. The expected differences are:
-
-- uninitialised values that LÖVE returns for some fonts
-- the last decimal place of some numbers
-- the function name in some error messages
-- functions that only b2d has
-
-The tests do not open a window.
-
-## Measure
-
-```sh
-bench/wide.sh build/b2d /path/to/love          # everything, some minutes
-bench/wide.sh build/b2d /path/to/love text     # tests with "text" in the name
-```
-
-Measure before and after a change, on a computer that does nothing else. Measure at least three times.
+1. Each image, letter and shape becomes a `One`: 40 bytes with its place, its colour and its kind.
+2. 256 of them wait in the cache of the processor. Then they go together to memory that the graphics card reads.
+3. The vertex shader makes the four corners. The pixel shader reads the image, or measures how much of the pixel the shape covers.
+4. `Stream.submit` draws what waits. Call it before each change that applies to a whole order, such as another target.
 
 ## Rules
 
-- The API must do the same as LÖVE 11.5. Games must run without changes.
-- A change for speed needs a measurement.
-- Do not make functions or tables in code that runs for each drawing call.
-- Add a test if you correct an error.
+- A drawing function must not make a new order for each call.
+- New functions start with a comment. `python3 tools/api.py` writes [the reference](api.md) from the comments.
+- `python3 tools/check_docs.py` compiles all code in the documentation.
+- Measure changes to drawing with `blood run bench.main --release`.

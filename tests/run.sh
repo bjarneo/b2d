@@ -1,0 +1,25 @@
+#!/bin/sh
+# Build and run every test without a window or speakers. Give it a folder to keep the pictures.
+set -e
+cd "$(dirname "$0")/.."
+export SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy
+out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
+export XDG_DATA_HOME="$out/data"
+blood test b2d
+for t in pictures sounds world files; do blood build $t.main --lto thin -o "$out/$t"; done
+for e in hello orbs tumble; do blood build $e.main --lto thin -o "$out/$e"; done
+cd "$out"
+mkdir -p art/deep
+ffmpeg -loglevel error -f lavfi -i sine=frequency=440:duration=0.7 -ar 44100 tone.wav
+ffmpeg -loglevel error -i tone.wav tone.ogg
+ffmpeg -loglevel error -i tone.wav tone.mp3
+ffmpeg -loglevel error -f lavfi -i color=red:size=32x16 -frames:v 1 art/deep/a.png
+cp tone.wav art/
+echo "not a sound" > workspace.blood
+B2D_PACK=art:files.b2d ./files
+rm -r art
+./files.b2d & ./world & ./pictures & ./sounds &
+for e in hello orbs tumble; do B2D_SHOT=60:$e.png ./$e & done
+for job in $(jobs -p); do wait "$job"; done
+if [ -n "$1" ]; then cp ./*.png "$1"; fi
+echo "all tests passed"

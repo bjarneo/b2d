@@ -1,104 +1,51 @@
 # Make it fast
 
-b2d is fast without special code. If a game is slow, find the cause before you change anything.
+b2d is fast without your help. Read this page if the game has thousands of things, or if a frame takes too long.
 
-## 1. Measure
+## Measure first
 
-Show the frame rate and the number of drawing calls:
-
-```lua
-function love.draw()
-	drawGame()
-	local stats = love.graphics.getStats()
-	love.graphics.print(('%d FPS   %d calls'):format(love.timer.getFPS(), stats.drawcalls), 8, 8)
-end
+```blood
+let s = g.stats()
+g.text("${g.fps().to_u32()} fps, ${s.quads} quads, ${s.draws} draws", 20.0, 20.0)
 ```
 
-Measure one part:
+- `quads` is the number of images, letters and shapes in the last frame.
+- `draws` is the number of orders to the graphics card. A small number is good.
 
-```lua
-local start = love.timer.getTime()
-updateEnemies(dt)
-print(('%.2f ms'):format((love.timer.getTime() - start) * 1000))
-```
+Always measure with `blood run --release`. A normal `blood run` is much slower.
 
-At 60 frames each second, one frame has 16.7 ms. To see how fast the game can run, set `c.window.vsync = 0` in `conf.lua`.
+## What costs time
 
-To find slow Lua code, use LuaJIT's profiler. It is in the package `luajit` of your system:
+b2d collects quads and draws up to 16,384 with one order. These things end a batch and start a new order:
 
-```lua
-local profile = require 'jit.p'
-profile.start('l', 'profile.txt')      -- one entry for each line
--- play for some seconds
-profile.stop()
-```
-
-## 2. Know what b2d joins
-
-b2d collects images, shapes and text in a batch. The batch goes to the graphics card when something important changes.
-
-| This does not end a batch | This ends a batch |
+| Change | Ends the batch |
 |---|---|
-| another position, angle or scale | another shader |
-| another colour | another canvas |
-| another image (as many as 16 in one batch) | another blend mode |
-| a rectangle, a circle or text between images | another scissor or stencil test |
-| a value for a shader that it has already | a new value for the current shader |
+| Colour, line width, font, `push`, `turn`, `camera` | No |
+| Another image | No, until a frame has more than 16 |
+| `.Alpha` and `.Add` | No |
+| `.Multiply`, `.Screen`, `.Replace` | Yes |
+| `clip`, `begin_canvas`, `shader` | Yes |
 
-So put work with the same state together:
+So:
 
-```lua
--- Slow: 2,000 changes of the blend mode.
-for _, e in ipairs(enemies) do
-	love.graphics.setBlendMode 'alpha' drawBody(e)
-	love.graphics.setBlendMode 'add'   drawGlow(e)
-end
+- **Draw things with the same shader or clip together.** Do not change it for each thing.
+- **Put small images on one sheet.** This matters only if you use more than 16 images.
+- **Draw a still background one time, on a canvas.** Then draw the canvas.
 
--- Fast: 2 changes.
-love.graphics.setBlendMode 'alpha'
-for _, e in ipairs(enemies) do drawBody(e) end
-love.graphics.setBlendMode 'add'
-for _, e in ipairs(enemies) do drawGlow(e) end
-```
+## Cheap things
 
-A change of canvas is the slowest change of all. Draw everything for one canvas before you go to the next.
+- A circle costs the same as a box, in each size. It has no triangles.
+- Text costs about four images for each letter.
+- An `Image`, a `Font` and a `Body` are small handles. Copy them freely.
 
-## 3. Make less garbage
+## Load before the loop
 
-Lua removes objects that you do not use any more. This takes time, and it can make one frame slow.
+`load_image`, `load_sound`, `load_font`, `make_canvas` and `make_shader` are slow. Never call them in each frame.
 
-```lua
--- Slow: two new tables for each enemy, in each frame.
-local position = { e.x, e.y }
-love.graphics.setColor({ 1, 0, 0 })
+## Fill rate
 
--- Fast: no new tables.
-love.graphics.setColor(1, 0, 0)
-```
+The graphics card must colour each pixel of each thing. Many large, transparent images on top of each other are slow on a small graphics card. Make them smaller, or use fewer.
 
-- Do not make images, fonts, canvases, quads or shaders in `love.update` or `love.draw`.
-- Use bullets and particles again. Keep them in a list of free objects.
-- Do not join strings in a loop. Use `table.concat`.
+## Compare
 
-## 4. Help LuaJIT
-
-LuaJIT makes machine code from loops that run often. These things prevent that:
-
-- functions that you make inside a loop
-- `pairs` in a hot loop; use a list and `ipairs`, or `for i = 1, n`
-- `string.gsub` with a function
-- C functions from Lua modules
-
-Put global functions in local variables if a hot loop uses them: `local floor = math.floor`.
-
-## 5. Choose the right tool
-
-| You draw | Use |
-|---|---|
-| less than some thousand images | `love.graphics.draw` |
-| a map that does not change | a sprite batch |
-| many small things that live for a short time | a particle system |
-| a complicated picture that rarely changes | a canvas |
-| your own vertices | a mesh; keep `'dynamic'` or use `'stream'` if it changes in each frame |
-
-To change many pixels, use `imageData:mapPixel`, or `imageData:getFFIPointer()` for the most speed.
+`blood run bench.main --release` prints the time of each drawing function on your computer.

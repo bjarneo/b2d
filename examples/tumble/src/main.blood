@@ -1,0 +1,71 @@
+/// Click to drop boxes and balls. They fall, pile up and spark where they hit.
+namespace tumble
+
+@derive(Copy)
+struct Thing { body: b2d.Body, size: f32, ball: bool, color: b2d.Color }
+
+const COLORS: [u32; 5] = [0xFF3B4E, 0x3BC9FF, 0xFFD23B, 0x9B6BFF, 0x5DE68C]
+
+fn drop_one(mut g: b2d.Game, mut w: b2d.World, mut things: Vec<Thing>, x: f32, y: f32) needs { b2d.Host } {
+    let size = g.random(24.0, 60.0)
+    let ball = g.chance(0.4)
+    let like = b2d.Solid { angle: g.random(0.0, 3.0), bounce: 0.3, round: 4.0 }
+    let body = if ball { w.add_circle(x, y, size / 2.0, like) } else { w.add_box(x, y, size, size, like) }
+    things.push(Thing { body, size, ball, color: b2d.hex(COLORS[g.random_below(5)]) })
+}
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        // The game always sees 1280 by 720, and b2d fits that to the window.
+        let g = b2d.open(b2d.Setup { title: "Tumble", fit: .Scale { width: 1280.0, height: 720.0 } })?
+        defer g.close()
+        let w = b2d.World.open(0.0, 900.0)
+        defer w.close()
+        let ground: [f32; 8] = [40.0, 0.0, 40.0, 680.0, 1240.0, 680.0, 1240.0, 0.0]
+        let _ = w.add_ground(ground, b2d.Solid {})
+
+        let things: Vec<Thing> = []
+        for i in 0..60u32 { drop_one(mut g, mut w, mut things, 200.0 + (i % 12).to_f32() * 80.0, 60.0 + (i / 12).to_f32() * 90.0) }
+        let sparks = b2d.Particles.new(b2d.Spray {
+            rate: 0.0, life: 0.2, life_most: 0.6, speed: 40.0, speed_most: 260.0, pull_y: 500.0, size: 5.0
+            color: b2d.hex(0xFFE9A8), color_end: b2d.hex(0xFF3B4E).with_alpha(0.0)
+        })
+
+        while g.next() {
+            if g.pressed(.Escape) { g.quit() }
+            let m = g.mouse()
+            if g.mouse_pressed(.Left) { drop_one(mut g, mut w, mut things, m.x, m.y) }
+
+            w.step(g.dt())
+            for t in w.touches() {
+                if t.speed > 250.0 {
+                    sparks.x = t.x
+                    sparks.y = t.y
+                    sparks.burst(8)
+                }
+            }
+            sparks.update(g.dt())
+
+            g.color(b2d.hex(0x2A2838))
+            g.line_width(4.0)
+            g.lines(ground)
+            for t in things {
+                let p = w.place(t.body)
+                g.push()
+                g.move_by(p.x, p.y)
+                g.turn(p.angle)
+                g.color(t.color)
+                if t.ball { g.circle(0.0, 0.0, t.size / 2.0) } else { g.round_rect(-t.size / 2.0, -t.size / 2.0, t.size, t.size, 4.0) }
+                g.color(b2d.hex(0x000000).with_alpha(0.35))
+                g.line_width(3.0)
+                if t.ball { g.line(0.0, 0.0, t.size / 2.0 - 4.0, 0.0) }
+                g.pop()
+            }
+            g.blend(.Add)
+            g.particles(sparks)
+            g.blend(.Alpha)
+            g.color(b2d.hex(0xFFFFFF))
+            g.text("Click to drop more. ${things.len()} things.", 60.0, 20.0)
+        }
+    }
+}

@@ -1,93 +1,76 @@
 # The game loop
 
-b2d calls functions that you write. These functions are named callbacks. You only write the ones that you need.
+A b2d game is one loop. Each turn of the loop makes one frame.
 
-## The order
-
-1. b2d reads `conf.lua` and calls `love.conf`.
-2. b2d opens the window and runs `main.lua`.
-3. b2d calls `love.load` one time.
-4. For each frame, b2d:
-   1. calls the input callbacks, such as `love.keypressed`
-   2. calls `love.update(dt)`
-   3. clears the window
-   4. calls `love.draw()`
-   5. shows the picture
-
-## Settings
-
-Put settings in `conf.lua`, next to `main.lua`. b2d reads this file before it opens the window.
-
-```lua
-function love.conf(c)
-	c.identity = 'mygame'          -- the name of the save folder
-	c.window.title = 'My game'
-	c.window.width = 1280
-	c.window.height = 720
-	c.window.resizable = true
-	c.window.vsync = 1             -- 0: do not wait for the screen
-	c.window.msaa = 4              -- smooth edges
-	c.modules.physics = false      -- a part that you do not use
-end
+```blood
+while g.next() {
+    // 1. Read the input and move things.
+    // 2. Draw everything.
+}
 ```
 
-Always set `c.identity`. Without it, the save folder has the name of the game's folder.
+`g.next()` does this:
 
-## Useful callbacks
+1. It shows what you drew.
+2. It reads the keyboard, the mouse and the gamepads.
+3. It measures the time.
+4. It clears the picture and resets the drawing state.
 
-| Callback | b2d calls it when |
-|---|---|
-| `love.load(args)` | the game starts |
-| `love.update(dt)` | a new frame starts |
-| `love.draw()` | it is time to draw |
-| `love.keypressed(key, scancode, isrepeat)` | a key goes down |
-| `love.keyreleased(key, scancode)` | a key goes up |
-| `love.mousepressed(x, y, button)` | a mouse button goes down |
-| `love.wheelmoved(x, y)` | the mouse wheel turns |
-| `love.gamepadpressed(joystick, button)` | a gamepad button goes down |
-| `love.resize(w, h)` | the window has a new size |
-| `love.focus(focus)` | the window gets or loses the focus |
-| `love.quit()` | the game stops; return `true` to continue |
+It returns `false` when the player closes the window, or after `g.quit()`.
 
 ## Time
 
-`dt` is not always the same. If the computer is busy for a moment, `dt` becomes large, and a fast ball can go through a wall.
-Set a maximum:
+`g.dt()` is the time since the last frame, in seconds. Multiply speeds by it. Then the game has the same speed on every computer.
 
-```lua
-function love.update(dt)
-	dt = math.min(dt, 1 / 30)
-end
+```blood
+let speed: f32 = 200.0
+x += speed * g.dt()
 ```
 
-For a game that must always give the same result, use steps of equal length:
+`g.dt()` is never more than 0.1. A long pause does not throw things through walls.
 
-```lua
-local STEP, left = 1 / 60, 0
+`g.time()` is the time that the game has run. Use it for things that swing or blink:
 
-function love.update(dt)
-	left = left + math.min(dt, 0.25)
-	while left >= STEP do
-		simulate(STEP)
-		left = left - STEP
-	end
-end
+```blood
+let y = 300.0 + std.f32.sin(g.time().to_f32() * 3.0) * 20.0
+g.circle(x, y, 10.0)
 ```
 
-## Scenes
+## Settings
 
-A game has more than one screen. Keep each one in a table and give the callbacks to the current table:
+`b2d.Setup` has a good value for each setting. Write only what you want to change:
 
-```lua
-local scenes = { menu = require 'menu', play = require 'play' }
-local scene = scenes.menu
+```blood
+let setup = b2d.Setup {
+    title: "My game"
+    width: 960, height: 540
+    fit: .Scale { width: 320.0, height: 180.0 }
+    filter: .Sharp
+    background: b2d.hex(0x101820)
+}
+```
 
-function show(name, ...)
-	scene = scenes[name]
-	if scene.enter then scene.enter(...) end
-end
+| Setting | Start value | Meaning |
+|---|---|---|
+| `title` | `"b2d"` | Text on the window. Also the name of the folder for saved files. |
+| `width`, `height` | 1280, 720 | Size of the window. |
+| `fit` | `.Window` | How the picture fits the window. See below. |
+| `filter` | `.Smooth` | `.Sharp` keeps the pixels of pixel art square. |
+| `background` | nearly black | Colour behind everything. |
+| `vsync` | `true` | Follow the speed of the screen. |
+| `resizable` | `true` | The player can change the size of the window. |
+| `fullscreen` | `false` | Fill the screen. |
 
-function love.update(dt) scene.update(dt) end
-function love.draw() scene.draw() end
-function love.keypressed(key) if scene.keypressed then scene.keypressed(key) end end
+### The size of the picture
+
+- With `fit: .Window`, one unit is one pixel. `g.width()` and `g.height()` follow the window.
+- With `fit: .Scale { width, height }`, your game always has this size. b2d makes the picture as large as the window allows, and keeps its form. Mouse positions follow.
+
+Use `.Scale` if the game must show the same area to each player.
+
+## Change the window
+
+```blood
+g.set_title("Level 2")
+g.set_fullscreen(true)
 ```

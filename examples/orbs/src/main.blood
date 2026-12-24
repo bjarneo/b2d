@@ -1,0 +1,54 @@
+/// Thousands of orbs that bounce off the edges. Up and Down change how many there are.
+namespace orbs
+
+@derive(Copy)
+struct Orb { x: f32, y: f32, vx: f32, vy: f32, size: f32, color: b2d.Color }
+
+const COLORS: [u32; 5] = [0xFF3B4E, 0x3BC9FF, 0xFFD23B, 0x9B6BFF, 0x5DE68C]
+
+fn add(mut g: b2d.Game, mut orbs: Vec<Orb>, n: u64) needs { b2d.Host } {
+    for _ in 0..n {
+        let color = b2d.hex(COLORS[g.random_below(5)]).with_alpha(0.5)
+        orbs.push(Orb {
+            x: g.random(0.0, g.width()), y: g.random(0.0, g.height()), vx: g.random(-120.0, 120.0), vy: g.random(-120.0, 120.0)
+            size: g.random(1.5, 5.0), color
+        })
+    }
+}
+
+fn move_all(mut orbs: Vec<Orb>, dt: f32, w: f32, h: f32) {
+    for o in mut orbs {
+        o.x += o.vx * dt
+        o.y += o.vy * dt
+        if (o.x < 0.0 && o.vx < 0.0) || (o.x > w && o.vx > 0.0) { o.vx = -o.vx }
+        if (o.y < 0.0 && o.vy < 0.0) || (o.y > h && o.vy > 0.0) { o.vy = -o.vy }
+    }
+}
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Orbs", vsync: false })?
+        defer g.close()
+        let orbs: Vec<Orb> = []
+        add(mut g, mut orbs, 20000)
+
+        while g.next() {
+            if g.pressed(.Escape) { g.quit() }
+            if g.pressed(.Up) { add(mut g, mut orbs, 10000) }
+            if g.pressed(.Down) && orbs.len() > 10000 { orbs.truncate(orbs.len() - 10000) }
+            let (w, h) = (g.width(), g.height())
+            move_all(mut orbs, g.dt(), w, h)
+
+            g.blend(.Add)
+            for o in orbs {
+                g.color(o.color)
+                g.circle(o.x, o.y, o.size)
+            }
+            g.blend(.Alpha)
+            g.color(b2d.hex(0x000000).with_alpha(0.6))
+            g.round_rect(12.0, 12.0, 295.0, 58.0, 8.0)
+            g.color(b2d.hex(0xFFFFFF))
+            g.text("${orbs.len()} orbs, ${g.fps().to_u32()} frames a second\nUp and Down change the number", 24.0, 20.0)
+        }
+    }
+}

@@ -1,0 +1,183 @@
+/// Sounds, which are short and play often, and one piece of music.
+namespace b2d
+
+/// A sound in memory. It is small, so copy it freely.
+@derive(Copy)
+pub struct Sound { priv at: u32 }
+
+/// How to play a sound. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Play {
+    /// From 0 to 1, and higher if a file is too quiet.
+    volume: f32 = 1.0
+    /// Its speed: 2 is an octave higher, 0.5 an octave lower.
+    pitch: f32 = 1.0
+    /// From the left (-1) to the right (1).
+    pan: f32 = 0.0
+}
+
+struct Samples { data: Vec<i16>, rate: i32, channels: i32 }
+
+/// A way to the speakers, which is used again when its sound has ended.
+@derive(Copy)
+struct Voice { at: u64, rate: i32, started: u64 }
+
+struct Audio {
+    sounds: Vec<Samples>
+    voices: Vec<Voice>
+    count: u64
+    volume: f32
+    /// The music: its file, its voice, and a piece on its way from one to the other.
+    song: u64
+    song_voice: u64
+    song_rate: i32
+    song_channels: i32
+    song_volume: f32
+    song_loops: bool
+    piece: Vec<i16>
+    /// A sound with other loudness left and right.
+    both: Vec<i16>
+}
+
+/// The most sounds at one time. After that the oldest one stops.
+const VOICES: u64 = 64
+
+fn Audio.new() -> Audio {
+    Audio {
+        sounds: [], voices: [], count: 0, volume: 1.0, song: 0, song_voice: 0, song_rate: 0, song_channels: 0, song_volume: 1.0, song_loops: true
+        piece: [], both: []
+    }
+}
+
+fn Audio.close(move a: Audio) needs { Host } {
+    for v in a.voices { Sdl.close_audio(v.at) }
+    if a.song_voice != 0 { Sdl.close_audio(a.song_voice) }
+    if a.song != 0 { Shim.song_done(a.song) }
+}
+
+/// Load a sound: WAV, Ogg Vorbis or MP3.
+pub fn Game.load_sound(mut g: Game, path: str) -> Sound needs { Host } fails { Error } {
+    let bytes = read_file(path)?
+    let rate: i32 = 0
+    let channels: i32 = 0
+    let song = Shim.song(bytes, mut rate, mut channels)
+    if song == 0 { fail .BadFile { path: path.clone() } }
+    let data: Vec<i16> = []
+    let piece = Vec.filled<i16>(65536, 0)
+    loop {
+        let n = Shim.song_more(song, mut piece)
+        for i in 0..n { data.push(piece[i]) }
+        if n < 65536 { break }
+    }
+    Shim.song_done(song)
+    g.make_sound(rate, channels.to_u32(), move data)
+}
+
+/// A sound from its numbers: `rate` a second for each channel, left and right in turn if there are two.
+pub fn Game.make_sound(mut g: Game, rate: i32, channels: u32, move data: Vec<i16>) -> Sound {
+    assert channels == 1 || channels == 2
+    // Every sound gets two channels, so that every voice can play every sound.
+    let both = move data
+    if channels == 1 {
+        let one = move both
+        both = Vec.with_capacity(one.len() * 2)
+        for v in one {
+            both.push(v)
+            both.push(v)
+        }
+    }
+    g.audio.sounds.push(Samples { data: move both, rate, channels: 2 })
+    Sound { at: g.audio.sounds.len().to_u32() - 1 }
+}
+
+/// Play a sound now.
+pub fn Game.play(mut g: Game, s: Sound) needs { Host } { g.play_with(s, Play {}) }
+
+/// Play a sound with another loudness, speed or direction.
+pub fn Game.play_with(mut g: Game, s: Sound, how: Play) needs { Host } {
+    let at = s.at.to_u64()
+    let rate = g.audio.sounds[at].rate
+    let v = g.audio.voice(rate)
+    if v == 0 { return }
+    let _ = Sdl.audio_gain(v, how.volume * g.audio.volume)
+    let _ = Sdl.audio_ratio(v, std.f32.min(std.f32.max(how.pitch, 0.01), 100.0))
+    let bytes = (g.audio.sounds[at].data.len() * 2).to_i32()
+    if how.pan == 0.0 { let _ = Sdl.put_audio(v, g.audio.sounds[at].data, bytes) } else {
+        let p = std.f32.min(std.f32.max(how.pan, -1.0), 1.0)
+        let left = if p > 0.0 { 1.0 - p } else { 1.0 }
+        let right = if p < 0.0 { 1.0 + p } else { 1.0 }
+        g.audio.both.clear()
+        for i in 0..g.audio.sounds[at].data.len() {
+            let x = g.audio.sounds[at].data[i].to_f32() * (if i & 1 == 0 { left } else { right })
+            g.audio.both.push(x.to_i16())
+        }
+        let _ = Sdl.put_audio(v, g.audio.both, bytes)
+    }
+    let _ = Sdl.flush_audio(v)
+}
+
+/// A voice that is free, a new one, or the one that has played for the longest time.
+fn Audio.voice(mut a: Audio, rate: i32) -> u64 needs { Host } {
+    a.count += 1
+    let oldest: u64 = 0
+    for i in 0..a.voices.len() {
+        if a.voices[i].rate == rate && Sdl.audio_left(a.voices[i].at) <= 0 {
+            a.voices[i].started = a.count
+            return a.voices[i].at
+        }
+        if a.voices[i].started < a.voices[oldest].started { oldest = i }
+    }
+    if a.voices.len() == VOICES {
+        Sdl.close_audio(a.voices[oldest].at)
+        let last = a.voices.len() - 1
+        a.voices[oldest] = a.voices[last]
+        a.voices.truncate(last)
+    }
+    let v = Shim.voice(rate, 2)
+    if v != 0 { a.voices.push(Voice { at: v, rate, started: a.count }) }
+    v
+}
+
+/// How loud all sounds that start after this are, from 0 to 1.
+pub fn Game.sound_volume(mut g: Game, volume: f32) { g.audio.volume = volume }
+
+/// Play music from a file, over and over. Other music stops.
+pub fn Game.play_music(mut g: Game, path: str) needs { Host } fails { Error } {
+    let bytes = read_file(path)?
+    g.stop_music()
+    let rate: i32 = 0
+    let channels: i32 = 0
+    let song = Shim.song(bytes, mut rate, mut channels)
+    if song == 0 { fail .BadFile { path: path.clone() } }
+    g.audio.song = song
+    g.audio.song_rate = rate
+    g.audio.song_channels = channels
+    g.audio.song_voice = Shim.voice(rate, channels)
+    if g.audio.song_voice != 0 { let _ = Sdl.audio_gain(g.audio.song_voice, g.audio.song_volume) }
+    g.audio.feed()
+}
+pub fn Game.stop_music(mut g: Game) needs { Host } {
+    if g.audio.song_voice != 0 { Sdl.close_audio(g.audio.song_voice) }
+    if g.audio.song != 0 { Shim.song_done(g.audio.song) }
+    g.audio.song = 0
+    g.audio.song_voice = 0
+}
+/// How loud the music is, from 0 to 1.
+pub fn Game.music_volume(mut g: Game, volume: f32) needs { Host } {
+    g.audio.song_volume = volume
+    if g.audio.song_voice != 0 { let _ = Sdl.audio_gain(g.audio.song_voice, volume) }
+}
+
+/// Keep a second of music ready, so that a slow frame is not heard.
+fn Audio.feed(mut a: Audio) needs { Host } {
+    if a.song_voice == 0 { return }
+    let second = a.song_rate * a.song_channels * 2
+    if a.piece.len() == 0 { a.piece = Vec.filled<i16>(16384, 0) }
+    let tries: u32 = 0
+    while Sdl.audio_waiting(a.song_voice) < second && tries < 64 {
+        tries += 1
+        let n = Shim.song_more(a.song, mut a.piece)
+        if n > 0 { let _ = Sdl.put_audio(a.song_voice, a.piece, (n * 2).to_i32()) }
+        if n < 16384 { Shim.song_again(a.song) }
+    }
+}

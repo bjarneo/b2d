@@ -1,0 +1,91 @@
+/// Draws text in every way and keeps the picture.
+namespace pictures
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Pictures", width: 900, height: 600 })?
+        defer g.close()
+        let _ = g.next()
+        g.text("Hello, b2d! The quick brown fox jumps over the lazy dog. AVAVA To. 0123456789", 20.0, 20.0)
+        g.font_size(48.0)
+        g.color(b2d.hex(0xFF3B4E))
+        g.text("Score 1200", 20.0, 50.0)
+        g.font_size(12.0)
+        g.color(b2d.hex(0xFFFFFF))
+        g.text("Small text, twelve pixels high: mmmmiiiillll\nand a second line. Blåbærsyltetøy, ĉu ne?", 20.0, 120.0)
+        g.font_size(18.0)
+        for i in 0..3u32 {
+            let x = 20.0 + i.to_f32() * 290.0
+            g.color(b2d.hex(0x24222E))
+            g.round_rect(x - 8.0, 172.0, 276.0, 130.0, 8.0)
+            g.color(b2d.hex(0xFFFFFF))
+            let align: b2d.Align = if i == 0 { .Left } else if i == 1 { .Center } else { .Right }
+            g.text_in("Long lines continue on the next line, at the last space that fits. This is the end.", x, 180.0, 260.0, align)
+        }
+        g.push()
+        g.move_by(120.0, 420.0)
+        g.turn(-0.3)
+        g.font_size(30.0)
+        g.text("Turned", -60.0, -15.0)
+        g.pop()
+        g.push()
+        g.move_by(300.0, 330.0)
+        g.scale(5.0, 5.0)
+        g.font_size(20.0)
+        g.text("Zoomed 5x", 0.0, 0.0)
+        g.pop()
+        g.font_size(24.0)
+        let w = g.text_width("Measured")
+        g.text("Measured", 40.0, 520.0)
+        g.rect_line(40.0, 520.0, w, g.line_height(), 0.0)
+        g.screenshot("text.png")?
+
+        // Canvases, clipping, blending, shaders and images.
+        let _ = g.next()
+        let c = g.make_canvas(200, 150)
+        g.begin_canvas(c)
+        g.clear(b2d.hex(0x203050))
+        g.color(b2d.hex(0xFFD23B))
+        g.circle(40.0, 40.0, 30.0)
+        g.color(b2d.hex(0xFFFFFF))
+        g.text("On a canvas", 80.0, 30.0)
+        g.clip(100.0, 80.0, 60.0, 40.0)
+        g.color(b2d.hex(0x3BC9FF))
+        g.circle(100.0, 80.0, 60.0)
+        g.end_canvas()
+        g.color(b2d.hex(0xFFFFFF))
+        g.image(c.image, 20.0, 20.0)
+        g.place(c.image.centered(), b2d.Place { x: 380.0, y: 110.0, angle: 0.5, sx: -1.0 })
+        g.clip(520.0, 20.0, 150.0, 100.0)
+        g.image(c.image, 480.0, 10.0)
+        g.no_clip()
+        let px: Vec<u8> = []
+        for i in 0..64u32 {
+            let on = (i / 8 + i) % 2 == 0
+            for v in [if on { 255u8 } else { 40 }, (i * 4).to_u8(), 90, if i % 8 == 7 { 100 } else { 255 }] { px.push(v) }
+        }
+        let small = g.make_image(8, 8, px)
+        g.place(small, b2d.Place { x: 700.0, y: 20.0, sx: 12.0, sy: 12.0 })
+        g.place(small.cell(5, 2.0, 2.0), b2d.Place { x: 810.0, y: 20.0, sx: 30.0, sy: 30.0 })
+        let modes: Vec<b2d.Blend> = [.Alpha, .Add, .Multiply, .Screen, .Replace]
+        for i in 0..5u64 {
+            let x = 30.0 + i.to_f32() * 120.0
+            g.color(b2d.hex(0x808040))
+            g.blend(.Alpha)
+            g.rect(x, 230.0, 60.0, 60.0)
+            g.blend(modes[i])
+            g.color(b2d.hex(0x4060FF).with_alpha(0.7))
+            g.circle(x + 60.0, 270.0, 35.0)
+        }
+        g.blend(.Alpha)
+        g.color(b2d.hex(0xFFFFFF))
+        let wave = g.make_shader("vec4 pixel(vec4 color, vec2 uv) { vec4 c = look(uv + vec2(sin(uv.y * 20.0) * value(0).x, 0.0)); return vec4(1.0 - c.rgb, c.a * color.a); }")?
+        g.shader_value(wave, 0, 0.05, 0.0, 0.0, 0.0)
+        g.shader(wave)
+        g.image(c.image, 30.0, 340.0)
+        g.no_shader()
+        g.image(c.image, 260.0, 340.0)
+        g.screenshot("canvas.png")?
+        assert (try g.make_shader("vec4 pixel(vec4 color, vec2 uv) { return oops; }")) is .Err(_)
+    }
+}

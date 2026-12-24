@@ -1,0 +1,20 @@
+/// Loads what `run.sh` packed, and keeps a file.
+namespace files
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "b2d-test-files" })?
+        defer g.close()
+        let i = g.load_image("art/deep/a.png")?
+        assert i.w == 32.0 && i.h == 16.0
+        let _ = g.load_sound("art/tone.wav")?
+        assert (try g.load_image("art/none.png")) is .Err(b2d.Error.NoFile { .. })
+        assert (try g.load_image("art/tone.wav")) is .Err(b2d.Error.BadFile { .. })
+        g.save("score.txt", "1200\nBlåbær")?
+        g.save("score.txt", "1300\nBlåbær")?
+        if g.load("score.txt")? is .Some(s) { assert s.eq("1300\nBlåbær") } else { assert false }
+        assert g.load("nothing.txt")? is .None
+        assert (try g.save("../bad", "x")) is .Err(_)
+        std.sys.Stdio.write_out("files ok\n")?
+    }
+}

@@ -1,8 +1,16 @@
-/build/
-/.blood/
-# Written by tools/gen.lua
-/src/table.blood
-/src/entry.blood
-/src/assets.blood
-/lua/api.lua
-/native/physics_table.h
+.blood/
+/bld.sh
+/tests/.docs
+/orbs
+/b
+/shapes.png
+*.b2d
+*.png
+/tone.*
+/pic
+/snd
+/phys
+*.raw
+/hello
+/orbs
+/tumble

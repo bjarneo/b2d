@@ -1,0 +1,7 @@
+Package {
+    name: "world"
+    src: "src"
+    entry: "world.main"
+    caps: [.Stdio]
+    deps: [Dep { name: "b2d", allow_ffi: true, caps: [] }]
+}

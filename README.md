@@ -5,105 +5,91 @@
   </picture>
 </p>
 
-<p align="center"><b>A fast 2D game engine for Linux. Write your game in Lua. Start it with one command.</b></p>
+<p align="center"><b>A fast 2D game engine for Linux.</b></p>
 
 <p align="center">
   <a href="docs/getting-started.md">Get started</a> ·
   <a href="docs/README.md">Documentation</a> ·
+  <a href="docs/api.md">Functions</a> ·
   <a href="examples">Examples</a> ·
   <a href="skills/b2d/SKILL.md">Skill for AI agents</a>
 </p>
 
-![20,000 orbs in one drawing call](docs/images/orbs.jpg)
+![Boxes and balls that fell into a pile](docs/images/tumble.png)
 
-## Your first game
+## A complete game
 
-Make a folder with one file, `main.lua`:
+```blood
+namespace hello
 
-```lua
-local x = 0
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Hello" })?
+        defer g.close()
+        let x: f32 = 100.0
 
-function love.update(dt)
-	x = x + 100 * dt
-end
-
-function love.draw()
-	love.graphics.circle('fill', x, 300, 24)
-end
+        while g.next() {
+            if g.down(.Right) { x += 400.0 * g.dt() }
+            g.color(b2d.hex(0xFF3B4E))
+            g.circle(x, 360.0, 50.0)
+        }
+    }
+}
 ```
 
-Start it:
-
-```sh
-b2d mygame
-```
-
-A ball moves across the window. That is a complete game.
+Open the window. Loop. Draw. There are no callbacks and no hidden state.
 
 ## What you get
 
-- **Graphics:** images, shapes, text, meshes, canvases, particles and shaders.
-- **Physics:** bodies, joints, contacts and ray casts.
-- **Sound:** WAV, Ogg, MP3 and FLAC, with effects and positions in space.
-- **Input:** keyboard, mouse, touch and gamepads.
-- **Video, threads, files, compression and random numbers.**
-- **One file to share:** `b2d --pack mygame` makes `mygame.b2d`.
-
-b2d has the API of [LÖVE](https://love2d.org) 11.5. Games for that version run without changes.
+- **Shapes with smooth edges:** circles, boxes, lines, arcs and polygons, in every size.
+- **Images, canvases and shaders.**
+- **Sharp text in every zoom.** A font is included.
+- **Physics:** bodies, joints, sensors and rays.
+- **Sound and music:** WAV, Ogg Vorbis and MP3.
+- **Keyboard, mouse and up to four gamepads.**
+- **Particles, random numbers, noise and saved files.**
+- **One file to share:** `game.b2d` holds the program and all its files.
 
 ## Why it is fast
 
-- **Few drawing calls.** b2d joins images, shapes and text into one batch. It can use 16 images in one batch.
-- **No extra copies.** Vertices go directly into memory that the graphics card reads.
-- **Eight at a time.** Particles, noise and curves use the wide instructions of the processor.
-- **Work is kept.** Text layouts are made one time and used again.
+- **One form for everything.** An image, a letter and a circle are each 40 bytes for the graphics card. They go there together, in one order.
+- **No waste on the way.** b2d writes directly to memory that the graphics card reads.
+- **No pauses.** Nothing collects garbage while you play.
 
-You write simple code. b2d does the rest. See [Make it fast](docs/performance.md).
+This is the time for one call, on a Ryzen 5 2600X from 2018:
+
+| Call | Time |
+|---|---|
+| `g.rect` or `g.circle` | 4 ns |
+| `g.image` | 5 ns |
+| `g.place`, turned and scaled | 15 ns |
+| `g.text`, each letter | 22 ns |
+
+So 100,000 images take half a millisecond. Measure your own computer with `blood run bench.main --release`.
 
 ## Install
 
-b2d is built from source. You need Linux, an x86-64 processor with AVX2, and a graphics driver with OpenGL 4.5.
+You need Linux, an x86-64 processor with AVX2, and a graphics driver with OpenGL 4.5.
 
-```sh
-# Arch Linux
-sudo pacman -S --needed git make clang lld luajit sdl3 freetype2 libvorbis libtheora mpg123 libglvnd
+1. Install the compiler, version 0.0.22, from [blood-lang.org](https://blood-lang.org).
+2. Install the libraries. On Arch Linux:
 
-git clone https://github.com/bjarneo/b2d
-cd b2d
-./build.sh
-./build/b2d examples/orbs
-```
+   ```sh
+   sudo pacman -S --needed clang lld sdl3 freetype2 libvorbis mpg123 libglvnd
+   ```
 
-The build also needs the compiler from [blood-lang.org](https://blood-lang.org), version 0.0.22.
-If a tool is missing, `build.sh` tells you its name.
+3. Try an example:
 
-## Commands
+   ```sh
+   git clone https://github.com/bjarneo/b2d
+   cd b2d
+   blood run tumble.main --release
+   ```
 
-| Command | Result |
-|---|---|
-| `b2d mygame` | Runs a folder, a `.b2d` file or a `.love` file |
-| `b2d --pack mygame` | Makes `mygame.b2d`, one file to share |
-| `b2d --fuse mygame` | Makes `mygame.run`, a program with the game inside |
-| `b2d --version` | Shows the version |
-
-## Documentation
-
-| Read this | To learn how to |
-|---|---|
-| [Get started](docs/getting-started.md) | build b2d and make a small game |
-| [The game loop](docs/game-loop.md) | use callbacks, time and settings |
-| [Graphics](docs/graphics.md) | draw images, text, canvases and shaders |
-| [Input](docs/input.md) | read keys, the mouse and gamepads |
-| [Sound](docs/sound.md) | play effects and music |
-| [Physics](docs/physics.md) | make things fall, hit and join |
-| [Files and data](docs/files.md) | load files and save progress |
-| [Make it fast](docs/performance.md) | find and remove slow code |
-| [Package your game](docs/packaging.md) | share your game |
-| [Work on b2d](docs/contributing.md) | change and test the engine |
+Now [make your own game](docs/getting-started.md).
 
 ## Status
 
-b2d is version 0.1.0. It runs on Linux only. If a game behaves incorrectly, please
-[open an issue](https://github.com/bjarneo/b2d/issues) with a small `main.lua` that shows the problem.
+b2d is young. The version is 0.2, and names can still change. It runs on Linux only.
 
-[NOTICE](NOTICE) lists the code from other projects in b2d, with the licences.
+b2d contains Box2D and the Vera font. [NOTICE](NOTICE) has their licences.

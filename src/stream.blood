@@ -1,467 +1,194 @@
-/// Batching: draws become quads in one persistently mapped ring, and state
-/// reaches OpenGL only when a batch is submitted.
+/// Everything on screen goes through here: quads of 40 bytes, written to memory that the GPU reads.
 namespace b2d
 
-const IDENTITY: Mat = Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: 0.0, y: 0.0, scale: 1.0 }
-
-/// The four corners of a quad: top left, bottom left, top right, bottom right.
+/// One quad. `a` to `y` place it on the target; the rest depends on its kind.
 @repr(C) @derive(Copy)
-struct Four { a: Vtx, b: Vtx, c: Vtx, d: Vtx }
+pub struct One {
+    a: f32
+    b: f32
+    c: f32
+    d: f32
+    x: f32
+    y: f32
+    /// Images: the corners of the part, in quarters of a pixel. Shapes: corner radius and line
+    /// width in sixteenths of a pixel, then the start and the size of an angle.
+    q0: u32
+    q1: u32
+    color: u32
+    /// The texture slot, the kind shifted by 8, and `ADD` if it is added to what is there.
+    kind: u32
+}
 
-/// Write a quad in one go.
+const ZERO: One = One { a: 0.0, b: 0.0, c: 0.0, d: 0.0, x: 0.0, y: 0.0, q0: 0, q1: 0, color: 0, kind: 0 }
+
+const IMAGE: u32 = 0
+const GLYPH: u32 = 0x100
+const DISC: u32 = 0x200
+const RING: u32 = 0x300
+const BOX: u32 = 0x400
+const FRAME: u32 = 0x500
+const CORNERS: u32 = 0x600
+const PIE: u32 = 0x700
+const ADD: u32 = 0x10000
+
+/// Quads wait here, in the cache, before they go to the GPU's memory together.
+const FEW: u64 = 256
+const SIZE: u64 = 40
+/// A ring has four parts of this many quads. They grow when the GPU falls behind.
+const PART_FIRST: u64 = 32768
+const PART_MOST: u64 = 524288
+/// One draw reaches this many quads through 16-bit indices.
+const MOST: u64 = 16384
+const SLOTS: u64 = 16
+
+/// Where quads go, and what the GPU has been told.
+pub struct Stream {
+    ones: Vec<One>
+    few: u64
+    /// The ring: its address, the part in use, and the quads in it that were not drawn yet.
+    ring: u64
+    buffer: u32
+    part: u64
+    span: u64
+    first: u64
+    head: u64
+    limit: u64
+    fences: [u64; 4]
+    /// Which texture each slot has, and the slot of the last one that was used.
+    slots: [u32; 16]
+    n_slots: u64
+    /// The buffer that tells the shader how large they are.
+    sizes: u32
+    tex: u32
+    slot: u32
+    /// Counted for this frame, and for the last one.
+    drawn: u64
+    draws: u64
+    was_drawn: u64
+    was_draws: u64
+}
+
+fn Stream.new() -> Stream {
+    Stream {
+        ones: Vec.filled<One>(FEW, ZERO), few: 0, ring: 0, buffer: 0, part: 0, span: 0, first: 0, head: 0, limit: 0, fences: [0; 4]
+        slots: [0; 16], n_slots: 0, sizes: 0, tex: 0, slot: 0, drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
+    }
+}
+
+@inline fn least(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+/// Add a quad.
 @inline
-pub fn four(p: u64, a: Vtx, b: Vtx, c: Vtx, d: Vtx) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<Four>(p).write(Four { a, b, c, d }) }
-
-/// Reserve `n` vertices for the batch and return where to write them.
-@inline @overflow(wrap)
-pub fn room(mut e: Engine, n: u32, tex: u32, mode: u32) -> u64 needs { std.Unsafe, Gfx } {
-    let bytes = n.to_u64() * STRIDE
-    if e.tex != tex || e.mode != mode || e.layered != 0 || e.count + n > BATCH || e.head + bytes > e.limit {
-        turn(mut e, bytes, tex, mode)
-    }
-    let p = e.verts + e.head
-    e.head += bytes
-    e.count += n
-    if e.several != 0 { tag(mut e, n) }
-    p
+fn Stream.put(mut s: Stream, o: One) needs { Host } {
+    if s.few >= FEW { s.spill() }
+    s.ones[s.few] = o
+    s.few += 1
 }
 
-/// Note which texture the next `n` vertices use.
-@inline @overflow(wrap)
-fn tag(mut e: Engine, n: u32) needs { std.Unsafe } {
-    let s = e.slot * 0x01010101
-    let i: u32 = 0
-    while i < n {
-        w32(e.mark, s)
-        e.mark += 4
-        i += 4
-    }
-}
-
-/// Take another texture into the batch, if there is a free slot for it.
-@overflow(wrap)
-fn join(mut e: Engine, tex: u32) -> bool needs { std.Unsafe } {
-    if e.several == 0 {
-        e.slots[0] = e.tex
-        e.n_slots = 1
-    }
-    let i: u32 = 0
-    while i < e.n_slots && e.slots[i] != tex { i += 1 }
-    if i == 16 { return false }
-    if i == e.n_slots {
-        e.slots[i] = tex
-        e.n_slots += 1
-    }
-    if e.several == 0 {
-        // Up to here the batch had one texture, and nothing was noted.
-        e.several = 1
-        e.slot = 0
-        e.mark = e.marks + e.first / STRIDE
-        let n = e.count
-        tag(mut e, n)
-    }
-    e.slot = i
-    e.tex = tex
-    true
-}
-
-/// Whether the batch that waits will read this texture.
-pub fn waits_for(e: Engine, tex: u32) -> bool {
-    if e.count == 0 { return false }
-    if e.tex == tex { return true }
-    if e.several != 0 { for i in 0..e.n_slots { if e.slots[i] == tex { return true } } }
-    false
-}
-
-/// Start another batch, moving on to a free part of the ring if this one is full.
-@inline(never) @overflow(wrap)
-fn turn(mut e: Engine, bytes: u64, tex: u32, mode: u32) needs { std.Unsafe, Gfx } {
-    if e.tex != tex && e.count != 0 && e.mode == 0 && mode == 0 && e.layered == 0 && e.prog == e.plain && e.solo == 0 {
-        if e.count + (bytes / STRIDE).to_u32() <= BATCH && e.head + bytes <= e.limit && join(mut e, tex) { return }
-    }
-    submit(mut e)
-    e.tex = tex
-    e.mode = mode
-    e.layered = 0
-    reserve(mut e, bytes)
-    e.first = e.head
-}
-
-/// Like `room`, for one layer of an array texture.
-@overflow(wrap)
-pub fn room_layer(mut e: Engine, n: u32, tex: u32, layer: f32) -> u64 needs { std.Unsafe, Gfx } {
-    let bytes = n.to_u64() * STRIDE
-    if e.tex != tex || e.mode != 0 || e.layered == 0 || e.layer != layer || e.count + n > BATCH || e.head + bytes > e.limit {
-        submit(mut e)
-        turn(mut e, bytes, tex, 0)
-        e.layered = 1
-        e.layer = layer
-    }
-    let p = e.verts + e.head
-    e.head += bytes
-    e.count += n
-    p
-}
-
-/// Make the ring, or replace it by a larger one. OpenGL keeps the old one for as long
-/// as the GPU still draws from it.
-pub fn make_ring(mut e: Engine, span: u64) -> bool needs { std.Unsafe, Gfx } {
+/// Make the ring, or replace it by a larger one. OpenGL keeps the old one while the GPU uses it.
+fn Stream.make(mut s: Stream, span: u64) needs { Host } {
     // GL_MAP_WRITE_BIT, PERSISTENT and COHERENT.
     let flags: u32 = 0xC2
     let buf: u32 = 0
     Gl.create_buffers(1, mut buf)
-    Gl.buffer_storage(buf, span * 4, 0, flags)
-    let verts = Gl.map_range(buf, 0, span * 4, flags)
-    if verts == 0 { return false }
+    Gl.buffer_empty(buf, span * 4 * SIZE, 0, flags)
+    s.ring = Gl.map_range(buf, 0, span * 4 * SIZE, flags)
     for i in 0..4 {
-        if e.fences[i] != 0 { Gl.delete_sync(e.fences[i]) }
-        e.fences[i] = 0
+        if s.fences[i] != 0 { Gl.delete_sync(s.fences[i]) }
+        s.fences[i] = 0
     }
-    if e.stream_vbo != 0 {
-        Gl.vao_buffer(e.stream_vao, 0, buf, 0, STRIDE.to_i32())
-        let old = e.stream_vbo
-        Gl.delete_buffers(1, [old])
-    }
-    if e.marks_vbo != 0 {
-        let old = e.marks_vbo
-        Gl.delete_buffers(1, [old])
-    }
-    let marks: u32 = 0
-    Gl.create_buffers(1, mut marks)
-    let room = span * 4 / STRIDE + 64
-    Gl.buffer_storage(marks, room, 0, flags)
-    e.marks = Gl.map_range(marks, 0, room, flags)
-    e.marks_vbo = marks
-    if e.stream_vao != 0 { Gl.vao_buffer(e.stream_vao, 1, marks, 0, 1) }
-    e.stream_vbo = buf
-    e.verts = verts
-    e.span = span
-    e.grown += 1
-    e.seg = 0
-    e.serial += 1
-    e.head = 0
-    e.limit = span
-    true
+    if s.buffer != 0 { Gl.delete_buffers(1, [s.buffer]) }
+    s.buffer = buf
+    // GL_SHADER_STORAGE_BUFFER
+    Gl.buffer_base(0x90D2, 0, buf)
+    s.span = span
+    s.part = 0
+    s.first = 0
+    s.head = 0
+    s.limit = span
 }
 
-/// Make sure that `bytes` fit before the end of the current segment.
-fn reserve(mut e: Engine, bytes: u64) needs { std.Unsafe, Gfx } {
-    assert bytes + STRIDE <= SEG
-    e.head = (e.head + STRIDE - 1) / STRIDE * STRIDE
-    if e.head + bytes > e.limit {
-        let s: u64 = e.seg.to_u64()
-        if bytes + STRIDE > e.span {
-            let span = e.span * 2
-            while span < bytes + STRIDE { span = span * 2 }
-            if make_ring(mut e, span) {
-                e.first = 0
+/// Move the waiting quads to the ring.
+@inline(never)
+fn Stream.spill(mut s: Stream) needs { Host } {
+    let n = s.few
+    if n == 0 { return }
+    if s.head + n > s.limit { s.next_part() }
+    Shim.stream(s.ring + s.head * SIZE, s.ones, n * SIZE)
+    s.head += n
+    s.few = 0
+}
+
+/// Draw what is in the ring.
+fn Stream.flush(mut s: Stream) needs { Host } {
+    let n = s.head - s.first
+    if n == 0 { return }
+    let at = s.first
+    while at < s.head {
+        let k = least(s.head - at, MOST)
+        Gl.draw(4, (k * 6).to_i32(), 0x1403, 0, (at * 4).to_i32())
+        at += k
+        s.draws += 1
+    }
+    s.drawn += n
+    // Copies start on whole blocks of 32 bytes, which is every 8 quads at least.
+    s.head = least((s.head + 7) / 8 * 8, s.limit)
+    s.first = s.head
+}
+
+/// Go on to the next part of the ring, which the GPU may still be reading.
+fn Stream.next_part(mut s: Stream) needs { Host } {
+    s.flush()
+    s.fences[s.part] = Gl.fence(0x9117, 0)
+    let next = (s.part + 1) % 4
+    if s.fences[next] != 0 {
+        if Gl.wait_sync(s.fences[next], 1, 0) == 0x911B {
+            // The GPU is behind: more room is better than waiting.
+            if s.span < PART_MOST {
+                s.make(s.span * 2)
                 return
             }
+            let _ = Gl.wait_sync(s.fences[next], 1, 1000000000)
         }
-        e.fences[s] = Gl.fence(0x9117, 0)
-        let next = (s + 1) % 4
-        if e.fences[next] != 0 {
-            // GL_SYNC_FLUSH_COMMANDS_BIT: without it a fence might never be reached.
-            if Gl.wait_sync(e.fences[next], 1, 0) == 0x911B {
-                // The GPU is still busy with the oldest segment: more room beats waiting.
-                if e.span < SEG && make_ring(mut e, e.span * 2) {
-                    e.first = 0
-                    return
-                }
-                Gl.wait_sync(e.fences[next], 1, 1000000000)
-            }
-            Gl.delete_sync(e.fences[next])
-            e.fences[next] = 0
-        }
-        e.seg = next.to_u32()
-        e.serial += 1
-        // On to the next whole vertex, since a segment is not a whole number of them.
-        e.head = (next * e.span + STRIDE - 1) / STRIDE * STRIDE
-        e.limit = (next + 1) * e.span
+        Gl.delete_sync(s.fences[next])
+        s.fences[next] = 0
     }
-    e.first = e.head
+    s.part = next
+    s.head = next * s.span
+    s.first = s.head
+    s.limit = s.head + s.span
 }
 
-/// Copy a mesh's vertices into the ring; returns their byte offset.
-pub fn stage(mut e: Engine, from: u64, bytes: u64) -> u64 needs { std.Unsafe, Gfx } {
-    let pad = (16 - e.head % 16) % 16
-    if e.head + pad + bytes > e.limit { reserve(mut e, bytes + 16) }
-    let at = e.head + (16 - e.head % 16) % 16
-    C.memcpy(e.verts + at, from, bytes)
-    // The next batch starts after it, on a whole vertex.
-    e.head = (at + bytes + STRIDE - 1) / STRIDE * STRIDE
-    e.first = e.head
-    at
+/// Draw everything that waits. This must happen before anything changes how quads are drawn.
+fn Stream.submit(mut s: Stream) needs { Host } {
+    s.spill()
+    s.flush()
 }
 
-/// The matrices of a transform in space: `e.full`, and `m` before it.
-fn deep_matrices(e: Engine, p: Prog, m: Mat, px: f32, py: f32, oy: f32) needs { std.Unsafe, Gfx } {
-    let f = e.full
-    let v: [f32; 16] = [0.0; 16]
-    let q: [f32; 16] = [0.0; 16]
-    for i in 0..4 {
-        v[i] = f[i] * m.a + f[i + 4] * m.b
-        v[i + 4] = f[i] * m.c + f[i + 4] * m.d
-        v[i + 8] = f[i + 8]
-        v[i + 12] = f[i] * m.x + f[i + 4] * m.y + f[i + 12]
-    }
-    for i in 0..4 {
-        let k = i * 4
-        q[k] = px * v[k] - v[k + 3]
-        q[k + 1] = py * v[k + 1] + oy * v[k + 3]
-        q[k + 2] = -0.1 * v[k + 2]
-        q[k + 3] = v[k + 3]
-    }
-    if p.view >= 0 { Gl.matrix4(p.id, p.view, 1, 0, v) }
-    if p.tp >= 0 { Gl.matrix4(p.id, p.tp, 1, 0, q) }
-    if p.normal >= 0 {
-        // The inverse of the upper left part, turned over.
-        let n: [f32; 9] = [
-            v[5] * v[10] - v[6] * v[9], v[6] * v[8] - v[4] * v[10], v[4] * v[9] - v[5] * v[8]
-            v[9] * v[2] - v[10] * v[1], v[10] * v[0] - v[8] * v[2], v[8] * v[1] - v[9] * v[0]
-            v[1] * v[6] - v[2] * v[5], v[2] * v[4] - v[0] * v[6], v[0] * v[5] - v[1] * v[4]
-        ]
-        let k = v[0] * n[0] + v[1] * n[1] + v[2] * n[2]
-        if k != 0.0 { for i in 0..9 { n[i] = n[i] / k } }
-        Gl.matrix3(p.id, p.normal, 1, 0, n)
-    }
-}
-
-/// Send the waiting batch to the GPU.
-pub fn submit(mut e: Engine) needs { std.Unsafe, Gfx } {
-    let n = e.count
-    if n == 0 { return }
-    e.count = 0
-    let plain = e.layered != 0 && e.prog == e.plain
-    if plain { e.prog = e.arrays }
-    let several = e.several != 0
-    if several { e.prog = e.many }
-    sync(mut e)
-    if e.culled != 0 {
-        Gl.disable(0x0B44)
-        e.culled = 0
-    }
-    matrices(mut e, IDENTITY)
-    if several {
-        for i in 0..e.n_slots.to_u64() { bind(mut e, i, if e.slots[i] == 0 { e.white } else { e.slots[i] }) }
-        e.several = 0
-    } else { bind(mut e, 0, if e.tex == 0 { e.white } else { e.tex }) }
-    if e.solo != 0 {
-        Gl.attrib4f(3, linear(e, e.st.color[0]), linear(e, e.st.color[1]), linear(e, e.st.color[2]), e.st.color[3])
-        e.white_const = 0
-    } else if e.white_const == 0 {
-        Gl.attrib4f(3, 1.0, 1.0, 1.0, 1.0)
-        e.white_const = 1
-    }
-    if e.layered != 0 { Gl.attrib4f(4, e.layer, 0.0, 0.0, 0.0) }
-    if e.vao != e.stream_vao {
-        Gl.bind_vao(e.stream_vao)
-        e.vao = e.stream_vao
-    }
-    let base = (e.first / STRIDE).to_i32()
-    if e.mode == 0 {
-        Gl.draw_elements_base(4, (n / 4 * 6).to_i32(), 0x1403, 0, base)
-    } else {
-        Gl.draw_arrays(0, base, n.to_i32())
-    }
-    e.first = e.head
-    e.draws += 1
-    if plain || several { e.prog = e.plain }
-}
-
-/// Point a texture unit at a texture.
+/// The slot of a texture, which takes a free one if it has none.
 @inline
-pub fn bind(mut e: Engine, unit: u64, tex: u32) needs { Gfx } {
-    if e.bound[unit] != tex {
-        Gl.bind_unit(unit.to_u32(), tex)
-        e.bound[unit] = tex
-    }
+fn Stream.pick(mut g: Stream, t: Texture) needs { Host } {
+    if g.tex != t.id { g.find(t) }
 }
 
-/// A part of a colour as OpenGL mixes it: in linear light if the game asked for that.
-pub fn linear(e: Engine, c: f32) -> f32 needs { C } {
-    if e.gamma == 0 { c } else if c <= 0.04045 { c / 12.92 } else { C.powf((c + 0.055) / 1.055, 2.4) }
-}
-/// Back from linear light.
-pub fn unlinear(e: Engine, c: f32) -> f32 needs { C } {
-    if e.gamma == 0 { c } else if c <= 0.0031308 { c * 12.92 } else { 1.055 * C.powf(c, 1.0 / 2.4) - 0.055 }
-}
-/// Two colours multiplied, the way LÖVE does it for vertices.
-pub fn tinted(e: Engine, a: f32, b: f32) -> f32 needs { C } {
-    if e.gamma == 0 { a * b } else { unlinear(e, linear(e, a) * linear(e, b)) }
-}
-
-fn toggle(on: bool, cap: u32) needs { Gfx } { if on { Gl.enable(cap) } else { Gl.disable(cap) } }
-
-fn bit(v: u32, n: u32) -> u8 { ((v >> n) & 1).to_u8() }
-
-const COMPARE: [u32; 8] = [0x207, 0x202, 0x201, 0x203, 0x206, 0x204, 0x205, 0x200]
-/// The stencil test reads the other way round in OpenGL.
-const REVERSED: [u32; 8] = [0x207, 0x202, 0x204, 0x206, 0x203, 0x201, 0x205, 0x200]
-const STENCIL_OPS: [u32; 6] = [0x1E01, 0x1E02, 0x1E03, 0x8507, 0x8508, 0x150A]
-
-/// No framebuffer that OpenGL would name.
-pub const NO_FBO: u32 = 0xFFFFFFFF
-
-/// Whether the depth or the stencil matters to what is drawn now.
-@inline
-pub fn looks_deep(e: Engine) -> bool { e.st.depth != 0 || e.st.depth_write != 0 || e.st.stencil != 0 || e.stencil_draw != 0 }
-
-/// Do the clearing of depth and stencil that was put off. The target is bound.
 @inline(never)
-pub fn wipe_deep(mut e: Engine, cut: bool) needs { std.Unsafe, Gfx } {
-    let what = e.clean
-    e.clean = 0
-    if what == 0 { return }
-    let shut = what & 2 != 0 && e.now.depth_write == 0
-    if shut { Gl.depth_mask(1) }
-    if what & 2 != 0 { Gl.clear_depth(e.clean_depth) }
-    if what & 4 != 0 { Gl.clear_stencil(e.clean_stencil) }
-    // One that was put off knew no scissor.
-    let open = cut && e.now.scissor != 0
-    if open { Gl.disable(0x0C11) }
-    Gl.clear((if what & 2 != 0 { 0x100 } else { 0 }) | (if what & 4 != 0 { 0x400 } else { 0 }))
-    if open { Gl.enable(0x0C11) }
-    if shut { Gl.depth_mask(0) }
-}
-
-/// Bind the target that is wanted.
-pub fn aim(mut e: Engine) needs { Gfx } {
-    if e.live_fbo != e.fbo {
-        Gl.bind_fbo(0x8D40, e.fbo)
-        e.live_fbo = e.fbo
-    }
-    if e.live_srgb != e.srgb {
-        toggle(e.srgb != 0, 0x8DB9)
-        e.live_srgb = e.srgb
-    }
-    if e.live_w != e.tw || e.live_h != e.th {
-        Gl.viewport(0, 0, e.tw, e.th)
-        e.live_w = e.tw
-        e.live_h = e.th
-    }
-}
-
-/// Bring OpenGL up to the state that the game asked for.
-pub fn sync(mut e: Engine) needs { std.Unsafe, Gfx } {
-    if e.live != e.prog {
-        let id = r32(e.prog)
-        Gl.use_program(id)
-        e.live = e.prog
-        e.switches += 1
-        let p = std.ffi.Ptr.from_raw<Prog>(e.prog).read()
-        for i in 1..p.units.to_u64() { bind(mut e, i, p.tex[i]) }
-    }
-    if e.dirty == 0 { return }
-    e.dirty = 0
-    aim(mut e)
-    if e.clean != 0 && looks_deep(e) { wipe_deep(mut e, true) }
-    let s = e.st
-    let o = e.now
-    if s.blend != o.blend { blend(s.blend) }
-    if s.mask != o.mask { Gl.color_mask(bit(s.mask, 0), bit(s.mask, 1), bit(s.mask, 2), bit(s.mask, 3)) }
-    if s.scissor != o.scissor { toggle(s.scissor != 0, 0x0C11) }
-    if s.scissor != 0 {
-        let y = if e.canvas != 0 { s.sy } else { e.th - (s.sy + s.sh) }
-        Gl.scissor(s.sx, y, s.sw, s.sh)
-    }
-    let deep = s.depth != 0 || s.depth_write != 0
-    let was = o.depth != 0 || o.depth_write != 0
-    if deep != was { toggle(deep, 0x0B71) }
-    if deep {
-        if s.depth != o.depth || !was { Gl.depth_func(COMPARE[s.depth]) }
-        if s.depth_write != o.depth_write || !was { Gl.depth_mask(s.depth_write.to_u8()) }
-    }
-    if e.stencil_draw != 0 {
-        Gl.color_mask(0, 0, 0, 0)
-        Gl.enable(0x0B90)
-        Gl.stencil_func(0x207, e.stencil_ref, 0xFFFFFFFF)
-        Gl.stencil_op(0x1E00, 0x1E00, STENCIL_OPS[e.stencil_draw - 1])
-        // Forces both to be set again once the stencil is drawn.
-        s.mask = 0xFF
-        s.stencil = 0xFF
-    } else if s.stencil != o.stencil || s.stencil_value != o.stencil_value {
-        toggle(s.stencil != 0, 0x0B90)
-        if s.stencil != 0 {
-            Gl.stencil_func(REVERSED[s.stencil], s.stencil_value, 0xFFFFFFFF)
-            Gl.stencil_op(0x1E00, 0x1E00, 0x1E00)
+fn Stream.find(mut s: Stream, t: Texture) needs { Host } {
+    s.tex = t.id
+    for i in 0..s.n_slots {
+        if s.slots[i] == t.id {
+            s.slot = i.to_u32()
+            return
         }
     }
-    if s.wire != o.wire { Gl.polygon_mode(0x0408, if s.wire != 0 { 0x1B01 } else { 0x1B02 }) }
-    if s.point != o.point { Gl.point_size(s.point) }
-    // A canvas is drawn upside down, which turns every triangle the other way.
-    let clockwise = (s.winding != 0) != (e.canvas != 0)
-    let face: u32 = if clockwise { 0x0900 } else { 0x0901 }
-    if face != e.live_face {
-        Gl.front_face(face)
-        e.live_face = face
+    // More than 16 textures: draw what waits, and start again.
+    if s.n_slots == SLOTS {
+        s.submit()
+        s.n_slots = 0
     }
-    e.now = s
-}
-
-fn blend(code: u32) needs { Gfx } {
-    let func: u32 = 0x8006
-    let src: u32 = 1
-    let src_a: u32 = 1
-    let dst: u32 = 0
-    let dst_a: u32 = 0
-    match code & 0xFF {
-        0 => { dst = 0x0303; dst_a = 0x0303 }
-        1 => { src_a = 0; dst = 1; dst_a = 1 }
-        2 => { func = 0x800B; src_a = 0; dst = 1; dst_a = 1 }
-        3 => { src = 0x0306; src_a = 0x0306 }
-        4 => { func = 0x8008 }
-        5 => { func = 0x8007 }
-        6 => { dst = 0x0301; dst_a = 0x0301 }
-        _ => {}
-    }
-    if src == 1 && code < 256 && code != 8 { src = 0x0302 }
-    Gl.blend_equation(func)
-    Gl.blend_func(src, dst, src_a, dst_a)
-}
-
-/// Set the uniforms that every shader has, if they changed for this program.
-pub fn matrices(mut e: Engine, m: Mat) needs { std.Unsafe, Gfx } {
-    let at = std.ffi.MutPtr.from_raw<Prog>(e.prog)
-    let p = at.read()
-    let w = e.tw.to_f32()
-    let h = e.th.to_f32()
-    let target = p.tw != w || p.th != h || p.flip != e.canvas || p.fresh == 0
-    let moved = p.fresh == 0 || p.deep != e.deep || p.m.a != m.a || p.m.b != m.b || p.m.c != m.c || p.m.d != m.d || p.m.x != m.x || p.m.y != m.y
-    if !target && !moved { return }
-    // Orthographic: the window has its origin at the bottom, a canvas at the top.
-    let px = 2.0 / w
-    let py = if e.canvas != 0 { 2.0 / h } else { 2.0 / (0.0 - h) }
-    let oy: f32 = if e.canvas != 0 { -1.0 } else { 1.0 }
-    if target {
-        p.tw = w
-        p.th = h
-        p.flip = e.canvas
-        if p.proj >= 0 { Gl.matrix4(p.id, p.proj, 1, 0, [px, 0.0, 0.0, 0.0, 0.0, py, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, -1.0, oy, 0.0, 1.0]) }
-        if p.screen >= 0 {
-            if e.canvas != 0 { Gl.uniform4f(p.id, p.screen, w, h, 1.0, 0.0) } else { Gl.uniform4f(p.id, p.screen, w, h, -1.0, h) }
-        }
-    }
-    if e.deep != 0 {
-        p.m = m
-        p.deep = e.deep
-        p.fresh = 1
-        at.write(p)
-        deep_matrices(e, p, m, px, py, oy)
-        return
-    }
-    if moved {
-        p.m = m
-        p.deep = 0
-        if p.view >= 0 { Gl.matrix4(p.id, p.view, 1, 0, [m.a, m.b, 0.0, 0.0, m.c, m.d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, m.x, m.y, 0.0, 1.0]) }
-        if p.normal >= 0 {
-            let k = 1.0 / (m.a * m.d - m.b * m.c)
-            Gl.matrix3(p.id, p.normal, 1, 0, [m.d * k, 0.0 - m.c * k, 0.0, 0.0 - m.b * k, m.a * k, 0.0, (m.b * m.y - m.d * m.x) * k, (m.c * m.x - m.a * m.y) * k, 1.0])
-        }
-    }
-    if p.tp >= 0 {
-        Gl.matrix4(p.id, p.tp, 1, 0, [px * m.a, py * m.b, 0.0, 0.0, px * m.c, py * m.d, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, px * m.x + -1.0, py * m.y + oy, 0.0, 1.0])
-    }
-    p.fresh = 1
-    at.write(p)
+    let i = s.n_slots
+    s.slots[i] = t.id
+    s.slot = i.to_u32()
+    s.n_slots += 1
+    Gl.bind_unit(s.slot, t.id)
+    Gl.buffer_floats(s.sizes, i * 16, 16, [t.w, t.h, 0.0, 0.0])
 }

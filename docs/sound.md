@@ -1,60 +1,48 @@
 # Sound
 
-b2d plays WAV, Ogg Vorbis, MP3 and FLAC files.
+b2d plays WAV, Ogg Vorbis and MP3 files.
 
-```lua
-local jump = love.audio.newSource('jump.wav', 'static')
-local music = love.audio.newSource('music.ogg', 'stream')
+## Sounds
 
-music:setLooping(true)
-music:setVolume(0.5)
-music:play()
+Load sounds before the loop. Then play them. The same sound can play many times at once.
+
+```blood
+let hit = g.load_sound("art/hit.wav")?
+g.play(hit)
+g.play_with(hit, b2d.Play { volume: 0.5, pitch: 1.2, pan: -0.5 })
 ```
 
-| Type | Use it for | What b2d does |
-|---|---|---|
-| `'static'` | short effects | decodes the complete file one time |
-| `'stream'` | music | decodes small parts while it plays |
+- `volume`: 1 is the loudness of the file.
+- `pitch`: 2 is twice as quick and an octave higher.
+- `pan`: -1 is left, 0 is the middle, 1 is right.
 
-## One sound many times
+A sound that plays often is less boring with a small random pitch:
 
-A source plays one time at once. To hear the same sound again before it ends, clone it. Clones share the sound data.
-
-```lua
-local function play(source, pitch)
-	local copy = source:clone()
-	copy:setPitch(pitch or 1)
-	copy:play()
-end
-
-play(jump, 0.9 + love.math.random() * 0.2)      -- a small change makes it less monotonous
+```blood
+let pitch = g.random(0.9, 1.1)
+g.play_with(jump, b2d.Play { pitch })
 ```
 
-## Position
+64 sounds can play at the same time. After that, the oldest one stops.
 
-Only mono sounds have a position.
+## Music
 
-```lua
-love.audio.setPosition(hero.x, hero.y, 0)
-engine:setPosition(car.x, car.y, 0)
-engine:setAttenuationDistances(100, 2000)
+Music plays again from the start when it ends. b2d reads it in small pieces, so a long file does not need much memory.
+
+```blood
+g.play_music("art/song.ogg")?
+g.music_volume(0.6)
 ```
 
-## Effects
+`stop_music` stops it. Other music replaces it.
 
-```lua
-love.audio.setEffect('cave', { type = 'reverb', decaytime = 3 })
-jump:setEffect 'cave'
+## Volume settings
+
+`sound_volume` is for all sounds that start after it. `music_volume` is for the music.
+
+```blood
+g.sound_volume(0.8)
+g.music_volume(0.4)
 ```
 
-Other types are `echo`, `chorus`, `flanger`, `distortion`, `compressor`, `ringmodulator` and `equalizer`.
-
-## All sounds
-
-`love.audio.setVolume(0.3)` changes the volume of everything. `love.audio.pause()` pauses all sounds and returns them,
-so that you can start the same ones again:
-
-```lua
-local paused = love.audio.pause()
-love.audio.play(paused)
-```
+A computer without speakers is not an error. The game runs without sound.
