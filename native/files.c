@@ -64,6 +64,24 @@ unsigned long b2d_file(const char *path, unsigned long n, unsigned long *size) {
 		SDL_snprintf(beside, sizeof beside, "%s%s", SDL_GetBasePath(), name);
 		data = SDL_LoadFile(beside, &got);
 	}
+	if (data && !got) {
+		/* A file of the system, such as /proc/meminfo, does not tell its size. */
+		SDL_IOStream *from = SDL_IOFromFile(name, "rb");
+		size_t room = 0, n = 0;
+		char *all = 0;
+		while (from) {
+			if (room - got < 4096) {
+				char *more = SDL_realloc(all, room = room * 2 + 16384);
+				if (!more) break;
+				all = more;
+			}
+			n = SDL_ReadIO(from, all + got, room - got);
+			if (!n) break;
+			got += n;
+		}
+		if (from) SDL_CloseIO(from);
+		if (got) { SDL_free(data); data = all; } else SDL_free(all);
+	}
 	*size = got;
 	return (unsigned long)data;
 }
