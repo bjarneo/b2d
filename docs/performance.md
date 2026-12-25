@@ -11,6 +11,8 @@ g.text("${g.fps().to_u32()} fps, ${s.quads} quads, ${s.draws} draws", 20.0, 20.0
 
 - `quads` is the number of images, letters and shapes in the last frame.
 - `draws` is the number of orders to the graphics card. A small number is good.
+- `work` is the time in milliseconds that your code and b2d needed for the last frame. At 60 frames in a second, a frame has 16.7.
+- `took` is the time from one picture to the next one, with the wait for the display.
 
 Always measure with `blood run --release`. A normal `blood run` is much slower.
 
@@ -49,3 +51,7 @@ The graphics card must colour each pixel of each thing. Many large, transparent 
 ## Compare
 
 `blood run bench.main --release` prints the time of each drawing function on your computer.
+
+## Save power
+
+`g.frame_rate(30.0)` shows at most 30 frames in a second. The game then uses less power. `g.frame_rate(0.0)` follows the display again.

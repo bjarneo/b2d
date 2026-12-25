@@ -88,10 +88,17 @@ struct Stats {
     quads: u64
     /// Orders to the graphics card. Fewer is faster.
     draws: u64
+    /// The milliseconds that the game and the engine worked for it.
+    work: f32
+    /// The milliseconds from the picture before it to this one.
+    took: f32
 }
 
 /// What the last frame cost.
 fn Game.stats(g: Game) -> Stats
+
+/// Show at most this many frames in a second, to save power. 0 follows the display.
+fn Game.frame_rate(mut g: Game, most: f32)
 
 /// The name of the graphics card, for reports of problems.
 fn Game.graphics(g: Game) -> str

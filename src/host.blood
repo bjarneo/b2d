@@ -73,6 +73,7 @@ pub shareable extern service Sdl {
     fn start_text(w: u64) -> bool = "SDL_StartTextInput"
     fn stop_text(w: u64) -> bool = "SDL_StopTextInput"
     fn ticks() -> u64 = "SDL_GetTicksNS"
+    fn wait(ns: u64) = "SDL_DelayPrecise"
 }
 
 /// The parts written in C, in `native/shim.c`: only they touch raw memory.

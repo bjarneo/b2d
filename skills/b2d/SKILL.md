@@ -81,7 +81,7 @@ This saves frame 60 and stops. The time step and the random numbers are the same
 
 ## Speed
 
-`g.stats()` has `quads` and `draws` of the last frame. `draws` must stay small. `clip`, `shader`, `begin_canvas` and the blend modes `.Multiply`, `.Screen` and `.Replace` each start a new order, so group what uses them. Always measure with `blood run --release`.
+`g.stats()` has `quads` and `draws` of the last frame, and `work` and `took` in milliseconds. `g.frame_rate(30.0)` limits the frames to save power. `draws` must stay small. `clip`, `shader`, `begin_canvas` and the blend modes `.Multiply`, `.Screen` and `.Replace` each start a new order, so group what uses them. Always measure with `blood run --release`.
 
 ## Share
 
