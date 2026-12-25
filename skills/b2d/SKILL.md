@@ -19,7 +19,7 @@ Package {
     deps: [
         Dep {
             name: "b2d"
-            source: .Git { url: "https://github.com/bjarneo/b2d.git", tag: "v0.4.0" }
+            source: .Git { url: "https://github.com/bjarneo/b2d.git", tag: "v0.5.0" }
             caps: []
             allow_ffi: true
         }
@@ -66,6 +66,7 @@ Then `blood pkg lock` one time, and `blood run`.
 - Colour, font, line width, blend and transform go back to their start values in each frame.
 - (0, 0) is the top left. y goes down. Angles are radians, clockwise.
 - An `Image`, `Font`, `Sound`, `Canvas` and `Body` are small values. Copy them freely.
+- `g.play_music(path)` repeats the piece. `g.play_music_with(path, b2d.Song { fade: 1.5 })` goes from one piece to the next. `g.play_loop(sound, how)` is for wind, rain and engines.
 - Look up names in [docs/api.md](../../docs/api.md). Do not guess them.
 
 ## Test your work
