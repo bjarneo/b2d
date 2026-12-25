@@ -25,6 +25,18 @@ g.play_with(jump, b2d.Play { pitch })
 
 64 sounds can play at the same time. After that, the oldest one stops.
 
+## Loops
+
+A loop plays a sound over and over, without a gap. Use it for rain, an engine or a fire.
+
+```blood
+let rain = g.play_loop(drops, b2d.Play { volume: 0.4 })
+g.change_loop(rain, b2d.Play { volume: 0.1 })
+g.stop_loop(rain)
+```
+
+`change_loop` works while the sound plays, so a loop can follow the speed of a car or the distance to a river. Loops do not count as part of the 64 sounds.
+
 ## Music
 
 Music plays again from the start when it ends. b2d reads it in small pieces, so a long file does not need much memory.

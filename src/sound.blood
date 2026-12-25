@@ -16,6 +16,14 @@ pub struct Play {
     pan: f32 = 0.0
 }
 
+/// A sound that plays over and over. It is small, so copy it freely.
+@derive(Copy)
+pub struct Loop { priv at: u32 }
+
+/// A sound that repeats, and its voice.
+@derive(Copy)
+struct Turning { voice: u64, sound: u64, pan: f32 }
+
 struct Samples { data: Vec<i16>, rate: i32, channels: i32 }
 
 /// A way to the speakers, which is used again when its sound has ended.
@@ -27,6 +35,7 @@ struct Audio {
     voices: Vec<Voice>
     count: u64
     volume: f32
+    loops: Vec<Turning>
     /// The music: its file, its voice, and a piece on its way from one to the other.
     song: u64
     song_voice: u64
@@ -44,13 +53,14 @@ const VOICES: u64 = 64
 
 fn Audio.new() -> Audio {
     Audio {
-        sounds: [], voices: [], count: 0, volume: 1.0, song: 0, song_voice: 0, song_rate: 0, song_channels: 0, song_volume: 1.0, song_loops: true
+        sounds: [], voices: [], count: 0, volume: 1.0, loops: [], song: 0, song_voice: 0, song_rate: 0, song_channels: 0, song_volume: 1.0, song_loops: true
         piece: [], both: []
     }
 }
 
 fn Audio.close(move a: Audio) needs { Host } {
     for v in a.voices { Sdl.close_audio(v.at) }
+    for l in a.loops { if l.voice != 0 { Sdl.close_audio(l.voice) } }
     if a.song_voice != 0 { Sdl.close_audio(a.song_voice) }
     if a.song != 0 { Shim.song_done(a.song) }
 }
@@ -101,19 +111,24 @@ pub fn Game.play_with(mut g: Game, s: Sound, how: Play) needs { Host } {
     if v == 0 { return }
     let _ = Sdl.audio_gain(v, how.volume * g.audio.volume)
     let _ = Sdl.audio_ratio(v, std.f32.min(std.f32.max(how.pitch, 0.01), 100.0))
-    let bytes = (g.audio.sounds[at].data.len() * 2).to_i32()
-    if how.pan == 0.0 { let _ = Sdl.put_audio(v, g.audio.sounds[at].data, bytes) } else {
-        let p = std.f32.min(std.f32.max(how.pan, -1.0), 1.0)
+    g.audio.put(v, at, how.pan)
+    let _ = Sdl.flush_audio(v)
+}
+
+/// Give all of a sound to a voice.
+fn Audio.put(mut a: Audio, v: u64, at: u64, pan: f32) needs { Host } {
+    let bytes = (a.sounds[at].data.len() * 2).to_i32()
+    if pan == 0.0 { let _ = Sdl.put_audio(v, a.sounds[at].data, bytes) } else {
+        let p = std.f32.min(std.f32.max(pan, -1.0), 1.0)
         let left = if p > 0.0 { 1.0 - p } else { 1.0 }
         let right = if p < 0.0 { 1.0 + p } else { 1.0 }
-        g.audio.both.clear()
-        for i in 0..g.audio.sounds[at].data.len() {
-            let x = g.audio.sounds[at].data[i].to_f32() * (if i & 1 == 0 { left } else { right })
-            g.audio.both.push(x.to_i16())
+        a.both.clear()
+        for i in 0..a.sounds[at].data.len() {
+            let x = a.sounds[at].data[i].to_f32() * (if i & 1 == 0 { left } else { right })
+            a.both.push(x.to_i16())
         }
-        let _ = Sdl.put_audio(v, g.audio.both, bytes)
+        let _ = Sdl.put_audio(v, a.both, bytes)
     }
-    let _ = Sdl.flush_audio(v)
 }
 
 /// A voice that is free, a new one, or the one that has played for the longest time.
@@ -136,6 +151,46 @@ fn Audio.voice(mut a: Audio, rate: i32) -> u64 needs { Host } {
     let v = Shim.voice(rate, 2)
     if v != 0 { a.voices.push(Voice { at: v, rate, started: a.count }) }
     v
+}
+
+/// Play a sound over and over until `stop_loop`: rain, an engine or a fire. It does not count as one of the 64 sounds.
+pub fn Game.play_loop(mut g: Game, s: Sound, how: Play) -> Loop needs { Host } {
+    let at = s.at.to_u64()
+    let v = if g.audio.sounds[at].data.len() == 0 { 0 } else { Shim.voice(g.audio.sounds[at].rate, 2) }
+    // The place of a loop that has stopped is free again.
+    let n = 0u64
+    while n < g.audio.loops.len() && g.audio.loops[n].voice != 0 { n += 1 }
+    let l = Turning { voice: v, sound: at, pan: how.pan }
+    if n == g.audio.loops.len() { g.audio.loops.push(l) } else { g.audio.loops[n] = l }
+    let q = Loop { at: n.to_u32() }
+    g.change_loop(q, how)
+    g.audio.turn()
+    q
+}
+/// Change the loudness, the speed or the direction of a loop while it plays. A new direction starts when the sound repeats.
+pub fn Game.change_loop(mut g: Game, l: Loop, how: Play) needs { Host } {
+    let i = l.at.to_u64()
+    let v = g.audio.loops[i].voice
+    if v == 0 { return }
+    g.audio.loops[i].pan = how.pan
+    let _ = Sdl.audio_gain(v, how.volume * g.audio.volume)
+    let _ = Sdl.audio_ratio(v, std.f32.min(std.f32.max(how.pitch, 0.01), 100.0))
+}
+/// Stop a loop.
+pub fn Game.stop_loop(mut g: Game, l: Loop) needs { Host } {
+    let i = l.at.to_u64()
+    if g.audio.loops[i].voice != 0 { Sdl.close_audio(g.audio.loops[i].voice) }
+    g.audio.loops[i].voice = 0
+}
+/// Keep half a second of each loop ready.
+fn Audio.turn(mut a: Audio) needs { Host } {
+    for i in 0..a.loops.len() {
+        let l = a.loops[i]
+        if l.voice == 0 { continue }
+        let half = a.sounds[l.sound].rate * 2
+        let tries: u32 = 0
+        while Sdl.audio_waiting(l.voice) < half && tries < 64 { tries += 1; a.put(l.voice, l.sound, l.pan) }
+    }
 }
 
 /// How loud all sounds that start after this are, from 0 to 1.

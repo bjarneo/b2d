@@ -10,13 +10,21 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
         let wav = g.load_sound("tone.wav")?
         g.play_music("tone.ogg")?
         g.music_volume(0.4)
+        let hum = g.play_loop(wav, b2d.Play { volume: 0.1 })
+        let low = g.play_loop(ogg, b2d.Play { volume: 0.1, pitch: 0.5, pan: 1.0 })
         // The music plays alone, then with each sound in turn.
         let n: u32 = 0
         while g.next() && g.time() < 3.2 {
+            g.change_loop(hum, b2d.Play { volume: 0.1 + g.time().to_f32() * 0.01 })
             if n == 0 && g.time() > 0.6 { n = 1; g.stop_music(); g.play(ogg) }
             if n == 1 && g.time() > 1.4 { n = 2; g.play_with(mp3, b2d.Play { pitch: 2.0, pan: -1.0 }) }
             if n == 2 && g.time() > 2.0 { n = 3; for i in 0..100u32 { g.play_with(wav, b2d.Play { volume: 0.02, pan: i.to_f32() * 0.01 }) } }
         }
+        g.stop_loop(low)
+        g.stop_loop(low)
+        g.change_loop(low, b2d.Play {})
+        // A new loop uses the free place.
+        let _ = g.play_loop(mp3, b2d.Play {})
         assert (try g.load_sound("workspace.blood")) is .Err(_)
         std.sys.Stdio.write_out("sound ok\n")?
     }

@@ -8,6 +8,7 @@ shutil.rmtree(box, ignore_errors=True)
 START = '''    let ship = g.make_image(16, 16, Vec.filled<u8>(1024, 255))
     let sheet = g.make_image(64, 64, Vec.filled<u8>(16384, 255))
     let jump = g.make_sound(44100, 1, Vec.filled<i16>(100, 0))
+    let drops = g.make_sound(44100, 1, Vec.filled<i16>(100, 0))
     let x: f32 = 0.0
     let y: f32 = 0.0
     let (player_x, player_y) = (0.0f32, 0.0f32)
@@ -45,7 +46,7 @@ calls = ''
 for i, (f, c, is_fn) in enumerate(parts):
     if is_fn: code += f'// {f}\n{c}\n'; continue
     first = START + (WORLD if 'physics' in f and 'World.open(' not in c else '')
-    code += f'// {f}\nfn part_{i}(mut g: b2d.Game) needs {{ b2d.Host }} fails {{ b2d.Error }} {{\n{first}{c}    let _ = (ship, sheet, jump, x, y, player_x, player_y, score, name.len(), colors.len())\n}}\n\n'
+    code += f'// {f}\nfn part_{i}(mut g: b2d.Game) needs {{ b2d.Host }} fails {{ b2d.Error }} {{\n{first}{c}    let _ = (ship, sheet, jump, drops, x, y, player_x, player_y, score, name.len(), colors.len())\n}}\n\n'
     calls += f'        part_{i}(mut g)?\n'
 code += f'pub fn main() fails {{ b2d.Error }} {{\n    provide {{ b2d.Host }} {{\n        let g = b2d.open(b2d.Setup {{}})?\n        defer g.close()\n{calls}    }}\n}}\n'
 names = ['doc_parts']

@@ -431,6 +431,9 @@ struct Play {
     pan: f32 = 0.0
 }
 
+/// A sound that plays over and over. It is small, so copy it freely.
+struct Loop { .. }
+
 /// Load a sound: WAV, Ogg Vorbis or MP3.
 fn Game.load_sound(mut g: Game, path: str) -> Sound fails
 
@@ -442,6 +445,15 @@ fn Game.play(mut g: Game, s: Sound)
 
 /// Play a sound with another loudness, speed or direction.
 fn Game.play_with(mut g: Game, s: Sound, how: Play)
+
+/// Play a sound over and over until `stop_loop`: rain, an engine or a fire. It does not count as one of the 64 sounds.
+fn Game.play_loop(mut g: Game, s: Sound, how: Play) -> Loop
+
+/// Change the loudness, the speed or the direction of a loop while it plays. A new direction starts when the sound repeats.
+fn Game.change_loop(mut g: Game, l: Loop, how: Play)
+
+/// Stop a loop.
+fn Game.stop_loop(mut g: Game, l: Loop)
 
 /// How loud all sounds that start after this are, from 0 to 1.
 fn Game.sound_volume(mut g: Game, volume: f32)

@@ -280,6 +280,7 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
     g.started = true
     g.listen()
     g.audio.feed()
+    g.audio.turn()
     let now = Sdl.ticks()
     let took = (now - g.then).to_f64() / 1000000000.0
     g.then = now
