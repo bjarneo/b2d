@@ -79,7 +79,7 @@ let cave_step = g.echo_sound(step, b2d.Room { long: 2.0, echo: 0.5 })
 ```
 
 - `long`: the seconds until the echo is gone.
-- `echo`: how loud the echo is, from 0 to 1.
+- `echo`: how loud the echo is. 1 is as loud as the sound.
 - `soft`: 0 is a room of stone, 1 is a room of cloth.
 
 ## Volume settings

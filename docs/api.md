@@ -438,7 +438,7 @@ struct Loop { .. }
 struct Room {
     /// The seconds until the echo is gone.
     long: f32 = 1.6
-    /// How loud the echo is, from 0 to 1.
+    /// How loud the echo is: 1 is as loud as the sound.
     echo: f32 = 0.35
     /// How soft the walls are: 0 is stone, 1 is cloth.
     soft: f32 = 0.4
