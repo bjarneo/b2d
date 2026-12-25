@@ -48,6 +48,40 @@ g.music_volume(0.6)
 
 `stop_music` stops it. Other music replaces it.
 
+`play_music_with` starts at a place, goes on from a place, and lets the old music get quiet while the new music starts:
+
+```blood
+g.play_music_with("art/fight.ogg", b2d.Song { fade: 1.5 })?
+g.play_music_with("art/boss.ogg", b2d.Song { from: 12.0, again: 4.0 })?
+g.play_music_with("art/win.ogg", b2d.Song { again: -1.0 })?
+```
+
+- `from`: the second at which it starts.
+- `again`: the second from which it goes on after its end, so a piece can have a beginning that plays one time. A number below 0 plays the piece one time.
+- `fade`: the seconds in which the old music gets quiet.
+
+`g.music_plays()` tells if music plays. `g.music_time()` tells its place in seconds. Use it to change to another version of the same piece at the same place:
+
+```blood
+let at = g.music_time()
+g.play_music_with("art/boss_angry.ogg", b2d.Song { from: at, fade: 0.2 })?
+```
+
+`g.pause_music(true)` holds the music, and `g.pause_music(false)` lets it go on.
+
+## Echo
+
+`echo_sound` makes a copy of a sound with the echo of a room. It is slow work, so do it once for each sound.
+
+```blood
+let step = g.load_sound("art/step.wav")?
+let cave_step = g.echo_sound(step, b2d.Room { long: 2.0, echo: 0.5 })
+```
+
+- `long`: the seconds until the echo is gone.
+- `echo`: how loud the echo is, from 0 to 1.
+- `soft`: 0 is a room of stone, 1 is a room of cloth.
+
 ## Volume settings
 
 `sound_volume` is for all sounds that start after it. `music_volume` is for the music.

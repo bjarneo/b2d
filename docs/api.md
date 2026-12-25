@@ -434,6 +434,26 @@ struct Play {
 /// A sound that plays over and over. It is small, so copy it freely.
 struct Loop { .. }
 
+/// The echo of a room. Leave out what is fine as it is.
+struct Room {
+    /// The seconds until the echo is gone.
+    long: f32 = 1.6
+    /// How loud the echo is, from 0 to 1.
+    echo: f32 = 0.35
+    /// How soft the walls are: 0 is stone, 1 is cloth.
+    soft: f32 = 0.4
+}
+
+/// How to play music. Leave out what is fine as it is.
+struct Song {
+    /// Where it starts, in seconds.
+    from: f32 = 0.0
+    /// Where it goes on after its end, in seconds. A number below 0 plays it one time.
+    again: f32 = 0.0
+    /// The seconds in which the music before it gets quiet. Both play in this time.
+    fade: f32 = 0.0
+}
+
 /// Load a sound: WAV, Ogg Vorbis or MP3.
 fn Game.load_sound(mut g: Game, path: str) -> Sound fails
 
@@ -461,11 +481,26 @@ fn Game.sound_volume(mut g: Game, volume: f32)
 /// Play music from a file, over and over. Other music stops.
 fn Game.play_music(mut g: Game, path: str) fails
 
+/// Play music from a place in its file, one time or over and over. The music before it can get quiet slowly.
+fn Game.play_music_with(mut g: Game, path: str, how: Song) fails
+
 /// Stop the music.
 fn Game.stop_music(mut g: Game)
 
 /// How loud the music is, from 0 to 1.
 fn Game.music_volume(mut g: Game, volume: f32)
+
+/// Hold the music, or let it go on from the same place.
+fn Game.pause_music(mut g: Game, pause: bool)
+
+/// Where the music is in its file, in seconds.
+fn Game.music_time(g: Game) -> f32
+
+/// Whether music plays. Music that plays one time stops by itself.
+fn Game.music_plays(g: Game) -> bool
+
+/// The same sound in a room, with its echo. This is slow work, so do it once for each sound.
+fn Game.echo_sound(mut g: Game, s: Sound, room: Room) -> Sound
 ```
 
 ## Physics

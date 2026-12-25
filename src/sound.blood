@@ -20,6 +20,28 @@ pub struct Play {
 @derive(Copy)
 pub struct Loop { priv at: u32 }
 
+/// The echo of a room. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Room {
+    /// The seconds until the echo is gone.
+    long: f32 = 1.6
+    /// How loud the echo is, from 0 to 1.
+    echo: f32 = 0.35
+    /// How soft the walls are: 0 is stone, 1 is cloth.
+    soft: f32 = 0.4
+}
+
+/// How to play music. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Song {
+    /// Where it starts, in seconds.
+    from: f32 = 0.0
+    /// Where it goes on after its end, in seconds. A number below 0 plays it one time.
+    again: f32 = 0.0
+    /// The seconds in which the music before it gets quiet. Both play in this time.
+    fade: f32 = 0.0
+}
+
 /// A sound that repeats, and its voice.
 @derive(Copy)
 struct Turning { voice: u64, sound: u64, pan: f32 }
@@ -36,33 +58,45 @@ struct Audio {
     count: u64
     volume: f32
     loops: Vec<Turning>
-    /// The music: its file, its voice, and a piece on its way from one to the other.
-    song: u64
-    song_voice: u64
-    song_rate: i32
-    song_channels: i32
+    /// The music that plays, the music that gets quiet, and a piece on its way from a file to a voice.
+    deck: Deck
+    old: Vec<Deck>
     song_volume: f32
-    song_loops: bool
+    held: bool
     piece: Vec<i16>
     /// A sound with other loudness left and right.
     both: Vec<i16>
 }
+
+/// One piece of music: its file, its voice, and how loud it still is.
+@derive(Copy)
+struct Deck {
+    song: u64, voice: u64, rate: i32, channels: i32
+    /// The numbers for one channel that went to the voice, counted from the start of the file, its length when that is known, and where it goes on.
+    at: i64, end: i64, again: i64
+    over: bool
+    level: f32, fall: f32
+}
+const SILENCE: Deck = Deck { song: 0, voice: 0, rate: 0, channels: 0, at: 0, end: 0, again: 0, over: true, level: 1.0, fall: 0.0 }
 
 /// The most sounds at one time. After that the oldest one stops.
 const VOICES: u64 = 64
 
 fn Audio.new() -> Audio {
     Audio {
-        sounds: [], voices: [], count: 0, volume: 1.0, loops: [], song: 0, song_voice: 0, song_rate: 0, song_channels: 0, song_volume: 1.0, song_loops: true
-        piece: [], both: []
+        sounds: [], voices: [], count: 0, volume: 1.0, loops: [], deck: SILENCE, old: [], song_volume: 1.0, held: false, piece: [], both: []
     }
 }
 
 fn Audio.close(move a: Audio) needs { Host } {
     for v in a.voices { Sdl.close_audio(v.at) }
     for l in a.loops { if l.voice != 0 { Sdl.close_audio(l.voice) } }
-    if a.song_voice != 0 { Sdl.close_audio(a.song_voice) }
-    if a.song != 0 { Shim.song_done(a.song) }
+    a.deck.close()
+    for d in a.old { d.close() }
+}
+fn Deck.close(d: Deck) needs { Host } {
+    if d.voice != 0 { Sdl.close_audio(d.voice) }
+    if d.song != 0 { Shim.song_done(d.song) }
 }
 
 /// Load a sound: WAV, Ogg Vorbis or MP3.
@@ -197,43 +231,156 @@ fn Audio.turn(mut a: Audio) needs { Host } {
 pub fn Game.sound_volume(mut g: Game, volume: f32) { g.audio.volume = volume }
 
 /// Play music from a file, over and over. Other music stops.
-pub fn Game.play_music(mut g: Game, path: str) needs { Host } fails { Error } {
+pub fn Game.play_music(mut g: Game, path: str) needs { Host } fails { Error } { g.play_music_with(path, Song {})? }
+
+/// Play music from a place in its file, one time or over and over. The music before it can get quiet slowly.
+pub fn Game.play_music_with(mut g: Game, path: str, how: Song) needs { Host } fails { Error } {
     let bytes = read_file(path)?
-    g.stop_music()
     let rate: i32 = 0
     let channels: i32 = 0
     let song = Shim.song(bytes, mut rate, mut channels)
     if song == 0 { fail .BadFile { path: path.clone() } }
-    g.audio.song = song
-    g.audio.song_rate = rate
-    g.audio.song_channels = channels
-    g.audio.song_voice = Shim.voice(rate, channels)
-    if g.audio.song_voice != 0 { let _ = Sdl.audio_gain(g.audio.song_voice, g.audio.song_volume) }
-    g.audio.feed()
+    let voice = Shim.voice(rate, channels)
+    if how.fade > 0.0 && g.audio.deck.voice != 0 {
+        let d = g.audio.deck
+        d.fall = 1.0 / how.fade
+        g.audio.old.push(d)
+        g.audio.deck = SILENCE
+    }
+    g.stop_music()
+    let hz = rate.to_f32()
+    let d = Deck { song, voice, rate, channels, at: 0, end: -1, again: if how.again < 0.0 { -1 } else { (how.again * hz + 0.5).to_i64() }, over: false, level: 1.0, fall: 0.0 }
+    if how.from > 0.0 { d.at = (how.from * hz + 0.5).to_i64(); Shim.song_to(song, d.at) }
+    if voice != 0 { let _ = Sdl.audio_gain(voice, g.audio.song_volume); if g.audio.held { Shim.hold(voice, 1) } }
+    g.audio.deck = d
+    g.audio.feed(0.0)
 }
 /// Stop the music.
 pub fn Game.stop_music(mut g: Game) needs { Host } {
-    if g.audio.song_voice != 0 { Sdl.close_audio(g.audio.song_voice) }
-    if g.audio.song != 0 { Shim.song_done(g.audio.song) }
-    g.audio.song = 0
-    g.audio.song_voice = 0
+    g.audio.deck.close()
+    g.audio.deck = SILENCE
 }
 /// How loud the music is, from 0 to 1.
 pub fn Game.music_volume(mut g: Game, volume: f32) needs { Host } {
     g.audio.song_volume = volume
-    if g.audio.song_voice != 0 { let _ = Sdl.audio_gain(g.audio.song_voice, volume) }
+    if g.audio.deck.voice != 0 { let _ = Sdl.audio_gain(g.audio.deck.voice, volume) }
 }
+/// Hold the music, or let it go on from the same place.
+pub fn Game.pause_music(mut g: Game, pause: bool) needs { Host } {
+    if g.audio.held == pause { return }
+    g.audio.held = pause
+    let on = if pause { 1 } else { 0i32 }
+    if g.audio.deck.voice != 0 { Shim.hold(g.audio.deck.voice, on) }
+    for d in g.audio.old { Shim.hold(d.voice, on) }
+}
+/// Where the music is in its file, in seconds.
+pub fn Game.music_time(g: Game) -> f32 needs { Host } {
+    let d = g.audio.deck
+    if d.voice == 0 { return 0.0 }
+    let at = d.at - Sdl.audio_waiting(d.voice).to_i64() / (d.channels.to_i64() * 2)
+    // The part that waits can still be from the time before the jump back.
+    if d.again >= 0 && d.end > d.again { while at < d.again { at += d.end - d.again } }
+    (at.to_f64() / d.rate.to_f64()).to_f32()
+}
+/// Whether music plays. Music that plays one time stops by itself.
+pub fn Game.music_plays(g: Game) -> bool needs { Host } { let d = g.audio.deck; d.voice != 0 && (!d.over || Sdl.audio_waiting(d.voice) > 0) }
 
-/// Keep a second of music ready, so that a slow frame is not heard.
-fn Audio.feed(mut a: Audio) needs { Host } {
-    if a.song_voice == 0 { return }
-    let second = a.song_rate * a.song_channels * 2
+/// Keep a second of music ready, so that a slow frame is not heard. Old music gets quiet and goes.
+fn Audio.feed(mut a: Audio, dt: f32) needs { Host } {
     if a.piece.len() == 0 { a.piece = Vec.filled<i16>(16384, 0) }
-    let tries: u32 = 0
-    while Sdl.audio_waiting(a.song_voice) < second && tries < 64 {
-        tries += 1
-        let n = Shim.song_more(a.song, mut a.piece)
-        if n > 0 { let _ = Sdl.put_audio(a.song_voice, a.piece, (n * 2).to_i32()) }
-        if n < 16384 { Shim.song_again(a.song) }
+    let d = a.deck
+    d.feed(mut a.piece)
+    a.deck = d
+    if a.held { return }
+    let i = a.old.len()
+    while i > 0 {
+        i -= 1
+        let q = a.old[i]
+        q.level -= q.fall * dt
+        if q.level <= 0.0 || q.voice == 0 {
+            q.close()
+            a.old[i] = a.old[a.old.len() - 1]
+            a.old.truncate(a.old.len() - 1)
+            continue
+        }
+        q.feed(mut a.piece)
+        let _ = Sdl.audio_gain(q.voice, a.song_volume * q.level)
+        a.old[i] = q
     }
 }
+fn Deck.feed(mut d: Deck, mut piece: Vec<i16>) needs { Host } {
+    if d.voice == 0 || d.over { return }
+    let second = d.rate * d.channels * 2
+    let tries: u32 = 0
+    while Sdl.audio_waiting(d.voice) < second && tries < 64 {
+        tries += 1
+        let n = Shim.song_more(d.song, mut piece)
+        if n > 0 { let _ = Sdl.put_audio(d.voice, piece, (n * 2).to_i32()) }
+        d.at += (n / d.channels.to_u64()).to_i64()
+        if n < 16384 {
+            d.end = d.at
+            if d.again < 0 { d.over = true; let _ = Sdl.flush_audio(d.voice); return }
+            d.at = if d.again < d.end { d.again } else { 0 }
+            Shim.song_to(d.song, d.at)
+        }
+    }
+}
+
+/// The same sound in a room, with its echo. This is slow work, so do it once for each sound.
+pub fn Game.echo_sound(mut g: Game, s: Sound, room: Room) -> Sound {
+    let from = s.at.to_u64()
+    let rate = g.audio.sounds[from].rate
+    let hz = rate.to_f32()
+    let old = g.audio.sounds[from].data.len()
+    let n = old + (hz * std.f32.min(std.f32.max(room.long, 0.05), 10.0)).to_u64() * 2
+    let wet = Vec.filled<f32>(n, 0.0)
+    let soft = std.f32.min(std.f32.max(room.soft, 0.0), 1.0) * 0.7
+    // Eight rings throw the sound around. They are a little longer on the right, so the echo is wide.
+    for side in 0..2u64 {
+        for k in 0..RINGS.len() {
+            let m = (hz * (RINGS[k] + side.to_f32() * 0.0005)).to_u64() + 1
+            let ring = Vec.filled<f32>(m, 0.0)
+            // After `long` seconds, a thousandth is left.
+            let keep = std.f32.pow(0.001, m.to_f32() / hz / std.f32.max(room.long, 0.05))
+            let (p, low) = (0u64, 0.0f32)
+            let i = side
+            while i < n {
+                let v = ring[p]
+                low = v + (low - v) * soft
+                let x: f32 = if i < old { g.audio.sounds[from].data[i].to_f32() } else { 0.0 }
+                ring[p] = x + low * keep
+                p += 1
+                if p == m { p = 0 }
+                wet[i] += v * 0.35
+                i += 2
+            }
+        }
+        // Three short rings make one soft tail of the many echoes.
+        for k in 0..SPREADS.len() {
+            let m = (hz * SPREADS[k]).to_u64() + 1
+            let ring = Vec.filled<f32>(m, 0.0)
+            let p: u64 = 0
+            let i = side
+            while i < n {
+                let v = ring[p]
+                let x = wet[i]
+                ring[p] = x + v * 0.5
+                wet[i] = v - x * 0.5
+                p += 1
+                if p == m { p = 0 }
+                i += 2
+            }
+        }
+    }
+    let out: Vec<i16> = Vec.with_capacity(n)
+    for i in 0..n {
+        let x: f32 = if i < old { g.audio.sounds[from].data[i].to_f32() } else { 0.0 }
+        // The last part ends in silence.
+        let end = std.f32.min(1.0, (n - i).to_f32() / hz * 5.0)
+        out.push(std.f32.min(32767.0, std.f32.max(-32768.0, (x + wet[i] * room.echo) * end)).to_i16())
+    }
+    g.audio.sounds.push(Samples { data: move out, rate, channels: 2 })
+    Sound { at: g.audio.sounds.len().to_u32() - 1 }
+}
+const RINGS: [f32; 8] = [0.0253, 0.0269, 0.0290, 0.0307, 0.0322, 0.0338, 0.0353, 0.0367]
+const SPREADS: [f32; 3] = [0.0126, 0.0100, 0.0051]

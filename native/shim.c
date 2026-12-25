@@ -295,16 +295,20 @@ unsigned long b2d_song_more(unsigned long at, short *to, unsigned long n) {
 	}
 	return have / 2;
 }
-void b2d_song_again(unsigned long at) {
+/* Go to a place. It counts the numbers of one channel. */
+void b2d_song_to(unsigned long at, long to) {
 	Song *s = (Song *)at;
-	if (s->kind == VORBIS) ov_pcm_seek(&s->ogg, 0);
-	else if (s->kind == MP3) mpg123_seek(s->mp3, 0, SEEK_SET);
-	else s->at = 0;
+	if (s->kind == VORBIS) ov_pcm_seek(&s->ogg, to);
+	else if (s->kind == MP3) mpg123_seek(s->mp3, to, SEEK_SET);
+	else {
+		size_t place = (size_t)to * (size_t)s->channels * 2;
+		s->at = place < s->size ? place : s->size;
+	}
 }
 
 /* A way to the speakers for sound of this kind. SDL mixes all that are open. */
+static SDL_AudioDeviceID speakers;
 unsigned long b2d_voice(int rate, int channels) {
-	static SDL_AudioDeviceID speakers;
 	SDL_AudioSpec spec = { SDL_AUDIO_S16, channels, rate };
 	SDL_AudioStream *v;
 	if (!speakers) {
@@ -315,6 +319,12 @@ unsigned long b2d_voice(int rate, int channels) {
 	v = SDL_CreateAudioStream(&spec, 0);
 	if (v && !SDL_BindAudioStream(speakers, v)) { SDL_DestroyAudioStream(v); v = 0; }
 	return (unsigned long)v;
+}
+
+/* A voice without speakers keeps its place in the sound. */
+void b2d_hold(unsigned long v, int on) {
+	if (on) SDL_UnbindAudioStream((SDL_AudioStream *)v);
+	else SDL_BindAudioStream(speakers, (SDL_AudioStream *)v);
 }
 
 int b2d_rumble(unsigned which, float low, float high, unsigned ms) {

@@ -25,6 +25,26 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
         g.change_loop(low, b2d.Play {})
         // A new loop uses the free place.
         let _ = g.play_loop(mp3, b2d.Play {})
+        // The music starts late in its file, goes back to a place, holds, changes, and plays one time. The file is 0.7 seconds long.
+        g.play_music_with("tone.ogg", b2d.Song { from: 0.5, again: 0.3 })?
+        assert g.music_time() > 0.45 && g.music_time() < 0.6
+        let start = g.time()
+        while g.next() && g.time() < start + 0.6 { assert g.music_time() < 0.75 }
+        let at = g.music_time()
+        assert at >= 0.25 && at < 0.75
+        g.pause_music(true)
+        while g.next() && g.time() < start + 0.8 {}
+        assert std.f32.abs(g.music_time() - at) < 0.08
+        g.pause_music(false)
+        for path in ["tone.wav", "tone.mp3"] {
+            g.play_music_with(path, b2d.Song { from: 0.4, again: -1.0, fade: 0.2 })?
+            assert g.music_plays()
+            let t = g.time()
+            while g.next() && g.time() < t + 0.9 {}
+            assert !g.music_plays()
+        }
+        let hall = g.echo_sound(wav, b2d.Room { long: 1.0 })
+        g.play(hall)
         assert (try g.load_sound("workspace.blood")) is .Err(_)
         std.sys.Stdio.write_out("sound ok\n")?
     }
