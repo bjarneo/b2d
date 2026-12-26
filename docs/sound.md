@@ -70,6 +70,12 @@ let at = g.music_time()
 g.play_music_with("art/boss_angry.ogg", b2d.Song { from: at, fade: 0.2 })?
 ```
 
+A small computer needs longer than one frame to open a long file. `prepare_music` opens it in the background. Call it in each frame until it returns `true`, and then play the file:
+
+```blood
+if g.prepare_music("art/fight.ogg") { g.play_music("art/fight.ogg")? }
+```
+
 `g.pause_music(true)` holds the music, and `g.pause_music(false)` lets it go on.
 
 ## Echo

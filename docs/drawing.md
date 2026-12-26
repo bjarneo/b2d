@@ -109,6 +109,21 @@ g.update_image(map, 10, 20, 1, 1, red)
 
 This makes one pixel of the image red, at 10, 20. Use it for a map that opens up, or for pictures that the game makes while it runs. Change images before you draw in a frame. A change after that costs one more draw call.
 
+`fill_image` does the same for a part that no picture in this frame has shown yet. It costs no draw call, so you can use it in the middle of a frame:
+
+```blood
+g.fill_image(page, 64, 0, 32, 32, pixels)
+g.image(page.part(64.0, 0.0, 32.0, 32.0), 100.0, 100.0)
+```
+
+`b2d.read_pixels` reads an image file without a texture. Change the bytes, and then make the image:
+
+```blood
+let p = b2d.read_pixels("art/ship.png")?
+for i in 0..p.bytes.len() / 4 { p.bytes[i * 4] = 255 }
+let red = g.make_image(p.w, p.h, move p.bytes)
+```
+
 ### Four corners
 
 `quad` puts an image between four corners that you choose. Give the corners in a circle. Each corner has its place, the point of the image that goes there, and its colour:
@@ -273,3 +288,18 @@ g.no_shader()
 - `value(0)` to `value(31)` are numbers from your game. `shader_value` sets four numbers at a time.
 
 If the shader has a mistake, `make_shader` fails with the message and the line.
+
+### A shader for a small graphics chip
+
+`pixel` gets a colour without the alpha in it, and each step to that colour costs time. Write `raw_pixel` in its place to save these steps:
+
+```blood
+let glow = g.make_shader("
+vec4 raw_pixel(vec4 image, vec4 brush, vec2 uv) {
+    return image * brush + raw_look(uv + vec2(0.0, 0.01)) * value(0).x;
+}
+")?
+```
+
+- `image` is the pixel of the image, and `brush` is the colour from your game.
+- Red, green and blue are multiplied by alpha in these colours, in `raw_look(uv)` and in the result.

@@ -66,6 +66,16 @@ So:
 
 The graphics card must colour each pixel of each thing. Many large, transparent images on top of each other are slow on a small graphics card. Make them smaller, or use fewer.
 
+## Small graphics chips
+
+On a handheld, the graphics chip is often the limit, and not the processor. These things help there:
+
+- Draw boxes on whole pixels. b2d draws such a box as an image, in a quarter of the time.
+- Keep batches of images free from triangles and from parts of circles. b2d uses a shorter program for such a batch.
+- Write `raw_pixel` in a shader in place of `pixel`. [Shaders](drawing.md#a-shader-for-a-small-graphics-chip) shows how.
+- Draw an expensive picture into a small canvas, and draw it again only in every second frame.
+- Open music with [`prepare_music`](sound.md) before it must start.
+
 ## Compare
 
 These programs measure your own computer. Close other programs first.

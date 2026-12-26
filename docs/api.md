@@ -189,6 +189,12 @@ struct Place {
     sy: f32 = 1.0
 }
 
+/// The pixels of an image file: red, green, blue and alpha, 4 bytes each.
+struct Pixels { pub w: u32, pub h: u32, pub bytes: Vec<u8> }
+
+/// Read an image file without a texture, so that the game can change its pixels before `make_image`.
+fn read_pixels(path: str) -> Pixels fails
+
 /// Load an image: PNG, JPEG, WebP, GIF or BMP.
 fn Game.load_image(mut g: Game, path: str) -> Image fails
 
@@ -197,7 +203,11 @@ fn Game.make_image(mut g: Game, w: u32, h: u32, move pixels: Vec<u8>) -> Image
 
 /// Replace a part of an image with `w` by `h` new pixels. The top left of the part is at `x` and `y`.
 /// Do this before you draw in a frame. Each call in the middle of a frame costs one more draw call.
-fn Game.update_image(mut g: Game, i: Image, x: u32, y: u32, w: u32, h: u32, pixels: Vec<u8>)
+fn Game.update_image(mut g: Game, i: Image, x: u32, y: u32, w: u32, h: u32, pixels: [u8])
+
+/// The same as `update_image` for a part that no picture in this frame has shown yet, such as a free place on a page of pictures.
+/// It costs no draw call in the middle of a frame.
+fn Game.fill_image(mut g: Game, i: Image, x: u32, y: u32, w: u32, h: u32, pixels: [u8])
 
 /// A part of the image, such as one picture of a sheet.
 fn Image.part(i: Image, x: f32, y: f32, w: f32, h: f32) -> Image
@@ -336,6 +346,10 @@ struct Shader { .. }
 /// Make a shader from GLSL with this function: `vec4 pixel(vec4 color, vec2 uv)`.
 /// It gets the colour that b2d would use, and returns another one. `look(uv)` reads the image,
 /// and `value(0)` to `value(31)` are the numbers that the game sets.
+///
+/// A shader for a small graphics chip has this function instead: `vec4 raw_pixel(vec4 image, vec4 brush, vec2 uv)`.
+/// It gets the pixel of the image and the colour of `Game.color` before they are mixed. In these colours and in its result, red, green
+/// and blue are multiplied by alpha already. `raw_look(uv)` reads the image in the same form.
 fn Game.make_shader(mut g: Game, code: str) -> Shader fails
 
 /// Give a shader four numbers, which it reads as `value(i)`.
@@ -497,6 +511,9 @@ fn Game.sound_volume(mut g: Game, volume: f32)
 
 /// Play music from a file, over and over. Other music stops.
 fn Game.play_music(mut g: Game, path: str) fails
+
+/// Read music in the background. Call it in each frame until it returns true. Then `play_music` starts this file without a long frame.
+fn Game.prepare_music(mut g: Game, path: str) -> bool
 
 /// Play music from a place in its file, one time or over and over. The music before it can get quiet slowly.
 fn Game.play_music_with(mut g: Game, path: str, how: Song) fails
