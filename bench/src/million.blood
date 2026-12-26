@@ -95,7 +95,7 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
         let shoals = make_shoals()
         let sparks: Vec<b2d.Particles> = []
         let hot: [u32; 4] = [0xFFC060, 0xFF5A6E, 0x60E0FF, 0xB48CFF]
-        for k in 0..4u64 { sparks.push(b2d.Particles.new(b2d.Spray { rate: 37500.0, life: 2.0, life_most: 2.0, speed: 10.0, speed_most: 190.0, drag: 0.8, size: 9.0, size_end: 2.0, most: 75000, color: b2d.hex(hot[k]).with_alpha(0.75), color_end: b2d.hex(hot[k]).with_alpha(0.0) })) }
+        for k in 0..4u64 { sparks.push(b2d.Particles.new(b2d.Spray { rate: 37500.0, life: 2.0, life_most: 2.0, speed: 10.0, speed_most: 190.0, drag: 0.8, size: 9.0, size_end: 2.0, most: 75000, color: b2d.hex(hot[k]).with_alpha(0.13), color_end: b2d.hex(hot[k]).with_alpha(0.0) })) }
         //NEW: the sea stays on the graphics card
         g.begin_layer()
         for y in 0..270u32 { for x in 0..480u32 { g.image(water.cell(tile(x, y), 8.0, 8.0), x.to_f32() * 8.0, y.to_f32() * 8.0) } }

@@ -98,18 +98,18 @@ This is the time for one call, on a Ryzen 5 2600X from 2018:
 |---|---|
 | `g.rect` or `g.circle` | 4 ns |
 | `g.image` | 5 ns |
-| `g.place`, turned and scaled | 7 ns |
-| `g.text`, each letter of a text that stays the same | 6 ns |
+| `g.place`, turned and scaled | 6 ns |
+| `g.text`, each letter of a text that stays the same | 5 ns |
 
 For large numbers there are [quicker ways](docs/performance.md#draw-many-things-at-once). This is a whole frame with 200,000 things on the same computer, with an RTX 2080 SUPER:
 
 | Things | Time |
 |---|---|
-| A crowd: [`g.many`](docs/drawing.md#many-at-once) | 0.8 ms |
-| Particles: [`g.particles`](docs/tools.md#particles) | 0.4 ms |
+| A crowd: [`g.many`](docs/drawing.md#many-at-once) | 0.7 ms |
+| Particles: [`g.particles`](docs/tools.md#particles) | 0.3 ms |
 | The tiles of a level: [`g.layer`](docs/drawing.md#layers) | 0.05 ms |
 
-One million things that move fit in 4 ms: `blood run bench.million.main --release`. A frame at 60 frames in a second has 16.7 ms.
+One million things that move fit in 3 ms: `blood run bench.million.main --release`. A frame at 60 frames in a second has 16.7 ms.
 
 ## Install
 

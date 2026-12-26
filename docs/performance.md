@@ -22,14 +22,14 @@ One call for each thing is fine for some thousands of things. For more, tell b2d
 
 | You have | Use | A frame with 200,000 of them |
 |---|---|---|
-| Things that all move: a crowd, bullets, birds | [`many`](drawing.md#many-at-once) | 0.8 ms |
+| Things that all move: a crowd, bullets, birds | [`many`](drawing.md#many-at-once) | 0.7 ms |
 | Things that stay as they are: ground, walls, stars | [a layer](drawing.md#layers) | 0.05 ms |
-| Fire, smoke, sparks, rain | [`Particles`](tools.md#particles) | 0.4 ms |
+| Fire, smoke, sparks, rain | [`Particles`](tools.md#particles) | 0.3 ms |
 | Anything else | one call for each | 2 to 3 ms |
 
-These numbers include the graphics card. The computer has a Ryzen 5 2600X from 2018 and an RTX 2080 SUPER, and other programs were in use.
+These numbers include the graphics card. The computer has a Ryzen 5 2600X from 2018 and an RTX 2080 SUPER.
 
-With them, one million things fit in 4 ms. `blood run bench.million.main --release` shows that scene: 600,000 fish that each swim, 300,000 sparks and 129,600 tiles.
+With them, one million things fit in 3 ms. `blood run bench.million.main --release` shows that scene: 600,000 fish that each swim, 300,000 sparks and 129,600 tiles.
 
 ## What costs time
 
