@@ -182,11 +182,19 @@ pub struct Place {
     sy: f32 = 1.0
 }
 
-/// Load an image: PNG, JPEG, WebP, GIF or BMP.
-pub fn Game.load_image(mut g: Game, path: str) -> Image needs { Host } fails { Error } {
+/// The pixels of an image file: red, green, blue and alpha, 4 bytes each.
+pub struct Pixels { pub w: u32, pub h: u32, pub bytes: Vec<u8> }
+/// Read an image file without a texture, so that the game can change its pixels before `make_image`.
+pub fn read_pixels(path: str) -> Pixels needs { Host } fails { Error } {
     let bytes = read_file(path)?
     let i = try { image.decode(bytes, image.Caps {})? } catch { _ => fail .BadFile { path: path.clone() } }
-    g.make_image(i.w, i.h, move i.pixels)
+    Pixels { w: i.w, h: i.h, bytes: move i.pixels }
+}
+
+/// Load an image: PNG, JPEG, WebP, GIF or BMP.
+pub fn Game.load_image(mut g: Game, path: str) -> Image needs { Host } fails { Error } {
+    let p = read_pixels(path)?
+    g.make_image(p.w, p.h, move p.bytes)
 }
 
 /// An image from its pixels: 4 bytes each, red, green, blue and alpha.
@@ -218,14 +226,21 @@ pub fn Game.make_image(mut g: Game, w: u32, h: u32, move pixels: Vec<u8>) -> Ima
 /// Replace a part of an image with `w` by `h` new pixels. The top left of the part is at `x` and `y`.
 /// Do this before you draw in a frame. Each call in the middle of a frame costs one more draw call.
 pub fn Game.update_image(mut g: Game, i: Image, x: u32, y: u32, w: u32, h: u32, pixels: [u8]) needs { Host } {
+    // What is in the queue still needs the old pixels.
+    if g.s.waits() { g.s.submit() }
+    g.fill_image(i, x, y, w, h, pixels)
+}
+
+/// The same as `update_image` for a part that no picture in this frame has shown yet, such as a free place on a page of pictures.
+/// It costs no draw call in the middle of a frame.
+pub fn Game.fill_image(mut g: Game, i: Image, x: u32, y: u32, w: u32, h: u32, pixels: [u8]) needs { Host } {
     let all = w.to_u64() * h.to_u64() * 4
     assert pixels.len() >= all && x + w <= i.w.to_u32() && y + h <= i.h.to_u32()
     if all == 0 { return }
     let left = i.x.to_i32() + x.to_i32()
     let top = i.y.to_i32() + y.to_i32()
     if g.s.es && w <= 1024 && h <= 1024 {
-        // What is in the queue still needs the old pixels. The new ones go to the texture before the next draw.
-        if g.s.waits() { g.s.submit() }
+        // The new pixels go to the texture before the next draw.
         Shim.put(i.t.id, left, top, w.to_i32(), h.to_i32(), 4, pixels)
         if !(g.set.filter is .Sharp) { Shim.put_all(); edit_texture(i.t.id); Gl.tex_mips(TEXTURE) }
         return
