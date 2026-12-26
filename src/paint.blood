@@ -397,9 +397,9 @@ pub fn Game.rect(mut g: Game, x: f32, y: f32, w: f32, h: f32) needs { Host } {
 @inline
 fn Game.fits(g: Game, x: f32, y: f32, w: f32, h: f32) -> bool {
     let m = g.m
-    m.b == 0.0 && m.c == 0.0 && g.program == g.plain && !g.s.keeping && whole(m.a * x + m.x) && whole(m.d * y + m.y) && whole(m.a * (x + w) + m.x) && whole(m.d * (y + h) + m.y)
+    m.b == 0.0 && m.c == 0.0 && g.program == g.plain && !g.s.keeping && on_pixel(m.a * x + m.x) && on_pixel(m.d * y + m.y) && on_pixel(m.a * (x + w) + m.x) && on_pixel(m.d * (y + h) + m.y)
 }
-@inline fn whole(v: f32) -> bool { std.f32.abs(v - std.f32.floor(v + 0.5)) < 0.01 }
+@inline fn on_pixel(v: f32) -> bool { std.f32.abs(v - std.f32.floor(v + 0.5)) < 0.01 }
 /// A filled rectangle with round corners.
 @inline
 pub fn Game.round_rect(mut g: Game, x: f32, y: f32, w: f32, h: f32, radius: f32) needs { Host } { g.boxed(BOX, x, y, w, h, radius, 0.0) }
