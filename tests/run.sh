@@ -7,7 +7,8 @@ out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export XDG_DATA_HOME="$out/data"
 blood test b2d
 for t in pictures sounds world files; do blood build $t.main --lto thin -o "$out/$t"; done
-for e in hello orbs tumble; do blood build $e.main --lto thin -o "$out/$e"; done
+games='hello orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems'
+for e in $games; do blood build $e.main --lto thin -o "$out/$e"; done
 cd "$out"
 mkdir -p art/deep
 ffmpeg -loglevel error -f lavfi -i sine=frequency=440:duration=0.7 -ar 44100 tone.wav
@@ -19,7 +20,7 @@ echo "not a sound" > workspace.blood
 B2D_PACK=art:files.b2d ./files
 rm -r art
 ./files.b2d & ./world & ./pictures & ./sounds &
-for e in hello orbs tumble; do B2D_SHOT=60:$e.png ./$e & done
+for e in $games; do B2D_SHOT=60:$e.png ./$e & done
 for job in $(jobs -p); do wait "$job"; done
 if [ -n "$1" ]; then cp ./*.png "$1"; fi
 echo "all tests passed"

@@ -19,7 +19,7 @@ Package {
     deps: [
         Dep {
             name: "b2d"
-            source: .Git { url: "https://github.com/bjarneo/b2d.git", tag: "v0.5.0" }
+            source: .Git { url: "https://github.com/bjarneo/b2d.git", tag: "v0.6.0" }
             caps: []
             allow_ffi: true
         }
@@ -78,7 +78,13 @@ blood build mygame.main -o mygame
 B2D_SHOT=60:frame.png SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy ./mygame
 ```
 
-This saves frame 60 and stops. The time step and the random numbers are the same each time, so two pictures can be compared. Nobody presses keys in this mode. To see a later part of the game, start the game in that part for the test.
+This saves frame 60 and stops. The time step and the random numbers are the same each time, so two pictures can be compared. Nobody presses keys in this mode. To see a later part of the game, start the game in that part for the test, or let the game play itself as the examples do.
+
+`B2D_FILM` saves every frame, so you can see movement. `B2D_SIZE=640x360` makes it quick. This makes one sheet with every 60th picture of ten seconds:
+
+```sh
+B2D_SIZE=640x360 B2D_FILM=600:/dev/stdout SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy ./mygame | ffmpeg -i - -vf "select=not(mod(n+1\,60)),tile=3x4" -frames:v 1 sheet.jpg
+```
 
 ## Speed
 
@@ -97,4 +103,4 @@ B2D_PACK=art:mygame.b2d ./mygame
 
 - [Drawing](../../docs/drawing.md), [input](../../docs/input.md), [sound](../../docs/sound.md), [physics](../../docs/physics.md), [more tools](../../docs/tools.md)
 - [Solve problems](../../docs/troubleshooting.md)
-- Complete games: [examples](../../examples)
+- Complete games: [examples](../../examples/README.md). Read the one that is nearest to what you make.

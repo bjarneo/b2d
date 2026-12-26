@@ -23,7 +23,7 @@ WORLD = '''    let w = b2d.World.open(0.0, 900.0)
     let b = w.add_box(50.0, 0.0, 10.0, 10.0, b2d.Solid {})
 '''
 bad, parts, whole = 0, [], []
-files = ['README.md', 'skills/b2d/SKILL.md', *sorted(glob.glob('docs/*.md'))]
+files = ['README.md', 'examples/README.md', 'skills/b2d/SKILL.md', *sorted(glob.glob('docs/*.md'))]
 for f in files:
     text = open(f).read()
     for link in re.findall(r'(?:\]\(|(?:href|src|srcset)=")([^)#"]+)', text):

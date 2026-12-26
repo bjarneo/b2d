@@ -39,4 +39,7 @@ sh tests/run.sh
 - A drawing function must not make a new order for each call.
 - New functions start with a comment. `python3 tools/api.py` writes [the reference](api.md) from the comments.
 - `python3 tools/check_docs.py` compiles all code in the documentation.
+- An example is one file, plus `kit`. It has no image and no sound files, and it plays itself until somebody presses a key.
 - Measure changes to drawing with `blood run bench.main --release`.
+
+What you send in gets the [MIT licence](../LICENSE) of b2d.

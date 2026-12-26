@@ -71,3 +71,23 @@ A name must not contain `/`.
 1. Inside the program, if it is [packed](sharing.md).
 2. In the folder where you started it.
 3. In the folder of the program.
+
+## Pictures and films
+
+These work with every game, without a change to its code. Start the program with one of them:
+
+| Setting | What it does |
+|---|---|
+| `B2D_SHOT=60:frame.png` | Saves frame 60 as a picture, and stops. |
+| `B2D_FILM=600:film.y4m` | Saves the first 600 frames as a film, and stops. |
+| `B2D_SIZE=1920x1080` | Opens the window in this size. |
+
+A film has 60 frames in a second, also if the computer needs longer to draw them. The random numbers are the same each time. A film has no sound. The file is large, so send it to `ffmpeg`:
+
+```sh
+B2D_SIZE=1920x1080 B2D_FILM=600:/dev/stdout ./catch | ffmpeg -i - -pix_fmt yuv420p film.mp4
+```
+
+Add `SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy` to do this without a window.
+
+`g.screenshot("picture.png")` saves a picture while you play.

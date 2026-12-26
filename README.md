@@ -1,23 +1,25 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo.svg" alt="b2d" width="320">
+    <img src="assets/logo.svg" alt="b2d" width="300">
   </picture>
 </p>
 
-<p align="center"><b>A fast 2D game engine for Linux.</b></p>
+<h3 align="center">A fast 2D game engine for Linux.</h3>
 
 <p align="center">
   <a href="docs/getting-started.md">Get started</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="docs/api.md">Functions</a> ·
-  <a href="examples">Examples</a> ·
+  <a href="examples/README.md">Ten games</a> ·
   <a href="skills/b2d/SKILL.md">Skill for AI agents</a>
 </p>
 
-![Boxes and balls that fell into a pile](docs/images/tumble.jpg)
+<p align="center">
+  <img src="docs/images/b2d.webp" alt="Ten games that are made with b2d" width="800">
+</p>
 
-## A complete game
+Open a window. Loop. Draw. That is a whole game:
 
 ```blood
 namespace hello
@@ -37,18 +39,49 @@ pub fn main() fails { b2d.Error } {
 }
 ```
 
-Open the window. Loop. Draw. There are no callbacks and no hidden state.
+There are no callbacks, no scene files and no hidden state. Your loop is the game.
+
+## Ten games to play and to read
+
+Each one is a single file. None of them has an image or a sound file: the code draws every picture and makes every sound. Leave a game alone, and it plays itself.
+
+<table>
+  <tr>
+    <td width="50%"><a href="examples/swarm/src/main.blood"><img src="docs/images/swarm.jpg" alt="Neon shapes on a floor that bends"></a><br><b>Swarm</b> · light, particles, a floor of springs<br><code>blood run swarm.main --release</code></td>
+    <td width="50%"><a href="examples/horde/src/main.blood"><img src="docs/images/horde.jpg" alt="One hero between thousands of monsters"></a><br><b>Horde</b> · more than 5,000 foes in a few draw calls<br><code>blood run horde.main --release</code></td>
+  </tr>
+  <tr>
+    <td><a href="examples/koi/src/main.blood"><img src="docs/images/koi.jpg" alt="Koi fish under water with moving light"></a><br><b>Koi</b> · a shader that makes water<br><code>blood run koi.main --release</code></td>
+    <td><a href="examples/cavern/src/main.blood"><img src="docs/images/cavern.jpg" alt="A dark cave with coloured lights and shadows"></a><br><b>Cavern</b> · lights with real shadows<br><code>blood run cavern.main --release</code></td>
+  </tr>
+  <tr>
+    <td><a href="examples/dunes/src/main.blood"><img src="docs/images/dunes.jpg" alt="A red truck on sand hills in the evening"></a><br><b>Dunes</b> · wheels, joints and hills without end<br><code>blood run dunes.main --release</code></td>
+    <td><a href="examples/drift/src/main.blood"><img src="docs/images/drift.jpg" alt="Cars that drift through a corner"></a><br><b>Drift</b> · a canvas keeps every tyre mark<br><code>blood run drift.main --release</code></td>
+  </tr>
+  <tr>
+    <td><a href="examples/siege/src/main.blood"><img src="docs/images/siege.jpg" alt="A cannon shoots at a tower with slimes"></a><br><b>Siege</b> · physics: towers that fall and break<br><code>blood run siege.main --release</code></td>
+    <td><a href="examples/hop/src/main.blood"><img src="docs/images/hop.jpg" alt="A pixel fox jumps over a gap"></a><br><b>Hop</b> · pixel art with square pixels<br><code>blood run hop.main --release</code></td>
+  </tr>
+  <tr>
+    <td><a href="examples/pulse/src/main.blood"><img src="docs/images/pulse.jpg" alt="Notes come down a road to a striped sun"></a><br><b>Pulse</b> · a rhythm game that writes its own song<br><code>blood run pulse.main --release</code></td>
+    <td><a href="examples/gems/src/main.blood"><img src="docs/images/gems.jpg" alt="A board with coloured gems"></a><br><b>Gems</b> · the mouse, smooth movement, a saved score<br><code>blood run gems.main --release</code></td>
+  </tr>
+</table>
+
+New here? Read [hello](examples/hello/src/main.blood) first, then [tumble](examples/tumble/src/main.blood). The [guide to the examples](examples/README.md) tells what you learn from each game.
 
 ## What you get
 
-- **Shapes with smooth edges:** circles, boxes, lines, arcs and polygons, in every size.
-- **Images, canvases and shaders.**
-- **Sharp text in every zoom.** A font is included.
-- **Physics:** bodies, joints, sensors and rays.
-- **Sound and music:** WAV, Ogg Vorbis and MP3.
-- **Keyboard, mouse and up to four gamepads.**
-- **Particles, random numbers, noise and saved files.**
-- **One file to share:** `game.b2d` holds the program and all its files.
+| | |
+|---|---|
+| **[Drawing](docs/drawing.md)** | Circles, boxes, lines, arcs and polygons with smooth edges in every size. Images, sheets, blend modes, a camera. |
+| **[Text](docs/drawing.md#text)** | Sharp in every zoom. A font is included. |
+| **[Canvases and shaders](docs/drawing.md#canvases)** | Draw on an image. Change each pixel with a few lines of GLSL. |
+| **[Physics](docs/physics.md)** | Bodies, joints, sensors, rays and groups. Box2D is inside. |
+| **[Sound](docs/sound.md)** | WAV, Ogg Vorbis, MP3, or numbers from your code. Loops, music that crossfades, and the echo of a room. |
+| **[Input](docs/input.md)** | Keyboard, mouse and up to four gamepads. |
+| **[Tools](docs/tools.md)** | Particles, random numbers, noise, saved files, screenshots and films. |
+| **[One file to share](docs/sharing.md)** | `game.b2d` is the program and all its files. A player starts it, and that is all. |
 
 ## Why it is fast
 
@@ -65,7 +98,7 @@ This is the time for one call, on a Ryzen 5 2600X from 2018:
 | `g.place`, turned and scaled | 15 ns |
 | `g.text`, each letter | 22 ns |
 
-So 100,000 images take half a millisecond. Measure your own computer with `blood run bench.main --release`.
+So your code can place 100,000 images in half a millisecond. Measure your own computer with `blood run bench.main --release`.
 
 ## Install
 
@@ -89,18 +122,26 @@ You need Linux, an x86-64 processor with AVX2, and a graphics driver with OpenGL
    sudo pacman -S --needed clang lld sdl3 freetype2 libvorbis mpg123 libglvnd
    ```
 
-3. Try an example:
+3. Play:
 
    ```sh
    git clone https://github.com/bjarneo/b2d
    cd b2d
-   blood run tumble.main --release
+   blood run swarm.main --release
    ```
 
-Now [make your own game](docs/getting-started.md).
+Now [make your own game](docs/getting-started.md). It takes one page.
+
+## Work with an AI agent
+
+[skills/b2d](skills/b2d/SKILL.md) teaches an agent the engine: the rules, how to test a game without a window, and where to look up each name. Copy the folder to where your agent keeps its skills, such as `.claude/skills/`.
 
 ## Status
 
-b2d is young. The version is 0.2, and names can still change. It runs on Linux only.
+b2d is young. The version is 0.6, and names can still change. It runs on Linux only.
 
-b2d contains Box2D and the Vera font. [NOTICE](NOTICE) has their licences.
+Found a problem, or made a game? [Open an issue](https://github.com/bjarneo/b2d/issues). To change the engine, read [Work on b2d](docs/contributing.md).
+
+## Licence
+
+b2d is free and open source, with the [MIT licence](LICENSE). It contains Box2D and the Vera font. [NOTICE](NOTICE) has their licences.

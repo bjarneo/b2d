@@ -19,7 +19,7 @@ Package {
     deps: [
         Dep {
             name: "b2d"
-            source: .Git { url: "https://github.com/bjarneo/b2d.git", tag: "v0.5.0" }
+            source: .Git { url: "https://github.com/bjarneo/b2d.git", tag: "v0.6.0" }
             caps: []
             allow_ffi: true
         }
@@ -132,5 +132,5 @@ Write another `tag` in `package.blood`. Then run `blood pkg lock` again. Keep th
 
 ## Next
 
-- See the [examples](../examples). `tumble` has physics and particles in about 80 lines.
+- See the [examples](../examples/README.md). `tumble` has physics and particles in about 70 lines, and ten larger games show the rest.
 - Learn about [the game loop](game-loop.md).
