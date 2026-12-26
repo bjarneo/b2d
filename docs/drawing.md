@@ -235,7 +235,7 @@ for y in 0..400u32 {
 let ground = g.end_layer()
 
 while g.next() {
-    g.camera(player.x, player.y, 1.0, 0.0)
+    g.camera(player_x, player_y, 1.0, 0.0)
     g.layer(ground)
 }
 ```
