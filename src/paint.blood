@@ -228,6 +228,11 @@ pub fn Game.update_image(mut g: Game, i: Image, x: u32, y: u32, w: u32, h: u32, 
         for k in 0..3 { g.mixed[n * 4 + k] = if a == 255 { pixels[n * 4 + k] } else { ((pixels[n * 4 + k].to_u32() * a + 127) / 255).to_u8() } }
         g.mixed[n * 4 + 3] = a.to_u8()
     }
+    if g.s.es {
+        Shim.put(i.t.id, i.x.to_i32() + x.to_i32(), i.y.to_i32() + y.to_i32(), w.to_i32(), h.to_i32(), g.mixed)
+        if !(g.set.filter is .Sharp) { edit_texture(i.t.id); Gl.tex_mips(TEXTURE) }
+        return
+    }
     edit_texture(i.t.id)
     Gl.tex_sub(TEXTURE, 0, i.x.to_i32() + x.to_i32(), i.y.to_i32() + y.to_i32(), w.to_i32(), h.to_i32(), 0x1908, 0x1401, g.mixed)
     if !(g.set.filter is .Sharp) { Gl.tex_mips(TEXTURE) }

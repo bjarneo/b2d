@@ -100,6 +100,8 @@ pub shareable extern service Shim {
     fn give(kind: u32, to: u64, @ptr from: [Born], at: u64, n: u64) = "b2d_give"
     fn send(room: u64, at: u64, n: u64) = "b2d_send"
     fn want_gl() -> i32 = "b2d_want_gl"
+    fn put(tex: u32, x: i32, y: i32, w: i32, h: i32, @ptr p: [u8]) = "b2d_put"
+    fn crates_frame() = "b2d_crates_frame"
     fn shader(kind: u32, src: [u8], mut log: [u8], mut n: i32) -> u32 = "b2d_shader"
     fn link(p: u32, mut log: [u8], mut n: i32) -> i32 = "b2d_link"
     fn error(mut to: [u8]) -> u64 = "b2d_sdl_error"

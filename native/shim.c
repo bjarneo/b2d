@@ -461,3 +461,85 @@ void b2d_film_end(void) {
 	if (film) SDL_CloseIO(film);
 	film = 0;
 }
+
+/* OpenGL ES: change a part of a texture that the GPU may still read.
+   A tile-based driver such as Panfrost then copies the whole texture first, which can take longer than ten frames.
+   So the pixels go to a small texture that no frame of the last ones used, and the GPU draws them to their place. */
+extern void glGetIntegerv(GLenum, int *);
+extern void glGenTextures(int, unsigned *);
+extern void glBindTexture(GLenum, unsigned);
+extern void glActiveTexture(GLenum);
+extern void glTexStorage2D(GLenum, int, GLenum, int, int);
+extern void glTexSubImage2D(GLenum, int, int, int, int, int, GLenum, GLenum, const void *);
+extern void glTexParameteri(GLenum, GLenum, int);
+extern void glGenFramebuffers(int, unsigned *);
+extern void glBindFramebuffer(GLenum, unsigned);
+extern void glFramebufferTexture2D(GLenum, GLenum, GLenum, unsigned, int);
+extern void glGenVertexArrays(int, unsigned *);
+extern void glBindVertexArray(unsigned);
+extern GLenum glCreateProgram(void);
+extern void glAttachShader(GLenum, GLenum);
+extern void glUseProgram(GLenum);
+extern void glUniform2i(int, int, int);
+extern void glViewport(int, int, int, int);
+extern void glEnable(GLenum);
+extern void glDisable(GLenum);
+extern unsigned char glIsEnabled(GLenum);
+extern void glDrawArrays(GLenum, int, int);
+typedef struct { unsigned id; int size; unsigned long used; } Crate;
+static struct { Crate *all; int n, room; unsigned program, fbo, vao; unsigned long frame; } crates;
+void b2d_crates_frame(void) { crates.frame++; }
+static GLenum part_of(GLenum kind, const char *src) {
+	GLenum s = glCreateShader(kind);
+	glShaderSource(s, 1, &src, 0);
+	glCompileShader(s);
+	return s;
+}
+void b2d_put(unsigned tex, int x, int y, int w, int h, const char *pixels) {
+	int program, vao, fbo, view[4], size = 64, scissor = glIsEnabled(0x0C11);
+	Crate *c = 0;
+	if (!crates.program) {
+		crates.program = glCreateProgram();
+		glAttachShader(crates.program, part_of(0x8B31, "#version 310 es\nvoid main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0); }\n"));
+		glAttachShader(crates.program, part_of(0x8B30, "#version 310 es\nprecision highp float; precision highp int;\n"
+			"layout(binding = 16) uniform highp sampler2D from; layout(location = 0) uniform ivec2 at; layout(location = 0) out vec4 result;\n"
+			"void main() { result = texelFetch(from, ivec2(gl_FragCoord.xy) - at, 0); }\n"));
+		glLinkProgram(crates.program);
+		glGenFramebuffers(1, &crates.fbo);
+		glGenVertexArrays(1, &crates.vao);
+	}
+	while (size < w || size < h) size *= 2;
+	glActiveTexture(0x84C0 + 16);
+	for (int i = 0; i < crates.n && !c; i++) if (crates.all[i].size == size && crates.all[i].used + 4 <= crates.frame) c = &crates.all[i];
+	if (!c) {
+		if (crates.n == crates.room) { crates.room = crates.room * 2 + 32; crates.all = SDL_realloc(crates.all, sizeof(Crate) * (size_t)crates.room); }
+		c = &crates.all[crates.n++];
+		c->size = size;
+		glGenTextures(1, &c->id);
+		glBindTexture(0x0DE1, c->id);
+		glTexStorage2D(0x0DE1, 1, 0x8058, size, size);
+		glTexParameteri(0x0DE1, 0x2801, 0x2600);
+		glTexParameteri(0x0DE1, 0x2800, 0x2600);
+	} else glBindTexture(0x0DE1, c->id);
+	c->used = crates.frame;
+	glTexSubImage2D(0x0DE1, 0, 0, 0, w, h, 0x1908, 0x1401, pixels);
+	glGetIntegerv(0x8B8D, &program);
+	glGetIntegerv(0x85B5, &vao);
+	glGetIntegerv(0x8CA6, &fbo);
+	glGetIntegerv(0x0BA2, view);
+	glBindFramebuffer(0x8D40, crates.fbo);
+	glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+	glViewport(x, y, w, h);
+	glUseProgram(crates.program);
+	glUniform2i(0, x, y);
+	glBindVertexArray(crates.vao);
+	glDisable(0x0BE2);
+	if (scissor) glDisable(0x0C11);
+	glDrawArrays(4, 0, 3);
+	if (scissor) glEnable(0x0C11);
+	glEnable(0x0BE2);
+	glBindVertexArray((unsigned)vao);
+	glUseProgram((unsigned)program);
+	glBindFramebuffer(0x8D40, (unsigned)fbo);
+	glViewport(view[0], view[1], view[2], view[3]);
+}

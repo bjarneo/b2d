@@ -382,6 +382,7 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
         g.s.draws = 0
         assert g.target.fbo == 0
         let _ = Sdl.swap(g.window)
+        if g.s.es { Shim.crates_frame() }
         g.frames += 1
         g.old_clouds()
     }
