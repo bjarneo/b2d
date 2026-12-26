@@ -39,8 +39,11 @@ static void *from_pack(const char *name, size_t *size) {
 		p += sizeof e;
 		if (e.name > (Uint64)(end - p)) return 0;
 		if (e.name == want && !memcmp(p, name, want)) {
-			char *data = SDL_malloc(e.size + 1);
-			if (SDL_SeekIO(pack.io, (Sint64)e.at, SDL_IO_SEEK_SET) < 0 || SDL_ReadIO(pack.io, data, e.size) != e.size) { SDL_free(data); return 0; }
+			/* Each read has a stream of its own, because music in the background reads at the same time. */
+			SDL_IOStream *io = SDL_IOFromFile("/proc/self/exe", "rb");
+			char *data = io ? SDL_malloc(e.size + 1) : 0;
+			if (data && (SDL_SeekIO(io, (Sint64)e.at, SDL_IO_SEEK_SET) < 0 || SDL_ReadIO(io, data, e.size) != e.size)) { SDL_free(data); data = 0; }
+			if (io) SDL_CloseIO(io);
 			*size = e.size;
 			return data;
 		}
@@ -48,6 +51,9 @@ static void *from_pack(const char *name, size_t *size) {
 	}
 	return 0;
 }
+
+/* The list of the pack is ready after this, so that another thread can read files. */
+void b2d_file_look(void) { if (!pack.looked) look(); }
 
 /* A whole file: from the pack, else where the player is, else next to the program. */
 unsigned long b2d_file(const char *path, unsigned long n, unsigned long *size) {

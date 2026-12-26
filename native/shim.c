@@ -270,8 +270,10 @@ void b2d_song_done(unsigned long at) {
 	SDL_free(s);
 }
 
-unsigned long b2d_song(const char *data, unsigned long n, int *rate, int *channels) {
+/* Open a song. It keeps `data`, or frees it. */
+static Song *song_of(char *data, unsigned long n) {
 	Song *s = SDL_calloc(1, sizeof *s);
+	s->data = data;
 	if (n > 12 && !memcmp(data, "RIFF", 4)) {
 		SDL_AudioSpec spec, want;
 		Uint8 *raw, *out;
@@ -284,9 +286,8 @@ unsigned long b2d_song(const char *data, unsigned long n, int *rate, int *channe
 		if (!SDL_ConvertAudioSamples(&spec, raw, (int)size, &want, &out, &len)) { SDL_free(raw); goto bad; }
 		SDL_free(raw);
 		*s = (Song){ WAV, want.freq, want.channels, (char *)out, (size_t)len };
+		SDL_free(data);
 	} else {
-		s->data = SDL_malloc(n + 1);
-		memcpy(s->data, data, n);
 		s->size = n;
 		if (n > 4 && !memcmp(data, "OggS", 4)) {
 			vorbis_info *info;
@@ -311,12 +312,55 @@ unsigned long b2d_song(const char *data, unsigned long n, int *rate, int *channe
 		}
 	}
 	if (s->channels < 1 || s->channels > 2 || s->rate < 1) goto bad;
-	*rate = s->rate;
-	*channels = s->channels;
-	return (unsigned long)s;
+	return s;
 bad:
 	b2d_song_done((unsigned long)s);
 	return 0;
+}
+static unsigned long song_out(Song *s, int *rate, int *channels) {
+	if (!s) return 0;
+	*rate = s->rate;
+	*channels = s->channels;
+	return (unsigned long)s;
+}
+unsigned long b2d_song(const char *data, unsigned long n, int *rate, int *channels) {
+	char *own = SDL_malloc(n + 1);
+	memcpy(own, data, n);
+	return song_out(song_of(own, n), rate, channels);
+}
+
+/* Read and open a song in the background. */
+typedef struct { char *path; unsigned long n; SDL_Thread *thread; SDL_AtomicInt done; Song *song; } Ask;
+extern unsigned long b2d_file(const char *path, unsigned long n, unsigned long *size);
+extern void b2d_file_look(void);
+static int ask_run(void *p) {
+	Ask *a = p;
+	unsigned long size = 0;
+	char *data = (char *)b2d_file(a->path, a->n, &size);
+	if (data) a->song = song_of(data, size);
+	SDL_SetAtomicInt(&a->done, 1);
+	return 0;
+}
+unsigned long b2d_song_ask(const char *path, unsigned long n) {
+	Ask *a = SDL_calloc(1, sizeof *a);
+	a->path = SDL_malloc(n + 1);
+	memcpy(a->path, path, n);
+	a->n = n;
+	b2d_file_look();
+	a->thread = SDL_CreateThread(ask_run, "music", a);
+	if (!a->thread) ask_run(a);
+	return (unsigned long)a;
+}
+int b2d_song_asked(unsigned long at) { return SDL_GetAtomicInt(&((Ask *)at)->done); }
+/* Take the song, or 0 when the file is bad. It waits for the end of the work. */
+unsigned long b2d_song_take(unsigned long at, int *rate, int *channels) {
+	Ask *a = (Ask *)at;
+	Song *s;
+	if (a->thread) SDL_WaitThread(a->thread, 0);
+	s = a->song;
+	SDL_free(a->path);
+	SDL_free(a);
+	return song_out(s, rate, channels);
 }
 
 /* Fill `to` with up to `n` numbers. Fewer means that the song has ended. */

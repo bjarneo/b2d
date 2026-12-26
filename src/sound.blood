@@ -63,6 +63,8 @@ struct Audio {
     old: Vec<Deck>
     song_volume: f32
     held: bool
+    /// The music that a thread opens in the background.
+    asked: Vec<(str, u64)>
     piece: Vec<i16>
     /// A sound with other loudness left and right.
     both: Vec<i16>
@@ -84,7 +86,7 @@ const VOICES: u64 = 64
 
 fn Audio.new() -> Audio {
     Audio {
-        sounds: [], voices: [], count: 0, volume: 1.0, loops: [], deck: SILENCE, old: [], song_volume: 1.0, held: false, piece: [], both: []
+        sounds: [], voices: [], count: 0, volume: 1.0, loops: [], deck: SILENCE, old: [], song_volume: 1.0, held: false, asked: [], piece: [], both: []
     }
 }
 
@@ -93,6 +95,13 @@ fn Audio.close(move a: Audio) needs { Host } {
     for l in a.loops { if l.voice != 0 { Sdl.close_audio(l.voice) } }
     a.deck.close()
     for d in a.old { d.close() }
+    for q in a.asked { drop_ask(q.1) }
+}
+fn drop_ask(ask: u64) needs { Host } {
+    let rate: i32 = 0
+    let channels: i32 = 0
+    let song = Shim.song_take(ask, mut rate, mut channels)
+    if song != 0 { Shim.song_done(song) }
 }
 fn Deck.close(d: Deck) needs { Host } {
     if d.voice != 0 { Sdl.close_audio(d.voice) }
@@ -236,12 +245,33 @@ pub fn Game.sound_volume(mut g: Game, volume: f32) { g.audio.volume = volume }
 /// Play music from a file, over and over. Other music stops.
 pub fn Game.play_music(mut g: Game, path: str) needs { Host } fails { Error } { g.play_music_with(path, Song {})? }
 
+/// Read music in the background. Call it in each frame until it returns true. Then `play_music` starts this file without a long frame.
+pub fn Game.prepare_music(mut g: Game, path: str) -> bool needs { Host } {
+    for q in g.audio.asked { if q.0.eq(path) { return Shim.song_asked(q.1) != 0 } }
+    if g.audio.asked.len() >= 2 {
+        // Nobody took the oldest one.
+        drop_ask(g.audio.asked[0].1)
+        g.audio.asked[0] = g.audio.asked[1].clone()
+        g.audio.asked.truncate(1)
+    }
+    g.audio.asked.push((path.clone(), Shim.song_ask(std.bytes.of_str(path))))
+    false
+}
+
 /// Play music from a place in its file, one time or over and over. The music before it can get quiet slowly.
 pub fn Game.play_music_with(mut g: Game, path: str, how: Song) needs { Host } fails { Error } {
-    let bytes = read_file(path)?
     let rate: i32 = 0
     let channels: i32 = 0
-    let song = Shim.song(bytes, mut rate, mut channels)
+    let song: u64 = 0
+    for i in 0..g.audio.asked.len() {
+        if !g.audio.asked[i].0.eq(path) { continue }
+        song = Shim.song_take(g.audio.asked[i].1, mut rate, mut channels)
+        let last = g.audio.asked.len() - 1
+        g.audio.asked[i] = g.audio.asked[last].clone()
+        g.audio.asked.truncate(last)
+        break
+    }
+    if song == 0 { song = Shim.song(read_file(path)?, mut rate, mut channels) }
     if song == 0 { fail .BadFile { path: path.clone() } }
     let voice = Shim.voice(rate, channels)
     if how.fade > 0.0 && g.audio.deck.voice != 0 {
@@ -315,7 +345,10 @@ fn Deck.feed(mut d: Deck, mut piece: Vec<i16>) needs { Host } {
     if d.voice == 0 || d.over { return }
     let second = d.rate * d.channels * 2
     let tries: u32 = 0
-    while Sdl.audio_waiting(d.voice) < second && tries < 64 {
+    while tries < 64 {
+        let waits = Sdl.audio_waiting(d.voice)
+        // The first quarter of a second comes at once, and then one piece in each frame.
+        if waits >= second || tries > 0 && waits >= second / 4 { break }
         tries += 1
         let n = Shim.song_more(d.song, mut piece)
         if n > 0 { let _ = Sdl.put_audio(d.voice, piece, (n * 2).to_i32()) }
