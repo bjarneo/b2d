@@ -90,6 +90,8 @@ pub linear struct Game {
     /// The programs that were made, and which is in use.
     priv plain: u32
     priv programs: Vec<u32>
+    /// One white pixel, for rectangles whose edges lie on whole pixels.
+    priv white: Option<Image>
     /// Room for pixels on their way to an image.
     priv mixed: Vec<u8>
     priv target: Target
@@ -165,11 +167,12 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let seed = if even { 1 } else { Sdl.ticks() ^ context }
     let g = Game {
         s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], clouds: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), set: move set
-        window, context, program, plain: program, programs: [], mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, clipped: false, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
+        window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, clipped: false, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
         work: 0.0, took: 0.0, most: 0.0, frames: 0, shot: move shot, shot_frame, film, film_w, film_h, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
     g.measure()
     g.begin()
+    if g.s.es { g.white = .Some(g.make_image(1, 1, Vec.filled<u8>(4, 255))) }
     move g
 }
 

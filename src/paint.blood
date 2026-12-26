@@ -383,7 +383,23 @@ fn Game.boxed(mut g: Game, kind: u32, x: f32, y: f32, w: f32, h: f32, radius: f3
 
 /// A filled rectangle.
 @inline
-pub fn Game.rect(mut g: Game, x: f32, y: f32, w: f32, h: f32) needs { Host } { g.boxed(BOX, x, y, w, h, 0.0, 0.0) }
+pub fn Game.rect(mut g: Game, x: f32, y: f32, w: f32, h: f32) needs { Host } {
+    if g.white is .Some(i) { if g.fits(x, y, w, h) {
+        g.s.pick(i.t)
+        let m = g.m
+        g.s.put(One { a: m.a * w, b: 0.0, c: 0.0, d: m.d * h, x: m.a * x + m.x, y: m.d * y + m.y, q0: i.q0, q1: i.q1, color: g.color, kind: g.s.slot | g.flags })
+        return
+    } }
+    g.boxed(BOX, x, y, w, h, 0.0, 0.0)
+}
+/// Whether all edges of a rectangle lie on whole pixels. Then it needs no soft edges, and a small graphics chip draws it as an image in a
+/// quarter of the time.
+@inline
+fn Game.fits(g: Game, x: f32, y: f32, w: f32, h: f32) -> bool {
+    let m = g.m
+    m.b == 0.0 && m.c == 0.0 && g.program == g.plain && !g.s.keeping && whole(m.a * x + m.x) && whole(m.d * y + m.y) && whole(m.a * (x + w) + m.x) && whole(m.d * (y + h) + m.y)
+}
+@inline fn whole(v: f32) -> bool { std.f32.abs(v - std.f32.floor(v + 0.5)) < 0.01 }
 /// A filled rectangle with round corners.
 @inline
 pub fn Game.round_rect(mut g: Game, x: f32, y: f32, w: f32, h: f32, radius: f32) needs { Host } { g.boxed(BOX, x, y, w, h, radius, 0.0) }
