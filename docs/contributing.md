@@ -3,6 +3,7 @@
 ```sh
 git clone https://github.com/bjarneo/b2d
 cd b2d
+blood pkg fetch
 blood run hello.main
 sh tests/run.sh
 ```
