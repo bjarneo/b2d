@@ -742,7 +742,7 @@ static void draw_run(Light *l, unsigned full, unsigned buffer, const unsigned *q
 		}
 		if (l->full) {
 			id = l->id[v];
-			if (l->version > 0 && l->old[v] != l->version) { glProgramUniform4fv(id, 32, 32, l->values); l->old[v] = l->version; }
+			if (l->version > 1 && l->old[v] != l->version) { glProgramUniform4fv(id, 32, 32, l->values); l->old[v] = l->version; }
 			glProgramUniform4f(id, 0, lights.view[0], lights.view[1], lights.view[2], lights.view[3]);
 			if (one && l->one[v] != (int)any) { glProgramUniform1i(id, 1, (int)any); l->one[v] = (int)any; }
 		}
