@@ -649,28 +649,39 @@ static GLenum light_part(GLenum kind, const char *src, int slots, int sharp, int
 	if (!ok) { char log[2048]; int n; glGetShaderInfoLog(s, sizeof log, &n, log); SDL_Log("b2d: a short shader: %s", log); }
 	return s;
 }
-/* Draw `n` quads of 40 bytes that are in the ring from number `first`. */
-void b2d_draw_es(unsigned full, unsigned buffer, const char *ring, unsigned long first, unsigned long n, unsigned blend) {
-	const unsigned *q = (const unsigned *)(ring + first * 40);
+/* What a quad needs: 0 only reads images, 1 also draws letters, boxes and circles, and 2 is the full program for triangles and parts of circles.
+   The second half of a quad belongs to the first one. */
+static int need_of(const unsigned *q, int last) {
+	unsigned kind = (q[9] >> 8) & 255;
+	return kind == 9 ? last : kind == 0 || kind == 8 ? 0 : kind < 6 ? 1 : 2;
+}
+/* The pixels of a quad, about. */
+static float area_of(const unsigned *q) {
+	const float *f = (const float *)q;
+	unsigned kind = (q[9] >> 8) & 255;
+	float a;
+	if (kind == 9) return 0;
+	if (kind == 8) a = ((f[4] - f[0]) * (f[11] - f[3]) - (f[5] - f[1]) * (f[10] - f[2])) * 0.5f;
+	else if (q[9] & 0x20000) a = f[1] * f[3]; /* An image that is not turned yet: its angle, its width, its anchor and its height. */
+	else a = f[0] * f[3] - f[1] * f[2];
+	return a < 0 ? -a : a;
+}
+static void draw_run(Light *l, unsigned full, unsigned buffer, const unsigned *q, unsigned long first, unsigned long n, int need, int multiply) {
 	unsigned any = 0, all = ~0u, id = 0;
-	int multiply = blend == 0x3060303, shapes = 0;
-	Light *l = 0;
-	for (unsigned long i = 0; i < n; i++) {
-		unsigned w = q[i * 10 + 9], kind = (w >> 8) & 255;
-		/* Triangles and parts of circles need the full program. */
-		if (kind == 6 || kind == 7) { any = ~0u; break; }
-		if (kind == 0 || kind == 1 || kind == 8) { any |= w & 255; all &= w & 255; }
-		if (kind && kind < 6) shapes = 1;
-	}
-	if (all == ~0u) all = any;
-	if (any != ~0u) for (int k = 0; k < lights.n && !l; k++) if (lights.all[k].full == full) l = &lights.all[k];
-	if (l) {
-		int one = any == all, v = (one ? 0 : any < 4 && !by_number() ? 1 : 2) + multiply * 3 + shapes * 6;
+	if (l && need < 2) {
+		int one, v;
+		for (unsigned long i = 0; i < n; i++) {
+			unsigned w = q[i * 10 + 9], kind = (w >> 8) & 255;
+			if (kind == 0 || kind == 1 || kind == 8) { any |= w & 255; all &= w & 255; }
+		}
+		if (all == ~0u) all = any;
+		one = any == all;
+		v = (one ? 0 : any < 4 && !by_number() ? 1 : 2) + multiply * 3 + need * 6;
 		if (!l->id[v]) {
 			int ok = 0;
 			l->id[v] = glCreateProgram();
-			glAttachShader(l->id[v], light_part(0x8B31, l->vertex, 1, 0, 0, shapes));
-			glAttachShader(l->id[v], light_part(0x8B30, l->pixel, one ? 1 : any < 4 && !by_number() ? 4 : 16, l->sharp, multiply, shapes));
+			glAttachShader(l->id[v], light_part(0x8B31, l->vertex, 1, 0, 0, need));
+			glAttachShader(l->id[v], light_part(0x8B30, l->pixel, one ? 1 : any < 4 && !by_number() ? 4 : 16, l->sharp, multiply, need));
 			glLinkProgram(l->id[v]);
 			glGetProgramiv(l->id[v], 0x8B82, &ok);
 			if (!ok) l->full = 0;
@@ -683,10 +694,45 @@ void b2d_draw_es(unsigned full, unsigned buffer, const char *ring, unsigned long
 			if (one && l->one[v] != (int)any) { glProgramUniform1i(id, 1, (int)any); l->one[v] = (int)any; }
 		}
 	}
-	b2d_put_all();
-	b2d_send(ring, first * 40, n * 40);
 	glBindVertexBuffer(0, buffer, (long)first * 40, 40);
 	if (id) { glUseProgram(id); if (multiply) glBlendFunc(0x0306, 0); }
 	glDrawArraysInstanced(5, 0, 4, (int)n);
 	if (id) { glUseProgram(full); if (multiply) glBlendFunc(0x0306, 0x0303); }
+}
+/* A part of a batch gets a program of its own when it covers this many pixels. Below that, one more draw call costs more than it saves. */
+#define WORTH 6000.0f
+/* Draw `n` quads of 40 bytes that are in the ring from number `first`. */
+void b2d_draw_es(unsigned full, unsigned buffer, const char *ring, unsigned long first, unsigned long n, unsigned blend) {
+	const unsigned *q = (const unsigned *)(ring + first * 40);
+	int multiply = blend == 0x3060303;
+	Light *l = 0;
+	for (int k = 0; k < lights.n && !l; k++) if (lights.all[k].full == full) l = &lights.all[k];
+	b2d_put_all();
+	b2d_send(ring, first * 40, n * 40);
+	if (!l) { draw_run(0, full, buffer, q, first, n, 2, multiply); return; }
+	for (unsigned long at = 0; at < n;) {
+		int need = need_of(q + at * 10, 0);
+		float size = area_of(q + at * 10);
+		unsigned long end = at + 1;
+		while (end < n) {
+			int next = need_of(q + end * 10, need);
+			if (next > need) {
+				if (size >= WORTH) break;
+				need = next;
+			} else if (next < need) {
+				/* Look how much of the picture the simple quads cover before the next one that needs more. */
+				unsigned long to = end;
+				float more = 0;
+				for (int k = next; to < n && more < WORTH; to++) { k = need_of(q + to * 10, k); if (k >= need) break; more += area_of(q + to * 10); }
+				if (more >= WORTH) break;
+				size += more;
+				end = to;
+				continue;
+			}
+			size += area_of(q + end * 10);
+			end++;
+		}
+		draw_run(l, full, buffer, q + at * 10, first + at, end - at, need, multiply);
+		at = end;
+	}
 }
