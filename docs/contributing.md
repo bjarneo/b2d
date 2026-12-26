@@ -27,6 +27,7 @@ sh tests/run.sh
 | `src/host.blood` | The system functions that b2d calls |
 | `native/` | C code: the only place that touches raw memory |
 | `vendor/box2d/` | Box2D 3.2, with two small changes |
+| `site/` | The [web page](https://bjarneo.github.io/b2d/). Its films are in a release, not in Git |
 
 ## How drawing works
 
