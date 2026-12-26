@@ -1,0 +1,588 @@
+/// Siege: bring down the castles of the slimes with a cannon. Everything that stands can fall.
+namespace siege
+
+const W: f32 = 1280.0
+const H: f32 = 720.0
+const FLOOR: f32 = 610.0
+const PULL: f32 = 700.0
+const GUN_X: f32 = 150.0
+const GUN_Y: f32 = 530.0
+
+@derive(Copy)
+enum Stuff { Wood, Stone, Glass }
+@derive(Copy)
+struct Block { body: b2d.Body, w: f32, h: f32, stuff: Stuff, hurt: f32 }
+@derive(Copy)
+struct Slime { body: b2d.Body, r: f32, look: u64, hurt: f32, blink: f32 }
+@derive(Copy)
+struct Ball { body: b2d.Body, kind: u32, age: f32, used: bool }
+@derive(Copy)
+struct Chip { x: f32, y: f32, vx: f32, vy: f32, size: f32, angle: f32, spin: f32, age: f32, color: b2d.Color }
+@derive(Copy)
+struct Word { x: f32, y: f32, age: f32, n: u32 }
+
+struct Siege {
+    level: u32
+    blocks: Vec<Block>
+    slimes: Vec<Slime>
+    balls: Vec<Ball>
+    chips: Vec<Chip>
+    words: Vec<Word>
+    left: u32
+    score: u32
+    aim: f32
+    power: f32
+    loading: bool
+    calm: f32
+    done: f32
+    shake: f32
+    flash: f32
+    age: f32
+    goal: f32
+}
+
+const SKINS: [u32; 4] = [0x7ED957, 0xFF6FA3, 0xB07CFF, 0xFFB03B]
+
+fn block(mut s: Siege, mut w: b2d.World, x: f32, y: f32, bw: f32, bh: f32, stuff: Stuff) needs { b2d.Host } {
+    let heavy: f32 = match stuff { .Wood => 0.7, .Stone => 1.6, .Glass => 0.8 }
+    let body = w.add_box(x, y, bw, bh, b2d.Solid { density: heavy, friction: 0.75, round: 2.0 })
+    s.blocks.push(Block { body, w: bw, h: bh, stuff, hurt: 0.0 })
+}
+fn slime(mut s: Siege, mut w: b2d.World, x: f32, y: f32, r: f32) needs { b2d.Host } {
+    let body = w.add_circle(x, y - r, r, b2d.Solid { density: 0.7, friction: 0.9, bounce: 0.1, spin_drag: 3.0 })
+    s.slimes.push(Slime { body, r, look: s.slimes.len() % 4, hurt: 0.0, blink: x * 0.013 })
+}
+
+/// A floor of a house: two posts and a beam. `y` is where it stands. Returns where the next floor stands.
+fn storey(mut s: Siege, mut w: b2d.World, x: f32, y: f32, wide: f32, high: f32, stuff: Stuff, who: f32) -> f32 needs { b2d.Host } {
+    block(mut s, mut w, x - wide / 2.0 + 10.0, y - high / 2.0, 20.0, high, stuff)
+    block(mut s, mut w, x + wide / 2.0 - 10.0, y - high / 2.0, 20.0, high, stuff)
+    block(mut s, mut w, x, y - high - 10.0, wide + 24.0, 20.0, .Wood)
+    if who > 0.0 { slime(mut s, mut w, x, y, who) }
+    y - high - 20.0
+}
+
+fn Siege.build(level: u32, score: u32, mut w: b2d.World) -> Siege needs { b2d.Host } {
+    let s = Siege {
+        level, blocks: [], slimes: [], balls: [], chips: [], words: [], left: 5, score, aim: -0.6, power: 0.0, loading: false, calm: 0.0, done: 0.0, shake: 0.0, flash: 0.0, age: 0.0, goal: 0.0
+    }
+    match level % 4 {
+        0 => {
+            let y = storey(mut s, mut w, 800.0, FLOOR, 130.0, 100.0, .Wood, 26.0)
+            let z = storey(mut s, mut w, 800.0, y, 110.0, 80.0, .Glass, 22.0)
+            slime(mut s, mut w, 800.0, z, 20.0)
+            let q = storey(mut s, mut w, 1030.0, FLOOR, 130.0, 130.0, .Stone, 28.0)
+            let _ = storey(mut s, mut w, 1030.0, q, 120.0, 90.0, .Wood, 24.0)
+            for i in 0..3u32 { block(mut s, mut w, 915.0, FLOOR - 20.0 - i.to_f32() * 40.0, 40.0, 40.0, .Stone) }
+        }
+        1 => {
+            // A pyramid with rooms.
+            for row in 0..4u32 {
+                let n = 4 - row
+                for i in 0..n {
+                    let x = 900.0 + (i.to_f32() - (n.to_f32() - 1.0) / 2.0) * 118.0
+                    let y = FLOOR - row.to_f32() * 96.0
+                    block(mut s, mut w, x - 42.0, y - 38.0, 18.0, 76.0, if row % 2 == 0 { .Stone } else { .Glass })
+                    block(mut s, mut w, x + 42.0, y - 38.0, 18.0, 76.0, if row % 2 == 0 { .Stone } else { .Glass })
+                    block(mut s, mut w, x, y - 86.0, 112.0, 19.0, .Wood)
+                    if (i + row) % 2 == 0 { slime(mut s, mut w, x, y, 23.0) }
+                }
+            }
+            slime(mut s, mut w, 900.0, FLOOR - 4.0 * 96.0, 20.0)
+        }
+        2 => {
+            // Two towers and a bridge.
+            for side in 0..2u32 {
+                let x = 730.0 + side.to_f32() * 360.0
+                for i in 0..7u32 { block(mut s, mut w, x, FLOOR - 24.0 - i.to_f32() * 48.0, 62.0, 48.0, if i % 3 == 2 { .Glass } else { .Stone }) }
+                slime(mut s, mut w, x, FLOOR - 7.0 * 48.0, 24.0)
+            }
+            let y = storey(mut s, mut w, 850.0, FLOOR, 90.0, 120.0, .Wood, 24.0)
+            let _ = storey(mut s, mut w, 970.0, FLOOR, 90.0, 120.0, .Wood, 24.0)
+            block(mut s, mut w, 910.0, y - 10.0, 230.0, 20.0, .Wood)
+            slime(mut s, mut w, 870.0, y - 20.0, 22.0)
+            slime(mut s, mut w, 950.0, y - 20.0, 22.0)
+        }
+        _ => {
+            // Thin towers of glass, one behind the other.
+            for i in 0..4u32 {
+                let x = 700.0 + i.to_f32() * 145.0
+                let y = FLOOR
+                let floors = 2 + (i + level / 4) % 3
+                for k in 0..floors { y = storey(mut s, mut w, x, y, 84.0, 84.0, if (k + i) % 2 == 0 { .Glass } else { .Wood }, if (k + i) % 2 == 0 { 21.0 } else { 0.0 }) }
+                if i % 2 == 0 { slime(mut s, mut w, x, y, 20.0) }
+            }
+        }
+    }
+    s.goal = s.slimes.len().to_f32()
+    s
+}
+fn Siege.clear(s: Siege, mut w: b2d.World) needs { b2d.Host } {
+    for b in s.blocks { w.remove(b.body) }
+    for q in s.slimes { w.remove(q.body) }
+    for b in s.balls { w.remove(b.body) }
+}
+
+fn Siege.crumble(mut s: Siege, mut g: b2d.Game, x: f32, y: f32, n: u32, wide: f32, color: b2d.Color) {
+    for _ in 0..n {
+        s.chips.push(Chip {
+            x: x + g.random(-wide, wide), y: y + g.random(-wide, wide), vx: g.random(-260.0, 260.0), vy: g.random(-380.0, 80.0), size: g.random(3.0, 11.0)
+            angle: g.random(0.0, 6.0), spin: g.random(-9.0, 9.0), age: 0.0, color: color.mix(b2d.hex(0xFFFFFF), g.random(0.0, 0.4))
+        })
+    }
+}
+
+/// A blast throws everything around it, and breaks what is near.
+fn Siege.burst(mut s: Siege, mut g: b2d.Game, mut w: b2d.World, x: f32, y: f32, mut fire: b2d.Particles) needs { b2d.Host } {
+    s.shake = 15.0
+    s.flash = 1.0
+    fire.x = x
+    fire.y = y
+    fire.burst(150)
+    for b in mut s.blocks {
+        let (dx, dy) = (w.x(b.body) - x, w.y(b.body) - y)
+        let far = std.f32.hypot(dx, dy) + 1.0
+        if far < 190.0 {
+            let k = 1.0 - far / 190.0
+            w.kick(b.body, dx / far * k * 760.0, dy / far * k * 760.0 - k * 160.0)
+            b.hurt += k * 1.1
+        }
+    }
+    for b in mut s.slimes {
+        let (dx, dy) = (w.x(b.body) - x, w.y(b.body) - y)
+        let far = std.f32.hypot(dx, dy) + 1.0
+        if far < 190.0 {
+            w.kick(b.body, dx / far * 400.0, dy / far * 400.0 - 100.0)
+            b.hurt += 1.3 * (1.0 - far / 190.0)
+        }
+    }
+}
+
+fn Siege.shoot(mut s: Siege, mut g: b2d.Game, mut w: b2d.World, power: f32) needs { b2d.Host } {
+    let (sin, cos) = std.f32.sin_cos(s.aim)
+    let kind = (5 - s.left) % 3
+    let body = w.add_circle(GUN_X + cos * 78.0, GUN_Y + sin * 78.0, 17.0, b2d.Solid { density: 4.2, bounce: 0.25, bullet: true, friction: 0.6 })
+    w.set_speed(body, cos * power, sin * power)
+    s.balls.push(Ball { body, kind, age: 0.0, used: kind == 0 })
+    s.left -= 1
+    s.calm = 0.0
+    s.shake = 6.0
+    s.crumble(mut g, GUN_X + cos * 86.0, GUN_Y + sin * 86.0, 9, 6.0, b2d.hex(0xD8DCE8))
+}
+
+/// The angle that brings a ball with this speed to a point, on the low way.
+fn way_to(dx: f32, dy: f32, v: f32) -> f32 {
+    let q = v * v * v * v - PULL * (PULL * dx * dx - 2.0 * dy * v * v)
+    if q < 0.0 { return -0.8 }
+    -std.f32.atan2(v * v - std.f32.sqrt(q), PULL * dx)
+}
+
+/// The second click: a triple ball parts, and a bomb goes off.
+fn Siege.second(mut s: Siege, mut g: b2d.Game, mut w: b2d.World, mut fire: b2d.Particles) -> bool needs { b2d.Host } {
+    if s.balls.len() == 0 { return false }
+    let i = s.balls.len() - 1
+    let b = s.balls[i]
+    if b.used { return false }
+    s.balls[i].used = true
+    let (x, y) = (w.x(b.body), w.y(b.body))
+    if b.kind == 1 {
+        let (vx, vy) = w.speed(b.body)
+        for k in 0..2u32 {
+            let turn: f32 = if k == 0 { -0.17 } else { 0.17 }
+            let (sin, cos) = std.f32.sin_cos(turn)
+            let body = w.add_circle(x + sin * 60.0, y + (if k == 0 { -36.0 } else { 36.0 }), 17.0, b2d.Solid { density: 4.2, bounce: 0.25, bullet: true })
+            w.set_speed(body, vx * cos - vy * sin, vx * sin + vy * cos)
+            s.balls.push(Ball { body, kind: 1, age: 0.0, used: true })
+        }
+        s.crumble(mut g, x, y, 14, 14.0, b2d.hex(0x6FD3FF))
+        return false
+    }
+    s.burst(mut g, mut w, x, y, mut fire)
+    w.remove(b.body)
+    s.balls.truncate(i)
+    true
+}
+
+fn stuff_color(s: Stuff) -> b2d.Color { match s { .Wood => b2d.hex(0xC98446), .Stone => b2d.hex(0x8F98AD), .Glass => b2d.hex(0x8FDCF2) } }
+
+/// Returns what there is to hear: 1 a shot, 2 a blast, 4 something breaks, 8 a slime goes.
+fn Siege.step(mut s: Siege, mut g: b2d.Game, mut w: b2d.World, taken: bool, mut fire: b2d.Particles) -> u32 needs { b2d.Host } {
+    let dt = g.dt()
+    let heard: u32 = 0
+    s.age += dt
+    s.calm += dt
+    s.shake *= std.f32.exp(-7.0 * dt)
+    s.flash *= std.f32.exp(-9.0 * dt)
+    let flying = s.balls.len() > 0 && !s.balls[s.balls.len() - 1].used
+    let ready = s.left > 0 && !flying && s.done == 0.0
+
+    if taken {
+        let m = g.mouse()
+        s.aim = std.f32.max(-1.5, std.f32.min(0.1, std.f32.atan2(m.y - GUN_Y, m.x - GUN_X)))
+        if g.mouse_pressed(.Left) {
+            if flying {
+                if s.second(mut g, mut w, mut fire) { heard |= 2 }
+            } else if ready { s.loading = true; s.power = 0.0 }
+        }
+        if s.loading {
+            s.power = std.f32.min(1.0, s.power + dt * 0.9)
+            if g.mouse_released(.Left) {
+                s.shoot(mut g, mut w, 420.0 + 760.0 * s.power)
+                s.loading = false
+                s.power = 0.0
+                heard |= 1
+            }
+        }
+    } else if ready && s.age > 1.2 && s.calm > 2.4 && s.slimes.len() > 0 {
+        // The game aims at a slime by itself.
+        let to = s.slimes[(s.left.to_u64() * 3 + 1) % s.slimes.len()].body
+        let v = 420.0 + 760.0 * 0.86
+        let want = way_to(w.x(to) - GUN_X, w.y(to) - 14.0 - GUN_Y, v)
+        s.aim += (want - s.aim) * std.f32.min(1.0, dt * 6.0)
+        s.loading = true
+        s.power = std.f32.min(0.86, s.power + dt * 0.9)
+        if s.power >= 0.86 && std.f32.abs(want - s.aim) < 0.01 {
+            s.shoot(mut g, mut w, v)
+            s.loading = false
+            s.power = 0.0
+            heard |= 1
+        }
+    } else if flying && !taken {
+        let b = s.balls[s.balls.len() - 1]
+        let x = w.x(b.body)
+        if (b.kind == 1 && x > 430.0) || (b.kind == 2 && (x > 760.0 && b.age > 0.6)) { if s.second(mut g, mut w, mut fire) { heard |= 2 } }
+    }
+
+    w.step(dt)
+    for t in w.touches() {
+        if t.speed < 170.0 || s.age < 0.7 { continue }
+        let hurt = (t.speed - 130.0) / 700.0
+        for b in mut s.blocks { if b.body == t.a || b.body == t.b { b.hurt += hurt * (match b.stuff { .Wood => 0.75, .Stone => 0.32, .Glass => 2.2 }) } }
+        for b in mut s.slimes { if b.body == t.a || b.body == t.b { b.hurt += hurt * 2.4 } }
+    }
+    for i in 0..s.blocks.len() {
+        let b = s.blocks[i]
+        if b.hurt < 1.0 { continue }
+        let (x, y) = (w.x(b.body), w.y(b.body))
+        s.crumble(mut g, x, y, 9, std.f32.min(b.w, 40.0) * 0.5, stuff_color(b.stuff))
+        s.score += 20
+        w.remove(b.body)
+        heard |= 4
+    }
+    s.blocks.retain({ (b) -> bool => b.hurt < 1.0 })
+    for i in 0..s.slimes.len() {
+        let b = s.slimes[i]
+        let (x, y) = (w.x(b.body), w.y(b.body))
+        if x > W + 60.0 || x < -60.0 { s.slimes[i].hurt = 2.0 }
+        if s.slimes[i].hurt < 1.0 { continue }
+        s.crumble(mut g, x, y, 26, b.r * 0.6, b2d.hex(SKINS[b.look]))
+        s.words.push(Word { x: std.f32.min(x, W - 60.0), y, age: 0.0, n: 500 })
+        s.score += 500
+        w.remove(b.body)
+        heard |= 8
+    }
+    s.slimes.retain({ (b) -> bool => b.hurt < 1.0 })
+    for b in mut s.balls {
+        b.age += dt
+        if b.age > 7.0 { w.remove(b.body) }
+    }
+    s.balls.retain({ (b) -> bool => b.age <= 7.0 })
+
+    for c in mut s.chips {
+        c.age += dt
+        c.vy += 900.0 * dt
+        c.x += c.vx * dt
+        c.y += c.vy * dt
+        c.angle += c.spin * dt
+        if c.y > FLOOR - 3.0 && c.vy > 0.0 {
+            c.y = FLOOR - 3.0
+            c.vy *= -0.35
+            c.vx *= 0.6
+            c.spin *= 0.5
+        }
+    }
+    s.chips.retain({ (c) -> bool => c.age < 1.7 })
+    for q in mut s.words { q.age += dt }
+    s.words.retain({ (q) -> bool => q.age < 1.4 })
+    fire.update(dt)
+    if s.slimes.len() == 0 || (s.left == 0 && s.calm > 6.0) { s.done += dt }
+    heard
+}
+
+fn draw_back(mut g: b2d.Game, white: b2d.Image, glow: b2d.Image) needs { b2d.Host } {
+    let t = g.time().to_f32()
+    let (top, low) = (b2d.hex(0x3FA9E8), b2d.hex(0xD6F3FF))
+    g.quad(white, b2d.Corner { x: 0.0, y: 0.0, color: top }, b2d.Corner { x: W, y: 0.0, color: top }, b2d.Corner { x: W, y: 520.0, color: low }, b2d.Corner { x: 0.0, y: 520.0, color: low })
+    g.color(b2d.hex(0xFFF7D0).with_alpha(0.9))
+    kit.light(mut g, glow, 1040.0, 110.0, 230.0)
+    g.color(b2d.hex(0xFFFBE8))
+    g.circle(1040.0, 110.0, 40.0)
+    let dice = b2d.Random.new(3)
+    for i in 0..7u32 {
+        let y = dice.range(40.0, 250.0)
+        let size = dice.range(0.6, 1.3)
+        let x = dice.range(0.0, 1600.0) + t * 9.0 * size
+        x -= std.f32.floor(x / 1600.0) * 1600.0 + 160.0
+        for part in 0..2u32 {
+            g.color(if part == 0 { b2d.hex(0xC4E4F5) } else { b2d.hex(0xFFFFFF) })
+            let d = if part == 0 { 7.0 } else { 0.0 }
+            g.circle(x, y + d, 30.0 * size)
+            g.circle(x + 36.0 * size, y - 12.0 * size + d, 38.0 * size)
+            g.circle(x + 78.0 * size, y + d, 28.0 * size)
+            g.round_rect(x - 26.0 * size, y + d, 130.0 * size, 30.0 * size, 15.0 * size)
+        }
+    }
+    // The sea, with light on it.
+    let (deep, near) = (b2d.hex(0x2F86C9), b2d.hex(0x63C1DE))
+    g.quad(white, b2d.Corner { x: 0.0, y: 452.0, color: deep }, b2d.Corner { x: W, y: 452.0, color: deep }, b2d.Corner { x: W, y: FLOOR, color: near }, b2d.Corner { x: 0.0, y: FLOOR, color: near })
+    for i in 0..60u32 {
+        let y = 458.0 + dice.range(0.0, 1.0) * 120.0
+        let x = dice.range(0.0, W)
+        g.color(b2d.hex(0xFFFFFF).with_alpha(0.12 + 0.12 * std.f32.sin(t * 1.4 + i.to_f32())))
+        g.round_rect(x, y, 20.0 + (y - 450.0) * 0.5, 2.5, 1.2)
+    }
+    for row in 0..2u32 {
+        g.color(if row == 0 { b2d.hex(0x7FBFA6) } else { b2d.hex(0x4FA37A) })
+        for i in 0..9u32 {
+            let k = i.to_f32() + row.to_f32() * 0.5
+            let h = 60.0 + b2d.noise(k * 1.3, row.to_f32() * 5.0, 2) * 120.0 - row.to_f32() * 34.0
+            if row == 1 || i < 4 { g.ellipse(k * 170.0 - 40.0, 520.0 + row.to_f32() * 60.0, 170.0, h) }
+        }
+    }
+}
+
+fn draw_ground(mut g: b2d.Game, white: b2d.Image) needs { b2d.Host } {
+    let (a, b) = (b2d.hex(0x8A5A3C), b2d.hex(0x5A3527))
+    g.quad(white, b2d.Corner { x: 0.0, y: FLOOR, color: a }, b2d.Corner { x: W, y: FLOOR, color: a }, b2d.Corner { x: W, y: H, color: b }, b2d.Corner { x: 0.0, y: H, color: b })
+    let dice = b2d.Random.new(8)
+    g.color(b2d.hex(0x4A2B20).with_alpha(0.5))
+    for _ in 0..40u32 { g.ellipse(dice.range(0.0, W), dice.range(650.0, 715.0), dice.range(4.0, 14.0), dice.range(3.0, 7.0)) }
+    g.color(b2d.hex(0x3F9A4A))
+    g.rect(0.0, FLOOR, W, 17.0)
+    for i in 0..64u32 { g.circle(i.to_f32() * 20.0 + 10.0, FLOOR + 15.0, 9.0 + dice.range(0.0, 5.0)) }
+    g.color(b2d.hex(0x7ED957))
+    g.rect(0.0, FLOOR, W, 6.0)
+}
+
+fn draw_block(mut g: b2d.Game, w: b2d.World, b: Block) needs { b2d.Host } {
+    let p = w.place(b.body)
+    let c = stuff_color(b.stuff)
+    let dark = c.mix(b2d.hex(0x1E1426), 0.42)
+    g.push()
+    g.move_by(p.x, p.y)
+    g.turn(p.angle)
+    let (x, y) = (-b.w / 2.0, -b.h / 2.0)
+    match b.stuff {
+        .Glass => {
+            g.color(c.with_alpha(0.62))
+            g.round_rect(x, y, b.w, b.h, 3.0)
+            g.color(b2d.hex(0xFFFFFF).with_alpha(0.75))
+            g.line_width(2.5)
+            g.rect_line(x, y, b.w, b.h, 3.0)
+            g.line(x + b.w * 0.3, y + b.h * 0.15, x + b.w * 0.3, y + b.h * 0.6)
+        }
+        .Wood => {
+            g.color(dark)
+            g.round_rect(x, y, b.w, b.h, 4.0)
+            g.color(c)
+            g.round_rect(x + 2.0, y + 2.0, b.w - 4.0, b.h - 5.0, 3.0)
+            g.color(dark.with_alpha(0.5))
+            g.line_width(1.6)
+            if b.w > b.h { for k in 0..2u32 { let q = y + b.h * (0.36 + k.to_f32() * 0.26); g.line(x + 7.0, q, -x - 7.0, q) } }
+            else { for k in 0..2u32 { let q = x + b.w * (0.36 + k.to_f32() * 0.26); g.line(q, y + 7.0, q, -y - 7.0) } }
+        }
+        .Stone => {
+            g.color(dark)
+            g.round_rect(x, y, b.w, b.h, 5.0)
+            g.color(c)
+            g.round_rect(x + 2.0, y + 2.0, b.w - 4.0, b.h - 6.0, 4.0)
+            g.color(b2d.hex(0xFFFFFF).with_alpha(0.22))
+            g.round_rect(x + 4.0, y + 4.0, b.w - 8.0, 5.0, 2.0)
+            g.color(dark.with_alpha(0.35))
+            g.circle(x + b.w * 0.32, y + b.h * 0.6, 3.0)
+            g.circle(x + b.w * 0.62, y + b.h * 0.42, 2.2)
+        }
+    }
+    if b.hurt > 0.35 {
+        g.color(b2d.hex(0x1E1426).with_alpha(0.55))
+        g.line_width(2.0)
+        g.lines([x + b.w * 0.2, y + 2.0, x + b.w * 0.45, y + b.h * 0.4, x + b.w * 0.35, y + b.h * 0.65, x + b.w * 0.7, -y - 2.0])
+    }
+    g.pop()
+}
+
+fn draw_slime(mut g: b2d.Game, w: b2d.World, s: Slime, t: f32) needs { b2d.Host } {
+    let p = w.place(s.body)
+    let c = b2d.hex(SKINS[s.look])
+    let k = 1.0 + std.f32.sin(t * 3.0 + s.blink * 9.0) * 0.045
+    g.push()
+    g.move_by(p.x, p.y)
+    g.turn(p.angle)
+    g.scale(2.0 - k, k)
+    g.color(c.mix(b2d.hex(0x1E1426), 0.45))
+    g.circle(0.0, 0.0, s.r)
+    g.color(c)
+    g.circle(0.0, -1.0, s.r - 2.5)
+    g.color(b2d.hex(0xFFFFFF).with_alpha(0.4))
+    g.ellipse(-s.r * 0.35, -s.r * 0.55, s.r * 0.28, s.r * 0.15)
+    let shut = std.f32.fract(t * 0.31 + s.blink) > 0.95
+    for side in [-1.0f32, 1.0] {
+        let ex = side * s.r * 0.36
+        g.color(b2d.hex(0xFFFFFF))
+        if shut { g.rect(ex - s.r * 0.2, -s.r * 0.1, s.r * 0.4, 2.5) } else {
+            g.circle(ex, -s.r * 0.1, s.r * 0.27)
+            g.color(b2d.hex(0x1E1426))
+            g.circle(ex - s.r * 0.09, -s.r * 0.08, s.r * 0.14)
+        }
+    }
+    g.color(b2d.hex(0x1E1426))
+    g.line_width(2.4)
+    if s.hurt > 0.2 { g.circle(0.0, s.r * 0.42, s.r * 0.15) } else { g.arc(0.0, s.r * 0.2, s.r * 0.32, 0.4, 2.74) }
+    g.pop()
+}
+
+fn ball_color(kind: u32) -> b2d.Color { match kind { 0 => b2d.hex(0x3A3F55), 1 => b2d.hex(0x2F9BE0), _ => b2d.hex(0xE8384A) } }
+
+fn Siege.draw(s: Siege, mut g: b2d.Game, w: b2d.World, fire: b2d.Particles) needs { b2d.Host } {
+    let t = g.time().to_f32()
+    // The way that a ball goes, while the cannon loads.
+    if s.loading {
+        let v = 420.0 + 760.0 * s.power
+        let (sin, cos) = std.f32.sin_cos(s.aim)
+        for i in 1..16u32 {
+            let k = i.to_f32() * 0.055
+            g.color(b2d.hex(0xFFFFFF).with_alpha(0.9 - i.to_f32() * 0.055))
+            g.circle(GUN_X + cos * (78.0 + v * k), GUN_Y + sin * (78.0 + v * k) + PULL * k * k / 2.0, 6.0 - i.to_f32() * 0.25)
+        }
+    }
+    for b in s.blocks { draw_block(mut g, w, b) }
+    for b in s.slimes { draw_slime(mut g, w, b, t) }
+    for b in s.balls {
+        let p = w.place(b.body)
+        let c = ball_color(b.kind)
+        g.color(c.mix(b2d.hex(0x000000), 0.45))
+        g.circle(p.x, p.y, 17.0)
+        g.color(c)
+        g.circle(p.x - 1.0, p.y - 1.5, 14.5)
+        g.color(b2d.hex(0xFFFFFF).with_alpha(0.6))
+        g.circle(p.x - 5.0, p.y - 6.0, 4.0)
+    }
+    for c in s.chips {
+        g.color(c.color.with_alpha(std.f32.min(1.0, (1.7 - c.age) * 2.0)))
+        g.push()
+        g.move_by(c.x, c.y)
+        g.turn(c.angle)
+        g.rect(-c.size / 2.0, -c.size / 2.0, c.size, c.size * 0.7)
+        g.pop()
+    }
+    // The cannon.
+    g.push()
+    g.move_by(GUN_X, GUN_Y)
+    g.push()
+    let back = s.shake * -0.8
+    g.turn(s.aim)
+    g.move_by(back, 0.0)
+    g.color(b2d.hex(0x22253A))
+    g.round_rect(-34.0, -25.0, 112.0, 50.0, 18.0)
+    g.color(b2d.hex(0x434966))
+    g.round_rect(-30.0, -21.0, 104.0, 26.0, 12.0)
+    g.color(b2d.hex(0xE0A93B))
+    g.round_rect(62.0, -28.0, 16.0, 56.0, 5.0)
+    g.round_rect(-6.0, -26.0, 9.0, 52.0, 3.0)
+    g.pop()
+    g.color(b2d.hex(0x6B3F24))
+    g.polygon([-52.0, 80.0, -20.0, 6.0, 18.0, 6.0, 34.0, 80.0])
+    g.color(b2d.hex(0x8A5A3C))
+    g.circle(-6.0, 48.0, 32.0)
+    g.color(b2d.hex(0xC98446))
+    g.circle(-6.0, 48.0, 25.0)
+    g.color(b2d.hex(0x6B3F24))
+    g.line_width(5.0)
+    for k in 0..4u32 { let (a, b) = std.f32.sin_cos(k.to_f32() * 0.785); g.line(-6.0 - b * 25.0, 48.0 - a * 25.0, -6.0 + b * 25.0, 48.0 + a * 25.0) }
+    g.color(b2d.hex(0x22253A))
+    g.circle(-6.0, 48.0, 7.0)
+    g.pop()
+    for i in 0..s.left {
+        let x = 50.0 + i.to_f32() * 34.0
+        let kind = (5 - s.left + i) % 3
+        g.color(ball_color(kind).mix(b2d.hex(0x000000), 0.45))
+        g.circle(x, FLOOR + 48.0, 13.0)
+        g.color(ball_color(kind))
+        g.circle(x - 1.0, FLOOR + 47.0, 10.5)
+    }
+    g.blend(.Add)
+    g.particles(fire)
+    if s.flash > 0.02 {
+        g.color(b2d.hex(0xFFE9A8).with_alpha(s.flash * 0.35))
+        g.rect(-40.0, -40.0, W + 80.0, H + 80.0)
+    }
+    g.blend(.Alpha)
+    for q in s.words {
+        g.font_size(30.0)
+        for k in 0..2u32 {
+            g.color(if k == 0 { b2d.hex(0x1E1426).with_alpha(0.5) } else { b2d.hex(0xFFF3A0) })
+            g.text_in("+${q.n}", q.x - 100.0 + 2.0 - k.to_f32() * 2.0, q.y - 40.0 - q.age * 50.0 + 2.0 - k.to_f32() * 2.0, 200.0, .Center)
+        }
+    }
+}
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Siege", fit: .Scale { width: W, height: H } })?
+        defer g.close()
+        let w = b2d.World.open(0.0, PULL)
+        defer w.close()
+        let _ = w.add_ground([-400.0, FLOOR, 0.0, FLOOR, W, FLOOR, W + 400.0, FLOOR], b2d.Solid { friction: 0.9 })
+        let white = g.make_image(4, 4, Vec.filled<u8>(64, 255)).part(1.0, 1.0, 2.0, 2.0)
+        let glow = kit.glow(mut g)
+        let shot = kit.tone(mut g, kit.Tone { from: 300.0, to: 40.0, long: 0.5, noise: 0.7, volume: 0.9 })
+        let blast = kit.tone(mut g, kit.Tone { from: 900.0, to: 30.0, long: 1.4, noise: 0.95, volume: 1.0 })
+        let crack = kit.tone(mut g, kit.Tone { from: 2600.0, to: 700.0, long: 0.16, noise: 0.9, volume: 0.35 })
+        let pop = kit.tone(mut g, kit.Tone { from: 300.0, to: 1200.0, long: 0.2, hard: 0.1, volume: 0.5 })
+        let fire = b2d.Particles.new(b2d.Spray {
+            rate: 0.0, life: 0.25, life_most: 0.9, speed: 40.0, speed_most: 640.0, drag: 4.0, size: 60.0, size_end: 8.0
+            color: b2d.hex(0xFFB03B).with_alpha(0.6), color_end: b2d.hex(0xFF3B4E).with_alpha(0.0)
+        })
+        let seat = kit.Seat.new()
+        let s = Siege.build(0, 0, mut w)
+
+        while g.next() {
+            if seat.look(mut g) {
+                s.clear(mut w)
+                s = Siege.build(0, 0, mut w)
+            }
+            let heard = s.step(mut g, mut w, seat.taken, mut fire)
+            if heard & 1 != 0 { g.play(shot) }
+            if heard & 2 != 0 { g.play(blast) }
+            if heard & 4 != 0 { let pitch = g.random(0.7, 1.4); g.play_with(crack, b2d.Play { pitch }) }
+            if heard & 8 != 0 { g.play(pop) }
+            if s.done > 2.6 {
+                s.clear(mut w)
+                let won = s.slimes.len() == 0
+                s = if won || !seat.taken { Siege.build(s.level + 1, s.score + s.left * 1000, mut w) } else { Siege.build(s.level, 0, mut w) }
+            }
+
+            g.move_by(g.random(-s.shake, s.shake) * 0.6, g.random(-s.shake, s.shake) * 0.6)
+            draw_back(mut g, white, glow)
+            draw_ground(mut g, white)
+            s.draw(mut g, w, fire)
+            g.reset()
+
+            g.color(b2d.hex(0x1E1426).with_alpha(0.55))
+            g.round_rect(20.0, 18.0, 236.0, 66.0, 14.0)
+            g.color(b2d.hex(0xFFFFFF))
+            g.font_size(28.0)
+            g.text("${s.score}", 38.0, 24.0)
+            g.font_size(15.0)
+            g.text("Castle ${s.level + 1}   ·   ${s.slimes.len()} slimes", 38.0, 58.0)
+            if s.done > 0.0 {
+                for k in 0..2u32 {
+                    g.color(if k == 0 { b2d.hex(0x1E1426).with_alpha(0.6) } else { b2d.hex(0xFFFFFF) })
+                    g.font_size(64.0)
+                    g.text_in(if s.slimes.len() == 0 { "The castle is yours!" } else { "They still stand" }, 3.0 - k.to_f32() * 3.0, 253.0 - k.to_f32() * 3.0, W, .Center)
+                }
+            }
+            seat.sign(mut g, "SIEGE", "Hold the mouse to load, let go to shoot  ·  click again in the air", b2d.hex(0xFFFFFF))
+        }
+    }
+}

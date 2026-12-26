@@ -1,0 +1,168 @@
+/// What the example games share: sounds from numbers, soft light, and a game that plays itself until somebody comes.
+namespace kit
+
+/// A sound that needs no file.
+@derive(Copy)
+pub struct Tone {
+    /// The pitch at the start and at the end, in swings a second.
+    from: f32 = 440.0
+    to: f32 = 440.0
+    /// How long it is, in seconds.
+    long: f32 = 0.2
+    /// 0 is a soft tone, 1 is a hard one.
+    hard: f32 = 0.3
+    /// 0 is a tone, 1 is only noise.
+    noise: f32 = 0.0
+    volume: f32 = 0.4
+}
+
+/// Make a sound. Do this before the loop.
+pub fn tone(mut g: b2d.Game, t: Tone) -> b2d.Sound needs { b2d.Host } {
+    let rate: f32 = 32000.0
+    let n = (t.long * rate).to_u64()
+    let data: Vec<i16> = Vec.with_capacity(n)
+    let dice = b2d.Random.new(7)
+    let at: f32 = 0.0
+    let hiss: f32 = 0.0
+    for i in 0..n {
+        let k = i.to_f32() / n.to_f32()
+        at += (t.from + (t.to - t.from) * k) / rate
+        at -= std.f32.floor(at)
+        let soft = std.f32.sin(at * 6.2831853)
+        let hard: f32 = if at < 0.5 { 0.7 } else { -0.7 }
+        // Noise of low pitch: the old number stays for a part.
+        hiss += (dice.range(-1.0, 1.0) - hiss) * std.f32.min(1.0, (t.from + (t.to - t.from) * k) / 4000.0 + 0.05)
+        let v = (soft + (hard - soft) * t.hard) * (1.0 - t.noise) + hiss * 1.6 * t.noise
+        let fade = std.f32.min(1.0, i.to_f32() / 60.0) * (1.0 - k) * (1.0 - k)
+        data.push((std.f32.max(-1.0, std.f32.min(1.0, v * fade * t.volume)) * 32000.0).to_i16())
+    }
+    g.make_sound(32000, 1, move data)
+}
+
+/// A round light, bright in the middle and nothing at the edge: 128 by 128, with its middle as the anchor.
+pub fn glow(mut g: b2d.Game) -> b2d.Image needs { b2d.Host } {
+    let px: Vec<u8> = Vec.with_capacity(128 * 128 * 4)
+    for y in 0..128u32 {
+        for x in 0..128u32 {
+            let far = std.f32.hypot(x.to_f32() - 63.5, y.to_f32() - 63.5) / 63.5
+            let k = std.f32.max(0.0, 1.0 - far)
+            for _ in 0..3u32 { px.push(255) }
+            px.push((k * k * 255.0).to_u8())
+        }
+    }
+    g.make_image(128, 128, move px).centered()
+}
+
+/// Draw a round light with this radius.
+pub fn light(mut g: b2d.Game, glow: b2d.Image, x: f32, y: f32, r: f32) needs { b2d.Host } {
+    g.place(glow, b2d.Place { x, y, sx: r / 64.0, sy: r / 64.0 })
+}
+
+/// Light that flows over the edges of bright things. Draw the bright things a second time between `begin` and
+/// `finish`. Then `show` puts the soft light over the picture.
+@derive(Copy)
+pub struct Bloom { a: b2d.Canvas, b: b2d.Canvas, blur: b2d.Shader, w: f32, h: f32, part: f32 }
+
+/// For a picture of this size. `part` is the size of the soft picture against it, such as 0.25.
+pub fn Bloom.new(mut g: b2d.Game, w: f32, h: f32, part: f32) -> Bloom needs { b2d.Host } fails { b2d.Error } {
+    let (pw, ph) = ((w * part).to_u32(), (h * part).to_u32())
+    let blur = g.make_shader("
+vec4 pixel(vec4 color, vec2 uv) {
+    vec2 d = value(0).xy;
+    vec4 c = look(uv) * 0.196;
+    c += (look(uv + d * 1.41) + look(uv - d * 1.41)) * 0.297;
+    c += (look(uv + d * 3.29) + look(uv - d * 3.29)) * 0.094;
+    c += (look(uv + d * 5.18) + look(uv - d * 5.18)) * 0.0104;
+    return c;
+}
+")?
+    Bloom { a: g.make_canvas(pw, ph), b: g.make_canvas(pw, ph), blur, w: pw.to_f32(), h: ph.to_f32(), part }
+}
+pub fn Bloom.begin(b: Bloom, mut g: b2d.Game) needs { b2d.Host } {
+    g.begin_canvas(b.a)
+    g.clear(b2d.hex(0x000000))
+    g.scale(b.part, b.part)
+}
+pub fn Bloom.finish(b: Bloom, mut g: b2d.Game) needs { b2d.Host } {
+    g.end_canvas()
+    g.color(b2d.hex(0xFFFFFF))
+    for step in 1..3u32 {
+        let s = step.to_f32()
+        g.begin_canvas(b.b)
+        g.shader(b.blur)
+        g.shader_value(b.blur, 0, s / b.w, 0.0, 0.0, 0.0)
+        g.blend(.Replace)
+        g.image(b.a.image, 0.0, 0.0)
+        g.end_canvas()
+        g.begin_canvas(b.a)
+        g.shader(b.blur)
+        g.shader_value(b.blur, 0, 0.0, s / b.h, 0.0, 0.0)
+        g.blend(.Replace)
+        g.image(b.b.image, 0.0, 0.0)
+        g.end_canvas()
+    }
+    g.no_shader()
+    g.blend(.Alpha)
+}
+pub fn Bloom.show(b: Bloom, mut g: b2d.Game, strong: f32) needs { b2d.Host } {
+    g.color(b2d.hex(0xFFFFFF).with_alpha(strong))
+    g.blend(.Add)
+    g.place(b.a.image, b2d.Place { sx: 1.0 / b.part, sy: 1.0 / b.part })
+    g.blend(.Alpha)
+}
+
+/// Who plays: the game itself, until somebody touches a key, the mouse or a gamepad.
+@derive(Copy)
+pub struct Seat { taken: bool, shown: f32 }
+
+pub fn Seat.new() -> Seat { Seat { taken: false, shown: 0.0 } }
+
+const KEYS: [b2d.Key; 14] = [.Space, .Enter, .Left, .Right, .Up, .Down, .W, .A, .S, .D, .F, .J, .K, .Z]
+
+/// Look for a player. Returns true in the frame in which one sits down: start the game anew then.
+pub fn Seat.look(mut s: Seat, mut g: b2d.Game) -> bool needs { b2d.Host } {
+    s.shown += g.dt()
+    if g.pressed(.Escape) { g.quit() }
+    if g.pressed(.F11) { s.shown = 0.0 }
+    if s.taken { return false }
+    let here = g.mouse_pressed(.Left) || g.pad_pressed(0, .A) || g.pad_pressed(0, .Start)
+    for k in KEYS { if g.pressed(k) { here = true } }
+    if here {
+        s.taken = true
+        s.shown = 0.0
+    }
+    here
+}
+
+/// The name of the game and its keys. They go away after some seconds.
+pub fn Seat.sign(s: Seat, mut g: b2d.Game, name: str, keys: str, ink: b2d.Color) needs { b2d.Host } {
+    let k = std.f32.min(1.0, std.f32.max(0.0, 5.0 - s.shown))
+    if k <= 0.0 { return }
+    let w = g.width()
+    let y = g.height() - 92.0
+    if !s.taken {
+        g.color(ink.with_alpha(k))
+        g.font_size(34.0)
+        g.text_in(name, 0.0, y - 12.0, w, .Center)
+    }
+    g.font_size(16.0)
+    g.color(ink.with_alpha(k * 0.75))
+    g.text_in(if s.taken { keys.clone() } else { "${keys}   ·   Press Space to play" }, 0.0, y + 36.0, w, .Center)
+}
+
+/// The turn from one angle to another, the short way.
+pub fn turn_to(from: f32, to: f32) -> f32 {
+    let d = (to - from) / 6.2831853
+    (d - std.f32.floor(d + 0.5)) * 6.2831853
+}
+
+/// The left stick or the keys, at most 1 long.
+pub fn steer(g: b2d.Game) -> (f32, f32) {
+    let (x, y) = g.stick(0, .Left)
+    if g.down(.Left) || g.down(.A) { x -= 1.0 }
+    if g.down(.Right) || g.down(.D) { x += 1.0 }
+    if g.down(.Up) || g.down(.W) { y -= 1.0 }
+    if g.down(.Down) || g.down(.S) { y += 1.0 }
+    let l = std.f32.hypot(x, y)
+    if l > 1.0 { (x / l, y / l) } else { (x, y) }
+}

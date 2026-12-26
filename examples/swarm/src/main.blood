@@ -1,0 +1,470 @@
+/// Swarm: shoot your way through a sea of neon. The floor bends under everything that happens.
+namespace swarm
+
+const W: f32 = 1280.0
+const H: f32 = 720.0
+const NX: u64 = 54
+const NY: u64 = 31
+const GAP: f32 = 24.6
+
+@derive(Copy)
+struct Knot { x: f32, y: f32, vx: f32, vy: f32 }
+@derive(Copy)
+struct Shot { x: f32, y: f32, vx: f32, vy: f32, live: bool }
+@derive(Copy)
+struct Bit { x: f32, y: f32, vx: f32, vy: f32, age: f32, long: f32, color: b2d.Color }
+@derive(Copy)
+struct Foe { x: f32, y: f32, vx: f32, vy: f32, kind: u32, spin: f32, age: f32, live: bool }
+
+struct Field {
+    knots: Vec<Knot>
+    shots: Vec<Shot>
+    bits: Vec<Bit>
+    foes: Vec<Foe>
+    x: f32
+    y: f32
+    vx: f32
+    vy: f32
+    aim: f32
+    reload: f32
+    safe: f32
+    time: f32
+    next: f32
+    shake: f32
+    score: u64
+    times: u64
+    kills: u64
+    lives: u32
+    bombs: u32
+    over: f32
+}
+
+const INKS: [u32; 5] = [0x2EE6FF, 0xFF3BD0, 0xFFE14A, 0x5CFF7A, 0xFF7A2E]
+fn ink(kind: u32) -> b2d.Color { b2d.hex(INKS[kind.to_u64() % 5]) }
+
+fn Field.new() -> Field {
+    let knots: Vec<Knot> = []
+    for _ in 0..NX * NY { knots.push(Knot { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0 }) }
+    Field {
+        knots: move knots, shots: [], bits: [], foes: [], x: W / 2.0, y: H / 2.0, vx: 0.0, vy: 0.0, aim: 0.0, reload: 0.0, safe: 2.0
+        time: 0.0, next: 0.5, shake: 0.0, score: 0, times: 1, kills: 0, lives: 3, bombs: 3, over: 0.0
+    }
+}
+
+/// Push the floor away from a point. A negative push pulls.
+fn Field.push(mut f: Field, x: f32, y: f32, r: f32, power: f32) {
+    let x0 = std.f32.max(0.0, (x - r) / GAP).to_u64()
+    let y0 = std.f32.max(0.0, (y - r) / GAP).to_u64()
+    let x1 = std.num.min(NX, std.f32.max(0.0, (x + r) / GAP + 1.0).to_u64())
+    let y1 = std.num.min(NY, std.f32.max(0.0, (y + r) / GAP + 1.0).to_u64())
+    for j in y0..y1 {
+        for i in x0..x1 {
+            let k = f.knots[j * NX + i]
+            let dx = i.to_f32() * GAP - 12.0 + k.x - x
+            let dy = j.to_f32() * GAP - 9.0 + k.y - y
+            let far = std.f32.hypot(dx, dy) + 0.01
+            if far < r {
+                let p = power * (1.0 - far / r) / far
+                k.vx += dx * p
+                k.vy += dy * p
+                f.knots[j * NX + i] = k
+            }
+        }
+    }
+}
+
+fn Field.floor(mut f: Field, dt: f32) {
+    for j in 0..NY {
+        for i in 0..NX {
+            let at = j * NX + i
+            let k = f.knots[at]
+            // Each knot hangs on its own place and on its neighbours.
+            let (sx, sy, n) = (0.0f32, 0.0f32, 0.0f32)
+            if i > 0 { let o = f.knots[at - 1]; sx += o.x; sy += o.y; n += 1.0 }
+            if i + 1 < NX { let o = f.knots[at + 1]; sx += o.x; sy += o.y; n += 1.0 }
+            if j > 0 { let o = f.knots[at - NX]; sx += o.x; sy += o.y; n += 1.0 }
+            if j + 1 < NY { let o = f.knots[at + NX]; sx += o.x; sy += o.y; n += 1.0 }
+            k.vx += ((sx / n - k.x) * 420.0 - k.x * 46.0) * dt
+            k.vy += ((sy / n - k.y) * 420.0 - k.y * 46.0) * dt
+            let slow = 1.0 / (1.0 + 3.2 * dt)
+            k.vx *= slow
+            k.vy *= slow
+            k.x = std.f32.max(-40.0, std.f32.min(40.0, k.x + k.vx * dt))
+            k.y = std.f32.max(-40.0, std.f32.min(40.0, k.y + k.vy * dt))
+            f.knots[at] = k
+        }
+    }
+}
+
+fn Field.boom(mut f: Field, mut g: b2d.Game, x: f32, y: f32, n: u32, speed: f32, color: b2d.Color) {
+    for _ in 0..n {
+        let (s, c) = std.f32.sin_cos(g.random(0.0, 6.2832))
+        let v = g.random(0.15, 1.0) * speed
+        f.bits.push(Bit { x, y, vx: c * v, vy: s * v, age: 0.0, long: g.random(0.4, 1.3), color: color.mix(b2d.hex(0xFFFFFF), g.random(0.0, 0.5)) })
+    }
+}
+
+fn Field.come(mut f: Field, mut g: b2d.Game) {
+    let hard = std.f32.min(1.0, f.time / 60.0)
+    let many = 3 + (hard * 7.0).to_u32()
+    let (s, c) = std.f32.sin_cos(g.random(0.0, 6.2832))
+    let x = std.f32.max(30.0, std.f32.min(W - 30.0, W / 2.0 + c * 760.0))
+    let y = std.f32.max(30.0, std.f32.min(H - 30.0, H / 2.0 + s * 460.0))
+    if std.f32.hypot(x - f.x, y - f.y) < 240.0 { return }
+    let kind = if g.chance(0.35) { 1 } else if f.time > 8.0 && g.chance(0.3) { 2 } else if f.time > 14.0 && g.chance(0.35) { 3 } else { 0 }
+    for _ in 0..many { f.foes.push(Foe { x: x + g.random(-46.0, 46.0), y: y + g.random(-46.0, 46.0), vx: 0.0, vy: 0.0, kind, spin: g.random(0.0, 6.0), age: 0.0, live: true }) }
+    f.push(x, y, 160.0, -260.0)
+}
+
+fn Field.die(mut f: Field, mut g: b2d.Game, i: u64) {
+    let o = f.foes[i]
+    f.foes[i].live = false
+    f.kills += 1
+    if f.kills % 12 == 0 && f.times < 20 { f.times += 1 }
+    f.score += 10 * (o.kind.to_u64() + 1) * f.times
+    f.boom(mut g, o.x, o.y, 48, 620.0, ink(o.kind))
+    f.push(o.x, o.y, 120.0, 330.0)
+    f.shake = std.f32.min(9.0, f.shake + 1.4)
+    if o.kind == 3 {
+        for k in 0..3u32 {
+            let (s, c) = std.f32.sin_cos(k.to_f32() * 2.1 + o.spin)
+            f.foes.push(Foe { x: o.x + c * 16.0, y: o.y + s * 16.0, vx: c * 260.0, vy: s * 260.0, kind: 4, spin: 0.0, age: 0.6, live: true })
+        }
+    }
+}
+
+/// What to do: where to go, where to shoot, and whether to shoot.
+fn Field.think(f: Field) -> (f32, f32, f32, bool) {
+    let (mx, my) = ((W / 2.0 - f.x) * 0.0016, (H / 2.0 - f.y) * 0.0028)
+    let best: f32 = 1e9
+    let aim = f.aim
+    for o in f.foes {
+        if o.age < 0.5 { continue }
+        let (dx, dy) = (o.x - f.x, o.y - f.y)
+        let far = std.f32.hypot(dx, dy) + 1.0
+        if far < best {
+            best = far
+            let lead = far / 900.0
+            aim = std.f32.atan2(dy + o.vy * lead, dx + o.vx * lead)
+        }
+        if far < 230.0 {
+            let k = (230.0 - far) / 230.0
+            mx -= dx / far * k * 2.2 - dy / far * k * 0.7
+            my -= dy / far * k * 2.2 + dx / far * k * 0.7
+        }
+    }
+    let l = std.f32.hypot(mx, my)
+    if l > 1.0 { (mx / l, my / l, aim, best < 900.0) } else { (mx, my, aim, best < 900.0) }
+}
+
+fn Field.step(mut f: Field, mut g: b2d.Game, taken: bool) -> u32 needs { b2d.Host } {
+    let dt = g.dt()
+    let heard: u32 = 0
+    f.time += dt
+    f.safe -= dt
+    f.reload -= dt
+    f.shake *= std.f32.exp(-6.0 * dt)
+
+    let (mx, my, aim, fire) = f.think()
+    let bomb = false
+    if taken {
+        let (kx, ky) = kit.steer(g)
+        mx = kx
+        my = ky
+        let m = g.mouse()
+        aim = std.f32.atan2(m.y - f.y, m.x - f.x)
+        fire = g.mouse_down(.Left)
+        let (sx, sy) = g.stick(0, .Right)
+        if std.f32.hypot(sx, sy) > 0.3 {
+            aim = std.f32.atan2(sy, sx)
+            fire = true
+        }
+        // The Space that starts the game is not a bomb.
+        bomb = f.time > 0.3 && (g.pressed(.Space) || g.pad_pressed(0, .RightShoulder))
+    }
+    if f.over > 0.0 {
+        f.over += dt
+        fire = false
+        mx = 0.0
+        my = 0.0
+    }
+    f.vx += mx * 2600.0 * dt
+    f.vy += my * 2600.0 * dt
+    let slow = 1.0 / (1.0 + 6.0 * dt)
+    f.vx *= slow
+    f.vy *= slow
+    f.x = std.f32.max(18.0, std.f32.min(W - 18.0, f.x + f.vx * dt))
+    f.y = std.f32.max(18.0, std.f32.min(H - 18.0, f.y + f.vy * dt))
+    f.aim += kit.turn_to(f.aim, aim) * std.f32.min(1.0, dt * 22.0)
+    let speed = std.f32.hypot(f.vx, f.vy)
+    if speed > 60.0 && f.over == 0.0 {
+        let c = b2d.hex(0xFF9A3B).mix(b2d.hex(0xFFE14A), g.random(0.0, 1.0))
+        let side = g.random(-0.5, 0.5)
+        f.bits.push(Bit { x: f.x - f.vx / speed * 14.0, y: f.y - f.vy / speed * 14.0, vx: -f.vx * 0.7 + f.vy * side, vy: -f.vy * 0.7 - f.vx * side, age: 0.0, long: 0.35, color: c })
+        f.push(f.x, f.y, 70.0, -speed * 0.05)
+    }
+    if fire && f.reload <= 0.0 {
+        f.reload = 0.075
+        for k in 0..3u32 {
+            let (s, c) = std.f32.sin_cos(f.aim + (k.to_f32() - 1.0) * 0.045 + g.random(-0.02, 0.02))
+            let side = (k.to_f32() - 1.0) * 7.0
+            f.shots.push(Shot { x: f.x + c * 18.0 - s * side, y: f.y + s * 18.0 + c * side, vx: c * 980.0, vy: s * 980.0, live: true })
+        }
+        heard |= 1
+    }
+    if bomb && f.bombs > 0 && f.over == 0.0 {
+        f.bombs -= 1
+        f.blast(mut g)
+        heard |= 4
+    }
+
+    f.next -= dt
+    if f.next < 0.0 && f.foes.len() < 260 {
+        f.next = std.f32.max(0.22, 0.8 - f.time * 0.013)
+        f.come(mut g)
+    }
+
+    for i in 0..f.shots.len() {
+        let s = f.shots[i]
+        s.x += s.vx * dt
+        s.y += s.vy * dt
+        if i % 3 == 1 { f.push(s.x, s.y, 46.0, 15.0) }
+        if s.x < 0.0 || s.x > W || s.y < 0.0 || s.y > H {
+            s.live = false
+            f.boom(mut g, std.f32.max(0.0, std.f32.min(W, s.x)), std.f32.max(0.0, std.f32.min(H, s.y)), 3, 160.0, b2d.hex(0xFFE9A8))
+        }
+        f.shots[i] = s
+    }
+
+    for i in 0..f.foes.len() {
+        let o = f.foes[i]
+        if !o.live { continue }
+        o.age += dt
+        o.spin += dt * 3.0
+        if o.age < 0.5 { f.foes[i] = o; continue }
+        let (dx, dy) = (f.x - o.x, f.y - o.y)
+        let far = std.f32.hypot(dx, dy) + 0.01
+        let pull: f32 = match o.kind { 0 => 520.0, 1 => 90.0, 2 => 760.0, 3 => 300.0, _ => 640.0 }
+        o.vx += dx / far * pull * dt
+        o.vy += dy / far * pull * dt
+        if o.kind == 1 {
+            o.vx += std.f32.sin(o.spin * 0.7 + i.to_f32()) * 700.0 * dt
+            o.vy += std.f32.cos(o.spin * 0.9 + i.to_f32() * 1.7) * 700.0 * dt
+        }
+        // They keep away from the next in the list, so that a group stays a swarm.
+        for d in 1..6u64 {
+            if i + d >= f.foes.len() { break }
+            let q = f.foes[i + d]
+            let (qx, qy) = (o.x - q.x, o.y - q.y)
+            let near = std.f32.hypot(qx, qy) + 0.01
+            if near < 34.0 {
+                o.vx += qx / near * 900.0 * dt
+                o.vy += qy / near * 900.0 * dt
+            }
+        }
+        let drag = 1.0 / (1.0 + 2.6 * dt)
+        o.vx *= drag
+        o.vy *= drag
+        o.x += o.vx * dt
+        o.y += o.vy * dt
+        if (o.x < 14.0 && o.vx < 0.0) || (o.x > W - 14.0 && o.vx > 0.0) { o.vx = -o.vx }
+        if (o.y < 14.0 && o.vy < 0.0) || (o.y > H - 14.0 && o.vy > 0.0) { o.vy = -o.vy }
+        f.foes[i] = o
+        let r: f32 = if o.kind == 3 { 22.0 } else { 15.0 }
+        for s in mut f.shots {
+            if s.live && std.f32.abs(s.x - o.x) < r && std.f32.abs(s.y - o.y) < r {
+                s.live = false
+                o.live = false
+                break
+            }
+        }
+        if !o.live {
+            f.die(mut g, i)
+            heard |= 2
+        } else if far < r + 7.0 && f.safe < 0.0 && f.over == 0.0 {
+            f.lives -= 1
+            f.times = 1
+            f.safe = 2.5
+            f.blast(mut g)
+            heard |= 4
+            if f.lives == 0 { f.over = 0.001 }
+        }
+    }
+
+    for b in mut f.bits {
+        b.age += dt / b.long
+        b.x += b.vx * dt
+        b.y += b.vy * dt
+        let slow = 1.0 / (1.0 + 2.4 * dt)
+        b.vx *= slow
+        b.vy *= slow
+        if (b.x < 0.0 && b.vx < 0.0) || (b.x > W && b.vx > 0.0) { b.vx = -b.vx }
+        if (b.y < 0.0 && b.vy < 0.0) || (b.y > H && b.vy > 0.0) { b.vy = -b.vy }
+    }
+    f.bits.retain({ (b) -> bool => b.age < 1.0 })
+    f.shots.retain({ (s) -> bool => s.live })
+    f.foes.retain({ (o) -> bool => o.live })
+    f.floor(dt)
+    heard
+}
+
+/// Everything that lives goes, in one great wave.
+fn Field.blast(mut f: Field, mut g: b2d.Game) {
+    f.boom(mut g, f.x, f.y, 420, 1100.0, b2d.hex(0xFFFFFF))
+    f.push(f.x, f.y, 620.0, 1500.0)
+    f.shake = 16.0
+    for i in 0..f.foes.len() {
+        if f.foes[i].live {
+            f.foes[i].live = false
+            f.boom(mut g, f.foes[i].x, f.foes[i].y, 16, 400.0, ink(f.foes[i].kind))
+        }
+    }
+}
+
+fn Field.knot(f: Field, i: u64, j: u64) -> (f32, f32) {
+    let k = f.knots[j * NX + i]
+    (i.to_f32() * GAP - 12.0 + k.x, j.to_f32() * GAP - 9.0 + k.y)
+}
+
+fn Field.draw_floor(f: Field, mut g: b2d.Game) needs { b2d.Host } {
+    let calm = b2d.hex(0x1C2690)
+    let wild = b2d.hex(0x7A6BFF)
+    for j in 0..NY {
+        for i in 0..NX {
+            let (x, y) = f.knot(i, j)
+            let k = f.knots[j * NX + i]
+            let bent = std.f32.min(1.0, (std.f32.abs(k.x) + std.f32.abs(k.y)) * 0.07)
+            g.color(calm.mix(wild, bent).with_alpha(0.2 + bent * 0.55))
+            g.line_width(if j % 4 == 0 { 1.9 } else { 0.8 })
+            if i + 1 < NX { let (a, b) = f.knot(i + 1, j); g.line(x, y, a, b) }
+            g.line_width(if i % 4 == 0 { 1.9 } else { 0.8 })
+            if j + 1 < NY { let (a, b) = f.knot(i, j + 1); g.line(x, y, a, b) }
+        }
+    }
+}
+
+fn draw_foe(mut g: b2d.Game, o: Foe) needs { b2d.Host } {
+    let c = ink(o.kind)
+    g.push()
+    g.move_by(o.x, o.y)
+    if o.age < 0.5 {
+        // It arrives in a ring that closes.
+        g.color(c.with_alpha(o.age * 2.0))
+        g.line_width(2.0)
+        g.circle_line(0.0, 0.0, 44.0 - o.age * 60.0)
+        g.pop()
+        return
+    }
+    g.line_width(3.0)
+    g.color(c)
+    match o.kind {
+        0 => {
+            let k = 1.0 + std.f32.sin(o.spin * 2.4) * 0.18
+            g.scale(k, 2.0 - k)
+            g.lines([0.0, -15.0, 13.0, 0.0, 0.0, 15.0, -13.0, 0.0, 0.0, -15.0])
+            g.color(c.with_alpha(0.25))
+            g.polygon([0.0, -15.0, 13.0, 0.0, 0.0, 15.0, -13.0, 0.0])
+        }
+        1 => {
+            g.turn(o.spin * 1.4)
+            for _ in 0..4u32 {
+                g.turn(1.5708)
+                g.lines([0.0, 0.0, 14.0, -2.0, 9.0, 9.0, 0.0, 0.0])
+            }
+        }
+        2 => {
+            g.turn(std.f32.atan2(o.vy, o.vx))
+            g.lines([17.0, 0.0, -11.0, -9.0, -5.0, 0.0, -11.0, 9.0, 17.0, 0.0])
+        }
+        3 => {
+            g.turn(o.spin * 0.5)
+            g.rect_line(-19.0, -19.0, 38.0, 38.0, 3.0)
+            g.turn(o.spin * -1.3)
+            g.rect_line(-10.0, -10.0, 20.0, 20.0, 2.0)
+        }
+        _ => {
+            g.turn(o.spin * 2.0)
+            g.rect_line(-9.0, -9.0, 18.0, 18.0, 2.0)
+        }
+    }
+    g.pop()
+}
+
+fn Field.draw_life(f: Field, mut g: b2d.Game) needs { b2d.Host } {
+    for b in f.bits {
+        g.color(b.color.with_alpha((1.0 - b.age) * 0.95))
+        g.line_width(2.8 * (1.0 - b.age) + 0.8)
+        g.line(b.x, b.y, b.x - b.vx * 0.035, b.y - b.vy * 0.035)
+    }
+    g.color(b2d.hex(0xFFF3A0))
+    g.line_width(4.0)
+    for s in f.shots { g.line(s.x, s.y, s.x - s.vx * 0.016, s.y - s.vy * 0.016) }
+    for o in f.foes { draw_foe(mut g, o) }
+    if f.over == 0.0 && (f.safe < 0.0 || (f.safe * 12.0).to_u32() % 2 == 0) {
+        g.push()
+        g.move_by(f.x, f.y)
+        g.turn(f.aim)
+        g.color(b2d.hex(0xFFFFFF))
+        g.line_width(3.4)
+        g.lines([18.0, 0.0, -9.0, -14.0, -15.0, -5.0, -6.0, 0.0, -15.0, 5.0, -9.0, 14.0, 18.0, 0.0])
+        g.pop()
+    }
+}
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Swarm", fit: .Scale { width: W, height: H }, background: b2d.hex(0x04040F) })?
+        defer g.close()
+        let bloom = kit.Bloom.new(mut g, W, H, 0.25)?
+        let shoot = kit.tone(mut g, kit.Tone { from: 900.0, to: 220.0, long: 0.09, hard: 0.5, volume: 0.12 })
+        let hit = kit.tone(mut g, kit.Tone { from: 1400.0, to: 90.0, long: 0.35, noise: 0.85, volume: 0.4 })
+        let great = kit.tone(mut g, kit.Tone { from: 700.0, to: 30.0, long: 1.3, noise: 0.9, volume: 0.9 })
+        let seat = kit.Seat.new()
+        let f = Field.new()
+        let best: u64 = 0
+
+        while g.next() {
+            if seat.look(mut g) || f.over > 3.0 { f = Field.new() }
+            let heard = f.step(mut g, seat.taken)
+            if heard & 1 != 0 { g.play(shoot) }
+            if heard & 2 != 0 { let pitch = g.random(0.7, 1.3); g.play_with(hit, b2d.Play { pitch, pan: (f.x / W - 0.5) * 0.6 }) }
+            if heard & 4 != 0 { g.play(great) }
+            best = std.num.max(best, f.score)
+
+            bloom.begin(mut g)
+            g.blend(.Add)
+            f.draw_floor(mut g)
+            f.draw_life(mut g)
+            g.blend(.Alpha)
+            bloom.finish(mut g)
+
+            g.push()
+            g.move_by(g.random(-f.shake, f.shake), g.random(-f.shake, f.shake))
+            g.blend(.Add)
+            f.draw_floor(mut g)
+            f.draw_life(mut g)
+            g.blend(.Alpha)
+            g.pop()
+            bloom.show(mut g, 1.0)
+            bloom.show(mut g, 0.6)
+
+            g.color(b2d.hex(0xFFFFFF))
+            g.font_size(30.0)
+            g.text("${f.score}", 28.0, 20.0)
+            g.font_size(15.0)
+            g.color(b2d.hex(0x8C96FF))
+            g.text("x${f.times}   best ${best}", 30.0, 56.0)
+            g.color(b2d.hex(0xFFFFFF))
+            g.line_width(2.0)
+            for i in 0..f.lives { let x = W - 36.0 - i.to_f32() * 28.0; g.lines([x, 24.0, x + 9.0, 46.0, x, 41.0, x - 9.0, 46.0, x, 24.0]) }
+            g.color(b2d.hex(0xFF9A3B))
+            for i in 0..f.bombs { g.circle(W - 36.0 - i.to_f32() * 28.0, 64.0, 5.0) }
+            if f.over > 0.0 {
+                g.color(b2d.hex(0xFFFFFF))
+                g.font_size(64.0)
+                g.text_in("GAME OVER", 0.0, 290.0, W, .Center)
+            }
+            seat.sign(mut g, "SWARM", "WASD move  ·  mouse aims and shoots  ·  Space is a bomb", b2d.hex(0xFFFFFF))
+        }
+    }
+}

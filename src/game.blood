@@ -101,6 +101,11 @@ pub linear struct Game {
     /// For tests: keep a picture of this frame here, and stop. Time then goes in steps of 1/60 second.
     priv shot: str
     priv shot_frame: u32
+    /// The pictures to film. Then time goes in even steps, as it does for a shot.
+    priv film: u32
+    priv film_w: i32
+    priv film_h: i32
+    priv even: bool
     priv fps: f32
     priv fps_frames: u64
     priv fps_time: f64
@@ -131,6 +136,7 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let flags: u64 = 0x2002
     if set.resizable { flags |= 0x20 }
     if set.fullscreen { flags |= 1 }
+    Shim.size(mut set.width, mut set.height)
     let window = Shim.window(std.bytes.of_str(set.title), set.width, set.height, flags)
     if window == 0 { fail .NoWindow { why: sdl_error() } }
     let context = Sdl.create_context(window)
@@ -152,11 +158,15 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let shot_frame: u32 = 0
     let shot_len = Shim.shot(mut at, mut shot_frame)
     let shot = said(at, shot_len)
-    let seed = if shot.len() > 0 { 1 } else { Sdl.ticks() ^ context }
+    let (film_w, film_h) = (0i32, 0i32)
+    let _ = Sdl.pixels(window, mut film_w, mut film_h)
+    let film = Shim.film(film_w, film_h)
+    let even = film > 0 || shot.len() > 0
+    let seed = if even { 1 } else { Sdl.ticks() ^ context }
     let g = Game {
         s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, blend: .Alpha, stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), set: move set
         window, context, program, plain: program, programs: [], mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, clipped: false, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
-        work: 0.0, took: 0.0, most: 0.0, frames: 0, shot: move shot, shot_frame, fps: 0.0, fps_frames: 0, fps_time: 0.0
+        work: 0.0, took: 0.0, most: 0.0, frames: 0, shot: move shot, shot_frame, film, film_w, film_h, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
     g.measure()
     g.begin()
@@ -216,6 +226,7 @@ fn make_program(end: str) -> u32 needs { Host } fails { Error } {
 /// Close the window and give everything back.
 pub fn Game.close(move g: Game) needs { Host } {
     let Game { context, window, type, audio, .. } = move g
+    Shim.film_end()
     audio.close()
     for f in type.faces { Shim.face_done(f.at) }
     let _ = Sdl.destroy_context(context)
@@ -270,7 +281,7 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
     if g.started {
         g.s.submit()
         g.work = (Sdl.ticks() - g.then).to_f64() / 1000000.0
-        if g.most > 0.0 && g.shot.len() == 0 {
+        if g.most > 0.0 && !g.even {
             // The display can add a short wait of its own, so this one ends a little early.
             let until = g.then + (1000000000.0 / g.most.to_f64()).to_u64() - 1000000
             let now = Sdl.ticks()
@@ -279,6 +290,16 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
         if g.shot.len() > 0 && g.frames + 1 == g.shot_frame.to_u64() {
             let _ = try g.screenshot(g.shot.clone())
             g.open = false
+        }
+        if g.film > 0 {
+            g.film -= 1
+            let from = Vec.zeroed_u8(g.pw.to_u64() * g.ph.to_u64() * 4)
+            Gl.read_pixels(0, 0, g.pw, g.ph, 0x1908, 0x1401, mut from)
+            if g.pw != g.film_w || g.ph != g.film_h || Shim.film_add(from, g.pw, g.ph) == 0 { g.film = 0 }
+            if g.film == 0 {
+                Shim.film_end()
+                g.open = false
+            }
         }
         g.s.was_drawn = g.s.drawn
         g.s.was_draws = g.s.draws
@@ -296,7 +317,7 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
     g.then = now
     g.took = took * 1000.0
     // After a long pause, such as a moved window, the game goes on as if it were short.
-    g.dt = if g.shot.len() > 0 { 1.0 / 60.0 } else if took > 0.1 { 0.1 } else { took.to_f32() }
+    g.dt = if g.even { 1.0 / 60.0 } else if took > 0.1 { 0.1 } else { took.to_f32() }
     g.audio.feed(g.dt)
     g.time += g.dt.to_f64()
     g.fps_frames += 1

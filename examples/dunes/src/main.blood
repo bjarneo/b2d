@@ -1,0 +1,423 @@
+/// Dunes: drive a small truck over endless sand, from one evening to the next. Flips give points.
+namespace dunes
+
+const W: f32 = 1280.0
+const H: f32 = 720.0
+const STEP: f32 = 40.0
+const LONG: u64 = 1500
+
+@derive(Copy)
+struct Truck { body: b2d.Body, back: b2d.Body, front: b2d.Body }
+@derive(Copy)
+struct Coin { x: f32, y: f32, fuel: bool, live: bool }
+@derive(Copy)
+struct Word { x: f32, y: f32, age: f32, n: u32, kind: u32 }
+
+struct Ride {
+    seed: u32
+    truck: Truck
+    ground: b2d.Body
+    coins: Vec<Coin>
+    words: Vec<Word>
+    score: u32
+    fuel: f32
+    turned: f32
+    last: f32
+    air: f32
+    stuck: f32
+    over: f32
+    cam_x: f32
+    cam_y: f32
+    zoom: f32
+}
+
+/// The height of the sand. Smaller is higher.
+fn hill(x: f32, seed: u32) -> f32 {
+    let far = std.f32.max(0.0, x - 500.0)
+    let wild = std.f32.min(1.0, far / 9000.0)
+    let big = (b2d.noise(x * 0.0011, 3.0, seed) - 0.5) * (260.0 + wild * 420.0)
+    let small = (b2d.noise(x * 0.0043, 9.0, seed) - 0.5) * (90.0 + wild * 130.0)
+    let start = std.f32.min(1.0, far / 700.0)
+    420.0 + (big + small) * start
+}
+
+fn Ride.new(mut g: b2d.Game, mut w: b2d.World, seed: u32) -> Ride needs { b2d.Host } {
+    let points: Vec<f32> = []
+    for i in 0..LONG {
+        let x = (i.to_f32() - 20.0) * STEP
+        points.push(x)
+        points.push(hill(x, seed))
+    }
+    let ground = w.add_ground(points, b2d.Solid { friction: 0.9 })
+    let y = hill(300.0, seed) - 60.0
+    let body = w.add_box(300.0, y, 104.0, 26.0, b2d.Solid { density: 1.0, round: 6.0, friction: 0.4, group: 1, spin_drag: 0.6 })
+    let tyre = b2d.Solid { density: 0.9, friction: 1.6, group: 1, bounce: 0.05 }
+    let back = w.add_circle(264.0, y + 20.0, 20.0, tyre)
+    let front = w.add_circle(337.0, y + 20.0, 20.0, tyre)
+    w.join(body, back, .Pin { x: 264.0, y: y + 20.0 })
+    w.join(body, front, .Pin { x: 337.0, y: y + 20.0 })
+    let coins: Vec<Coin> = []
+    let x: f32 = 1100.0
+    let n: u32 = 0
+    while x < LONG.to_f32() * STEP - 3000.0 {
+        n += 1
+        if n % 5 == 0 {
+            coins.push(Coin { x, y: hill(x, seed) - 46.0, fuel: true, live: true })
+        } else {
+            for i in 0..6u32 {
+                let k = i.to_f32()
+                let cx = x + k * 52.0
+                coins.push(Coin { x: cx, y: hill(cx, seed) - 50.0 - std.f32.sin(k / 5.0 * 3.1416) * 90.0, fuel: false, live: true })
+            }
+        }
+        x += g.random(600.0, 1100.0)
+    }
+    Ride {
+        seed, truck: Truck { body, back, front }, ground, coins: move coins, words: [], score: 0, fuel: 1.0, turned: 0.0, last: 0.0, air: 0.0
+        stuck: 0.0, over: 0.0, cam_x: 300.0, cam_y: 400.0, zoom: 1.0
+    }
+}
+fn Ride.clear(r: Ride, mut w: b2d.World) needs { b2d.Host } {
+    w.remove(r.truck.back)
+    w.remove(r.truck.front)
+    w.remove(r.truck.body)
+    w.remove(r.ground)
+}
+
+/// Gas and lean, each from -1 to 1.
+fn Ride.think(r: Ride, w: b2d.World) -> (f32, f32) needs { b2d.Host } {
+    let (x, y) = (w.x(r.truck.body), w.y(r.truck.body))
+    let (vx, vy) = w.speed(r.truck.body)
+    let ahead = x + vx * 0.35
+    let slope = std.f32.atan2(hill(ahead + 50.0, r.seed) - hill(ahead - 50.0, r.seed), 100.0)
+    let off = kit.turn_to(w.angle(r.truck.body), slope) - w.spin(r.truck.body) * 0.22
+    let high = hill(x, r.seed) - y
+    // High enough, and there is time for a trick.
+    if high > 400.0 && vy < 0.0 { return (1.0, -1.0) }
+    let gas: f32 = if vx > 690.0 { 0.0 } else { 1.0 }
+    (gas, std.f32.max(-1.0, std.f32.min(1.0, off * 3.0)))
+}
+
+fn Ride.step(mut r: Ride, mut g: b2d.Game, mut w: b2d.World, taken: bool, mut dust: b2d.Particles) -> u32 needs { b2d.Host } {
+    let dt = g.dt()
+    let t = r.truck
+    let heard: u32 = 0
+    let (gas, lean) = r.think(w)
+    if taken {
+        let (sx, sy) = kit.steer(g)
+        lean = sx
+        gas = std.f32.max(-sy, g.trigger(0, .Right)) - g.trigger(0, .Left)
+    }
+    if r.fuel <= 0.0 || r.over > 0.0 { gas = 0.0 }
+    let (x, y) = (w.x(t.body), w.y(t.body))
+    let (vx, _) = w.speed(t.body)
+    let on_back = hill(w.x(t.back), r.seed) - w.y(t.back) < 30.0
+    let on_front = hill(w.x(t.front), r.seed) - w.y(t.front) < 30.0
+    if gas != 0.0 {
+        for wheel in [t.back, t.front] {
+            let want = gas * (if gas > 0.0 { 46.0 } else { 20.0 })
+            w.set_spin(wheel, w.spin(wheel) + (want - w.spin(wheel)) * std.f32.min(1.0, dt * 4.0))
+        }
+        if on_back { w.push(t.body, gas * 520.0 * std.f32.cos(w.angle(t.body)), gas * 520.0 * std.f32.sin(w.angle(t.body))) }
+        r.fuel = std.f32.max(0.0, r.fuel - dt * 0.022)
+    }
+    if r.over == 0.0 { w.set_spin(t.body, std.f32.max(-6.0, std.f32.min(6.0, w.spin(t.body) + lean * (if on_back || on_front { 5.0 } else { 13.0 }) * dt))) }
+
+    // Count the turns in the air.
+    let a = w.angle(t.body)
+    if on_back || on_front {
+        if r.air > 0.4 {
+            let flips = (std.f32.abs(r.turned) / 5.2).to_u32()
+            if flips > 0 {
+                r.score += flips * 500
+                r.words.push(Word { x, y: y - 70.0, age: 0.0, n: flips * 500, kind: 1 })
+                heard |= 2
+            } else if r.air > 1.1 {
+                r.score += 100
+                r.words.push(Word { x, y: y - 70.0, age: 0.0, n: 100, kind: 2 })
+            }
+            if r.air > 0.7 { heard |= 4 }
+        }
+        r.air = 0.0
+        r.turned = 0.0
+    } else {
+        r.air += dt
+        r.turned += kit.turn_to(r.last, a)
+    }
+    r.last = a
+
+    dust.spray.rate = if on_back { std.f32.min(160.0, std.f32.abs(vx) * 0.24) } else { 0.0 }
+    dust.spray.angle = if gas > 0.0 { -2.7 } else { -1.6 }
+    dust.x = w.x(t.back) - 6.0
+    dust.y = w.y(t.back) + 16.0
+    dust.update(dt)
+
+    for c in mut r.coins {
+        if c.live && std.f32.abs(c.x - x) < 70.0 && std.f32.hypot(c.x - x, c.y - y) < 66.0 {
+            c.live = false
+            if c.fuel {
+                r.fuel = 1.0
+                heard |= 2
+            } else {
+                r.score += 10
+                heard |= 1
+            }
+        }
+    }
+    for q in mut r.words { q.age += dt }
+    r.words.retain({ (q) -> bool => q.age < 1.6 })
+
+    // On its back, or without fuel: the ride is over.
+    let bad = (std.f32.cos(a) < -0.2 && hill(x, r.seed) - y < 46.0) || (r.fuel <= 0.0 && std.f32.abs(vx) < 12.0)
+    r.stuck = if bad { r.stuck + dt } else { 0.0 }
+    if r.stuck > 0.9 || r.over > 0.0 || x > LONG.to_f32() * STEP - 2600.0 { r.over += dt }
+
+    let k = 1.0 - std.f32.exp(-4.0 * dt)
+    r.cam_x += (x + vx * 0.42 - r.cam_x) * k * 1.6
+    r.cam_y += (std.f32.min(y, hill(x, r.seed) - 40.0) - 40.0 - r.cam_y) * k
+    let want = std.f32.max(0.62, 1.12 - std.f32.abs(vx) * 0.0005 - std.f32.max(0.0, hill(x, r.seed) - y - 100.0) * 0.0006)
+    r.zoom += (want - r.zoom) * k * 0.5
+    heard
+}
+
+/// The colours of an hour: the sky above and below, the sun, the far and near hills, the sand and its edge.
+const HOURS: [[u32; 7]; 4] = [
+    [0x2B2A6B, 0xFF8A5C, 0xFFE3A0, 0xB4557A, 0x6B2F63, 0x3D1B47, 0xFFB56B]
+    [0x070B24, 0x2B3B7A, 0xE6EEFF, 0x24336B, 0x18224F, 0x0D1433, 0x7FA0FF]
+    [0x4A5BA8, 0xFFC7B0, 0xFFF3D6, 0xC78AA6, 0x7C5C8C, 0x4B3A66, 0xFFD9B0]
+    [0x2D9BD8, 0xFFE9C2, 0xFFFFFF, 0xE8B98A, 0xD08C55, 0xA55F35, 0xFFE2A8]
+]
+fn hour(at: f32, part: u64) -> b2d.Color {
+    let k = at - std.f32.floor(at / 4.0) * 4.0
+    let i = std.num.min(k.to_u64(), 3)
+    let f = std.f32.max(0.0, std.f32.min(1.0, (k - i.to_f32() - 0.55) / 0.45))
+    b2d.hex(HOURS[i][part]).mix(b2d.hex(HOURS[(i + 1) % 4][part]), f)
+}
+
+fn shade(mut g: b2d.Game, white: b2d.Image, x: f32, y: f32, w: f32, y1: f32, h1: f32, top: b2d.Color, low: b2d.Color) needs { b2d.Host } {
+    g.quad(white, b2d.Corner { x, y, color: top }, b2d.Corner { x: x + w, y: y1, color: top }, b2d.Corner { x: x + w, y: h1, color: low }, b2d.Corner { x, y: h1, color: low })
+}
+
+fn Ride.draw_sky(r: Ride, mut g: b2d.Game, white: b2d.Image, glow: b2d.Image, at: f32) needs { b2d.Host } {
+    shade(mut g, white, 0.0, 0.0, W, 0.0, 560.0, hour(at, 0), hour(at, 1))
+    g.color(hour(at, 1))
+    g.rect(0.0, 560.0, W, 200.0)
+    // Stars come out where the sky is dark.
+    let top = hour(at, 0)
+    let dark = std.f32.max(0.0, 1.0 - (top.r + top.g + top.b) * 1.1)
+    if dark > 0.0 {
+        let dice = b2d.Random.new(5)
+        for _ in 0..170u32 {
+            let (x, y) = (dice.range(0.0, W), dice.range(0.0, 460.0))
+            let blink = 0.6 + 0.4 * std.f32.sin(g.time().to_f32() * dice.range(0.6, 3.0) + x)
+            g.color(b2d.hex(0xFFFFFF).with_alpha(dark * blink * (1.0 - y / 520.0)))
+            g.circle(x, y, dice.range(0.7, 1.9))
+        }
+    }
+    let sun = hour(at, 2)
+    let low = at - std.f32.floor(at)
+    let sy = 250.0 + 190.0 * low
+    g.blend(.Add)
+    g.color(sun.with_alpha(0.5))
+    kit.light(mut g, glow, 860.0, sy, 420.0)
+    g.blend(.Alpha)
+    g.color(sun)
+    g.circle(860.0, sy, 58.0)
+    // Four rows of hills, each slower than the one before it.
+    for row in 0..4u32 {
+        let n = row.to_f32()
+        let slow = 0.05 + n * 0.09
+        let color = hour(at, 1).mix(hour(at, 3), 0.35 + n * 0.22).mix(hour(at, 4), std.f32.max(0.0, n - 1.0) * 0.45)
+        let foot = color.mix(hour(at, 1), 0.55)
+        let from = r.cam_x * slow
+        let i0 = std.f32.floor(from / 32.0)
+        for i in 0..42u32 {
+            let c = i0 + i.to_f32()
+            let up = 0.004 - n * 0.0006
+            let a = 330.0 + n * 72.0 - b2d.noise(c * 32.0 * up, n * 7.0, 11) * (190.0 - n * 22.0)
+            let b = 330.0 + n * 72.0 - b2d.noise((c + 1.0) * 32.0 * up, n * 7.0, 11) * (190.0 - n * 22.0)
+            shade(mut g, white, c * 32.0 - from, a + 60.0, 32.5, b + 60.0, H, color, foot)
+        }
+    }
+}
+
+fn Ride.draw_ground(r: Ride, mut g: b2d.Game, white: b2d.Image, at: f32) needs { b2d.Host } {
+    let half = W / 2.0 / r.zoom + 60.0
+    let deep = r.cam_y + H / r.zoom
+    let i0 = std.f32.floor((r.cam_x - half) / 20.0)
+    let n = (half / 10.0).to_u32() + 1
+    let near = hour(at, 5)
+    let edge = hour(at, 6)
+    let sand = near.mix(edge, 0.42)
+    for i in 0..n {
+        let x = (i0 + i.to_f32()) * 20.0
+        let (a, b) = (hill(x, r.seed), hill(x + 20.0, r.seed))
+        shade(mut g, white, x, a, 20.3, b, std.f32.max(deep, std.f32.max(a, b) + 40.0), sand, near)
+        // The bright rim turns with the slope, as sand does in low light.
+        let bright = std.f32.max(0.15, std.f32.min(1.0, 0.55 + (b - a) * 0.05))
+        g.quad(white, b2d.Corner { x, y: a - 2.0, color: edge.with_alpha(bright) }, b2d.Corner { x: x + 20.3, y: b - 2.0, color: edge.with_alpha(bright) }, b2d.Corner { x: x + 20.3, y: b + 26.0, color: edge.with_alpha(0.0) }, b2d.Corner { x, y: a + 26.0, color: edge.with_alpha(0.0) })
+        g.color(sand.mix(edge, bright))
+        g.line_width(3.0)
+        g.line(x, a - 1.0, x + 20.0, b - 1.0)
+    }
+}
+
+/// What stands in the sand, always the same at the same place.
+fn Ride.draw_plants(r: Ride, mut g: b2d.Game, at: f32) needs { b2d.Host } {
+    let half = W / 2.0 / r.zoom + 60.0
+    let near = hour(at, 5)
+    let from = std.f32.max(8.0, std.f32.floor((r.cam_x - half) / 130.0)).to_u64()
+    for i in from..from + (half / 65.0).to_u64() + 2 {
+        let dice = b2d.Random.new(i * 7919 + r.seed.to_u64())
+        let x = i.to_f32() * 130.0 + dice.range(-50.0, 50.0)
+        let y = hill(x, r.seed)
+        g.color(near.mix(b2d.hex(0x000000), 0.25))
+        if dice.chance(0.2) {
+            let h = dice.range(46.0, 96.0)
+            g.line_width(15.0)
+            g.line(x, y, x, y - h)
+            g.line_width(10.0)
+            g.lines([x, y - h * 0.4, x + 22.0, y - h * 0.45, x + 22.0, y - h * 0.75])
+            g.lines([x, y - h * 0.55, x - 20.0, y - h * 0.6, x - 20.0, y - h * 0.85])
+        } else if dice.chance(0.3) {
+            g.ellipse(x, y + 3.0, dice.range(12.0, 34.0), dice.range(12.0, 26.0))
+        } else if dice.chance(0.5) {
+            g.line_width(2.0)
+            for k in 0..5u32 { let q = (k.to_f32() - 2.0) * 5.0; g.line(x, y, x + q * 1.6, y - 16.0 + std.f32.abs(q) * 0.5) }
+        }
+    }
+}
+
+fn Ride.draw_truck(r: Ride, mut g: b2d.Game, w: b2d.World, glow: b2d.Image, at: f32) needs { b2d.Host } {
+    let p = w.place(r.truck.body)
+    let dim = hour(at, 1).mix(b2d.hex(0xFFFFFF), 0.65)
+    g.push()
+    g.move_by(p.x, p.y)
+    g.turn(p.angle)
+    g.blend(.Add)
+    g.color(b2d.hex(0xFFE9A8).with_alpha(0.5))
+    g.place(glow, b2d.Place { x: 130.0, y: 6.0, sx: 1.6, sy: 0.5 })
+    g.blend(.Alpha)
+    g.color(b2d.hex(0x1B1B24))
+    g.line_width(4.0)
+    g.line(-44.0, -12.0, -44.0, -58.0)
+    let wave = std.f32.sin(g.time().to_f32() * 11.0) * 5.0
+    g.color(b2d.hex(0xFFD23B))
+    g.triangle(-44.0, -58.0, -44.0, -42.0, -72.0, -50.0 + wave)
+    g.color(b2d.hex(0xE8384A))
+    g.round_rect(-54.0, -14.0, 108.0, 26.0, 8.0)
+    g.color(b2d.hex(0xC02438))
+    g.round_rect(-54.0, 0.0, 108.0, 12.0, 5.0)
+    g.color(b2d.hex(0xFF5A66))
+    g.polygon([-22.0, -13.0, -14.0, -38.0, 14.0, -38.0, 30.0, -13.0])
+    g.color(b2d.hex(0x9FE3FF).mix(dim, 0.3))
+    g.polygon([2.0, -16.0, 2.0, -34.0, 12.0, -34.0, 23.0, -16.0])
+    g.color(b2d.hex(0x2A2838))
+    g.polygon([-17.0, -16.0, -11.0, -34.0, -2.0, -34.0, -2.0, -16.0])
+    g.color(b2d.hex(0xFFF3C4))
+    g.circle(52.0, -4.0, 5.0)
+    g.pop()
+    for wheel in [r.truck.back, r.truck.front] {
+        let q = w.place(wheel)
+        g.push()
+        g.move_by(q.x, q.y)
+        g.turn(q.angle)
+        g.color(b2d.hex(0x15151C))
+        g.circle(0.0, 0.0, 20.0)
+        g.color(b2d.hex(0x3A3A48))
+        g.circle(0.0, 0.0, 13.0)
+        g.color(b2d.hex(0xC9CBD6))
+        g.circle(0.0, 0.0, 9.0)
+        g.color(b2d.hex(0x3A3A48))
+        g.line_width(3.0)
+        g.line(-8.0, 0.0, 8.0, 0.0)
+        g.line(0.0, -8.0, 0.0, 8.0)
+        g.pop()
+    }
+}
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Dunes", fit: .Scale { width: W, height: H } })?
+        defer g.close()
+        let w = b2d.World.open(0.0, 900.0)
+        defer w.close()
+        let white = g.make_image(4, 4, Vec.filled<u8>(64, 255)).part(1.0, 1.0, 2.0, 2.0)
+        let glow = kit.glow(mut g)
+        let ding = kit.tone(mut g, kit.Tone { from: 1100.0, to: 1500.0, long: 0.16, hard: 0.1, volume: 0.25 })
+        let cheer = kit.tone(mut g, kit.Tone { from: 500.0, to: 1600.0, long: 0.5, hard: 0.2, volume: 0.35 })
+        let thud = kit.tone(mut g, kit.Tone { from: 160.0, to: 40.0, long: 0.25, noise: 0.5, volume: 0.6 })
+        let motor = kit.tone(mut g, kit.Tone { from: 70.0, to: 70.0, long: 1.0, hard: 0.8, noise: 0.2, volume: 0.0 })
+        let hum = g.play_loop(motor, b2d.Play { volume: 0.0 })
+        let dust = b2d.Particles.new(b2d.Spray {
+            rate: 0.0, life: 0.5, life_most: 1.3, angle: -2.7, spread: 0.5, speed: 40.0, speed_most: 220.0, pull_y: 120.0, drag: 1.5, size: 10.0, size_end: 46.0
+        })
+        let seat = kit.Seat.new()
+        let r = Ride.new(mut g, mut w, 4)
+        let best: u32 = 0
+
+        while g.next() {
+            if seat.look(mut g) || r.over > 2.5 {
+                r.clear(mut w)
+                r = Ride.new(mut g, mut w, 4 + g.random_below(1000).to_u32())
+            }
+            let heard = r.step(mut g, mut w, seat.taken, mut dust)
+            w.step(g.dt())
+            if heard & 1 != 0 { g.play(ding) }
+            if heard & 2 != 0 { g.play(cheer) }
+            if heard & 4 != 0 { g.play(thud) }
+            let spin = std.f32.abs(w.spin(r.truck.back))
+            g.change_loop(hum, b2d.Play { volume: 0.2, pitch: 0.6 + spin * 0.03 })
+            let meters = std.f32.max(0.0, (w.x(r.truck.body) - 300.0) / 20.0)
+            best = std.num.max(best, r.score)
+
+            let at = 0.2 + meters / 330.0
+            r.draw_sky(mut g, white, glow, at)
+            g.camera(r.cam_x, r.cam_y, r.zoom, 0.0)
+            dust.spray.color = hour(at, 6).with_alpha(0.35)
+            dust.spray.color_end = hour(at, 6).with_alpha(0.0)
+            g.particles(dust)
+            for c in r.coins {
+                if !c.live || std.f32.abs(c.x - r.cam_x) > 1100.0 { continue }
+                if c.fuel {
+                    g.color(b2d.hex(0x35C46A))
+                    g.round_rect(c.x - 15.0, c.y - 19.0, 30.0, 38.0, 6.0)
+                    g.color(b2d.hex(0xFFFFFF))
+                    g.font_size(20.0)
+                    g.text("F", c.x - 6.0, c.y - 12.0)
+                } else {
+                    let thin = std.f32.abs(std.f32.cos(g.time().to_f32() * 3.0 + c.x * 0.01))
+                    g.color(b2d.hex(0xE09A1E))
+                    g.ellipse(c.x, c.y, 3.0 + 12.0 * thin, 15.0)
+                    g.color(b2d.hex(0xFFE14A))
+                    g.ellipse(c.x, c.y, 1.0 + 10.0 * thin, 12.0)
+                }
+            }
+            r.draw_plants(mut g, at)
+            r.draw_truck(mut g, w, glow, at)
+            r.draw_ground(mut g, white, at)
+            for q in r.words {
+                g.color(b2d.hex(0xFFFFFF).with_alpha(std.f32.min(1.0, 2.0 - q.age * 1.3)))
+                g.font_size(30.0)
+                g.text_in(if q.kind == 1 { "FLIP +${q.n}" } else { "BIG AIR +${q.n}" }, q.x - 200.0, q.y - q.age * 60.0, 400.0, .Center)
+            }
+            g.reset()
+
+            g.color(b2d.hex(0xFFFFFF))
+            g.font_size(30.0)
+            g.text("${meters.to_u32()} m", 28.0, 20.0)
+            g.font_size(16.0)
+            g.text("${r.score} points   ·   best ${best}", 30.0, 58.0)
+            g.color(b2d.hex(0x000000).with_alpha(0.3))
+            g.round_rect(W - 230.0, 28.0, 200.0, 16.0, 8.0)
+            g.color(b2d.hex(0xE8384A).mix(b2d.hex(0x5DE68C), r.fuel))
+            g.round_rect(W - 228.0, 30.0, 12.0 + 184.0 * r.fuel, 12.0, 6.0)
+            if r.over > 0.0 {
+                g.color(b2d.hex(0xFFFFFF))
+                g.font_size(56.0)
+                g.text_in(if r.fuel <= 0.0 { "No fuel" } else { "Turned over" }, 0.0, 240.0, W, .Center)
+            }
+            seat.sign(mut g, "DUNES", "Up is gas  ·  Down is the brake  ·  Left and Right lean", b2d.hex(0xFFFFFF))
+        }
+    }
+}

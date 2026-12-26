@@ -1,0 +1,472 @@
+/// Gems: swap two gems to make a row of three or more. Four in a row give a star, which takes all around it.
+namespace gems
+
+const W: f32 = 1280.0
+const H: f32 = 720.0
+const N: u64 = 8
+const CELL: f32 = 80.0
+const BX: f32 = 560.0
+const BY: f32 = 40.0
+const NONE: u32 = 99
+
+@derive(Copy)
+struct Gem { kind: u32, star: bool, dx: f32, dy: f32, speed: f32, pop: f32 }
+@derive(Copy)
+struct Spark { x: f32, y: f32, vx: f32, vy: f32, age: f32, long: f32, size: f32, color: b2d.Color }
+@derive(Copy)
+struct Word { x: f32, y: f32, age: f32, n: u32, size: f32 }
+
+@derive(Copy)
+enum Turn { Wait, Swap { a: u64, b: u64, t: f32, back: bool }, Pop { t: f32 }, Fall }
+
+struct Board {
+    gems: Vec<Gem>
+    sparks: Vec<Spark>
+    words: Vec<Word>
+    turn: Turn
+    held: u64
+    score: u32
+    shown: f32
+    chain: u32
+    clock: f32
+    idle: f32
+    shake: f32
+    best_chain: u32
+}
+
+const INKS: [u32; 7] = [0xFF3B5C, 0x2FB8FF, 0x4BE07A, 0xFFC93B, 0xB46BFF, 0xFF8A3B, 0xF2F6FF]
+fn ink(k: u32) -> b2d.Color { b2d.hex(INKS[k.to_u64() % 7]) }
+fn new_gem(kind: u32) -> Gem { Gem { kind, star: false, dx: 0.0, dy: 0.0, speed: 0.0, pop: 0.0 } }
+
+fn Board.new(mut g: b2d.Game) -> Board {
+    let gems: Vec<Gem> = []
+    for i in 0..N * N {
+        // No rows at the start.
+        let kind = g.random_below(6).to_u32()
+        while (i % N >= 2 && gems[i - 1].kind == kind && gems[i - 2].kind == kind) || (i >= 2 * N && gems[i - N].kind == kind && gems[i - 2 * N].kind == kind) { kind = (kind + 1) % 6 }
+        let q = new_gem(kind)
+        q.dy = -760.0 - (N - i / N).to_f32() * 40.0 - (i % N).to_f32() * 30.0
+        gems.push(q)
+    }
+    Board { gems: move gems, sparks: [], words: [], turn: .Fall, held: 999, score: 0, shown: 0.0, chain: 0, clock: 90.0, idle: 0.0, shake: 0.0, best_chain: 0 }
+}
+
+/// Which gems are part of a row. A row of four or more tells where its star goes.
+fn Board.rows(b: Board, mut out: Vec<bool>, mut stars: Vec<u64>) -> bool {
+    out.clear()
+    stars.clear()
+    for _ in 0..N * N { out.push(false) }
+    let any = false
+    for way in 0..2u64 {
+        let step = if way == 0 { 1u64 } else { N }
+        for line in 0..N {
+            let first = if way == 0 { line * N } else { line }
+            let from: u64 = 0
+            for i in 1..N + 1 {
+                let same = i < N && b.gems[first + i * step].kind == b.gems[first + from * step].kind && b.gems[first + from * step].kind != NONE
+                if same { continue }
+                if i - from >= 3 {
+                    any = true
+                    for k in from..i { out[first + k * step] = true }
+                    if i - from >= 4 { stars.push(first + (from + i) / 2 * step) }
+                }
+                from = i
+            }
+        }
+    }
+    any
+}
+
+fn Board.swap(mut b: Board, i: u64, j: u64) {
+    let k = b.gems[i]
+    b.gems[i] = b.gems[j]
+    b.gems[j] = k
+}
+
+/// How good a swap is: the number of gems that it takes.
+fn Board.worth(mut b: Board, i: u64, j: u64, mut out: Vec<bool>, mut stars: Vec<u64>) -> u32 {
+    b.swap(i, j)
+    let n: u32 = 0
+    if b.rows(mut out, mut stars) {
+        for k in 0..N * N { if out[k] { n += if b.gems[k].star { 9 } else { 1 } } }
+        n += stars.len().to_u32() * 6
+    }
+    b.swap(i, j)
+    n
+}
+
+/// The best swap on the board, or two times 999.
+fn Board.hint(mut b: Board, mut out: Vec<bool>, mut stars: Vec<u64>) -> (u64, u64) {
+    let (x, y, most) = (999u64, 999u64, 0u32)
+    for i in 0..N * N {
+        if i % N + 1 < N { let n = b.worth(i, i + 1, mut out, mut stars); if n > most { x = i; y = i + 1; most = n } }
+        if i + N < N * N { let n = b.worth(i, i + N, mut out, mut stars); if n > most { x = i; y = i + N; most = n } }
+    }
+    (x, y)
+}
+
+fn place(i: u64) -> (f32, f32) { (BX + (i % N).to_f32() * CELL + CELL / 2.0, BY + (i / N).to_f32() * CELL + CELL / 2.0) }
+
+fn Board.shine(mut b: Board, mut g: b2d.Game, x: f32, y: f32, n: u32, speed: f32, color: b2d.Color) {
+    for _ in 0..n {
+        let (s, c) = std.f32.sin_cos(g.random(0.0, 6.2832))
+        let v = g.random(0.1, 1.0) * speed
+        b.sparks.push(Spark { x: x + c * 14.0, y: y + s * 14.0, vx: c * v, vy: s * v - 60.0, age: 0.0, long: g.random(0.35, 1.0), size: g.random(4.0, 12.0), color: color.mix(b2d.hex(0xFFFFFF), g.random(0.0, 0.6)) })
+    }
+}
+
+/// Take the rows. Returns true if there were any.
+fn Board.take(mut b: Board, mut g: b2d.Game, mut out: Vec<bool>, mut stars: Vec<u64>) -> bool {
+    if !b.rows(mut out, mut stars) { return false }
+    b.chain += 1
+    b.best_chain = std.num.max(b.best_chain, b.chain)
+    // A star takes its neighbours, and they can be stars too.
+    let more = true
+    let seen: Vec<bool> = Vec.filled<bool>(N * N, false)
+    while more {
+        more = false
+        for i in 0..N * N {
+            if !out[i] || !b.gems[i].star || seen[i] { continue }
+            seen[i] = true
+            more = true
+            let (x, y) = place(i)
+            b.shake = 14.0
+            b.shine(mut g, x, y, 90, 900.0, b2d.hex(0xFFF3A0))
+            for j in 0..N * N {
+                let near = std.f32.abs((j % N).to_f32() - (i % N).to_f32()) < 1.5 && std.f32.abs((j / N).to_f32() - (i / N).to_f32()) < 1.5
+                if near || j / N == i / N { out[j] = true }
+            }
+        }
+    }
+    let (n, sx, sy) = (0u32, 0.0f32, 0.0f32)
+    for i in 0..N * N {
+        if !out[i] { continue }
+        n += 1
+        let (x, y) = place(i)
+        sx += x
+        sy += y
+        b.shine(mut g, x, y, 16, 330.0, ink(b.gems[i].kind))
+        b.gems[i].pop = 0.001
+    }
+    let gain = n * 10 * b.chain
+    b.score += gain
+    b.words.push(Word { x: sx / n.to_f32(), y: sy / n.to_f32(), age: 0.0, n: gain, size: 34.0 + std.f32.min(5.0, b.chain.to_f32()) * 9.0 })
+    b.shake = std.f32.max(b.shake, b.chain.to_f32() * 1.5)
+    for s in stars {
+        b.gems[s].pop = 0.0
+        b.gems[s].star = true
+    }
+    b.turn = .Pop { t: 0.0 }
+    true
+}
+
+/// Gems above a gap come down, and new ones follow from above the board.
+fn Board.drop(mut b: Board, mut g: b2d.Game) {
+    for x in 0..N {
+        let to = N
+        let y = N
+        while y > 0 {
+            y -= 1
+            let q = b.gems[y * N + x]
+            if q.pop > 0.0 { continue }
+            to -= 1
+            q.dy -= (to - y).to_f32() * CELL
+            b.gems[to * N + x] = q
+        }
+        for k in 0..to {
+            let q = new_gem(g.random_below(6).to_u32())
+            q.dy = -(to.to_f32()) * CELL - 20.0
+            b.gems[k * N + x] = q
+        }
+    }
+    b.turn = .Fall
+}
+
+/// Returns what there is to hear: 1 a swap, 2 a row, 4 gems that land, 8 a swap that is wrong.
+fn Board.step(mut b: Board, mut g: b2d.Game, taken: bool, mut out: Vec<bool>, mut stars: Vec<u64>) -> u32 needs { b2d.Host } {
+    let dt = g.dt()
+    let heard: u32 = 0
+    b.idle += dt
+    b.shake *= std.f32.exp(-8.0 * dt)
+    b.shown += (b.score.to_f32() - b.shown) * std.f32.min(1.0, dt * 8.0)
+    if taken { b.clock = std.f32.max(0.0, b.clock - dt) }
+    match b.turn {
+        .Wait => {
+            b.chain = 0
+            let (from, to) = (999u64, 999u64)
+            if taken {
+                let m = g.mouse()
+                let inside = m.x > BX && m.y > BY && m.x < BX + CELL * 8.0 && m.y < BY + CELL * 8.0
+                let at = if inside { ((m.y - BY) / CELL).to_u64() * N + ((m.x - BX) / CELL).to_u64() } else { 999 }
+                if g.mouse_pressed(.Left) && at < 999 && b.clock > 0.0 {
+                    if b.held < 999 && near(b.held, at) { from = b.held; to = at } else { b.held = at }
+                } else if g.mouse_down(.Left) && b.held < 999 && at < 999 && near(b.held, at) {
+                    from = b.held
+                    to = at
+                }
+            } else if b.idle > 0.12 {
+                let (x, y) = b.hint(mut out, mut stars)
+                from = x
+                to = y
+                if from == 999 { b.gems = Board.new(mut g).gems; b.turn = .Fall }
+            }
+            if from < 999 {
+                b.held = 999
+                heard |= 1
+                b.turn = .Swap { a: from, b: to, t: 0.0, back: false }
+            }
+        }
+        .Swap { a, b: c, t, back } => {
+            let k = std.f32.min(1.0, t + dt * 5.5)
+            let s = k * k * (3.0 - 2.0 * k)
+            let (ax, ay) = place(a)
+            let (cx, cy) = place(c)
+            b.gems[a].dx = (cx - ax) * s
+            b.gems[a].dy = (cy - ay) * s
+            b.gems[c].dx = (ax - cx) * s
+            b.gems[c].dy = (ay - cy) * s
+            b.turn = .Swap { a, b: c, t: k, back }
+            if k >= 1.0 {
+                b.gems[a].dx = 0.0
+                b.gems[a].dy = 0.0
+                b.gems[c].dx = 0.0
+                b.gems[c].dy = 0.0
+                b.swap(a, c)
+                b.idle = 0.0
+                if back { b.turn = .Wait } else if b.take(mut g, mut out, mut stars) { heard |= 2 } else {
+                    heard |= 8
+                    b.turn = .Swap { a, b: c, t: 0.0, back: true }
+                }
+            }
+        }
+        .Pop { t } => {
+            for q in mut b.gems { if q.pop > 0.0 { q.pop = std.f32.min(1.0, q.pop + dt * 4.0) } }
+            b.turn = .Pop { t: t + dt }
+            if t > 0.26 { b.drop(mut g) }
+        }
+        .Fall => {
+            let moves = false
+            for q in mut b.gems {
+                if q.dy >= 0.0 && q.speed == 0.0 { continue }
+                q.speed += 3400.0 * dt
+                q.dy += q.speed * dt
+                if q.dy >= 0.0 {
+                    q.dy = 0.0
+                    if q.speed > 500.0 { q.speed = -q.speed * 0.16; q.dy = -0.1; heard |= 4 } else { q.speed = 0.0 }
+                }
+                moves = true
+            }
+            if !moves {
+                b.idle = 0.0
+                if b.take(mut g, mut out, mut stars) { heard |= 2 } else { b.turn = .Wait }
+            }
+        }
+    }
+    for s in mut b.sparks {
+        s.age += dt / s.long
+        s.vy += 700.0 * dt
+        s.x += s.vx * dt
+        s.y += s.vy * dt
+    }
+    b.sparks.retain({ (s) -> bool => s.age < 1.0 })
+    for w in mut b.words { w.age += dt }
+    b.words.retain({ (w) -> bool => w.age < 1.2 })
+    heard
+}
+fn near(a: u64, b: u64) -> bool { (a / N == b / N && (a == b + 1 || b == a + 1)) || a == b + N || b == a + N }
+
+/// A cut stone with flat sides: each side has its own light.
+fn draw_gem(mut g: b2d.Game, kind: u32, r: f32, t: f32) needs { b2d.Host } {
+    let c = ink(kind)
+    let n: u32 = match kind { 0 => 4, 1 => 6, 2 => 8, 3 => 3, 4 => 5, _ => 4 }
+    let first: f32 = match kind { 0 => 0.0, 1 => 0.5236, 2 => 0.3927, 3 => -1.5708, 4 => -1.5708, _ => 0.7854 }
+    let (r, y): (f32, f32) = if kind == 3 { (r * 1.16, r * 0.2) } else if kind == 5 { (r * 1.1, 0.0) } else { (r, 0.0) }
+    let turn = 6.2831853 / n.to_f32()
+    let inner = r * 0.56
+    for i in 0..n {
+        let (s0, c0) = std.f32.sin_cos(first + i.to_f32() * turn)
+        let (s1, c1) = std.f32.sin_cos(first + (i.to_f32() + 1.0) * turn)
+        // How much this side looks to the light at the top left, which moves a little.
+        let a = first + (i.to_f32() + 0.5) * turn
+        let lit = std.f32.cos(a + 2.1 + std.f32.sin(t * 0.8) * 0.35)
+        g.color(if lit > 0.0 { c.mix(b2d.hex(0xFFFFFF), lit * 0.62) } else { c.mix(b2d.hex(0x12062B), lit * -0.55) })
+        g.polygon([c0 * r, y + s0 * r, c1 * r, y + s1 * r, c1 * inner, y + s1 * inner, c0 * inner, y + s0 * inner])
+    }
+    let flat: Vec<f32> = []
+    for i in 0..n { let (s, k) = std.f32.sin_cos(first + i.to_f32() * turn); flat.push(k * (inner + 0.6)); flat.push(y + s * (inner + 0.6)) }
+    g.color(c.mix(b2d.hex(0xFFFFFF), 0.18))
+    g.polygon(flat)
+    g.color(b2d.hex(0xFFFFFF).with_alpha(0.55))
+    g.ellipse(-inner * 0.3, y - inner * 0.38, inner * 0.3, inner * 0.16)
+}
+
+fn draw_star(mut g: b2d.Game, glow: b2d.Image, t: f32) needs { b2d.Host } {
+    g.blend(.Add)
+    g.color(b2d.hex(0xFFE9A8).with_alpha(0.55 + 0.25 * std.f32.sin(t * 5.0)))
+    kit.light(mut g, glow, 0.0, 0.0, 52.0)
+    g.color(b2d.hex(0xFFFFFF).with_alpha(0.9))
+    g.push()
+    g.turn(t * 0.9)
+    for _ in 0..4u32 {
+        g.turn(1.5708)
+        g.triangle(-3.5, 0.0, 3.5, 0.0, 0.0, -34.0)
+    }
+    g.pop()
+    g.blend(.Alpha)
+}
+
+fn Board.draw(b: Board, mut g: b2d.Game, glow: b2d.Image, hint: (u64, u64)) needs { b2d.Host } {
+    let t = g.time().to_f32()
+    g.color(b2d.hex(0x0B0420).with_alpha(0.62))
+    g.round_rect(BX - 16.0, BY - 16.0, CELL * 8.0 + 32.0, CELL * 8.0 + 32.0, 26.0)
+    g.color(b2d.hex(0xB79CFF).with_alpha(0.35))
+    g.line_width(2.0)
+    g.rect_line(BX - 16.0, BY - 16.0, CELL * 8.0 + 32.0, CELL * 8.0 + 32.0, 26.0)
+    for i in 0..N * N {
+        let (x, y) = place(i)
+        g.color(b2d.hex(0xFFFFFF).with_alpha(if (i + i / N) % 2 == 0 { 0.055 } else { 0.025 }))
+        g.round_rect(x - 37.0, y - 37.0, 74.0, 74.0, 14.0)
+        if i == b.held {
+            g.color(b2d.hex(0xFFFFFF))
+            g.line_width(4.0)
+            g.rect_line(x - 38.0, y - 38.0, 76.0, 76.0, 15.0)
+        }
+    }
+    g.clip(BX - 16.0, BY - 8.0, CELL * 8.0 + 32.0, CELL * 8.0 + 16.0)
+    let (ha, hb) = hint
+    for i in 0..N * N {
+        let q = b.gems[i]
+        let (x, y) = place(i)
+        let k = if q.pop > 0.0 { (1.0 - q.pop) * (1.0 + q.pop) } else { 1.0 }
+        if k <= 0.02 { continue }
+        g.push()
+        g.move_by(x + q.dx, y + q.dy)
+        if i == ha || i == hb { g.turn(std.f32.sin(t * 14.0) * 0.09) }
+        if q.pop > 0.0 { g.turn(q.pop * 1.4) }
+        g.color(b2d.hex(0x000000).with_alpha(0.35 * k))
+        g.ellipse(2.0, 24.0, 25.0 * k, 9.0 * k)
+        g.scale(k, k)
+        if q.star { draw_star(mut g, glow, t + x) }
+        draw_gem(mut g, q.kind, 30.0, t + x * 0.004)
+        // A glint goes over the board from time to time.
+        let wave = std.f32.fract(t * 0.16) * 2600.0 - (x + y)
+        if wave > 0.0 && wave < 130.0 {
+            g.blend(.Add)
+            g.color(b2d.hex(0xFFFFFF).with_alpha(std.f32.sin(wave / 130.0 * 3.1416) * 0.75))
+            kit.light(mut g, glow, -9.0, -10.0, 24.0)
+            g.blend(.Alpha)
+        }
+        g.pop()
+    }
+    g.no_clip()
+    g.blend(.Add)
+    for s in b.sparks {
+        g.color(s.color.with_alpha(1.0 - s.age))
+        kit.light(mut g, glow, s.x, s.y, s.size * (1.6 - s.age))
+        g.circle(s.x, s.y, s.size * 0.25 * (1.0 - s.age))
+    }
+    g.blend(.Alpha)
+    for w in b.words {
+        let k = std.f32.min(1.0, w.age * 7.0)
+        g.font_size(w.size * (0.6 + 0.4 * k))
+        for pass in 0..2u32 {
+            let d = if pass == 0 { 3.0 } else { 0.0 }
+            g.color((if pass == 0 { b2d.hex(0x12062B) } else { b2d.hex(0xFFFFFF) }).with_alpha(std.f32.min(1.0, 3.0 - w.age * 2.5)))
+            g.text_in("+${w.n}", w.x - 200.0 + d, w.y - w.size * 0.6 - w.age * 46.0 + d, 400.0, .Center)
+        }
+    }
+}
+
+fn draw_back(mut g: b2d.Game, white: b2d.Image, glow: b2d.Image) needs { b2d.Host } {
+    let t = g.time().to_f32()
+    let (a, b) = (b2d.hex(0x2A1160), b2d.hex(0x0B1240))
+    g.quad(white, b2d.Corner { x: 0.0, y: 0.0, color: a }, b2d.Corner { x: W, y: 0.0, color: b2d.hex(0x4A1470) }, b2d.Corner { x: W, y: H, color: b }, b2d.Corner { x: 0.0, y: H, color: b2d.hex(0x10204F) })
+    g.blend(.Add)
+    for i in 0..9u32 {
+        let k = i.to_f32()
+        g.color(ink(i % 6).with_alpha(0.13))
+        kit.light(mut g, glow, 640.0 + std.f32.sin(t * (0.07 + k * 0.013) + k * 2.0) * 640.0, 360.0 + std.f32.cos(t * (0.09 + k * 0.011) + k * 3.0) * 360.0, 240.0 + k * 26.0)
+    }
+    let dice = b2d.Random.new(2)
+    for _ in 0..70u32 {
+        let (x, y, k) = (dice.range(0.0, W), dice.range(0.0, H), dice.range(0.3, 1.4))
+        let up = y - t * 9.0 * k
+        g.color(b2d.hex(0xFFFFFF).with_alpha(0.16 + 0.14 * std.f32.sin(t * k + x)))
+        g.circle(x, up - std.f32.floor(up / H) * H, 1.0 + k)
+    }
+    g.blend(.Alpha)
+}
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Gems", fit: .Scale { width: W, height: H } })?
+        defer g.close()
+        let white = g.make_image(4, 4, Vec.filled<u8>(64, 255)).part(1.0, 1.0, 2.0, 2.0)
+        let glow = kit.glow(mut g)
+        let slide = kit.tone(mut g, kit.Tone { from: 300.0, to: 520.0, long: 0.12, hard: 0.0, volume: 0.3 })
+        let ring = kit.tone(mut g, kit.Tone { from: 660.0, to: 990.0, long: 0.4, hard: 0.1, volume: 0.35 })
+        let land = kit.tone(mut g, kit.Tone { from: 240.0, to: 120.0, long: 0.07, hard: 0.1, volume: 0.16 })
+        let wrong = kit.tone(mut g, kit.Tone { from: 200.0, to: 120.0, long: 0.22, hard: 0.8, volume: 0.25 })
+        let seat = kit.Seat.new()
+        let out: Vec<bool> = []
+        let stars: Vec<u64> = []
+        let b = Board.new(mut g)
+        let best: u32 = 0
+        if g.load("best.txt")? is .Some(text) {
+            let kept: Option<u32> = try std.num.parse_u32(text)
+            if kept is .Some(n) { best = n }
+        }
+
+        while g.next() {
+            if seat.look(mut g) || (b.clock <= 0.0 && g.pressed(.Space)) { b = Board.new(mut g) }
+            let heard = b.step(mut g, seat.taken, mut out, mut stars)
+            if heard & 1 != 0 { g.play(slide) }
+            if heard & 2 != 0 { let pitch = std.f32.pow(1.12, std.f32.min(8.0, b.chain.to_f32() - 1.0)); g.play_with(ring, b2d.Play { pitch }) }
+            if heard & 4 != 0 { g.play(land) }
+            if heard & 8 != 0 { g.play(wrong) }
+            if b.score > best && seat.taken {
+                best = b.score
+                if b.clock <= 0.0 { g.save("best.txt", "${best}")? }
+            }
+            let hint = if b.turn is .Wait && b.idle > 5.0 { b.hint(mut out, mut stars) } else { (999u64, 999u64) }
+
+            draw_back(mut g, white, glow)
+            g.push()
+            g.move_by(g.random(-b.shake, b.shake) * 0.5, g.random(-b.shake, b.shake) * 0.5)
+            b.draw(mut g, glow, hint)
+            g.pop()
+
+            g.color(b2d.hex(0xFFFFFF))
+            g.font_size(82.0)
+            g.text("GEMS", 74.0, 92.0)
+            for i in 0..6u32 {
+                g.push()
+                g.move_by(98.0 + i.to_f32() * 60.0, 226.0 + std.f32.sin(g.time().to_f32() * 2.0 + i.to_f32() * 0.7) * 6.0)
+                draw_gem(mut g, i, 20.0, g.time().to_f32())
+                g.pop()
+            }
+            g.color(b2d.hex(0xC9B8FF))
+            g.font_size(18.0)
+            g.text("SCORE", 78.0, 292.0)
+            g.text("LONGEST CHAIN", 78.0, 424.0)
+            g.color(b2d.hex(0xFFFFFF))
+            g.font_size(62.0)
+            g.text("${(b.shown + 0.5).to_u32()}", 74.0, 312.0)
+            g.font_size(40.0)
+            g.text("${b.best_chain}", 76.0, 446.0)
+            if seat.taken {
+                g.color(b2d.hex(0x000000).with_alpha(0.35))
+                g.round_rect(78.0, 540.0, 380.0, 18.0, 9.0)
+                g.color(b2d.hex(0xFF3B5C).mix(b2d.hex(0x4BE07A), b.clock / 90.0))
+                g.round_rect(80.0, 542.0, 14.0 + 362.0 * b.clock / 90.0, 14.0, 7.0)
+                g.color(b2d.hex(0xC9B8FF))
+                g.font_size(18.0)
+                g.text(if b.clock > 0.0 { "Best ${best}" } else { "Time is up. Space starts again.   Best ${best}" }, 78.0, 574.0)
+            } else {
+                g.color(b2d.hex(0xC9B8FF))
+                g.font_size(18.0)
+                g.text("Swap two gems with the mouse.\nPress Space to play.", 78.0, 544.0)
+            }
+        }
+    }
+}

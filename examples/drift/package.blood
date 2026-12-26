@@ -1,0 +1,10 @@
+Package {
+    name: "drift"
+    src: "src"
+    entry: "drift.main"
+    caps: []
+    deps: [
+        Dep { name: "b2d", allow_ffi: true, caps: [] }
+        Dep { name: "kit", allow_ffi: true, caps: [] }
+    ]
+}

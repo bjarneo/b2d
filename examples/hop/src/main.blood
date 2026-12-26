@@ -1,0 +1,548 @@
+/// Hop: a small fox, a long way, and square pixels. The levels are made by the game and never end.
+namespace hop
+
+const W: f32 = 320.0
+const H: f32 = 180.0
+const T: f32 = 16.0
+const LONG: u64 = 190
+const TALL: u64 = 16
+
+/// What a tile is.
+const AIR: u8 = 0
+const EARTH: u8 = 1
+const BRICK: u8 = 2
+const SPIKE: u8 = 3
+const LEDGE: u8 = 4
+
+@derive(Copy)
+struct Coin { x: f32, y: f32, live: bool }
+@derive(Copy)
+struct Slime { x: f32, y: f32, v: f32, flat: f32 }
+@derive(Copy)
+struct Dot { x: f32, y: f32, vx: f32, vy: f32, left: f32, color: b2d.Color }
+@derive(Copy)
+struct Plant { x: f32, y: f32, kind: u32 }
+
+struct Level {
+    n: u32
+    tiles: Vec<u8>
+    coins: Vec<Coin>
+    slimes: Vec<Slime>
+    springs: Vec<Coin>
+    plants: Vec<Plant>
+    dots: Vec<Dot>
+    x: f32
+    y: f32
+    vx: f32
+    vy: f32
+    left: bool
+    ground: bool
+    late: f32
+    early: f32
+    ran: f32
+    squash: f32
+    safe: f32
+    hearts: u32
+    got: u32
+    cam: f32
+    cam_y: f32
+    end: f32
+    won: f32
+    back_x: f32
+    back_y: f32
+}
+
+fn Level.new(n: u32, hearts: u32, got: u32) -> Level {
+    let l = Level {
+        n, tiles: Vec.filled<u8>(LONG * TALL, AIR), coins: [], slimes: [], springs: [], plants: [], dots: [], x: 40.0, y: 100.0, vx: 0.0, vy: 0.0, left: false, ground: false, late: 0.0, early: 0.0
+        ran: 0.0, squash: 0.0, safe: 0.0, hearts, got, cam: 0.0, cam_y: 60.0, end: 0.0, won: 0.0, back_x: 40.0, back_y: 100.0
+    }
+    let d = b2d.Random.new(n.to_u64() * 31 + 3)
+    let x: u64 = 0
+    let top: u64 = 11
+    while x < LONG {
+        let last = x > LONG - 24
+        let wide = if x == 0 || last { 12 } else { 5 + d.below(7) }
+        for i in x..std.num.min(LONG, x + wide) { for j in top..TALL { l.tiles[j * LONG + i] = EARTH } }
+        let gy = top.to_f32() * T
+        if last {
+            l.end = (x + 7).to_f32() * T
+            for i in x + wide..LONG { for j in top..TALL { l.tiles[j * LONG + i] = EARTH } }
+            break
+        }
+        for i in 0..wide { if d.chance(0.4) { l.plants.push(Plant { x: (x + i).to_f32() * T, y: gy, kind: d.below(5).to_u32() }) } }
+        if x > 0 && wide >= 7 {
+            let what = d.below(5)
+            let mid = x + wide / 2
+            if what == 0 {
+                l.tiles[(top - 1) * LONG + mid] = SPIKE
+                l.tiles[(top - 1) * LONG + mid + 1] = SPIKE
+                for k in 0..3u32 { l.coins.push(Coin { x: (mid.to_f32() + k.to_f32()) * T, y: gy - 52.0 - (if k == 1 { 8.0 } else { 0.0 }), live: true }) }
+            } else if what == 1 {
+                for k in 0..4u64 { l.tiles[(top - 4) * LONG + mid - 1 + k] = BRICK; l.coins.push(Coin { x: (mid + k).to_f32() * T - 8.0, y: gy - 5.0 * T + 6.0, live: true }) }
+                l.slimes.push(Slime { x: (mid + 1).to_f32() * T, y: gy, v: -22.0, flat: 0.0 })
+            } else if what == 2 {
+                l.springs.push(Coin { x: mid.to_f32() * T + 8.0, y: gy, live: true })
+                for k in 0..5u32 { l.coins.push(Coin { x: mid.to_f32() * T + 8.0, y: gy - 44.0 - k.to_f32() * 14.0, live: true }) }
+            } else {
+                l.slimes.push(Slime { x: mid.to_f32() * T, y: gy, v: -22.0, flat: 0.0 })
+                for k in 0..4u32 { l.coins.push(Coin { x: (mid.to_f32() - 1.0 + k.to_f32()) * T, y: gy - 14.0, live: true }) }
+            }
+        }
+        x += wide
+        if x > LONG - 26 { continue }
+        // Then a gap, or a step up or down.
+        if d.chance(0.55) {
+            let gap = 2 + d.below(3)
+            for k in 0..gap { l.coins.push(Coin { x: (x + k).to_f32() * T + 8.0, y: gy - 40.0 - std.f32.sin((k.to_f32() + 0.5) / gap.to_f32() * 3.14) * 12.0, live: true }) }
+            if gap == 4 { l.tiles[(top - 1) * LONG + x + 1] = LEDGE; l.tiles[(top - 1) * LONG + x + 2] = LEDGE }
+            x += gap
+        }
+        let to = top + 2 - d.below(5)
+        top = std.num.max(8, std.num.min(13, to))
+    }
+    l
+}
+
+fn Level.at(l: Level, x: f32, y: f32) -> u8 {
+    if x < 0.0 || x >= LONG.to_f32() * T { return EARTH }
+    if y < 0.0 || y >= TALL.to_f32() * T { return AIR }
+    l.tiles[(y / T).to_u64() * LONG + (x / T).to_u64()]
+}
+fn Level.solid(l: Level, x: f32, y: f32) -> bool { let t = l.at(x, y); t == EARTH || t == BRICK }
+
+/// The game plays: run, and jump before a wall, a hole, a spike or a slime. Returns the way, and whether to jump and to hold it.
+fn Level.think(l: Level) -> (f32, bool, bool) {
+    let ahead = l.x + 13.0 + l.vx * 0.09
+    let wall = l.solid(ahead, l.y - 5.0)
+    let hole = true
+    for k in 0..6u32 { if l.at(ahead, l.y + 4.0 + k.to_f32() * T) != AIR { hole = false } }
+    let spike = l.at(ahead, l.y - 5.0) == SPIKE || l.at(ahead + 7.0, l.y - 5.0) == SPIKE
+    let foe = false
+    for s in l.slimes { if s.flat == 0.0 && s.x > l.x && s.x - l.x < 36.0 && std.f32.abs(s.y - l.y) < 20.0 { foe = true } }
+    (1.0, l.ground && (wall || hole || spike || foe), l.vy < 0.0)
+}
+
+fn Level.dust(mut l: Level, mut g: b2d.Game, x: f32, y: f32, n: u32, speed: f32, color: b2d.Color) {
+    for _ in 0..n { l.dots.push(Dot { x, y, vx: g.random(-speed, speed), vy: g.random(-speed * 1.4, speed * 0.2), left: g.random(0.25, 0.7), color }) }
+}
+
+/// Returns what there is to hear: 1 a jump, 2 a coin, 4 a slime, 8 a wound, 16 a spring, 32 the flag.
+fn Level.step(mut l: Level, mut g: b2d.Game, taken: bool) -> u32 {
+    let dt = std.f32.min(g.dt(), 1.0 / 30.0)
+    let heard: u32 = 0
+    let (go, jump, hold) = l.think()
+    if taken {
+        let (sx, _) = kit.steer(g)
+        go = sx
+        jump = g.pressed(.Space) || g.pressed(.Z) || g.pressed(.Up) || g.pressed(.W) || g.pad_pressed(0, .A)
+        hold = g.down(.Space) || g.down(.Z) || g.down(.Up) || g.down(.W) || g.pad_down(0, .A)
+    }
+    if l.won > 0.0 {
+        l.won += dt
+        go = 0.0
+        jump = l.ground
+        hold = false
+        if g.chance(0.3) { let (x, y) = (l.x + g.random(-90.0, 90.0), l.y - g.random(20.0, 100.0)); let c = [0xFF3B4Eu32, 0xFFD23B, 0x3BC9FF, 0x5DE68C][g.random_below(4)]; l.dust(mut g, x, y, 12, 60.0, b2d.hex(c)) }
+    }
+    l.vx += (go * 118.0 - l.vx) * std.f32.min(1.0, dt * (if l.ground { 11.0 } else { 6.0 }))
+    if std.f32.abs(go) > 0.1 { l.left = go < 0.0 }
+    // A jump also counts a moment after the edge, and a moment before the ground.
+    l.late = if l.ground { 0.09 } else { l.late - dt }
+    l.early = if jump { 0.1 } else { l.early - dt }
+    if l.early > 0.0 && l.late > 0.0 {
+        l.vy = if l.won > 0.0 { -150.0 } else { -268.0 }
+        l.early = 0.0
+        l.late = 0.0
+        l.squash = -1.0
+        l.dust(mut g, l.x, l.y, 5, 30.0, b2d.hex(0xFFFFFF))
+        heard |= 1
+    }
+    l.vy += (if l.vy < 0.0 && hold { 620.0 } else { 1050.0 }) * dt
+    l.vy = std.f32.min(l.vy, 330.0)
+    l.squash += (0.0 - l.squash) * std.f32.min(1.0, dt * 10.0)
+    l.safe -= dt
+
+    let nx = l.x + l.vx * dt
+    let side = nx + (if l.vx > 0.0 { 5.0 } else { -5.0 })
+    if l.solid(side, l.y - 2.0) || l.solid(side, l.y - 11.0) { l.vx = 0.0 } else { l.x = nx }
+    let ny = l.y + l.vy * dt
+    let was = l.ground
+    l.ground = false
+    if l.vy >= 0.0 {
+        let line = std.f32.floor(ny / T) * T
+        let land = l.solid(l.x - 4.0, ny) || l.solid(l.x + 4.0, ny)
+        let ledge = (l.at(l.x - 4.0, ny) == LEDGE || l.at(l.x + 4.0, ny) == LEDGE) && l.y <= line + 0.5
+        if land || ledge {
+            if !was && l.vy > 160.0 { l.squash = 1.0; l.dust(mut g, l.x, line, 6, 36.0, b2d.hex(0xFFFFFF)) }
+            ny = line
+            l.vy = 0.0
+            l.ground = true
+        }
+    } else if l.solid(l.x - 4.0, ny - 13.0) || l.solid(l.x + 4.0, ny - 13.0) {
+        ny = l.y
+        l.vy = 20.0
+    }
+    l.y = ny
+    if l.ground {
+        l.ran += std.f32.abs(l.vx) * dt
+        if l.at(l.x, l.y + 3.0) == EARTH && l.at(l.x - 20.0, l.y + 3.0) == EARTH { l.back_x = l.x - 10.0; l.back_y = l.y }
+    }
+
+    for i in 0..l.coins.len() {
+        let c = l.coins[i]
+        if c.live && std.f32.abs(c.x - l.x) < 11.0 && std.f32.abs(c.y - (l.y - 7.0)) < 13.0 {
+            l.coins[i].live = false
+            l.got += 1
+            l.dust(mut g, c.x, c.y, 6, 45.0, b2d.hex(0xFFE14A))
+            heard |= 2
+        }
+    }
+    for s in l.springs {
+        if std.f32.abs(s.x - l.x) < 9.0 && std.f32.abs(l.y - s.y) < 6.0 && l.vy >= 0.0 {
+            l.vy = -390.0
+            l.squash = -1.6
+            heard |= 16
+        }
+    }
+    let hit = l.at(l.x, l.y - 4.0) == SPIKE
+    for i in 0..l.slimes.len() {
+        let s = l.slimes[i]
+        if s.flat > 0.0 { s.flat += dt; l.slimes[i] = s; continue }
+        let nx = s.x + s.v * dt
+        let front = nx + (if s.v > 0.0 { 8.0 } else { -8.0 })
+        if l.solid(front, s.y - 4.0) || !l.solid(front, s.y + 4.0) || l.at(front, s.y - 4.0) == SPIKE { s.v = -s.v } else { s.x = nx }
+        let (dx, dy) = (std.f32.abs(s.x - l.x), s.y - l.y)
+        if dx < 12.0 && dy > -4.0 && dy < 13.0 {
+            if l.vy > 30.0 || dy > 5.0 {
+                s.flat = 0.01
+                l.vy = -230.0
+                l.squash = -1.0
+                l.dust(mut g, s.x, s.y - 4.0, 12, 70.0, b2d.hex(0x8BE05A))
+                heard |= 4
+            } else { hit = true }
+        }
+        l.slimes[i] = s
+    }
+    l.slimes.retain({ (s) -> bool => s.flat < 0.5 })
+    let fell = l.y > TALL.to_f32() * T + 30.0
+    if (hit && l.safe < 0.0) || fell {
+        l.hearts -= std.num.min(1, l.hearts)
+        if !taken { l.hearts = std.num.max(1, l.hearts) }
+        l.safe = 1.6
+        l.vy = -200.0
+        heard |= 8
+        if fell { l.x = l.back_x; l.y = l.back_y - 30.0; l.vx = 0.0; l.vy = 0.0 }
+    }
+    if l.won == 0.0 && l.x > l.end { l.won = 0.01; heard |= 32 }
+
+    for d in mut l.dots {
+        d.left -= dt
+        d.vy += 160.0 * dt
+        d.x += d.vx * dt
+        d.y += d.vy * dt
+    }
+    l.dots.retain({ (d) -> bool => d.left > 0.0 })
+    let to = std.f32.max(0.0, std.f32.min(LONG.to_f32() * T - W, l.x - 130.0 + l.vx * 0.3))
+    l.cam += (to - l.cam) * std.f32.min(1.0, dt * 6.0)
+    let up = std.f32.max(0.0, std.f32.min(TALL.to_f32() * T - H, l.y - 112.0))
+    l.cam_y += (up - l.cam_y) * std.f32.min(1.0, dt * 4.0)
+    heard
+}
+
+/// Four lands: the sky above and below, the far and near hills, the trees, the grass, its light, and the earth.
+const LANDS: [[u32; 9]; 4] = [
+    [0x4FB4F0, 0xD6F4FF, 0x9FD0E8, 0x6BB59A, 0x3F8F6B, 0x4FB847, 0x9BE564, 0x9A6242, 0x7A4A36]
+    [0xF07A5A, 0xFFE0A0, 0xE8A07A, 0xB8605A, 0x7A3A4A, 0xE0902E, 0xFFCB52, 0x8A4A3A, 0x6A3430]
+    [0x101A48, 0x4A5AA8, 0x35437F, 0x26316A, 0x182050, 0xC8DCF5, 0xFFFFFF, 0x5A6690, 0x454F78]
+    [0x3A2A6A, 0xF0A0C8, 0xB070B0, 0x7A4A90, 0x4A2E6A, 0x35B8A0, 0x7FF0C8, 0x6A4A7A, 0x523862]
+]
+fn land(n: u32, part: u64) -> b2d.Color { b2d.hex(LANDS[(n % 4).to_u64()][part]) }
+
+const FOX: str = "
+................
+................
+.........oo..oo.
+.........odoodo.
+.........oooooo.
+.oo......ookook.
+owoo....oowwwwk.
+owwoo...ooowww..
+.ooooooooooow...
+.oooooooooooo...
+..ooooooooowo...
+...oooooooww....
+...owwwwwwoo....
+"
+const STAND: str = "...oo....oo.....\n...oo....oo.....\n...dd....dd.....\n"
+const RUN_A: str = "..ooo...ooo.....\n.oo.......oo....\n.dd.......dd....\n"
+const RUN_B: str = "....ooooo.......\n.....oooo.......\n.....dddd.......\n"
+const FLY: str = "..oo......ooo...\n.dd.........dd..\n................\n"
+const SLIME: str = "
+................
+................
+................
+................
+................
+................
+......gggg......
+....gghhgggg....
+...gghggggggg...
+..ggggggggggggg.
+..gggkkggkkgggg.
+.ggggkkggkkgggg.
+.ggggggggggggggg
+.gggggkkkkggggGg
+.GgggggggggggGGg
+..GGGGGGGGGGGGG.
+"
+
+fn paint(c: u8) -> (u32, u8) {
+    if c == 111 { (0xF08A2E, 255) } else if c == 119 { (0xFFF3DC, 255) } else if c == 107 { (0x2A1A2E, 255) } else if c == 100 { (0x7A3A2A, 255) }
+    else if c == 103 { (0x7ED957, 255) } else if c == 104 { (0xD6FFB0, 255) } else if c == 71 { (0x3F9A4A, 255) } else { (0, 0) }
+}
+
+/// A picture from letters: each letter is a pixel.
+fn draw_letters(mut g: b2d.Game, rows: str) -> b2d.Image needs { b2d.Host } {
+    let px: Vec<u8> = []
+    for c in std.bytes.of_str(rows) {
+        if c == 10 { continue }
+        let (rgb, a) = paint(c)
+        px.push((rgb >> 16).to_u8())
+        px.push((rgb >> 8 & 255).to_u8())
+        px.push((rgb & 255).to_u8())
+        px.push(a)
+    }
+    let h = (px.len() / 64).to_u32()
+    g.make_image(16, h, move px).anchored(0.5, 1.0)
+}
+
+fn dot(mut g: b2d.Game, x: f32, y: f32, w: f32, h: f32) needs { b2d.Host } { g.rect(std.f32.floor(x), std.f32.floor(y), w, h) }
+
+fn Level.draw_back(l: Level, mut g: b2d.Game, t: f32) needs { b2d.Host } {
+    let n = l.n
+    for i in 0..18u32 { g.color(land(n, 0).mix(land(n, 1), i.to_f32() / 15.0)); g.rect(0.0, i.to_f32() * 10.0, W, 10.0) }
+    let d = b2d.Random.new(9)
+    if n % 4 >= 2 {
+        for _ in 0..60u32 { g.color(b2d.hex(0xFFFFFF).with_alpha(0.4 + 0.5 * std.f32.sin(t * 2.0 + d.range(0.0, 9.0)))); dot(mut g, d.range(0.0, W), d.range(0.0, 110.0), 1.0, 1.0) }
+    }
+    g.color(if n % 4 == 2 { b2d.hex(0xF4F0DC) } else { b2d.hex(0xFFF6C8) })
+    g.circle(250.0, 38.0, 13.0)
+    for i in 0..6u32 {
+        let k = d.range(0.5, 1.0)
+        let x = d.range(0.0, 420.0) + t * 3.0 * k - l.cam * 0.06 * k
+        x = std.f32.floor(x - std.f32.floor(x / 420.0) * 420.0 - 50.0)
+        let y = std.f32.floor(d.range(14.0, 74.0))
+        g.color(land(n, 1).mix(b2d.hex(0xFFFFFF), 0.65))
+        g.rect(x, y, 34.0, 6.0)
+        g.rect(x + 6.0, y - 4.0, 20.0, 4.0)
+        g.rect(x + 11.0, y - 7.0, 9.0, 3.0)
+        g.rect(x - 5.0 + i.to_f32(), y + 3.0, 40.0, 3.0)
+    }
+    for row in 0..3u32 {
+        let q = row.to_f32()
+        let move_x = l.cam * (0.12 + q * 0.14)
+        let color = land(n, 2 + row.to_u64())
+        for i in 0..160u32 {
+            let x = i.to_f32() * 2.0
+            let wx = std.f32.floor((x + move_x) / 2.0) * 2.0
+            let h = b2d.noise(wx * (0.012 + q * 0.004), q * 9.0, 5) * (78.0 - q * 16.0) + 40.0 - q * 6.0
+            if row > 0 {
+                // Trees on the hills: teeth of a saw.
+                let tooth = wx / (9.0 + q * 3.0)
+                h += (1.0 - std.f32.abs(std.f32.fract(tooth) * 2.0 - 1.0)) * (5.0 + q * 6.0) * (0.4 + b2d.noise(std.f32.floor(tooth) * 3.7, 2.0, 8))
+            }
+            g.color(color)
+            g.rect(x, std.f32.floor(H - h - 14.0 + q * 12.0 - l.cam_y * 0.12 * q + 6.0), 2.0, 130.0)
+        }
+        // Haze in the valleys.
+        for i in 0..8u32 { g.color(land(n, 1).with_alpha(0.028 * (i.to_f32() + 1.0))); g.rect(0.0, 100.0 + i.to_f32() * 10.0, W, 10.0) }
+    }
+}
+
+fn Level.draw_tiles(l: Level, mut g: b2d.Game) needs { b2d.Host } {
+    let n = l.n
+    let from = (l.cam / T).to_u64()
+    let (grass, light, earth, deep) = (land(n, 5), land(n, 6), land(n, 7), land(n, 8))
+    let dark = deep.mix(b2d.hex(0x1A1028), 0.5)
+    for i in from..std.num.min(LONG, from + 22) {
+        for j in 0..TALL {
+            let t = l.tiles[j * LONG + i]
+            if t == AIR { continue }
+            let (x, y) = (i.to_f32() * T, j.to_f32() * T)
+            let d = b2d.Random.new(i * 7919 + j * 10473)
+            if t == EARTH {
+                let up = j > 0 && l.tiles[(j - 1) * LONG + i] == EARTH
+                g.color(if up { deep } else { earth })
+                g.rect(x, y, T, T)
+                for _ in 0..5u32 { g.color(if d.chance(0.5) { earth.mix(light, 0.12) } else { dark.mix(deep, 0.5) }); dot(mut g, x + d.range(0.0, 13.0), y + d.range(0.0, 14.0), 3.0, 2.0) }
+                if !up {
+                    g.color(grass)
+                    g.rect(x, y, T, 5.0)
+                    for k in 0..8u32 { g.rect(x + k.to_f32() * 2.0, y + 5.0, 2.0, std.f32.floor(d.range(0.0, 4.0))) }
+                    g.color(light)
+                    g.rect(x, y, T, 2.0)
+                    for k in 0..4u32 { if d.chance(0.5) { g.rect(x + k.to_f32() * 4.0, y - 1.0, 2.0, 1.0) } }
+                }
+                g.color(dark)
+                if i > 0 && !l.solid(x - 1.0, y + 1.0) { g.rect(x, y + (if up { 0.0 } else { 3.0 }), 1.0, T) }
+                if i + 1 < LONG && !l.solid(x + T, y + 1.0) { g.rect(x + T - 1.0, y + (if up { 0.0 } else { 3.0 }), 1.0, T) }
+            } else if t == BRICK || t == LEDGE {
+                let h: f32 = if t == LEDGE { 6.0 } else { 16.0 }
+                g.color(b2d.hex(0x5A2E2A))
+                g.rect(x, y, T, h)
+                g.color(b2d.hex(0xD07A46))
+                g.rect(x + 1.0, y + 1.0, T - 2.0, h - 2.0)
+                g.color(b2d.hex(0xF5AE6E))
+                g.rect(x + 1.0, y + 1.0, T - 2.0, 2.0)
+                g.color(b2d.hex(0x9A4E36))
+                if t == BRICK { g.rect(x + 1.0, y + 8.0, T - 2.0, 1.0); g.rect(x + 7.0, y + 3.0, 1.0, 5.0); g.rect(x + 3.0, y + 9.0, 1.0, 6.0); g.rect(x + 11.0, y + 9.0, 1.0, 6.0) }
+            } else {
+                for k in 0..4u32 {
+                    for h in 0..4u32 {
+                        g.color(if h < 2 { b2d.hex(0x8A94A8) } else { b2d.hex(0xE8EEF8) })
+                        let w = 4.0 - h.to_f32()
+                        g.rect(x + k.to_f32() * 4.0 + (4.0 - w) / 2.0, y + T - 2.0 - h.to_f32() * 2.0, std.f32.max(1.0, w), 2.0)
+                    }
+                }
+            }
+        }
+    }
+    for p in l.plants {
+        if p.x < l.cam - 20.0 || p.x > l.cam + W + 4.0 { continue }
+        match p.kind {
+            0 => {
+                g.color(grass.mix(b2d.hex(0x102018), 0.3))
+                g.rect(p.x + 7.0, p.y - 7.0, 1.0, 7.0)
+                g.color(b2d.hex(0xFF6B8A))
+                g.rect(p.x + 5.0, p.y - 10.0, 5.0, 3.0)
+                g.rect(p.x + 6.0, p.y - 11.0, 3.0, 5.0)
+                g.color(b2d.hex(0xFFE14A))
+                g.rect(p.x + 7.0, p.y - 9.0, 1.0, 1.0)
+            }
+            1 => {
+                g.color(grass.mix(b2d.hex(0x102018), 0.25))
+                g.rect(p.x + 1.0, p.y - 6.0, 14.0, 6.0)
+                g.rect(p.x + 3.0, p.y - 9.0, 9.0, 3.0)
+                g.color(grass)
+                g.rect(p.x + 4.0, p.y - 8.0, 5.0, 2.0)
+                g.rect(p.x + 2.0, p.y - 5.0, 4.0, 1.0)
+            }
+            _ => {
+                g.color(light)
+                g.rect(p.x + 3.0, p.y - 4.0, 1.0, 4.0)
+                g.rect(p.x + 5.0, p.y - 6.0, 1.0, 6.0)
+                g.rect(p.x + 8.0, p.y - 3.0, 1.0, 3.0)
+            }
+        }
+    }
+}
+
+fn Level.draw(l: Level, mut g: b2d.Game, fox: [b2d.Image; 4], slime: b2d.Image) needs { b2d.Host } {
+    let t = g.time().to_f32()
+    l.draw_back(mut g, t)
+    g.push()
+    g.move_by(-std.f32.floor(l.cam), -std.f32.floor(l.cam_y))
+    l.draw_tiles(mut g)
+    // The flag at the end.
+    let gy = l.end
+    let fy: f32 = 0.0
+    while fy < 250.0 && !l.solid(gy, fy) { fy += T }
+    g.color(b2d.hex(0xE8EEF8))
+    g.rect(gy + 14.0, fy - 58.0, 2.0, 58.0)
+    for i in 0..11u32 { let k = i.to_f32(); g.color(if i % 4 < 2 { b2d.hex(0xFF3B4E) } else { b2d.hex(0xD8283C) }); g.rect(gy + 16.0 + k * 2.0, std.f32.floor(fy - 57.0 + std.f32.sin(t * 6.0 - k * 0.6) * 1.6), 2.0, 14.0 - k * 0.6) }
+    for c in l.coins {
+        if !c.live || c.x < l.cam - 10.0 || c.x > l.cam + W + 10.0 { continue }
+        let w = std.f32.max(1.0, std.f32.floor(std.f32.abs(std.f32.cos(t * 4.0 + c.x * 0.03)) * 4.5))
+        let y = std.f32.floor(c.y)
+        let x = std.f32.floor(c.x)
+        g.color(b2d.hex(0x9A5A1E))
+        g.rect(x - w - 1.0, y - 4.0, w * 2.0 + 2.0, 8.0)
+        g.rect(x - w, y - 5.0, w * 2.0, 10.0)
+        g.color(b2d.hex(0xFFD23B))
+        g.rect(x - w, y - 4.0, w * 2.0, 8.0)
+        g.color(b2d.hex(0xFFF6B8))
+        g.rect(x - w, y - 4.0, std.f32.max(1.0, w * 0.5), 6.0)
+    }
+    for s in l.springs {
+        g.color(b2d.hex(0x5A6690))
+        g.rect(s.x - 6.0, s.y - 3.0, 12.0, 3.0)
+        g.color(b2d.hex(0xFF3B4E))
+        g.rect(s.x - 7.0, s.y - 7.0, 14.0, 3.0)
+        g.color(b2d.hex(0xC8D0E0))
+        g.rect(s.x - 4.0, s.y - 4.0, 8.0, 1.0)
+    }
+    g.color(b2d.hex(0xFFFFFF))
+    for s in l.slimes {
+        let k = std.f32.sin(t * 7.0 + s.x * 0.1) * 0.08
+        g.place(slime, b2d.Place { x: std.f32.floor(s.x), y: s.y + 1.0, sx: (if s.v > 0.0 { 1.0 } else { -1.0 }) * (1.0 + k), sy: if s.flat > 0.0 { 0.25 } else { 1.0 - k } })
+    }
+    if l.safe < 0.0 || (l.safe * 14.0).to_u32() % 2 == 0 {
+        let f: u64 = if !l.ground { 3 } else if std.f32.abs(l.vx) < 14.0 { 0 } else { [1u64, 0, 2, 0][(l.ran / 9.0).to_u64() % 4] }
+        let side: f32 = if l.left { -1.0 } else { 1.0 }
+        g.place(fox[f], b2d.Place { x: std.f32.floor(l.x), y: std.f32.floor(l.y) + 1.0, sx: side * (1.0 + l.squash * 0.2), sy: 1.0 - l.squash * 0.2 })
+    }
+    for d in l.dots { g.color(d.color.with_alpha(std.f32.min(1.0, d.left * 4.0))); dot(mut g, d.x, d.y, 2.0, 2.0) }
+    g.pop()
+    for i in 0..3u32 {
+        let x = 8.0 + i.to_f32() * 11.0
+        g.color(if i < l.hearts { b2d.hex(0xFF3B4E) } else { b2d.hex(0x2A1A2E).with_alpha(0.6) })
+        for part in [(1.0f32, 0.0f32, 3.0f32, 1.0f32), (5.0, 0.0, 3.0, 1.0), (0.0, 1.0, 9.0, 3.0), (1.0, 4.0, 7.0, 1.0), (2.0, 5.0, 5.0, 1.0), (3.0, 6.0, 3.0, 1.0), (4.0, 7.0, 1.0, 1.0)] {
+            let (px, py, pw, ph) = part
+            g.rect(x + px, 8.0 + py, pw, ph)
+        }
+    }
+}
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Hop", fit: .Scale { width: W, height: H }, filter: .Sharp, background: b2d.hex(0x000000) })?
+        defer g.close()
+        // The world goes on a small canvas. b2d makes it large with square pixels.
+        let screen = g.make_canvas(320, 180)
+        let fox = [draw_letters(mut g, "${FOX}${STAND}"), draw_letters(mut g, "${FOX}${RUN_A}"), draw_letters(mut g, "${FOX}${RUN_B}"), draw_letters(mut g, "${FOX}${FLY}")]
+        let slime = draw_letters(mut g, SLIME)
+        let jump = kit.tone(mut g, kit.Tone { from: 260.0, to: 620.0, long: 0.16, hard: 0.9, volume: 0.18 })
+        let coin = kit.tone(mut g, kit.Tone { from: 1320.0, to: 1760.0, long: 0.2, hard: 0.8, volume: 0.16 })
+        let squish = kit.tone(mut g, kit.Tone { from: 500.0, to: 120.0, long: 0.16, hard: 0.9, noise: 0.3, volume: 0.25 })
+        let ouch = kit.tone(mut g, kit.Tone { from: 330.0, to: 80.0, long: 0.4, hard: 1.0, volume: 0.25 })
+        let spring = kit.tone(mut g, kit.Tone { from: 200.0, to: 1100.0, long: 0.3, hard: 0.7, volume: 0.2 })
+        let won = kit.tone(mut g, kit.Tone { from: 520.0, to: 1040.0, long: 0.9, hard: 0.8, volume: 0.25 })
+        let seat = kit.Seat.new()
+        let l = Level.new(0, 3, 0)
+
+        while g.next() {
+            if seat.look(mut g) || l.hearts == 0 { l = Level.new(0, 3, 0) }
+            if l.won > 2.2 { l = Level.new(l.n + 1, 3, l.got) }
+            let heard = l.step(mut g, seat.taken)
+            if heard & 1 != 0 { g.play(jump) }
+            if heard & 2 != 0 { g.play(coin) }
+            if heard & 4 != 0 { g.play(squish) }
+            if heard & 8 != 0 { g.play(ouch) }
+            if heard & 16 != 0 { g.play(spring) }
+            if heard & 32 != 0 { g.play(won) }
+
+            g.begin_canvas(screen)
+            l.draw(mut g, fox, slime)
+            g.end_canvas()
+            g.color(b2d.hex(0xFFFFFF))
+            g.image(screen.image, 0.0, 0.0)
+
+            g.font_size(9.0)
+            g.color(b2d.hex(0x2A1A2E).with_alpha(0.7))
+            g.text("${l.got} coins", 47.6, 7.6)
+            g.text_in("Land ${l.n + 1}", 0.6, 7.6, W - 8.0, .Right)
+            g.color(b2d.hex(0xFFFFFF))
+            g.text("${l.got} coins", 47.0, 7.0)
+            g.text_in("Land ${l.n + 1}", 0.0, 7.0, W - 8.0, .Right)
+            if !seat.taken && seat.shown < 5.0 {
+                g.color(b2d.hex(0x2A1A2E).with_alpha(0.7))
+                g.round_rect(76.0, 148.0, 168.0, 24.0, 6.0)
+                g.color(b2d.hex(0xFFFFFF))
+                g.text_in("HOP", 0.0, 149.0, W, .Center)
+                g.font_size(6.5)
+                g.text_in("Arrow keys and Space  ·  Press Space to play", 0.0, 161.0, W, .Center)
+            }
+        }
+    }
+}

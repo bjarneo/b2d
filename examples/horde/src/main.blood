@@ -1,0 +1,684 @@
+/// Horde: one hero against thousands. The weapons shoot by themselves, and you only walk and choose.
+namespace horde
+
+const W: f32 = 1280.0
+const H: f32 = 720.0
+const MOST: u64 = 7000
+const CELL: f32 = 30.0
+const GX: u64 = 110
+const GY: u64 = 80
+const NONE: u32 = 0xFFFFFFFF
+
+@derive(Copy)
+struct Foe { x: f32, y: f32, px: f32, py: f32, kind: u32, life: f32, hit: f32, wait: f32, phase: f32 }
+@derive(Copy)
+struct Bolt { x: f32, y: f32, vx: f32, vy: f32, left: f32, holes: u32 }
+@derive(Copy)
+struct Gem { x: f32, y: f32, big: bool, pull: f32 }
+@derive(Copy)
+struct Bit { x: f32, y: f32, vx: f32, vy: f32, age: f32, size: f32, color: b2d.Color }
+@derive(Copy)
+struct Word { x: f32, y: f32, age: f32, n: u32 }
+@derive(Copy)
+struct Flash { x: f32, y: f32, age: f32, seed: f32 }
+
+const NAMES: [str; 5] = ["More bolts", "One more blade", "A stronger nova", "More lightning", "Quicker feet"]
+const LOOKS: [u32; 5] = [0x6FD3FF, 0xFFE14A, 0xFF8A3B, 0xB79CFF, 0x5DE68C]
+
+struct Night {
+    foes: Vec<Foe>
+    bolts: Vec<Bolt>
+    gems: Vec<Gem>
+    bits: Vec<Bit>
+    words: Vec<Word>
+    flashes: Vec<Flash>
+    head: Vec<u32>
+    after: Vec<u32>
+    x: f32
+    y: f32
+    face: f32
+    step: f32
+    life: f32
+    hurt: f32
+    time: f32
+    kills: u32
+    xp: f32
+    level: u32
+    has: [u32; 5]
+    bolt_wait: f32
+    nova_wait: f32
+    nova: f32
+    storm_wait: f32
+    come: f32
+    choose: u32
+    offer: [u64; 3]
+    shake: f32
+    over: f32
+}
+
+fn Night.new(mut g: b2d.Game, demo: bool) -> Night {
+    let n = Night {
+        foes: [], bolts: [], gems: [], bits: [], words: [], flashes: [], head: Vec.filled<u32>(GX * GY, NONE), after: Vec.filled<u32>(MOST, NONE)
+        x: 0.0, y: 0.0, face: 1.0, step: 0.0, life: 1.0, hurt: 0.0, time: 0.0, kills: 0, xp: 0.0, level: 1, has: [1, 0, 0, 0, 0]
+        bolt_wait: 0.0, nova_wait: 2.0, nova: 9.0, storm_wait: 1.0, come: 0.0, choose: 0, offer: [0, 1, 2], shake: 0.0, over: 0.0
+    }
+    if !demo { for _ in 0..40u32 { let far = g.random(330.0, 700.0); n.spawn(mut g, far) } }
+    // What plays by itself starts late in the night, when there is much to see.
+    if demo {
+        n.time = 150.0
+        n.level = 14
+        n.has = [5, 5, 3, 4, 2]
+        for _ in 0..2600u32 { let far = g.random(420.0, 1500.0); n.spawn(mut g, far) }
+    }
+    n
+}
+
+fn Night.spawn(mut n: Night, mut g: b2d.Game, far: f32) {
+    if n.foes.len() >= MOST { return }
+    let (s, c) = std.f32.sin_cos(g.random(0.0, 6.2832))
+    let late = std.f32.min(1.0, n.time / 160.0)
+    let kind: u32 = if g.chance(0.004 * late) { 3 } else if g.chance(0.3 * late) { 2 } else if g.chance(0.4) { 1 } else { 0 }
+    n.foes.push(Foe { x: n.x + c * far * 1.25, y: n.y + s * far, px: 0.0, py: 0.0, kind, life: match kind { 0 => 1.0, 1 => 2.0, 2 => 4.0, _ => 60.0 }, hit: 0.0, wait: 0.0, phase: g.random(0.0, 6.28) })
+}
+
+fn size(kind: u32) -> f32 { match kind { 0 => 11.0, 1 => 13.0, 2 => 14.0, _ => 38.0 } }
+
+/// Which cell of the grid holds a place. The grid moves with the hero.
+fn Night.cell(n: Night, x: f32, y: f32) -> u64 {
+    let i = (x - n.x) / CELL + GX.to_f32() / 2.0
+    let j = (y - n.y) / CELL + GY.to_f32() / 2.0
+    if i < 1.0 || j < 1.0 || i >= GX.to_f32() - 1.0 || j >= GY.to_f32() - 1.0 { return 0 }
+    j.to_u64() * GX + i.to_u64()
+}
+
+/// Hurt everyone in a circle, and push them away. Returns how many it met.
+fn Night.strike(mut n: Night, mut g: b2d.Game, x: f32, y: f32, r: f32, hurt: f32, push: f32, wait: f32, most: u32) -> u32 {
+    let met: u32 = 0
+    let reach = r + 14.0
+    let j0 = -(reach / CELL).to_i32() - 1
+    for j in j0..-j0 + 1 {
+        for i in j0..-j0 + 1 {
+            let at = n.cell(x + i.to_f32() * CELL, y + j.to_f32() * CELL)
+            if at == 0 { continue }
+            let k = n.head[at]
+            while k != NONE {
+                let i = k.to_u64()
+                k = n.after[i]
+                let f = n.foes[i]
+                if f.life <= 0.0 || f.wait > 0.0 && wait > 0.0 { continue }
+                let (dx, dy) = (f.x - x, f.y - y)
+                let far = std.f32.hypot(dx, dy) + 0.01
+                if far > r + size(f.kind) { continue }
+                f.life -= hurt
+                f.hit = 1.0
+                f.wait = wait
+                let soft: f32 = if f.kind == 3 { 0.12 } else { 1.0 }
+                f.px += dx / far * push * soft
+                f.py += dy / far * push * soft
+                n.foes[i] = f
+                if f.life <= 0.0 { n.fall(mut g, f) }
+                met += 1
+                if met >= most { return met }
+            }
+        }
+    }
+    met
+}
+
+fn skin(kind: u32) -> b2d.Color { match kind { 0 => b2d.hex(0x6FCF5B), 1 => b2d.hex(0x9B6BFF), 2 => b2d.hex(0xE9E4D0), _ => b2d.hex(0xE8384A) } }
+
+fn Night.fall(mut n: Night, mut g: b2d.Game, f: Foe) {
+    n.kills += 1
+    let many: u32 = if f.kind == 3 { 60 } else { 4 }
+    if n.bits.len() < 5000 {
+        for _ in 0..many {
+            let (s, c) = std.f32.sin_cos(g.random(0.0, 6.2832))
+            let v = g.random(30.0, 210.0)
+            n.bits.push(Bit { x: f.x, y: f.y, vx: c * v + f.px * 0.4, vy: s * v + f.py * 0.4, age: 0.0, size: g.random(2.0, 5.5), color: skin(f.kind) })
+        }
+    }
+    if f.kind == 3 || g.chance(0.5) { if n.gems.len() < 900 { n.gems.push(Gem { x: f.x, y: f.y, big: f.kind == 3, pull: 0.0 }) } }
+    if f.kind == 3 { n.shake = 10.0 }
+}
+
+/// Where to walk: away from the thick of it, and to the gems.
+fn Night.think(n: Night) -> (f32, f32) {
+    let (mx, my) = (0.0f32, 0.0f32)
+    for j in 0..11u32 {
+        for i in 0..11u32 {
+            let (dx, dy) = ((i.to_f32() - 5.0) * CELL, (j.to_f32() - 5.0) * CELL)
+            let far = std.f32.hypot(dx, dy) + 20.0
+            let k = n.head[n.cell(n.x + dx, n.y + dy)]
+            if k != NONE && far < 190.0 {
+                let pull = 5000.0 / (far * far)
+                mx -= dx / far * pull
+                my -= dy / far * pull
+            }
+        }
+    }
+    for q in n.gems {
+        let (dx, dy) = (q.x - n.x, q.y - n.y)
+        let far = std.f32.hypot(dx, dy) + 30.0
+        if far < 420.0 {
+            mx += dx / far * 9.0 / far
+            my += dy / far * 9.0 / far
+        }
+    }
+    // A slow circle, so that the hero never stands.
+    let t = n.time * 0.35
+    mx += std.f32.cos(t) * 0.55
+    my += std.f32.sin(t) * 0.55
+    let l = std.f32.hypot(mx, my) + 0.001
+    (mx / l, my / l)
+}
+
+/// Returns what there is to hear: 1 a bolt, 2 a nova, 4 lightning, 8 a new level, 16 a wound.
+fn Night.play(mut n: Night, mut g: b2d.Game, taken: bool) -> u32 {
+    let dt = g.dt()
+    let heard: u32 = 0
+    n.time += dt
+    n.hurt = std.f32.max(0.0, n.hurt - dt * 3.0)
+    n.shake *= std.f32.exp(-7.0 * dt)
+    let (mx, my) = if taken { kit.steer(g) } else { n.think() }
+    let quick = 175.0 + n.has[4].to_f32() * 22.0
+    if n.over > 0.0 {
+        n.over += dt
+        quick = 0.0
+    }
+    n.x += mx * quick * dt
+    n.y += my * quick * dt
+    n.step += std.f32.hypot(mx, my) * quick * dt
+    if std.f32.abs(mx) > 0.1 { n.face = if mx > 0.0 { 1.0 } else { -1.0 } }
+
+    // The night brings more and more of them.
+    let want = std.f32.min(MOST.to_f32(), 60.0 + n.time * 9.0 + n.time * n.time * 0.16)
+    n.come += dt * want * 0.35
+    while n.come > 1.0 {
+        n.come -= 1.0
+        if n.foes.len().to_f32() < want { let far = g.random(780.0, 1000.0); n.spawn(mut g, far) }
+    }
+
+    // A grid tells quickly who stands near whom.
+    for k in 0..n.head.len() { n.head[k] = NONE }
+    for i in 0..n.foes.len() {
+        let f = n.foes[i]
+        let at = n.cell(f.x, f.y)
+        n.after[i] = n.head[at]
+        n.head[at] = i.to_u32()
+    }
+    let wound: f32 = 0.0
+    for i in 0..n.foes.len() {
+        let f = n.foes[i]
+        let (dx, dy) = (n.x - f.x, n.y - f.y)
+        let far = std.f32.hypot(dx, dy) + 0.01
+        // Those who are left behind come again from the other side.
+        if far > 1500.0 {
+            f.x += dx * 1.7
+            f.y += dy * 1.7
+            n.foes[i] = f
+            continue
+        }
+        let v: f32 = match f.kind { 0 => 62.0, 1 => 98.0, 2 => 78.0, _ => 54.0 }
+        let r = size(f.kind)
+        let (sx, sy) = (0.0f32, 0.0f32)
+        let at = n.cell(f.x, f.y)
+        if at != 0 {
+            let seen: u32 = 0
+            for near in [at - GX - 1, at - GX, at - GX + 1, at - 1, at, at + 1, at + GX - 1, at + GX, at + GX + 1] {
+                let k = n.head[near]
+                while k != NONE && seen < 14 {
+                    let o = n.foes[k.to_u64()]
+                    if k.to_u64() != i {
+                        let (ox, oy) = (f.x - o.x, f.y - o.y)
+                        let d = ox * ox + oy * oy
+                        let room = r + size(o.kind) - 2.0
+                        if d < room * room {
+                            let d = std.f32.sqrt(d) + 0.01
+                            let k = (room - d) / d * (if o.kind == 3 { 1.0 } else if f.kind == 3 { 0.02 } else { 0.5 })
+                            sx += ox * k
+                            sy += oy * k
+                        }
+                        seen += 1
+                    }
+                    k = n.after[k.to_u64()]
+                }
+            }
+        }
+        let close = far < r + 12.0
+        let go = if close { 0.0 } else { v }
+        f.x += (dx / far * go + f.px) * dt + std.f32.max(-3.0, std.f32.min(3.0, sx * 0.3))
+        f.y += (dy / far * go + f.py) * dt + std.f32.max(-3.0, std.f32.min(3.0, sy * 0.3))
+        let slow = 1.0 / (1.0 + 7.0 * dt)
+        f.px *= slow
+        f.py *= slow
+        f.hit = std.f32.max(0.0, f.hit - dt * 7.0)
+        f.wait -= dt
+        if close { wound += if f.kind == 3 { 0.5 } else { 0.05 } }
+        n.foes[i] = f
+    }
+    if n.over == 0.0 {
+        n.life = std.f32.min(1.0, n.life + dt * 0.03 - std.f32.min(wound, 0.9) * dt)
+        if wound > 0.0 && n.hurt == 0.0 {
+            n.hurt = 1.0
+            heard |= 16
+        }
+        if n.life <= 0.0 { n.over = 0.001 }
+
+        // Bolts fly to the nearest foe.
+        n.bolt_wait -= dt
+        if n.bolt_wait <= 0.0 {
+            n.bolt_wait = 0.42
+            let (best, bx, by) = (520.0f32, 0.0f32, 0.0f32)
+            for f in n.foes {
+                let far = std.f32.hypot(f.x - n.x, f.y - n.y)
+                if far < best { best = far; bx = f.x; by = f.y }
+            }
+            if best < 520.0 {
+                let a = std.f32.atan2(by - n.y, bx - n.x)
+                let many = n.has[0]
+                for k in 0..many {
+                    let (s, c) = std.f32.sin_cos(a + (k.to_f32() - (many.to_f32() - 1.0) / 2.0) * 0.16)
+                    n.bolts.push(Bolt { x: n.x + c * 20.0, y: n.y - 8.0 + s * 20.0, vx: c * 620.0, vy: s * 620.0, left: 0.95, holes: 2 + n.level / 4 })
+                }
+                heard |= 1
+            }
+        }
+        // Blades turn around the hero.
+        let blades = n.has[1]
+        for k in 0..blades {
+            let (s, c) = std.f32.sin_cos(n.time * 3.3 + k.to_f32() * 6.2832 / blades.to_f32())
+            let r = 92.0 + blades.to_f32() * 6.0
+            let _ = n.strike(mut g, n.x + c * r, n.y + s * r, 20.0, 1.6, 210.0, 0.22, 60)
+        }
+        n.nova_wait -= dt
+        if n.has[2] > 0 && n.nova_wait <= 0.0 {
+            n.nova_wait = 3.6
+            n.nova = 0.0
+            heard |= 2
+        }
+        if n.nova < 1.0 {
+            let r0 = n.nova * (190.0 + n.has[2].to_f32() * 50.0)
+            n.nova += dt * 1.9
+            // The wave meets those that stand in its ring now.
+            for k in 0..24u32 {
+                let (s, c) = std.f32.sin_cos(k.to_f32() * 0.2618)
+                let _ = n.strike(mut g, n.x + c * r0, n.y + s * r0, 30.0, 1.5 + n.has[2].to_f32(), 430.0, 0.3, 90)
+            }
+        }
+        n.storm_wait -= dt
+        if n.has[3] > 0 && n.storm_wait <= 0.0 && n.foes.len() > 0 {
+            n.storm_wait = 1.5 / n.has[3].to_f32()
+            for _ in 0..30u32 {
+                let f = n.foes[g.random_below(n.foes.len())]
+                if std.f32.abs(f.x - n.x) < 620.0 && std.f32.abs(f.y - n.y) < 360.0 {
+                    n.flashes.push(Flash { x: f.x, y: f.y, age: 0.0, seed: g.random(0.0, 99.0) })
+                    let _ = n.strike(mut g, f.x, f.y, 56.0, 7.0, 260.0, 0.0, 200)
+                    n.shake = std.f32.max(n.shake, 3.0)
+                    heard |= 4
+                    break
+                }
+            }
+        }
+    }
+    for i in 0..n.bolts.len() {
+        let b = n.bolts[i]
+        b.x += b.vx * dt
+        b.y += b.vy * dt
+        b.left -= dt
+        let met = n.strike(mut g, b.x, b.y, 11.0, 2.2, 130.0, 0.08, b.holes)
+        b.holes -= std.num.min(met, b.holes)
+        if b.holes == 0 { b.left = 0.0 }
+        n.bolts[i] = b
+    }
+    n.bolts.retain({ (b) -> bool => b.left > 0.0 })
+    n.foes.retain({ (f) -> bool => f.life > 0.0 })
+
+    for q in mut n.gems {
+        let (dx, dy) = (n.x - q.x, n.y - q.y)
+        let far = std.f32.hypot(dx, dy) + 0.01
+        if far < 120.0 || q.pull > 0.0 {
+            q.pull += dt * 900.0
+            let go = std.f32.min(far, q.pull * dt)
+            q.x += dx / far * go
+            q.y += dy / far * go
+        }
+        if far < 18.0 {
+            n.xp += (if q.big { 12.0 } else { 1.0 }) / (6.0 + n.level.to_f32() * 6.0)
+            q.pull = -1.0
+        }
+    }
+    n.gems.retain({ (q) -> bool => q.pull >= 0.0 })
+    if n.xp >= 1.0 && n.over == 0.0 {
+        n.xp = 0.0
+        n.level += 1
+        let first = g.random_below(5)
+        n.offer = [first, (first + 1 + g.random_below(2)) % 5, (first + 3 + g.random_below(2)) % 5]
+        n.life = std.f32.min(1.0, n.life + 0.25)
+        heard |= 8
+        if taken { n.choose = 1 } else { n.has[n.offer[g.random_below(3)]] += 1 }
+    }
+    for b in mut n.bits {
+        b.age += dt * 2.0
+        b.x += b.vx * dt
+        b.y += b.vy * dt
+        let slow = 1.0 / (1.0 + 5.0 * dt)
+        b.vx *= slow
+        b.vy *= slow
+    }
+    n.bits.retain({ (b) -> bool => b.age < 1.0 })
+    for f in mut n.flashes { f.age += dt * 3.5 }
+    n.flashes.retain({ (f) -> bool => f.age < 1.0 })
+    heard
+}
+
+/// How much light falls on a place: the lamp of the hero, and the lightning.
+fn Night.lit(n: Night, x: f32, y: f32) -> f32 {
+    let far = std.f32.hypot(x - n.x, (y - n.y) * 1.2)
+    let k = std.f32.max(0.2, 1.12 - far / 720.0)
+    for f in n.flashes {
+        let d = std.f32.abs(x - f.x) + std.f32.abs(y - f.y)
+        if d < 320.0 { k += (1.0 - d / 320.0) * (1.0 - f.age) * 0.9 }
+    }
+    std.f32.min(1.25, k)
+}
+fn dim(c: b2d.Color, k: f32) -> b2d.Color { b2d.Color { r: std.f32.min(1.0, c.r * k), g: std.f32.min(1.0, c.g * k), b: std.f32.min(1.0, c.b * (0.12 + k * 0.92)) } }
+
+fn Night.grass(n: Night, x: f32, y: f32) -> b2d.Color {
+    dim(b2d.hex(0x24523F).mix(b2d.hex(0x3C7A45), b2d.noise(x * 0.004 + 400.0, y * 0.004 + 400.0, 1)), n.lit(x, y))
+}
+
+fn Night.draw_ground(n: Night, mut g: b2d.Game, white: b2d.Image, half_w: f32, half_h: f32) needs { b2d.Host } {
+    let i0 = std.f32.floor((n.x - half_w) / 64.0)
+    let j0 = std.f32.floor((n.y - half_h) / 64.0)
+    let (nx, ny) = ((half_w / 32.0).to_u32() + 2, (half_h / 32.0).to_u32() + 2)
+    for j in 0..ny {
+        for i in 0..nx {
+            let (x, y) = ((i0 + i.to_f32()) * 64.0, (j0 + j.to_f32()) * 64.0)
+            // Colours flow between the corners, so the light has no edges.
+            g.quad(white,
+                b2d.Corner { x, y, color: n.grass(x, y) }, b2d.Corner { x: x + 64.0, y, color: n.grass(x + 64.0, y) }
+                b2d.Corner { x: x + 64.0, y: y + 64.0, color: n.grass(x + 64.0, y + 64.0) }, b2d.Corner { x, y: y + 64.0, color: n.grass(x, y + 64.0) })
+        }
+    }
+    for j in 0..ny {
+        for i in 0..nx {
+            let (x, y) = ((i0 + i.to_f32()) * 64.0, (j0 + j.to_f32()) * 64.0)
+            let d = b2d.Random.new(((x + 400000.0) / 64.0).to_u64() * 7919 + ((y + 400000.0) / 64.0).to_u64() * 104729)
+            let k = n.lit(x, y)
+            for _ in 0..2u32 {
+                let (a, b) = (x + d.range(0.0, 64.0), y + d.range(0.0, 64.0))
+                if d.chance(0.12) {
+                    g.color(dim(b2d.hex(0xFFF0B8), k))
+                    g.circle(a, b, 3.0)
+                    g.color(dim(b2d.hex(0xFF9AB8), k))
+                    for q in 0..4u32 { let (s, c) = std.f32.sin_cos(q.to_f32() * 1.57); g.circle(a + c * 4.0, b + s * 4.0, 2.4) }
+                } else if d.chance(0.1) {
+                    g.color(dim(b2d.hex(0x7F8A94), k))
+                    g.ellipse(a, b, d.range(6.0, 13.0), d.range(4.0, 8.0))
+                } else {
+                    g.color(dim(b2d.hex(0x5FA356), k))
+                    g.line_width(2.0)
+                    g.line(a, b, a - 3.0, b - 8.0)
+                    g.line(a + 2.0, b, a + 3.0, b - 10.0)
+                    g.line(a + 4.0, b, a + 9.0, b - 7.0)
+                }
+            }
+        }
+    }
+}
+
+fn draw_foe(mut g: b2d.Game, f: Foe, t: f32, k: f32, look: f32) needs { b2d.Host } {
+    let r = size(f.kind)
+    let hop = std.f32.abs(std.f32.sin(t * (if f.kind == 1 { 9.0 } else { 6.0 }) + f.phase))
+    let up = f.y - r * 0.55 - hop * (if f.kind == 1 { 7.0 } else { 3.5 })
+    g.color(b2d.hex(0x04100E).with_alpha(0.4))
+    g.ellipse(f.x, f.y + r * 0.45, r * 0.95, r * 0.36)
+    let c = dim(skin(f.kind), k).mix(b2d.hex(0xFFFFFF), f.hit * 0.85)
+    let dark = dim(skin(f.kind).mix(b2d.hex(0x140A2A), 0.55), k)
+    let eye = if f.kind == 2 { b2d.hex(0x180C20) } else if f.kind == 3 { b2d.hex(0xFFE14A) } else { b2d.hex(0xFFF6D8) }
+    match f.kind {
+        0 => {
+            g.color(dark)
+            g.ellipse(f.x, up + 1.0, r + 2.0 - hop * 1.5, r * 0.86 + hop * 2.0 + 1.5)
+            g.color(c)
+            g.ellipse(f.x, up, r - hop * 1.5, r * 0.86 + hop * 2.0)
+        }
+        1 => {
+            let flap = std.f32.sin(t * 16.0 + f.phase) * 8.0
+            g.color(dark)
+            g.triangle(f.x - 5.0, up - 3.0, f.x - 21.0, up - 6.0 - flap, f.x - 7.0, up + 7.0)
+            g.triangle(f.x + 5.0, up - 3.0, f.x + 21.0, up - 6.0 - flap, f.x + 7.0, up + 7.0)
+            g.color(c)
+            g.circle(f.x, up, r * 0.72)
+        }
+        2 => {
+            g.color(dark)
+            g.round_rect(f.x - 8.0, up + 3.0, 16.0, 11.0, 3.0)
+            g.color(c)
+            g.circle(f.x, up - 3.0, r * 0.82)
+            g.round_rect(f.x - 6.5, up + 3.0, 13.0, 8.0, 2.0)
+        }
+        _ => {
+            g.color(dark)
+            g.round_rect(f.x - r, up - r * 0.8, r * 2.0, r * 1.75, 20.0)
+            g.color(c)
+            g.round_rect(f.x - r + 3.0, up - r * 0.8 + 2.0, r * 2.0 - 6.0, r * 1.6, 18.0)
+            g.color(dim(b2d.hex(0xFFF0D0), k))
+            g.triangle(f.x - r * 0.8, up - r * 0.5, f.x - r * 0.35, up - r * 0.72, f.x - r * 0.95, up - r * 1.25)
+            g.triangle(f.x + r * 0.8, up - r * 0.5, f.x + r * 0.35, up - r * 0.72, f.x + r * 0.95, up - r * 1.25)
+        }
+    }
+    g.color(eye)
+    let e = r * 0.3
+    let ey = up - r * 0.18
+    g.circle(f.x - e + look, ey, r * 0.17)
+    g.circle(f.x + e + look, ey, r * 0.17)
+}
+
+fn Night.draw_hero(n: Night, mut g: b2d.Game) needs { b2d.Host } {
+    let hop = std.f32.abs(std.f32.sin(n.step * 0.06)) * 5.0
+    let (x, y) = (n.x, n.y - hop)
+    g.color(b2d.hex(0x04100E).with_alpha(0.5))
+    g.ellipse(n.x, n.y + 14.0, 15.0, 6.0)
+    let c = b2d.hex(0x3B7BFF).mix(b2d.hex(0xFF3B4E), n.hurt)
+    g.color(b2d.hex(0x122A66))
+    g.polygon([x - 14.0, y + 14.0, x - 9.0, y - 10.0, x + 9.0, y - 10.0, x + 14.0, y + 14.0])
+    g.color(c)
+    g.polygon([x - 11.0, y + 12.0, x - 7.0, y - 10.0, x + 7.0, y - 10.0, x + 11.0, y + 12.0])
+    g.color(b2d.hex(0xFFD9B0))
+    g.circle(x, y - 15.0, 9.5)
+    g.color(b2d.hex(0x1B1B2E))
+    g.circle(x + n.face * 2.0 - 3.0, y - 15.0, 1.8)
+    g.circle(x + n.face * 2.0 + 3.5, y - 15.0, 1.8)
+    g.color(c)
+    g.triangle(x - 14.0, y - 18.0, x + 14.0, y - 18.0, x - n.face * 5.0, y - 44.0)
+    g.color(b2d.hex(0xFFE14A))
+    g.line_width(3.0)
+    g.line(x - 12.0, y - 19.0, x + 12.0, y - 19.0)
+}
+
+fn Night.draw(n: Night, mut g: b2d.Game, white: b2d.Image, glow: b2d.Image, zoom: f32) needs { b2d.Host } {
+    let t = n.time
+    let (hw, hh) = (W / 2.0 / zoom, H / 2.0 / zoom)
+    n.draw_ground(mut g, white, hw, hh)
+    for q in n.gems {
+        let c = if q.big { b2d.hex(0xFFE14A) } else { b2d.hex(0x4FE3FF) }
+        let r: f32 = if q.big { 9.0 } else { 5.5 }
+        let y = q.y + std.f32.sin(t * 4.0 + q.x) * 2.0
+        g.color(c.mix(b2d.hex(0x000000), 0.35))
+        g.polygon([q.x, y - r * 1.4, q.x + r, y, q.x, y + r * 1.4, q.x - r, y])
+        g.color(c.mix(b2d.hex(0xFFFFFF), 0.4))
+        g.triangle(q.x, y - r * 1.2, q.x, y, q.x - r * 0.8, y)
+    }
+    if n.nova < 1.0 {
+        let r = n.nova * (190.0 + n.has[2].to_f32() * 50.0)
+        g.blend(.Add)
+        g.color(b2d.hex(0xFF8A3B).with_alpha(0.35 * (1.0 - n.nova)))
+        g.circle(n.x, n.y, r)
+        g.line_width(16.0 * (1.0 - n.nova) + 3.0)
+        g.color(b2d.hex(0xFFD23B).with_alpha(1.0 - n.nova))
+        g.circle_line(n.x, n.y, r)
+        g.blend(.Alpha)
+    }
+    // Row by row from the back, so that who is nearer stands in front.
+    let j_hero = GY / 2
+    for j in 1..GY - 1 {
+        if std.f32.abs((j.to_f32() - GY.to_f32() / 2.0) * CELL) > hh + 60.0 { continue }
+        for i in 1..GX - 1 {
+            let k = n.head[j * GX + i]
+            while k != NONE {
+                if k.to_u64() < n.foes.len() {
+                    let f = n.foes[k.to_u64()]
+                    if std.f32.abs(f.x - n.x) < hw + 40.0 { draw_foe(mut g, f, t, n.lit(f.x, f.y), std.f32.max(-2.5, std.f32.min(2.5, (n.x - f.x) * 0.02))) }
+                }
+                k = n.after[k.to_u64()]
+            }
+        }
+        if j == j_hero && n.over == 0.0 { n.draw_hero(mut g) }
+    }
+    for b in n.bits {
+        g.color(b.color.with_alpha(1.0 - b.age))
+        g.circle(b.x, b.y, b.size * (1.0 - b.age * 0.6))
+    }
+    let blades = n.has[1]
+    let r = 92.0 + blades.to_f32() * 6.0
+    g.blend(.Add)
+    g.color(b2d.hex(0xFFC27A).with_alpha(0.16))
+    kit.light(mut g, glow, n.x, n.y, 430.0)
+    if n.over == 0.0 {
+        for k in 0..blades {
+            let a = n.time * 3.3 + k.to_f32() * 6.2832 / blades.to_f32()
+            g.color(b2d.hex(0xFFE14A).with_alpha(0.35))
+            g.line_width(13.0)
+            g.arc(n.x, n.y, r + 6.0, a - 0.55, a)
+        }
+    }
+    for b in n.bolts {
+        g.color(b2d.hex(0x3BC9FF).with_alpha(0.6))
+        kit.light(mut g, glow, b.x, b.y, 34.0)
+        g.color(b2d.hex(0xDDF6FF))
+        g.line_width(6.0)
+        g.line(b.x, b.y, b.x - b.vx * 0.035, b.y - b.vy * 0.035)
+    }
+    for f in n.flashes {
+        let k = 1.0 - f.age
+        g.color(b2d.hex(0xB79CFF).with_alpha(0.7 * k))
+        kit.light(mut g, glow, f.x, f.y, 150.0)
+        let line: Vec<f32> = []
+        for i in 0..10u32 {
+            let q = i.to_f32()
+            line.push(f.x + (b2d.noise(q * 1.7, f.seed, 4) - 0.5) * 90.0 * std.f32.min(1.0, (9.0 - q) * 0.4))
+            line.push(f.y - (9.0 - q) * 48.0)
+        }
+        g.color(b2d.hex(0x9B6BFF).with_alpha(0.6 * k))
+        g.line_width(11.0)
+        g.lines(line)
+        g.color(b2d.hex(0xFFFFFF).with_alpha(k))
+        g.line_width(4.0)
+        g.lines(line)
+    }
+    g.blend(.Alpha)
+    if n.over == 0.0 {
+        for k in 0..blades {
+            let (s, c) = std.f32.sin_cos(n.time * 3.3 + k.to_f32() * 6.2832 / blades.to_f32())
+            g.push()
+            g.move_by(n.x + c * r, n.y + s * r)
+            g.turn(std.f32.atan2(s, c) + 1.9)
+            g.color(b2d.hex(0xF4F8FF))
+            g.polygon([-5.0, 16.0, -5.0, -14.0, 0.0, -24.0, 5.0, -14.0, 5.0, 16.0])
+            g.color(b2d.hex(0xFFD23B))
+            g.round_rect(-9.0, 13.0, 18.0, 5.0, 2.0)
+            g.pop()
+        }
+    }
+}
+
+fn Night.draw_cards(mut n: Night, mut g: b2d.Game) needs { b2d.Host } {
+    g.color(b2d.hex(0x04040F).with_alpha(0.6))
+    g.rect(0.0, 0.0, W, H)
+    g.color(b2d.hex(0xFFFFFF))
+    g.font_size(44.0)
+    g.text_in("Level ${n.level}: choose one", 0.0, 150.0, W, .Center)
+    let m = g.mouse()
+    for i in 0..3u64 {
+        let x = 250.0 + i.to_f32() * 270.0
+        let over = m.x > x && m.x < x + 240.0 && m.y > 250.0 && m.y < 480.0
+        let c = b2d.hex(LOOKS[n.offer[i]])
+        g.color(c.mix(b2d.hex(0x04040F), if over { 0.55 } else { 0.75 }))
+        g.round_rect(x, 250.0, 240.0, 230.0, 18.0)
+        g.color(c)
+        g.line_width(if over { 5.0 } else { 2.0 })
+        g.rect_line(x, 250.0, 240.0, 230.0, 18.0)
+        g.circle(x + 120.0, 330.0, 36.0)
+        g.color(b2d.hex(0xFFFFFF))
+        g.font_size(34.0)
+        g.text_in("${i + 1}", x, 309.0, 240.0, .Center)
+        g.font_size(20.0)
+        g.text_in(NAMES[n.offer[i]], x, 400.0, 240.0, .Center)
+        g.font_size(14.0)
+        g.text_in("now ${n.has[n.offer[i]]}", x, 434.0, 240.0, .Center)
+        let key = match i { 0 => g.pressed(.N1), 1 => g.pressed(.N2), _ => g.pressed(.N3) }
+        if key || (over && g.mouse_pressed(.Left)) {
+            n.has[n.offer[i]] += 1
+            n.choose = 0
+            return
+        }
+    }
+}
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Horde", fit: .Scale { width: W, height: H } })?
+        defer g.close()
+        let glow = kit.glow(mut g)
+        let white = g.make_image(4, 4, Vec.filled<u8>(64, 255)).part(1.0, 1.0, 2.0, 2.0)
+        let shoot = kit.tone(mut g, kit.Tone { from: 800.0, to: 400.0, long: 0.1, hard: 0.1, volume: 0.14 })
+        let wave = kit.tone(mut g, kit.Tone { from: 400.0, to: 40.0, long: 0.8, noise: 0.6, volume: 0.6 })
+        let bang = kit.tone(mut g, kit.Tone { from: 3000.0, to: 60.0, long: 0.6, noise: 0.9, volume: 0.5 })
+        let up = kit.tone(mut g, kit.Tone { from: 400.0, to: 1600.0, long: 0.6, hard: 0.2, volume: 0.4 })
+        let ouch = kit.tone(mut g, kit.Tone { from: 220.0, to: 90.0, long: 0.2, hard: 0.8, volume: 0.3 })
+        let seat = kit.Seat.new()
+        let n = Night.new(mut g, true)
+        let zoom: f32 = 0.86
+
+        while g.next() {
+            if seat.look(mut g) || n.over > 3.5 { n = Night.new(mut g, !seat.taken) }
+            if n.choose == 0 {
+                let heard = n.play(mut g, seat.taken)
+                if heard & 1 != 0 { g.play(shoot) }
+                if heard & 2 != 0 { g.play(wave) }
+                if heard & 4 != 0 { let pitch = g.random(0.8, 1.4); g.play_with(bang, b2d.Play { pitch }) }
+                if heard & 8 != 0 { g.play(up) }
+                if heard & 16 != 0 { g.play(ouch) }
+            }
+            g.camera(n.x + g.random(-n.shake, n.shake), n.y - 10.0 + g.random(-n.shake, n.shake), zoom, 0.0)
+            n.draw(mut g, white, glow, zoom)
+            g.reset()
+
+            let s = g.stats()
+            g.color(b2d.hex(0x04040F).with_alpha(0.6))
+            g.rect(0.0, 0.0, W, 10.0)
+            g.round_rect(20.0, 22.0, 250.0, 88.0, 12.0)
+            g.color(b2d.hex(0x4FE3FF))
+            g.rect(0.0, 0.0, W * n.xp, 8.0)
+            g.color(b2d.hex(0xFFFFFF))
+            g.font_size(30.0)
+            g.text("${n.foes.len()} foes", 36.0, 27.0)
+            g.font_size(14.0)
+            g.color(b2d.hex(0xB8C4D8))
+            g.text("${n.kills} down   ·   level ${n.level}", 37.0, 64.0)
+            g.text("${s.quads} shapes in ${s.draws} draws", 37.0, 84.0)
+            g.color(b2d.hex(0x04040F).with_alpha(0.7))
+            g.round_rect(W / 2.0 - 32.0, H / 2.0 + 34.0, 64.0, 9.0, 4.0)
+            g.color(b2d.hex(0xFF3B4E).mix(b2d.hex(0x5DE68C), n.life))
+            g.round_rect(W / 2.0 - 30.0, H / 2.0 + 36.0, 6.0 + 54.0 * std.f32.max(0.0, n.life), 5.0, 2.5)
+            if n.choose > 0 { n.draw_cards(mut g) }
+            if n.over > 0.0 {
+                g.color(b2d.hex(0xFFFFFF))
+                g.font_size(60.0)
+                g.text_in("The night won", 0.0, 220.0, W, .Center)
+            }
+            seat.sign(mut g, "HORDE", "WASD to walk  ·  the weapons shoot by themselves", b2d.hex(0xFFFFFF))
+        }
+    }
+}

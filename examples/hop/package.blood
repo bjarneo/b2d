@@ -1,0 +1,10 @@
+Package {
+    name: "hop"
+    src: "src"
+    entry: "hop.main"
+    caps: []
+    deps: [
+        Dep { name: "b2d", allow_ffi: true, caps: [] }
+        Dep { name: "kit", allow_ffi: true, caps: [] }
+    ]
+}

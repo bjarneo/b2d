@@ -363,3 +363,56 @@ unsigned long b2d_shot(char *to, unsigned long cap, unsigned *frame) {
 	*frame = (unsigned)SDL_atoi(s);
 	return give(path + 1, to, cap);
 }
+
+/* B2D_SIZE=1920x1080 opens the window in another size than the game asks for. */
+void b2d_size(int *w, int *h) {
+	const char *s = SDL_getenv("B2D_SIZE");
+	const char *x = s ? strchr(s, 'x') : 0;
+	int a = x ? SDL_atoi(s) : 0, b = x ? SDL_atoi(x + 1) : 0;
+	if (a < 16 || b < 16 || a > 16384 || b > 16384) return;
+	*w = a;
+	*h = b;
+}
+
+/* B2D_FILM=600:film.y4m writes the first 600 pictures to a file or a pipe, as video that every tool reads. */
+static SDL_IOStream *film;
+unsigned b2d_film(int w, int h) {
+	const char *s = SDL_getenv("B2D_FILM");
+	const char *path = s ? strchr(s, ':') : 0;
+	int n = path && path[1] ? SDL_atoi(s) : 0;
+	if (n < 1) return 0;
+	film = SDL_IOFromFile(path + 1, "wb");
+	if (!film) return 0;
+	SDL_IOprintf(film, "YUV4MPEG2 W%d H%d F60:1 Ip A1:1 C444\n", w, h);
+	return (unsigned)n;
+}
+/* The rows come from the bottom to the top, with 4 bytes for each pixel. Returns 0 when nobody reads any more. */
+int b2d_film_add(const unsigned char *from, unsigned long size, int w, int h) {
+	size_t n = (size_t)w * h;
+	unsigned char *to, *y, *u, *v;
+	int ok;
+	if (!film || w < 1 || h < 1 || size < n * 4 || !(to = SDL_malloc(n * 3))) return 0;
+	y = to;
+	u = to + n;
+	v = u + n;
+	for (int row = h - 1; row >= 0; row--) {
+		const unsigned char *p = from + (size_t)row * w * 4;
+		for (int x = 0; x < w; x++) {
+			/* The colours of HD video, BT.709. */
+			int r = p[x * 4], g = p[x * 4 + 1], b = p[x * 4 + 2];
+			y[x] = (unsigned char)((11966 * r + 40254 * g + 4064 * b + 1081344) >> 16);
+			u[x] = (unsigned char)((-6596 * r - 22189 * g + 28785 * b + 8421376) >> 16);
+			v[x] = (unsigned char)((28785 * r - 26145 * g - 2640 * b + 8421376) >> 16);
+		}
+		y += w;
+		u += w;
+		v += w;
+	}
+	ok = SDL_WriteIO(film, "FRAME\n", 6) == 6 && SDL_WriteIO(film, to, n * 3) == n * 3;
+	SDL_free(to);
+	return ok;
+}
+void b2d_film_end(void) {
+	if (film) SDL_CloseIO(film);
+	film = 0;
+}
