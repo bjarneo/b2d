@@ -138,7 +138,9 @@ fn Race.step(mut r: Race, mut g: b2d.Game, taken: bool, mut smoke: b2d.Particles
             let (sx, sy) = kit.steer(g)
             wheel = sx
             gas = std.f32.max(-sy, g.trigger(0, .Right)) - g.trigger(0, .Left)
-            hand = g.down(.Space) || g.pad_down(0, .A)
+            if g.pad_down(0, .A) { gas = 1.0 }
+            if g.pad_down(0, .B) { gas = -1.0 }
+            hand = g.down(.Space) || g.pad_down(0, .X) || g.pad_down(0, .RightShoulder)
         }
         if r.time < 0.0 { gas = 0.0; wheel = 0.0 }
         let (s, k) = std.f32.sin_cos(c.angle)
@@ -358,25 +360,27 @@ fn Race.draw_signs(r: Race, mut g: b2d.Game) needs { b2d.Host } {
     let c = r.cars[0]
     let n = r.place_of(0)
     let white = b2d.hex(0xFFFFFF)
+    // Small text grows on a small screen, and the plates grow with it.
+    let small = std.f32.max(18.0, 13.0 / g.pixels())
     g.color(b2d.hex(0x10182A).with_alpha(0.62))
-    g.round_rect(22.0, 20.0, 224.0, 92.0, 16.0)
+    g.round_rect(22.0, 20.0, 116.0 + small * 6.0, 92.0, 16.0)
     g.round_rect(W - 236.0, 20.0, 214.0, 168.0, 16.0)
     g.round_rect(W - 206.0, H - 92.0, 184.0, 70.0, 16.0)
     g.color(b2d.hex(0xFFC93B))
     g.font_size(56.0)
     g.text("${n}", 42.0, 30.0)
     g.color(white)
-    g.font_size(18.0)
+    g.font_size(small)
     g.text(match n { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" }, 80.0, 38.0)
     g.text("Lap ${std.num.max(1, std.num.min(c.lap, LAPS))} of ${LAPS}", 122.0, 38.0)
     let t = std.f32.max(0.0, if c.done > 0.0 { c.done } else { r.time })
     let cents = ((t - std.f32.floor(t)) * 10.0).to_u32()
-    g.text("${t.to_u32()}.${cents} s", 122.0, 66.0)
+    g.text("${t.to_u32()}.${cents} s", 122.0, 40.0 + small * 1.45)
     g.font_size(36.0)
-    g.text_in("${(std.f32.hypot(c.vx, c.vy) * 0.36).to_u32()}", W - 206.0, H - 84.0, 108.0, .Right)
-    g.font_size(15.0)
-    g.text("km/h", W - 90.0, H - 62.0)
-    g.text_in("Drift ${r.shown.to_u32()}", W - 236.0, 162.0, 214.0, .Center)
+    g.text_in("${(std.f32.hypot(c.vx, c.vy) * 0.36).to_u32()}", W - 206.0, H - 84.0, 174.0 - std.f32.max(15.0, 13.0 / g.pixels()) * 2.7, .Right)
+    kit.font(mut g, 15.0)
+    g.text_in("km/h", W - 206.0, H - 47.0 - small * 0.83, 172.0, .Right)
+    g.text_in("Drift ${r.shown.to_u32()}", W - 236.0, 177.0 - small * 0.83, 214.0, .Center)
 
     // The whole road, small.
     let k = 182.0 / WX
@@ -445,7 +449,7 @@ pub fn main() fails { b2d.Error } {
                 seed += 1
                 r = Race.new(seed)
             }
-            let squeal = r.step(mut g, seat.taken, mut smoke, skid)
+            let squeal = if seat.paused { 0.0 } else { r.step(mut g, seat.taken, mut smoke, skid) }
             let v = std.f32.hypot(r.cars[0].vx, r.cars[0].vy)
             g.change_loop(hum, b2d.Play { volume: 0.22, pitch: 0.7 + v * 0.0034 })
             g.change_loop(tyres, b2d.Play { volume: squeal * 0.16, pitch: 0.9 + squeal * 0.2 })
@@ -454,7 +458,7 @@ pub fn main() fails { b2d.Error } {
             r.draw(mut g, white, glow, smoke, skid)
             g.reset()
             r.draw_signs(mut g)
-            seat.sign(mut g, "DRIFT", "Arrow keys drive  ·  Space is the handbrake", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "DRIFT", "Arrow keys drive  ·  Space is the handbrake", "A is gas  ·  B is the brake  ·  X is the handbrake", b2d.hex(0xFFFFFF))
         }
     }
 }

@@ -167,6 +167,7 @@ fn Field.step(mut f: Field, mut g: b2d.Game, taken: bool) -> u32 needs { b2d.Hos
 
     let (mx, my, aim, fire) = f.think()
     let bomb = false
+    let nearest = aim
     if taken {
         let (kx, ky) = kit.steer(g)
         mx = kx
@@ -178,9 +179,13 @@ fn Field.step(mut f: Field, mut g: b2d.Game, taken: bool) -> u32 needs { b2d.Hos
         if std.f32.hypot(sx, sy) > 0.3 {
             aim = std.f32.atan2(sy, sx)
             fire = true
-        }
+        } else if g.pad_down(0, .A) {
+            // Without a second stick, the ship looks for the nearest one.
+            aim = nearest
+            fire = true
+        } else if g.has_pad(0) && !fire { aim = if std.f32.hypot(mx, my) > 0.2 { std.f32.atan2(my, mx) } else { f.aim } }
         // The Space that starts the game is not a bomb.
-        bomb = f.time > 0.3 && (g.pressed(.Space) || g.pad_pressed(0, .RightShoulder))
+        bomb = f.time > 0.3 && (g.pressed(.Space) || g.pad_pressed(0, .RightShoulder) || g.pad_pressed(0, .B))
     }
     if f.over > 0.0 {
         f.over += dt
@@ -425,7 +430,7 @@ pub fn main() fails { b2d.Error } {
 
         while g.next() {
             if seat.look(mut g) || f.over > 3.0 { f = Field.new() }
-            let heard = f.step(mut g, seat.taken)
+            let heard = if seat.paused { 0 } else { f.step(mut g, seat.taken) }
             if heard & 1 != 0 { g.play(shoot) }
             if heard & 2 != 0 { let pitch = g.random(0.7, 1.3); g.play_with(hit, b2d.Play { pitch, pan: (f.x / W - 0.5) * 0.6 }) }
             if heard & 4 != 0 { g.play(great) }
@@ -451,7 +456,7 @@ pub fn main() fails { b2d.Error } {
             g.color(b2d.hex(0xFFFFFF))
             g.font_size(30.0)
             g.text("${f.score}", 28.0, 20.0)
-            g.font_size(15.0)
+            kit.font(mut g, 15.0)
             g.color(b2d.hex(0x8C96FF))
             g.text("x${f.times}   best ${best}", 30.0, 56.0)
             g.color(b2d.hex(0xFFFFFF))
@@ -464,7 +469,7 @@ pub fn main() fails { b2d.Error } {
                 g.font_size(64.0)
                 g.text_in("GAME OVER", 0.0, 290.0, W, .Center)
             }
-            seat.sign(mut g, "SWARM", "WASD move  ·  mouse aims and shoots  ·  Space is a bomb", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "SWARM", "WASD move  ·  mouse aims and shoots  ·  Space is a bomb", "Move  ·  A shoots  ·  B is a bomb", b2d.hex(0xFFFFFF))
         }
     }
 }

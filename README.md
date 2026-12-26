@@ -104,7 +104,7 @@ So your code can place 100,000 images in half a millisecond. Measure your own co
 
 ## Install
 
-You need Linux, an x86-64 processor with AVX2, and a graphics driver with OpenGL 4.5.
+You need Linux and a graphics driver with OpenGL 4.5 or OpenGL ES 3.1. The processor can be x86-64 or 64-bit ARM.
 
 1. Install the compiler, version 0.0.22, from [blood-lang.org](https://blood-lang.org). Then check that your terminal finds it:
 

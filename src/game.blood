@@ -14,6 +14,8 @@ pub struct Setup {
     filter: Filter = Filter.Smooth
     /// The colour behind everything.
     background: Color = Color { r: 0.05, g: 0.05, b: 0.07, a: 1.0 }
+    /// With `.Scale`: also show what the game draws outside its size, where the window has another form.
+    spill: bool = false
     /// Show one frame for each picture of the screen.
     vsync: bool = true
     resizable: bool = true
@@ -124,35 +126,26 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     if packed != 0 { Shim.stop(packed - 1) }
     // SDL_INIT_VIDEO and GAMEPAD.
     if !Sdl.init(0x2020) { fail .NoWindow { why: sdl_error() } }
-    let _ = Sdl.attribute(0x5, 1)
-    let _ = Sdl.attribute(0x6, 0)
-    let _ = Sdl.attribute(0x7, 0)
-    let _ = Sdl.attribute(0x11, 4)
-    let _ = Sdl.attribute(0x12, 5)
-    let _ = Sdl.attribute(0x14, 1)
-    // b2d checks what it asks of OpenGL, so the driver does not have to.
-    let _ = Sdl.attribute(0x19, 1)
     // SDL_WINDOW_OPENGL and HIGH_PIXEL_DENSITY.
     let flags: u64 = 0x2002
     if set.resizable { flags |= 0x20 }
     if set.fullscreen { flags |= 1 }
     Shim.size(mut set.width, mut set.height)
-    let window = Shim.window(std.bytes.of_str(set.title), set.width, set.height, flags)
-    if window == 0 { fail .NoWindow { why: sdl_error() } }
-    let context = Sdl.create_context(window)
-    if context == 0 {
-        Sdl.destroy_window(window)
-        fail .OldDriver
+    // B2D_GL=es or B2D_GL=45 asks for one of them. Without it, b2d takes the first that works.
+    let want = Shim.want_gl()
+    let es = want == 31
+    let (window, context) = open_window(set, flags, if es { 31 } else { 45 })?
+    if context == 0 && want == 0 {
+        es = true
+        let (w, c) = open_window(set, flags, 31)?
+        window = w
+        context = c
     }
-    let major: i32 = 0
-    let minor: i32 = 0
-    Gl.get_integer(0x821B, mut major)
-    Gl.get_integer(0x821C, mut minor)
-    if major * 10 + minor < 45 { fail .OldDriver }
+    if context == 0 { fail .OldDriver }
     let _ = Sdl.vsync(if set.vsync { 1 } else { 0 })
-    let s = Stream.new()
+    let s = Stream.new(es)
     s.start()
-    let program = make_program(PIXEL_MAIN)?
+    let program = make_program(PIXEL_MAIN, es)?
     Gl.use_program(program)
     let at: [u8; 1024] = [0; 1024]
     let shot_frame: u32 = 0
@@ -173,38 +166,83 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     move g
 }
 
+/// A window with OpenGL 4.5 or OpenGL ES 3.1. The second number is 0 if the driver does not have it, and
+/// then there is no window either: a window belongs to one kind of OpenGL.
+fn open_window(set: Setup, flags: u64, version: i32) -> (u64, u64) needs { Host } fails { Error } {
+    let _ = Sdl.attribute(0x5, 1)
+    let _ = Sdl.attribute(0x6, 0)
+    let _ = Sdl.attribute(0x7, 0)
+    let _ = Sdl.attribute(0x11, version / 10)
+    let _ = Sdl.attribute(0x12, version % 10)
+    // The core profile, or OpenGL ES.
+    let _ = Sdl.attribute(0x14, if version == 31 { 4 } else { 1 })
+    // b2d checks what it asks of OpenGL, so the driver does not have to.
+    let _ = Sdl.attribute(0x19, 1)
+    let window = Shim.window(std.bytes.of_str(set.title), set.width, set.height, flags)
+    if window == 0 {
+        // Some systems look for the driver when the window opens.
+        if version == 45 { return (0, 0) }
+        fail .NoWindow { why: sdl_error() }
+    }
+    let context = Sdl.create_context(window)
+    if context != 0 {
+        let major: i32 = 0
+        let minor: i32 = 0
+        Gl.get_integer(0x821B, mut major)
+        Gl.get_integer(0x821C, mut minor)
+        if major * 10 + minor >= version { return (window, context) }
+        let _ = Sdl.destroy_context(context)
+    }
+    Sdl.destroy_window(window)
+    (0, 0)
+}
+
 /// The parts of OpenGL that stay the same.
 fn Stream.start(mut s: Stream) needs { Host } {
     Gl.enable(0x0BE2)
     Gl.blend_func(1, 0x0303)
     Gl.pixel_store(0x0CF5, 1)
     Gl.pixel_store(0x0D05, 1)
+    let vao: u32 = 0
+    Gl.new_vaos(1, mut vao)
+    Gl.bind_vao(vao)
     s.make(PART_FIRST)
+    Gl.new_buffers(1, mut s.sizes)
+    Gl.buffer_base(UNIFORM, 0, s.sizes)
+    Gl.buffer_empty(UNIFORM, 256, 0, STREAM_DRAW)
+    if s.es {
+        // The numbers of a quad, and those of the one after it.
+        let fields: [(i32, u32); 5] = [(4, 0), (4, 16), (2, 32), (4, 40), (3, 64)]
+        for i in 0..5u32 {
+            let (n, at) = fields[i.to_u64()]
+            Gl.field_on(i)
+            Gl.field_form(i, n, 0x1405, at)
+            Gl.field_from(i, 0)
+        }
+        Gl.field_step(0, 1)
+        return
+    }
     let idx: Vec<u16> = Vec.with_capacity(MOST * 6)
     for q in 0..MOST {
         let b = (q * 4).to_u16()
         for k in [0u16, 1, 2, 2, 1, 3] { idx.push(b + k) }
     }
     let ibo: u32 = 0
-    Gl.create_buffers(1, mut ibo)
-    Gl.buffer_indices(ibo, MOST * 12, idx, 0)
-    let vao: u32 = 0
-    Gl.create_vaos(1, mut vao)
-    Gl.vao_elements(vao, ibo)
-    Gl.bind_vao(vao)
-    Gl.create_buffers(1, mut s.sizes)
-    // GL_DYNAMIC_STORAGE_BIT, and GL_UNIFORM_BUFFER.
-    Gl.buffer_empty(s.sizes, 256, 0, 0x100)
-    Gl.buffer_base(0x8A11, 0, s.sizes)
+    Gl.new_buffers(1, mut ibo)
+    Gl.bind_buffer(ELEMENTS, ibo)
+    Gl.buffer_indices(ELEMENTS, MOST * 12, idx, STATIC_DRAW)
 }
 
 /// Compile the program with this end of its pixel shader.
-fn make_program(end: str) -> u32 needs { Host } fails { Error } {
+fn make_program(end: str, es: bool) -> u32 needs { Host } fails { Error } {
     let log: [u8; 2048] = [0; 2048]
     let n: i32 = 0
-    let v = Shim.shader(0x8B31, std.bytes.of_str(VERTEX), mut log, mut n)
+    let head = if es { HEAD_ES } else { HEAD_45 }
+    let from = if es { FROM_FIELDS } else { FROM_LIST }
+    let first = "${head}${from}${VERTEX}"
+    let v = Shim.shader(0x8B31, std.bytes.of_str(first), mut log, mut n)
     if v == 0 { fail .BadShader { why: said(log, n.to_u64()) } }
-    let source = "${PIXEL_HEAD}${end}"
+    let source = "${head}${PIXEL_HEAD}${end}"
     let f = Shim.shader(0x8B30, std.bytes.of_str(source), mut log, mut n)
     if f == 0 {
         Gl.delete_shader(v)
@@ -276,10 +314,38 @@ fn Game.begin(mut g: Game) needs { Host } {
     g.blend(.Alpha)
 }
 
+/// Make the bars beside a scaled picture clean.
+fn Game.wipe_bars(mut g: Game) needs { Host } {
+    let x = g.base.x.to_i32()
+    let y = g.base.y.to_i32()
+    if g.set.spill || (x <= 0 && y <= 0) { return }
+    g.no_clip()
+    let c = g.set.background
+    Gl.clear_color(c.r * c.a, c.g * c.a, c.b * c.a, c.a)
+    Gl.enable(0x0C11)
+    // Where the picture ends, in pixels. One more is dark rather than half of one too many.
+    let wide = std.f32.floor(g.w * g.base.a + 0.5).to_i32()
+    let high = std.f32.floor(g.h * g.base.a + 0.5).to_i32()
+    if x > 0 {
+        Gl.scissor(0, 0, x, g.ph)
+        Gl.clear(0x4000)
+        Gl.scissor(x + wide, 0, g.pw, g.ph)
+        Gl.clear(0x4000)
+    }
+    if y > 0 {
+        Gl.scissor(0, g.ph - y, g.pw, y)
+        Gl.clear(0x4000)
+        Gl.scissor(0, 0, g.pw, std.num.max(0, g.ph - y - high))
+        Gl.clear(0x4000)
+    }
+    Gl.disable(0x0C11)
+}
+
 /// Show the frame and start the next one. Returns `false` when the player closes the window, or after `quit`.
 pub fn Game.next(mut g: Game) -> bool needs { Host } {
     if g.started {
         g.s.submit()
+        g.wipe_bars()
         g.work = (Sdl.ticks() - g.then).to_f64() / 1000000.0
         if g.most > 0.0 && !g.even {
             // The display can add a short wait of its own, so this one ends a little early.
@@ -344,6 +410,9 @@ pub fn Game.quit(mut g: Game) { g.open = false }
 @inline pub fn Game.width(g: Game) -> f32 { g.w }
 /// The height of the picture in the game's units.
 @inline pub fn Game.height(g: Game) -> f32 { g.h }
+/// How many pixels of the screen one unit of the game has. On a small screen it is less than 1:
+/// text of 14 / g.pixels() is always 14 pixels high.
+@inline pub fn Game.pixels(g: Game) -> f32 { g.base.a }
 
 /// What the last frame cost.
 @derive(Copy, Show)

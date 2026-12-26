@@ -51,6 +51,8 @@ struct Night {
     storm_wait: f32
     come: f32
     choose: u32
+    /// The card that the gamepad points at.
+    card: u64
     offer: [u64; 3]
     shake: f32
     over: f32
@@ -60,7 +62,7 @@ fn Night.new(mut g: b2d.Game, demo: bool) -> Night {
     let n = Night {
         foes: [], bolts: [], gems: [], bits: [], words: [], flashes: [], head: Vec.filled<u32>(GX * GY, NONE), after: Vec.filled<u32>(MOST, NONE)
         x: 0.0, y: 0.0, face: 1.0, step: 0.0, life: 1.0, hurt: 0.0, time: 0.0, kills: 0, xp: 0.0, level: 1, has: [1, 0, 0, 0, 0]
-        bolt_wait: 0.0, nova_wait: 2.0, nova: 9.0, storm_wait: 1.0, come: 0.0, choose: 0, offer: [0, 1, 2], shake: 0.0, over: 0.0
+        bolt_wait: 0.0, nova_wait: 2.0, nova: 9.0, storm_wait: 1.0, come: 0.0, choose: 0, card: 1, offer: [0, 1, 2], shake: 0.0, over: 0.0
     }
     if !demo { for _ in 0..40u32 { let far = g.random(330.0, 700.0); n.spawn(mut g, far) } }
     // What plays by itself starts late in the night, when there is much to see.
@@ -600,9 +602,14 @@ fn Night.draw_cards(mut n: Night, mut g: b2d.Game) needs { b2d.Host } {
     g.font_size(44.0)
     g.text_in("Level ${n.level}: choose one", 0.0, 150.0, W, .Center)
     let m = g.mouse()
+    let (go, _) = kit.step(g)
+    if go < 0 && n.card > 0 { n.card -= 1 }
+    if go > 0 && n.card < 2 { n.card += 1 }
     for i in 0..3u64 {
         let x = 250.0 + i.to_f32() * 270.0
-        let over = m.x > x && m.x < x + 240.0 && m.y > 250.0 && m.y < 480.0
+        let under = m.x > x && m.x < x + 240.0 && m.y > 250.0 && m.y < 480.0
+        if under && (m.dx != 0.0 || m.dy != 0.0) { n.card = i }
+        let over = n.card == i
         let c = b2d.hex(LOOKS[n.offer[i]])
         g.color(c.mix(b2d.hex(0x04040F), if over { 0.55 } else { 0.75 }))
         g.round_rect(x, 250.0, 240.0, 230.0, 18.0)
@@ -613,12 +620,12 @@ fn Night.draw_cards(mut n: Night, mut g: b2d.Game) needs { b2d.Host } {
         g.color(b2d.hex(0xFFFFFF))
         g.font_size(34.0)
         g.text_in("${i + 1}", x, 309.0, 240.0, .Center)
-        g.font_size(20.0)
+        kit.font(mut g, 20.0)
         g.text_in(NAMES[n.offer[i]], x, 400.0, 240.0, .Center)
-        g.font_size(14.0)
+        kit.font(mut g, 14.0)
         g.text_in("now ${n.has[n.offer[i]]}", x, 434.0, 240.0, .Center)
         let key = match i { 0 => g.pressed(.N1), 1 => g.pressed(.N2), _ => g.pressed(.N3) }
-        if key || (over && g.mouse_pressed(.Left)) {
+        if key || (under && g.mouse_pressed(.Left)) || (over && (g.pressed(.Enter) || g.pressed(.Space) || g.pad_pressed(0, .A))) {
             n.has[n.offer[i]] += 1
             n.choose = 0
             return
@@ -643,7 +650,7 @@ pub fn main() fails { b2d.Error } {
 
         while g.next() {
             if seat.look(mut g) || n.over > 3.5 { n = Night.new(mut g, !seat.taken) }
-            if n.choose == 0 {
+            if n.choose == 0 && !seat.paused {
                 let heard = n.play(mut g, seat.taken)
                 if heard & 1 != 0 { g.play(shoot) }
                 if heard & 2 != 0 { g.play(wave) }
@@ -658,16 +665,17 @@ pub fn main() fails { b2d.Error } {
             let s = g.stats()
             g.color(b2d.hex(0x04040F).with_alpha(0.6))
             g.rect(0.0, 0.0, W, 10.0)
-            g.round_rect(20.0, 22.0, 250.0, 88.0, 12.0)
+            let small = std.f32.max(14.0, 13.0 / g.pixels())
+            g.round_rect(20.0, 22.0, 236.0 + (small - 14.0) * 16.0, 46.0 + small * 3.0, 12.0)
             g.color(b2d.hex(0x4FE3FF))
             g.rect(0.0, 0.0, W * n.xp, 8.0)
             g.color(b2d.hex(0xFFFFFF))
             g.font_size(30.0)
             g.text("${n.foes.len()} foes", 36.0, 27.0)
-            g.font_size(14.0)
+            g.font_size(small)
             g.color(b2d.hex(0xB8C4D8))
             g.text("${n.kills} down   ·   level ${n.level}", 37.0, 64.0)
-            g.text("${s.quads} shapes in ${s.draws} draws", 37.0, 84.0)
+            g.text("${s.quads} shapes in ${s.draws} draws", 37.0, 64.0 + small * 1.4)
             g.color(b2d.hex(0x04040F).with_alpha(0.7))
             g.round_rect(W / 2.0 - 32.0, H / 2.0 + 34.0, 64.0, 9.0, 4.0)
             g.color(b2d.hex(0xFF3B4E).mix(b2d.hex(0x5DE68C), n.life))
@@ -678,7 +686,7 @@ pub fn main() fails { b2d.Error } {
                 g.font_size(60.0)
                 g.text_in("The night won", 0.0, 220.0, W, .Center)
             }
-            seat.sign(mut g, "HORDE", "WASD to walk  ·  the weapons shoot by themselves", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "HORDE", "WASD to walk  ·  the weapons shoot by themselves", "Walk  ·  the weapons shoot by themselves", b2d.hex(0xFFFFFF))
         }
     }
 }

@@ -31,10 +31,12 @@ fn Game.tell_view(mut g: Game) needs { Host } {
 pub fn Game.make_canvas(mut g: Game, w: u32, h: u32) -> Canvas needs { Host } {
     let i = g.make_image(w, h, Vec.zeroed_u8(w.to_u64() * h.to_u64() * 4))
     // It has no smaller copies of itself: they would be old after every change.
-    Gl.tex_param(i.t.id, 0x2801, if g.set.filter is .Sharp { 0x2600 } else { 0x2601 })
+    Gl.tex_param(TEXTURE, 0x2801, if g.set.filter is .Sharp { 0x2600 } else { 0x2601 })
     let fbo: u32 = 0
-    Gl.create_fbos(1, mut fbo)
-    Gl.fbo_tex(fbo, 0x8CE0, i.t.id, 0)
+    Gl.new_fbos(1, mut fbo)
+    Gl.bind_fbo(0x8D40, fbo)
+    Gl.fbo_tex(0x8D40, 0x8CE0, TEXTURE, i.t.id, 0)
+    Gl.bind_fbo(0x8D40, g.target.fbo)
     Canvas { fbo, image: i }
 }
 
@@ -93,7 +95,7 @@ pub struct Shader { priv id: u32 }
 /// It gets the colour that b2d would use, and returns another one. `look(uv)` reads the image,
 /// and `value(0)` to `value(31)` are the numbers that the game sets.
 pub fn Game.make_shader(mut g: Game, code: str) -> Shader needs { Host } fails { Error } {
-    let id = make_program("${PIXEL_OWN}${code}${PIXEL_OWN_END}")?
+    let id = make_program("${PIXEL_OWN}${code}${PIXEL_OWN_END}", g.s.es)?
     g.programs.push(id)
     Shader { id }
 }

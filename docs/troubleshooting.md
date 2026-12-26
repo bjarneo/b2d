@@ -5,7 +5,7 @@
 | Message | What to do |
 |---|---|
 | `NoWindow` | The system could not open a window. The message has its reason. |
-| `OldDriver` | Update the graphics driver. b2d needs OpenGL 4.5. |
+| `OldDriver` | Update the graphics driver. b2d needs OpenGL 4.5 or OpenGL ES 3.1. |
 | `NoFile` | Check the name and the folder. Large and small letters are different. |
 | `BadFile` | Save the file in another format, such as PNG or Ogg. |
 | `BadShader` | The message tells the line and the mistake. |
@@ -27,6 +27,19 @@
 - Check the order. A large box that you draw last hides everything.
 - Call `g.reset()` after `g.camera`, before you draw the score.
 - Check that `pop` comes after each `push`.
+
+## The picture is wrong on one computer
+
+b2d draws with OpenGL 4.5. If the driver does not have it, b2d draws with OpenGL ES 3.1. The pictures are the same. To find the driver that has the mistake, try each of them:
+
+```sh
+B2D_GL=45 ./mygame
+B2D_GL=es ./mygame
+```
+
+## The program stops with `Illegal instruction`
+
+The processor is older than the one that the game was built for. Build it for [all processors](sharing.md#build-for-other-computers).
 
 ## Images are blurred
 

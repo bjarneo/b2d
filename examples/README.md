@@ -7,7 +7,11 @@ blood pkg fetch
 blood run swarm.main --release
 ```
 
-F11 shows the keys again. Escape ends the game. Until you press a key, the ten games play themselves.
+Until you press a key, the ten games play themselves.
+
+You can play all ten with a gamepad: each game shows its buttons when one is connected. P or Start is a pause, F11 shows the keys again, and Escape or Back and Start together end the game.
+
+You can also play them without the compiler. Each [release](https://github.com/bjarneo/b2d/releases) has the ten games as `.b2d` files for x86-64 and for 64-bit ARM. Make the file a program with `chmod +x`, and start it.
 
 ## Start here
 
@@ -27,9 +31,9 @@ F11 shows the keys again. Escape ends the game. Until you press a key, the ten g
 | [cavern](cavern/src/main.blood) | WASD, the mouse | Lights and shadows, a cave from random numbers, a way through it |
 | [dunes](dunes/src/main.blood) | Arrow keys | Wheels and joints, ground from noise, a camera, colours that change |
 | [drift](drift/src/main.blood) | Arrow keys, Space | Cars, a smooth road through points, a canvas that remembers |
-| [siege](siege/src/main.blood) | The mouse | Bodies that break, blasts, how to aim |
+| [siege](siege/src/main.blood) | The mouse, or Up, Down and Space | Bodies that break, blasts, how to aim |
 | [hop](hop/src/main.blood) | Arrow keys, Space | Pixel art from text, tiles, a jump that feels good |
 | [pulse](pulse/src/main.blood) | D, F, J, K | A song from numbers, the beat, a road into the distance |
-| [gems](gems/src/main.blood) | The mouse | A board, smooth movement, a saved score |
+| [gems](gems/src/main.blood) | The mouse, or arrow keys and Space | A board, smooth movement, a saved score |
 
 [kit](kit/src/kit.blood) is what the ten games share: sounds from numbers, soft light, glow, and the seat for the player. Copy what you need.

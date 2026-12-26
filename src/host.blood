@@ -11,31 +11,41 @@ pub shareable extern service Gl {
     fn blend_func(src: u32, dst: u32) = "glBlendFunc"
     fn scissor(x: i32, y: i32, w: i32, h: i32) = "glScissor"
     fn viewport(x: i32, y: i32, w: i32, h: i32) = "glViewport"
-    fn create_buffers(n: i32, mut b: u32) = "glCreateBuffers"
+    fn new_buffers(n: i32, mut b: u32) = "glGenBuffers"
     fn delete_buffers(n: i32, @ptr b: [u32]) = "glDeleteBuffers"
-    fn buffer_empty(b: u32, n: u64, data: u64, flags: u32) = "glNamedBufferStorage"
-    fn buffer_indices(b: u32, n: u64, @ptr data: [u16], flags: u32) = "glNamedBufferStorage"
-    fn buffer_floats(b: u32, at: u64, n: u64, @ptr data: [f32]) = "glNamedBufferSubData"
+    fn bind_buffer(kind: u32, b: u32) = "glBindBuffer"
     fn buffer_base(kind: u32, at: u32, b: u32) = "glBindBufferBase"
-    fn map_range(b: u32, at: u64, n: u64, flags: u32) -> u64 = "glMapNamedBufferRange"
-    fn create_vaos(n: i32, mut v: u32) = "glCreateVertexArrays"
+    fn buffer_empty(kind: u32, n: u64, data: u64, usage: u32) = "glBufferData"
+    fn buffer_indices(kind: u32, n: u64, @ptr data: [u16], usage: u32) = "glBufferData"
+    fn buffer_floats(kind: u32, at: u64, n: u64, @ptr data: [f32]) = "glBufferSubData"
+    fn new_vaos(n: i32, mut v: u32) = "glGenVertexArrays"
     fn bind_vao(v: u32) = "glBindVertexArray"
-    fn vao_elements(v: u32, buf: u32) = "glVertexArrayElementBuffer"
+    // Only OpenGL 4.5 has these.
+    fn buffer_storage(kind: u32, n: u64, data: u64, flags: u32) = "glBufferStorage"
+    fn map_range(kind: u32, at: u64, n: u64, flags: u32) -> u64 = "glMapBufferRange"
     fn draw(mode: u32, n: i32, kind: u32, at: u64, base: i32) = "glDrawElementsBaseVertex"
+    // For OpenGL ES 3.1.
+    fn field_on(i: u32) = "glEnableVertexAttribArray"
+    fn field_form(i: u32, n: i32, kind: u32, at: u32) = "glVertexAttribIFormat"
+    fn field_from(i: u32, from: u32) = "glVertexAttribBinding"
+    fn field_step(from: u32, every: u32) = "glVertexBindingDivisor"
+    fn fields(from: u32, b: u32, at: u64, step: i32) = "glBindVertexBuffer"
+    fn draw_many(mode: u32, first: i32, n: i32, many: i32) = "glDrawArraysInstanced"
     fn fence(c: u32, f: u32) -> u64 = "glFenceSync"
     fn wait_sync(s: u64, f: u32, t: u64) -> u32 = "glClientWaitSync"
     fn delete_sync(s: u64) = "glDeleteSync"
-    fn create_textures(t: u32, n: i32, mut id: u32) = "glCreateTextures"
+    fn new_textures(n: i32, mut id: u32) = "glGenTextures"
     fn delete_textures(n: i32, @ptr id: [u32]) = "glDeleteTextures"
-    fn bind_unit(u: u32, t: u32) = "glBindTextureUnit"
-    fn tex_storage(t: u32, l: i32, f: u32, w: i32, h: i32) = "glTextureStorage2D"
-    fn tex_sub(t: u32, l: i32, x: i32, y: i32, w: i32, h: i32, f: u32, k: u32, @ptr p: [u8]) = "glTextureSubImage2D"
-    fn tex_param(t: u32, p: u32, v: i32) = "glTextureParameteri"
-    fn tex_mips(t: u32) = "glGenerateTextureMipmap"
-    fn create_fbos(n: i32, mut f: u32) = "glCreateFramebuffers"
+    fn unit(u: u32) = "glActiveTexture"
+    fn bind_texture(kind: u32, t: u32) = "glBindTexture"
+    fn tex_storage(kind: u32, l: i32, f: u32, w: i32, h: i32) = "glTexStorage2D"
+    fn tex_sub(kind: u32, l: i32, x: i32, y: i32, w: i32, h: i32, f: u32, k: u32, @ptr p: [u8]) = "glTexSubImage2D"
+    fn tex_param(kind: u32, p: u32, v: i32) = "glTexParameteri"
+    fn tex_mips(kind: u32) = "glGenerateMipmap"
+    fn new_fbos(n: i32, mut f: u32) = "glGenFramebuffers"
     fn delete_fbos(n: i32, @ptr f: [u32]) = "glDeleteFramebuffers"
     fn bind_fbo(t: u32, f: u32) = "glBindFramebuffer"
-    fn fbo_tex(f: u32, a: u32, t: u32, l: i32) = "glNamedFramebufferTexture"
+    fn fbo_tex(t: u32, a: u32, kind: u32, id: u32, l: i32) = "glFramebufferTexture2D"
     fn read_pixels(x: i32, y: i32, w: i32, h: i32, f: u32, k: u32, @ptr mut p: [u8]) = "glReadPixels"
     fn pixel_store(p: u32, v: i32) = "glPixelStorei"
     fn create_program() -> u32 = "glCreateProgram"
@@ -79,6 +89,11 @@ pub shareable extern service Sdl {
 /// The parts written in C, in `native/shim.c`: only they touch raw memory.
 pub shareable extern service Shim {
     fn stream(to: u64, @ptr from: [One], n: u64) = "b2d_stream"
+    fn room(n: u64) -> u64 = "b2d_room"
+    fn room_done(at: u64) = "b2d_room_done"
+    fn copy(to: u64, @ptr from: [One], n: u64) = "b2d_copy"
+    fn send(room: u64, at: u64, n: u64) = "b2d_send"
+    fn want_gl() -> i32 = "b2d_want_gl"
     fn shader(kind: u32, src: [u8], mut log: [u8], mut n: i32) -> u32 = "b2d_shader"
     fn link(p: u32, mut log: [u8], mut n: i32) -> i32 = "b2d_link"
     fn error(mut to: [u8]) -> u64 = "b2d_sdl_error"
@@ -144,7 +159,7 @@ pub bundle Host = { Gl, Sdl, Shim, Box }
 pub enum Error {
     /// No window: the reason that the system gave.
     NoWindow { why: str }
-    /// The graphics driver does not have OpenGL 4.5.
+    /// The graphics driver has no OpenGL 4.5 and no OpenGL ES 3.1.
     OldDriver
     /// There is no such file, or it cannot be read.
     NoFile { path: str }

@@ -165,18 +165,19 @@ pub fn Game.make_image(mut g: Game, w: u32, h: u32, move pixels: Vec<u8>) -> Ima
         if a != 255 { for k in 0..3 { pixels[i * 4 + k] = ((pixels[i * 4 + k].to_u32() * a + 127) / 255).to_u8() } }
     }
     let id: u32 = 0
-    Gl.create_textures(0x0DE1, 1, mut id)
+    Gl.new_textures(1, mut id)
+    edit_texture(id)
     let sharp = g.set.filter is .Sharp
     let levels: i32 = 1
     let most = if w > h { w } else { h }
     if !sharp { while most >> levels.to_u32() != 0 { levels += 1 } }
-    Gl.tex_storage(id, levels, 0x8058, w.to_i32(), h.to_i32())
-    Gl.tex_sub(id, 0, 0, 0, w.to_i32(), h.to_i32(), 0x1908, 0x1401, pixels)
-    if levels > 1 { Gl.tex_mips(id) }
-    Gl.tex_param(id, 0x2801, if sharp { 0x2600 } else { 0x2703 })
-    Gl.tex_param(id, 0x2800, if sharp { 0x2600 } else { 0x2601 })
-    Gl.tex_param(id, 0x2802, 0x812F)
-    Gl.tex_param(id, 0x2803, 0x812F)
+    Gl.tex_storage(TEXTURE, levels, 0x8058, w.to_i32(), h.to_i32())
+    Gl.tex_sub(TEXTURE, 0, 0, 0, w.to_i32(), h.to_i32(), 0x1908, 0x1401, pixels)
+    if levels > 1 { Gl.tex_mips(TEXTURE) }
+    Gl.tex_param(TEXTURE, 0x2801, if sharp { 0x2600 } else { 0x2703 })
+    Gl.tex_param(TEXTURE, 0x2800, if sharp { 0x2600 } else { 0x2601 })
+    Gl.tex_param(TEXTURE, 0x2802, 0x812F)
+    Gl.tex_param(TEXTURE, 0x2803, 0x812F)
     let t = Texture { id, w: w.to_f32(), h: h.to_f32() }
     Image { t, q0: 0, q1: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, ox: 0.0, oy: 0.0 }.part(0.0, 0.0, t.w, t.h)
 }
@@ -194,8 +195,9 @@ pub fn Game.update_image(mut g: Game, i: Image, x: u32, y: u32, w: u32, h: u32, 
         for k in 0..3 { g.mixed[n * 4 + k] = if a == 255 { pixels[n * 4 + k] } else { ((pixels[n * 4 + k].to_u32() * a + 127) / 255).to_u8() } }
         g.mixed[n * 4 + 3] = a.to_u8()
     }
-    Gl.tex_sub(i.t.id, 0, i.x.to_i32() + x.to_i32(), i.y.to_i32() + y.to_i32(), w.to_i32(), h.to_i32(), 0x1908, 0x1401, g.mixed)
-    if !(g.set.filter is .Sharp) { Gl.tex_mips(i.t.id) }
+    edit_texture(i.t.id)
+    Gl.tex_sub(TEXTURE, 0, i.x.to_i32() + x.to_i32(), i.y.to_i32() + y.to_i32(), w.to_i32(), h.to_i32(), 0x1908, 0x1401, g.mixed)
+    if !(g.set.filter is .Sharp) { Gl.tex_mips(TEXTURE) }
 }
 
 @inline fn quarter(x: f32) -> u32 { (std.f32.min(std.f32.max(x, 0.0), 16383.0) * 4.0 + 0.5).to_u32() }

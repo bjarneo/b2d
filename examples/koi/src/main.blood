@@ -112,7 +112,7 @@ fn Pond.step(mut p: Pond, mut g: b2d.Game, taken: bool) -> u32 needs { b2d.Host 
             if taken {
                 if g.mouse_down(.Left) { let m = g.mouse(); mx = m.x - f.x; my = m.y - f.y }
                 if std.f32.hypot(mx, my) > 0.2 { want = std.f32.atan2(my, mx) } else { fast = 46.0 }
-                if g.down(.Space) { fast *= 1.5 }
+                if g.down(.Space) || g.pad_down(0, .A) { fast *= 1.5 }
             } else {
                 // Go for the best bite, and away from the large ones.
                 let (best, bx, by) = (0.0f32, W / 2.0, H / 2.0)
@@ -434,7 +434,9 @@ pub fn main() fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "Koi", fit: .Scale { width: W, height: H } })?
         defer g.close()
-        let deep = g.make_canvas(1920, 1080)
+        // As sharp as the screen needs, but no more: the water is the most work for the graphics card.
+        let sharp = std.f32.max(0.5, std.f32.min(1.5, g.pixels()))
+        let deep = g.make_canvas((W * sharp).to_u32(), (H * sharp).to_u32())
         let water = g.make_shader(WATER)?
         let bite = kit.tone(mut g, kit.Tone { from: 420.0, to: 760.0, long: 0.14, hard: 0.0, volume: 0.3 })
         let gulp = kit.tone(mut g, kit.Tone { from: 340.0, to: 130.0, long: 0.24, hard: 0.05, volume: 0.5 })
@@ -447,7 +449,7 @@ pub fn main() fails { b2d.Error } {
 
         while g.next() {
             if seat.look(mut g) || p.over > 3.0 { p = Pond.new(mut g, !seat.taken) }
-            let heard = p.step(mut g, seat.taken)
+            let heard = if seat.paused { 0 } else { p.step(mut g, seat.taken) }
             if heard & 1 != 0 { g.play(bite) }
             if heard & 2 != 0 { let pitch = g.random(0.8, 1.2); g.play_with(gulp, b2d.Play { pitch }) }
             if heard & 4 != 0 { g.play(sad) }
@@ -455,14 +457,14 @@ pub fn main() fails { b2d.Error } {
             best = std.num.max(best, p.eaten)
 
             g.begin_canvas(deep)
-            g.scale(1.5, 1.5)
+            g.scale(sharp, sharp)
             p.draw_deep(mut g)
             g.end_canvas()
             g.shader_value(water, 0, p.time, 0.0, 0.0, 0.0)
             for i in 0..7u32 { let r = p.rings[i.to_u64()]; g.shader_value(water, 4 + i * 4, r.x, r.y, r.age, r.hard) }
             g.shader(water)
             g.color(b2d.hex(0xFFFFFF))
-            g.place(deep.image, b2d.Place { sx: 1.0 / 1.5, sy: 1.0 / 1.5 })
+            g.place(deep.image, b2d.Place { sx: 1.0 / sharp, sy: 1.0 / sharp })
             g.no_shader()
             p.draw_top(mut g)
 
@@ -471,7 +473,7 @@ pub fn main() fails { b2d.Error } {
             g.color(b2d.hex(0xFFFFFF))
             g.font_size(26.0)
             g.text("${p.eaten}", 50.0, 27.0)
-            g.font_size(14.0)
+            kit.font(mut g, 14.0)
             g.text("eaten   ·   best ${best}", 50.0, 57.0)
             if p.over > 0.0 {
                 g.color(b2d.hex(0x052028).with_alpha(0.5))
@@ -480,7 +482,7 @@ pub fn main() fails { b2d.Error } {
                 g.font_size(54.0)
                 g.text_in("A larger fish was hungry", 0.0, 310.0, W, .Center)
             }
-            seat.sign(mut g, "KOI", "Arrow keys or the mouse to swim  ·  Space is a sprint", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "KOI", "Arrow keys or the mouse to swim  ·  Space is a sprint", "Swim  ·  A is a sprint", b2d.hex(0xFFFFFF))
         }
     }
 }

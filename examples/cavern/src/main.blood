@@ -204,7 +204,19 @@ fn Cave.step(mut c: Cave, mut g: b2d.Game, taken: bool) -> u32 needs { b2d.Host 
         aim = std.f32.atan2(ay, ax)
         fire = g.mouse_down(.Left) || g.down(.Space)
         let (sx, sy) = g.stick(0, .Right)
-        if std.f32.hypot(sx, sy) > 0.3 { aim = std.f32.atan2(sy, sx); fire = true }
+        if std.f32.hypot(sx, sy) > 0.3 { aim = std.f32.atan2(sy, sx); fire = true } else if g.has_pad(0) && !fire {
+            // Without a second stick, the light goes to the nearest ghost that you can see.
+            aim = if std.f32.hypot(mx, my) > 0.2 { std.f32.atan2(my, mx) } else { c.look }
+            fire = g.pad_down(0, .A)
+            let near: f32 = 420.0
+            if fire {
+                for q in c.ghosts {
+                    let (gx, gy) = (q.x - c.x, q.y - c.y)
+                    let d = std.f32.hypot(gx, gy) + 0.1
+                    if d < near && c.cast(c.x, c.y, gx / d, gy / d, d) >= d { near = d; aim = std.f32.atan2(gy, gx) }
+                }
+            }
+        }
     } else {
         // Follow the water to the nearest crystal.
         c.think -= dt
@@ -507,7 +519,7 @@ pub fn main() fails { b2d.Error } {
         while g.next() {
             if seat.look(mut g) || c.life <= 0.0 { c = Cave.dig(mut g, 1) }
             if c.leave > 1.4 { c = Cave.dig(mut g, c.level + 1) }
-            let heard = c.step(mut g, seat.taken)
+            let heard = if seat.paused { 0 } else { c.step(mut g, seat.taken) }
             if heard & 1 != 0 { g.play(zap) }
             if heard & 2 != 0 { let pitch = 1.0 + c.found.to_f32() * 0.06; g.play_with(bell, b2d.Play { pitch }) }
             if heard & 4 != 0 { g.play(moan) }
@@ -543,14 +555,14 @@ pub fn main() fails { b2d.Error } {
             g.color(b2d.hex(0xFF6B5A))
             g.round_rect(32.0, 64.0, 8.0 + 152.0 * std.f32.max(0.0, c.life), 8.0, 4.0)
             g.color(b2d.hex(0xFFFFFF).with_alpha(0.7))
-            g.font_size(16.0)
+            kit.font(mut g, 16.0)
             g.text_in("Cave ${c.level}", 0.0, 26.0, W - 32.0, .Right)
             let dark = if c.leave > 0.0 { c.leave / 1.2 } else { 1.0 - c.age * 1.6 }
             if dark > 0.0 {
                 g.color(b2d.hex(0x000000).with_alpha(std.f32.min(1.0, dark)))
                 g.rect(0.0, 0.0, W, H)
             }
-            seat.sign(mut g, "CAVERN", "WASD to walk  ·  the mouse throws light", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "CAVERN", "WASD to walk  ·  the mouse throws light", "Walk  ·  A throws light", b2d.hex(0xFFFFFF))
         }
     }
 }

@@ -21,6 +21,8 @@ struct Setup {
     filter: Filter = Filter.Smooth
     /// The colour behind everything.
     background: Color = Color { r: 0.05, g: 0.05, b: 0.07, a: 1.0 }
+    /// With `.Scale`: also show what the game draws outside its size, where the window has another form.
+    spill: bool = false
     /// Show one frame for each picture of the screen.
     vsync: bool = true
     resizable: bool = true
@@ -81,6 +83,10 @@ fn Game.width(g: Game) -> f32
 
 /// The height of the picture in the game's units.
 fn Game.height(g: Game) -> f32
+
+/// How many pixels of the screen one unit of the game has. On a small screen it is less than 1:
+/// text of 14 / g.pixels() is always 14 pixels high.
+fn Game.pixels(g: Game) -> f32
 
 /// What the last frame cost.
 struct Stats {
@@ -479,6 +485,9 @@ fn Game.play_loop(mut g: Game, s: Sound, how: Play) -> Loop
 /// Change the loudness, the speed or the direction of a loop while it plays. A new direction starts when the sound repeats.
 fn Game.change_loop(mut g: Game, l: Loop, how: Play)
 
+/// Hold a loop where it is, or let it go on.
+fn Game.pause_loop(mut g: Game, l: Loop, pause: bool)
+
 /// Stop a loop.
 fn Game.stop_loop(mut g: Game, l: Loop)
 
@@ -770,7 +779,7 @@ bundle Host = { Gl, Sdl, Shim, Box }
 enum Error {
     /// No window: the reason that the system gave.
     NoWindow { why: str }
-    /// The graphics driver does not have OpenGL 4.5.
+    /// The graphics driver has no OpenGL 4.5 and no OpenGL ES 3.1.
     OldDriver
     /// There is no such file, or it cannot be read.
     NoFile { path: str }

@@ -18,6 +18,7 @@ struct Bit { x: f32, y: f32, vx: f32, vy: f32, age: f32, size: f32, lane: u32 }
 const INKS: [u32; 4] = [0xFF3B7A, 0xFFC93B, 0x35E0C8, 0x7A7BFF]
 const KEYS: [b2d.Key; 4] = [.D, .F, .J, .K]
 const NAMES: [str; 4] = ["D", "F", "J", "K"]
+const PAD_NAMES: [str; 4] = ["Left", "Up", "X", "B"]
 
 /// The chords: A minor, F, C and G, as steps over a low A.
 const CHORDS: [[f32; 3]; 4] = [[0.0, 3.0, 7.0], [-4.0, 0.0, 3.0], [3.0, 7.0, 10.0], [-2.0, 2.0, 5.0]]
@@ -263,7 +264,11 @@ fn Show.draw(s: Show, mut g: b2d.Game, white: b2d.Image, glow: b2d.Image, soft: 
         g.color(c.mix(b2d.hex(0xFFFFFF), down * 0.7))
         g.line_width(3.0 + thump * 2.0 + down * 4.0)
         g.rect_line(x - 62.0, y - 16.0, 124.0, 32.0, 16.0)
-        if !soft { g.font_size(17.0); g.text_in(NAMES[i.to_u64()], x - 40.0, y - 11.0, 80.0, .Center) }
+        if !soft { 
+            let small = std.f32.max(17.0, 13.0 / g.pixels())
+            g.font_size(small)
+            g.text_in(if g.has_pad(0) { PAD_NAMES[i.to_u64()] } else { NAMES[i.to_u64()] }, x - 40.0, y - small * 0.62, 80.0, .Center)
+        }
     }
     // The last notes first, so that near ones lie on top.
     for j in 0..s.notes.len() {
@@ -329,15 +334,20 @@ pub fn main() fails { b2d.Error } {
         let s = Show.new(notes)
         // The song plays as a loop, because a loop can stop when a player sits down.
         let plays: Option<b2d.Loop> = .None
+        let still = false
 
         while g.next() {
-            if seat.look(mut g) || s.time > end || (seat.taken && g.pressed(.Enter)) {
+            if seat.look(mut g) || s.time > end || (seat.taken && (g.pressed(.Enter) || g.pad_pressed(0, .Y))) {
                 if plays is .Some(l) { g.stop_loop(l) }
                 plays = .None
                 s = Show.new(notes)
             }
             let before = s.time
-            if s.step(mut g, seat.taken) { g.play(miss) }
+            if !seat.paused && s.step(mut g, seat.taken) { g.play(miss) }
+            if plays is .Some(l) && seat.paused != still {
+                g.pause_loop(l, seat.paused)
+                still = seat.paused
+            }
             if before < 0.0 && s.time >= 0.0 { plays = .Some(g.play_loop(song, b2d.Play { volume: 0.8 })) }
 
             bloom.begin(mut g)
@@ -350,7 +360,7 @@ pub fn main() fails { b2d.Error } {
             g.color(b2d.hex(0xFFFFFF))
             g.font_size(34.0)
             g.text("${s.score}", 34.0, 22.0)
-            g.font_size(15.0)
+            kit.font(mut g, 15.0)
             g.color(b2d.hex(0xC9B8FF))
             g.text("${if s.seen == 0 { 100 } else { s.hits * 100 / s.seen }} % hit   ·   longest ${s.best}", 36.0, 64.0)
             if s.combo > 3 {
@@ -359,7 +369,7 @@ pub fn main() fails { b2d.Error } {
                 g.font_size(64.0 * k)
                 g.text_in("${s.combo}", W - 270.0, 24.0, 240.0, .Right)
                 g.color(b2d.hex(0xC9B8FF))
-                g.font_size(15.0)
+                kit.font(mut g, 15.0)
                 g.text_in("in a row, times ${1 + std.num.min(s.combo / 10, 7)}", W - 270.0, 104.0, 240.0, .Right)
             }
             if s.word_age < 0.5 {
@@ -368,7 +378,12 @@ pub fn main() fails { b2d.Error } {
                 g.font_size(42.0)
                 g.text_in(["MISS", "OK", "GOOD", "PERFECT"][s.word.to_u64()], 0.0, 402.0 - s.word_age * 40.0, W, .Center)
             }
-            seat.sign(mut g, "PULSE", "D  F  J  K hit the notes  ·  Enter starts again", b2d.hex(0xFFFFFF))
+            if !seat.taken {
+                g.color(b2d.hex(0xFFFFFF))
+                g.font_size(34.0)
+                g.text_in("PULSE", 0.0, 520.0, W, .Center)
+            }
+            seat.sign(mut g, "", "D  F  J  K hit the notes  ·  Enter starts again", "Left  Up  X  B hit the notes  ·  Y starts again", b2d.hex(0xFFFFFF))
         }
     }
 }

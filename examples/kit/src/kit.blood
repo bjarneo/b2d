@@ -111,22 +111,38 @@ pub fn Bloom.show(b: Bloom, mut g: b2d.Game, strong: f32) needs { b2d.Host } {
     g.blend(.Alpha)
 }
 
+/// Text in this size, but never too small to read on a small screen.
+pub fn font(mut g: b2d.Game, size: f32) { g.font_size(std.f32.max(size, 13.0 / g.pixels())) }
+
 /// Who plays: the game itself, until somebody touches a key, the mouse or a gamepad.
 @derive(Copy)
-pub struct Seat { taken: bool, shown: f32 }
+pub struct Seat {
+    taken: bool
+    shown: f32
+    /// The player wants a rest: do not go on with the game, but draw it.
+    paused: bool
+}
 
-pub fn Seat.new() -> Seat { Seat { taken: false, shown: 0.0 } }
+pub fn Seat.new() -> Seat { Seat { taken: false, shown: 0.0, paused: false } }
 
 const KEYS: [b2d.Key; 14] = [.Space, .Enter, .Left, .Right, .Up, .Down, .W, .A, .S, .D, .F, .J, .K, .Z]
+const BUTTONS: [b2d.PadButton; 9] = [.A, .B, .X, .Y, .Start, .Left, .Right, .Up, .Down]
 
 /// Look for a player. Returns true in the frame in which one sits down: start the game anew then.
+/// Start or P stops the game for a while. Back and Start together end it, and so does Escape.
 pub fn Seat.look(mut s: Seat, mut g: b2d.Game) -> bool needs { b2d.Host } {
     s.shown += g.dt()
-    if g.pressed(.Escape) { g.quit() }
+    let back = g.pad_down(0, .Back)
+    if g.pressed(.Escape) || (back && g.pad_down(0, .Start)) { g.quit() }
     if g.pressed(.F11) { s.shown = 0.0 }
-    if s.taken { return false }
-    let here = g.mouse_pressed(.Left) || g.pad_pressed(0, .A) || g.pad_pressed(0, .Start)
+    if back { return false }
+    if s.taken {
+        if g.pressed(.P) || g.pad_pressed(0, .Start) { s.paused = !s.paused }
+        return false
+    }
+    let here = g.mouse_pressed(.Left)
     for k in KEYS { if g.pressed(k) { here = true } }
+    for b in BUTTONS { if g.pad_pressed(0, b) { here = true } }
     if here {
         s.taken = true
         s.shown = 0.0
@@ -134,20 +150,47 @@ pub fn Seat.look(mut s: Seat, mut g: b2d.Game) -> bool needs { b2d.Host } {
     here
 }
 
+/// The help for the keys or for the gamepad, and how to begin.
+pub fn Seat.help(s: Seat, g: b2d.Game, keys: str, pad: str) -> str {
+    let with_pad = g.has_pad(0)
+    let how = if with_pad { pad } else { keys }
+    if s.taken { how.clone() } else { "${how}   ·   Press ${if with_pad { "A" } else { "Space" }} to play" }
+}
+
 /// The name of the game and its keys. They go away after some seconds.
-pub fn Seat.sign(s: Seat, mut g: b2d.Game, name: str, keys: str, ink: b2d.Color) needs { b2d.Host } {
-    let k = std.f32.min(1.0, std.f32.max(0.0, 5.0 - s.shown))
+pub fn Seat.sign(s: Seat, mut g: b2d.Game, name: str, keys: str, pad: str, ink: b2d.Color) needs { b2d.Host } {
+    let k = if s.paused { 1.0 } else { std.f32.min(1.0, std.f32.max(0.0, 5.0 - s.shown)) }
     if k <= 0.0 { return }
     let w = g.width()
     let y = g.height() - 92.0
+    s.rest(mut g)
     if !s.taken {
         g.color(ink.with_alpha(k))
         g.font_size(34.0)
         g.text_in(name, 0.0, y - 12.0, w, .Center)
     }
-    g.font_size(16.0)
-    g.color(ink.with_alpha(k * 0.75))
-    g.text_in(if s.taken { keys.clone() } else { "${keys}   ·   Press Space to play" }, 0.0, y + 36.0, w, .Center)
+    font(mut g, 16.0)
+    let help = s.help(g, keys, pad)
+    let long = g.text_width(help) + 40.0
+    let high = std.f32.max(16.0, 13.0 / g.pixels()) * 1.7
+    g.color(b2d.hex(0x04040F).with_alpha(k * 0.5))
+    g.round_rect((w - long) * 0.5, y + 36.0 - high * 0.13, long, high, high * 0.5)
+    g.color(ink.with_alpha(k * 0.9))
+    g.text_in(help, 0.0, y + 36.0, w, .Center)
+}
+
+/// The word over a game that rests.
+pub fn Seat.rest(s: Seat, mut g: b2d.Game) needs { b2d.Host } {
+    if !s.paused { return }
+    let (w, h) = (g.width(), g.height())
+    let u = h / 720.0
+    g.color(b2d.hex(0x04040F).with_alpha(0.6))
+    g.rect(0.0, 0.0, w, h)
+    g.color(b2d.hex(0xFFFFFF))
+    g.font_size(64.0 * u)
+    g.text_in("Paused", 0.0, h * 0.5 - 70.0 * u, w, .Center)
+    font(mut g, 18.0 * u)
+    g.text_in(if g.has_pad(0) { "Start goes on   ·   Select and Start end the game" } else { "P goes on   ·   Escape ends the game" }, 0.0, h * 0.5 + 24.0 * u, w, .Center)
 }
 
 /// The turn from one angle to another, the short way.
@@ -156,13 +199,23 @@ pub fn turn_to(from: f32, to: f32) -> f32 {
     (d - std.f32.floor(d + 0.5)) * 6.2831853
 }
 
-/// The left stick or the keys, at most 1 long.
+/// The left stick, the four arrows of the gamepad, or the keys: at most 1 long.
 pub fn steer(g: b2d.Game) -> (f32, f32) {
     let (x, y) = g.stick(0, .Left)
-    if g.down(.Left) || g.down(.A) { x -= 1.0 }
-    if g.down(.Right) || g.down(.D) { x += 1.0 }
-    if g.down(.Up) || g.down(.W) { y -= 1.0 }
-    if g.down(.Down) || g.down(.S) { y += 1.0 }
+    if g.down(.Left) || g.down(.A) || g.pad_down(0, .Left) { x -= 1.0 }
+    if g.down(.Right) || g.down(.D) || g.pad_down(0, .Right) { x += 1.0 }
+    if g.down(.Up) || g.down(.W) || g.pad_down(0, .Up) { y -= 1.0 }
+    if g.down(.Down) || g.down(.S) || g.pad_down(0, .Down) { y += 1.0 }
     let l = std.f32.hypot(x, y)
     if l > 1.0 { (x / l, y / l) } else { (x, y) }
+}
+
+/// One step with the keys or the gamepad, for a menu or a board: -1, 0 or 1 in each direction.
+pub fn step(g: b2d.Game) -> (i32, i32) {
+    let (x, y) = (0i32, 0i32)
+    if g.pressed(.Left) || g.pressed(.A) || g.pad_pressed(0, .Left) { x = -1 }
+    if g.pressed(.Right) || g.pressed(.D) || g.pad_pressed(0, .Right) { x = 1 }
+    if g.pressed(.Up) || g.pressed(.W) || g.pad_pressed(0, .Up) { y = -1 }
+    if g.pressed(.Down) || g.pressed(.S) || g.pad_pressed(0, .Down) { y = 1 }
+    (x, y)
 }

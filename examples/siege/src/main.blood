@@ -218,15 +218,17 @@ fn Siege.step(mut s: Siege, mut g: b2d.Game, mut w: b2d.World, taken: bool, mut 
 
     if taken {
         let m = g.mouse()
-        s.aim = std.f32.max(-1.5, std.f32.min(0.1, std.f32.atan2(m.y - GUN_Y, m.x - GUN_X)))
-        if g.mouse_pressed(.Left) {
+        let (_, up) = kit.steer(g)
+        if m.dx != 0.0 || m.dy != 0.0 || g.mouse_down(.Left) { s.aim = std.f32.atan2(m.y - GUN_Y, m.x - GUN_X) }
+        s.aim = std.f32.max(-1.5, std.f32.min(0.1, s.aim + up * dt * 0.7))
+        if g.mouse_pressed(.Left) || ((g.pressed(.Space) || g.pad_pressed(0, .A)) && s.age > 0.3) {
             if flying {
                 if s.second(mut g, mut w, mut fire) { heard |= 2 }
             } else if ready { s.loading = true; s.power = 0.0 }
         }
         if s.loading {
             s.power = std.f32.min(1.0, s.power + dt * 0.9)
-            if g.mouse_released(.Left) {
+            if g.mouse_released(.Left) || g.released(.Space) || g.pad_released(0, .A) {
                 s.shoot(mut g, mut w, 420.0 + 760.0 * s.power)
                 s.loading = false
                 s.power = 0.0
@@ -551,7 +553,7 @@ pub fn main() fails { b2d.Error } {
                 s.clear(mut w)
                 s = Siege.build(0, 0, mut w)
             }
-            let heard = s.step(mut g, mut w, seat.taken, mut fire)
+            let heard = if seat.paused { 0 } else { s.step(mut g, mut w, seat.taken, mut fire) }
             if heard & 1 != 0 { g.play(shot) }
             if heard & 2 != 0 { g.play(blast) }
             if heard & 4 != 0 { let pitch = g.random(0.7, 1.4); g.play_with(crack, b2d.Play { pitch }) }
@@ -569,11 +571,11 @@ pub fn main() fails { b2d.Error } {
             g.reset()
 
             g.color(b2d.hex(0x1E1426).with_alpha(0.55))
-            g.round_rect(20.0, 18.0, 236.0, 66.0, 14.0)
+            g.round_rect(20.0, 18.0, 216.0 * std.f32.max(1.0, 0.92 / g.pixels()) + 20.0, 74.0, 14.0)
             g.color(b2d.hex(0xFFFFFF))
             g.font_size(28.0)
             g.text("${s.score}", 38.0, 24.0)
-            g.font_size(15.0)
+            kit.font(mut g, 15.0)
             g.text("Castle ${s.level + 1}   ·   ${s.slimes.len()} slimes", 38.0, 58.0)
             if s.done > 0.0 {
                 for k in 0..2u32 {
@@ -582,7 +584,7 @@ pub fn main() fails { b2d.Error } {
                     g.text_in(if s.slimes.len() == 0 { "The castle is yours!" } else { "They still stand" }, 3.0 - k.to_f32() * 3.0, 253.0 - k.to_f32() * 3.0, W, .Center)
                 }
             }
-            seat.sign(mut g, "SIEGE", "Hold the mouse to load, let go to shoot  ·  click again in the air", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "SIEGE", "Hold the mouse to load, let go to shoot  ·  click again in the air", "Up and Down aim  ·  hold A to load, let go to shoot  ·  A again in the air", b2d.hex(0xFFFFFF))
         }
     }
 }

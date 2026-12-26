@@ -44,8 +44,25 @@ const PART_MOST: u64 = 524288
 const MOST: u64 = 16384
 const SLOTS: u64 = 16
 
+const ARRAY: u32 = 0x8892
+const ELEMENTS: u32 = 0x8893
+const UNIFORM: u32 = 0x8A11
+const STORAGE: u32 = 0x90D2
+const STATIC_DRAW: u32 = 0x88E4
+const STREAM_DRAW: u32 = 0x88E0
+const TEXTURE: u32 = 0x0DE1
+const TEXTURE_0: u32 = 0x84C0
+
+/// Make this texture the one that `Gl.tex_*` changes. It gets a place after the 16 that drawing uses.
+fn edit_texture(id: u32) needs { Host } {
+    Gl.unit(TEXTURE_0 + 16)
+    Gl.bind_texture(TEXTURE, id)
+}
+
 /// Where quads go, and what the GPU has been told.
 pub struct Stream {
+    /// OpenGL ES 3.1: quads wait in normal memory, and each draw sends its own.
+    es: bool
     ones: Vec<One>
     few: u64
     /// The ring: its address, the part in use, and the quads in it that were not drawn yet.
@@ -71,8 +88,9 @@ pub struct Stream {
     was_draws: u64
 }
 
-fn Stream.new() -> Stream {
+fn Stream.new(es: bool) -> Stream {
     Stream {
+        es
         ones: Vec.filled<One>(FEW, ZERO), few: 0, ring: 0, buffer: 0, part: 0, span: 0, first: 0, head: 0, limit: 0, fences: [0; 4]
         slots: [0; 16], n_slots: 0, sizes: 0, tex: 0, slot: 0, drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
     }
@@ -103,20 +121,27 @@ fn Stream.put_pair(mut s: Stream, o: One, rest: One) needs { Host } {
 
 /// Make the ring, or replace it by a larger one. OpenGL keeps the old one while the GPU uses it.
 fn Stream.make(mut s: Stream, span: u64) needs { Host } {
-    // GL_MAP_WRITE_BIT, PERSISTENT and COHERENT.
-    let flags: u32 = 0xC2
     let buf: u32 = 0
-    Gl.create_buffers(1, mut buf)
-    Gl.buffer_empty(buf, span * 4 * SIZE, 0, flags)
-    s.ring = Gl.map_range(buf, 0, span * 4 * SIZE, flags)
+    Gl.new_buffers(1, mut buf)
+    if s.es {
+        // One quad more than the ring has, because each quad also reads the one after it.
+        Gl.bind_buffer(ARRAY, buf)
+        Gl.buffer_empty(ARRAY, (span * 4 + 1) * SIZE, 0, STREAM_DRAW)
+        if s.ring != 0 { Shim.room_done(s.ring) }
+        s.ring = Shim.room(span * 4 * SIZE)
+    } else {
+        // GL_MAP_WRITE_BIT, PERSISTENT and COHERENT.
+        let flags: u32 = 0xC2
+        Gl.buffer_base(STORAGE, 0, buf)
+        Gl.buffer_storage(STORAGE, span * 4 * SIZE, 0, flags)
+        s.ring = Gl.map_range(STORAGE, 0, span * 4 * SIZE, flags)
+    }
     for i in 0..4 {
         if s.fences[i] != 0 { Gl.delete_sync(s.fences[i]) }
         s.fences[i] = 0
     }
     if s.buffer != 0 { Gl.delete_buffers(1, [s.buffer]) }
     s.buffer = buf
-    // GL_SHADER_STORAGE_BUFFER
-    Gl.buffer_base(0x90D2, 0, buf)
     s.span = span
     s.part = 0
     s.first = 0
@@ -130,7 +155,8 @@ fn Stream.spill(mut s: Stream) needs { Host } {
     let n = s.few
     if n == 0 { return }
     if s.head + n > s.limit { s.next_part() }
-    Shim.stream(s.ring + s.head * SIZE, s.ones, n * SIZE)
+    let to = s.ring + s.head * SIZE
+    if s.es { Shim.copy(to, s.ones, n * SIZE) } else { Shim.stream(to, s.ones, n * SIZE) }
     s.head += n
     s.few = 0
 }
@@ -139,6 +165,16 @@ fn Stream.spill(mut s: Stream) needs { Host } {
 fn Stream.flush(mut s: Stream) needs { Host } {
     let n = s.head - s.first
     if n == 0 { return }
+    if s.es {
+        Shim.send(s.ring, s.first * SIZE, n * SIZE)
+        Gl.fields(0, s.buffer, s.first * SIZE, SIZE.to_i32())
+        // GL_TRIANGLE_STRIP
+        Gl.draw_many(5, 0, 4, n.to_i32())
+        s.draws += 1
+        s.drawn += n
+        s.first = s.head
+        return
+    }
     let at = s.first
     while at < s.head {
         let k = least(s.head - at, MOST)
@@ -205,6 +241,7 @@ fn Stream.find(mut s: Stream, t: Texture) needs { Host } {
     s.slots[i] = t.id
     s.slot = i.to_u32()
     s.n_slots += 1
-    Gl.bind_unit(s.slot, t.id)
-    Gl.buffer_floats(s.sizes, i * 16, 16, [t.w, t.h, 0.0, 0.0])
+    Gl.unit(TEXTURE_0 + s.slot)
+    Gl.bind_texture(TEXTURE, t.id)
+    Gl.buffer_floats(UNIFORM, i * 16, 16, [t.w, t.h, 0.0, 0.0])
 }

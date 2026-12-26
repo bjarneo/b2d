@@ -1,15 +1,41 @@
 /// The program that draws everything: images, text and shapes are all quads of one kind.
 namespace b2d
 
-const VERTEX: str = "#version 450 core
-struct One { float a, b; uint c, d, x; float y; uint q0, q1, color, kind; };
+/// The start of each shader. OpenGL ES has only what the games of b2d need of the larger OpenGL.
+const HEAD_45: str = "#version 450 core
+#define STRAIGHT noperspective
+"
+const HEAD_ES: str = "#version 310 es
+#extension GL_EXT_shader_implicit_conversions : enable
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+#define STRAIGHT
+"
+
+/// Where the vertex shader finds its quad. OpenGL 4.5 reads the ring as a list.
+const FROM_LIST: str = "struct One { float a, b; uint c, d, x; float y; uint q0, q1, color, kind; };
 layout(std430, binding = 0) readonly buffer Ones { One ones[]; };
-layout(location = 0) uniform vec4 view;
+#define THIS_ONE ones[gl_VertexID >> 2]
+#define NEXT_ONE ones[(gl_VertexID >> 2) + 1]
+"
+/// In OpenGL ES each quad is one instance, which gets its own numbers and those of the quad after it.
+const FROM_FIELDS: str = "struct One { float a, b; uint c, d, x; float y; uint q0, q1, color, kind; };
+layout(location = 0) in uvec4 f0;
+layout(location = 1) in uvec4 f1;
+layout(location = 2) in uvec2 f2;
+layout(location = 3) in uvec4 f3;
+layout(location = 4) in uvec3 f4;
+#define THIS_ONE One(uintBitsToFloat(f0.x), uintBitsToFloat(f0.y), f0.z, f0.w, f1.x, uintBitsToFloat(f1.y), f1.z, f1.w, f2.x, f2.y)
+#define NEXT_ONE One(uintBitsToFloat(f3.x), uintBitsToFloat(f3.y), f3.z, f3.w, 0u, 0.0, f4.x, f4.y, f4.z, 0u)
+"
+
+const VERTEX: str = "layout(location = 0) uniform vec4 view;
 layout(std140, binding = 0) uniform Sizes { vec4 size[16]; };
 out vec2 at;
-noperspective out vec3 edge;
+STRAIGHT out vec3 edge;
 flat out vec4 tint;
-noperspective out vec4 shade;
+STRAIGHT out vec4 shade;
 // 1, or 0 for what is added to the picture.
 flat out float cover_up;
 flat out vec4 form;
@@ -17,7 +43,7 @@ flat out vec2 middle;
 flat out uint kind;
 flat out uint slot;
 void main() {
-    One o = ones[gl_VertexID >> 2];
+    One o = THIS_ONE;
     vec2 k = vec2(gl_VertexID & 1, (gl_VertexID >> 1) & 1);
     vec2 ex = vec2(o.a, o.b), ey = uintBitsToFloat(uvec2(o.c, o.d)), p = vec2(uintBitsToFloat(o.x), o.y);
     kind = (o.kind >> 8) & 255u;
@@ -36,7 +62,7 @@ void main() {
         to = p + ex * k.x + ey * k.y;
     } else if (kind == 8u) {
         // Four free corners, in a circle. They meet on the line from the first to the third.
-        One r = ones[(gl_VertexID >> 2) + 1];
+        One r = NEXT_ONE;
         int i = gl_VertexID & 3;
         uint c = i == 0 ? r.color : i == 1 ? o.color : i == 2 ? r.c : r.d;
         uint t = i == 0 ? o.q1 : i == 1 ? o.q0 : i == 2 ? r.q0 : r.q1;
@@ -73,12 +99,11 @@ void main() {
 }
 "
 
-const PIXEL_HEAD: str = "#version 450 core
-layout(binding = 0) uniform sampler2D b2d_tex[16];
+const PIXEL_HEAD: str = "layout(binding = 0) uniform sampler2D b2d_tex[16];
 in vec2 at;
-noperspective in vec3 edge;
+STRAIGHT in vec3 edge;
 flat in vec4 tint;
-noperspective in vec4 shade;
+STRAIGHT in vec4 shade;
 flat in float cover_up;
 flat in vec4 form;
 flat in vec2 middle;

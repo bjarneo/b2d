@@ -51,6 +51,8 @@ if g.pad_pressed(0, .A) {
 
 Buttons have the names of an Xbox controller. On other controllers, `.A` is the button in the same place.
 
+`g.has_pad(0)` tells if there is a gamepad. Use it to show the right help: "Press A" or "Press Space".
+
 You do not have to remove small wrong movements of a stick. b2d does that.
 
 ## Typed text

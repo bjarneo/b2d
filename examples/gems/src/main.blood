@@ -25,6 +25,9 @@ struct Board {
     words: Vec<Word>
     turn: Turn
     held: u64
+    /// Where the gamepad or the keys are, and whether the player uses them.
+    at: u64
+    by_hand: bool
     score: u32
     shown: f32
     chain: u32
@@ -48,7 +51,7 @@ fn Board.new(mut g: b2d.Game) -> Board {
         q.dy = -760.0 - (N - i / N).to_f32() * 40.0 - (i % N).to_f32() * 30.0
         gems.push(q)
     }
-    Board { gems: move gems, sparks: [], words: [], turn: .Fall, held: 999, score: 0, shown: 0.0, chain: 0, clock: 90.0, idle: 0.0, shake: 0.0, best_chain: 0 }
+    Board { gems: move gems, sparks: [], words: [], turn: .Fall, held: 999, at: 27, by_hand: false, score: 0, shown: 0.0, chain: 0, clock: 90.0, idle: 0.0, shake: 0.0, best_chain: 0 }
 }
 
 /// Which gems are part of a row. A row of four or more tells where its star goes.
@@ -204,6 +207,22 @@ fn Board.step(mut b: Board, mut g: b2d.Game, taken: bool, mut out: Vec<bool>, mu
                     from = b.held
                     to = at
                 }
+                if m.dx != 0.0 || m.dy != 0.0 { b.by_hand = false }
+                let (sx, sy) = kit.step(g)
+                if sx != 0 || sy != 0 {
+                    b.by_hand = true
+                    let (x, y) = ((b.at % N).to_i32() + sx, (b.at / N).to_i32() + sy)
+                    if x >= 0 && y >= 0 && x < 8 && y < 8 {
+                        b.at = (y * 8 + x).to_u64()
+                        // A gem that is taken goes the way that the player moves.
+                        if b.held < 999 && near(b.held, b.at) && b.clock > 0.0 { from = b.held; to = b.at }
+                    }
+                }
+                if (g.pad_pressed(0, .A) || g.pressed(.Space) || g.pressed(.Enter)) && b.idle > 0.2 && b.clock > 0.0 {
+                    b.by_hand = true
+                    b.held = if b.held == b.at { 999 } else { b.at }
+                }
+                if g.pad_pressed(0, .B) { b.held = 999 }
             } else if b.idle > 0.12 {
                 let (x, y) = b.hint(mut out, mut stars)
                 from = x
@@ -330,6 +349,10 @@ fn Board.draw(b: Board, mut g: b2d.Game, glow: b2d.Image, hint: (u64, u64)) need
             g.color(b2d.hex(0xFFFFFF))
             g.line_width(4.0)
             g.rect_line(x - 38.0, y - 38.0, 76.0, 76.0, 15.0)
+        } else if b.by_hand && i == b.at {
+            g.color(b2d.hex(0xFFE14A))
+            g.line_width(3.0)
+            g.rect_line(x - 38.0, y - 38.0, 76.0, 76.0, 15.0)
         }
     }
     g.clip(BX - 16.0, BY - 8.0, CELL * 8.0 + 32.0, CELL * 8.0 + 16.0)
@@ -418,8 +441,8 @@ pub fn main() fails { b2d.Error } {
         }
 
         while g.next() {
-            if seat.look(mut g) || (b.clock <= 0.0 && g.pressed(.Space)) { b = Board.new(mut g) }
-            let heard = b.step(mut g, seat.taken, mut out, mut stars)
+            if seat.look(mut g) || (b.clock <= 0.0 && (g.pressed(.Space) || g.pad_pressed(0, .A))) { b = Board.new(mut g) }
+            let heard = if seat.paused { 0 } else { b.step(mut g, seat.taken, mut out, mut stars) }
             if heard & 1 != 0 { g.play(slide) }
             if heard & 2 != 0 { let pitch = std.f32.pow(1.12, std.f32.min(8.0, b.chain.to_f32() - 1.0)); g.play_with(ring, b2d.Play { pitch }) }
             if heard & 4 != 0 { g.play(land) }
@@ -446,7 +469,7 @@ pub fn main() fails { b2d.Error } {
                 g.pop()
             }
             g.color(b2d.hex(0xC9B8FF))
-            g.font_size(18.0)
+            kit.font(mut g, 18.0)
             g.text("SCORE", 78.0, 292.0)
             g.text("LONGEST CHAIN", 78.0, 424.0)
             g.color(b2d.hex(0xFFFFFF))
@@ -460,13 +483,14 @@ pub fn main() fails { b2d.Error } {
                 g.color(b2d.hex(0xFF3B5C).mix(b2d.hex(0x4BE07A), b.clock / 90.0))
                 g.round_rect(80.0, 542.0, 14.0 + 362.0 * b.clock / 90.0, 14.0, 7.0)
                 g.color(b2d.hex(0xC9B8FF))
-                g.font_size(18.0)
-                g.text(if b.clock > 0.0 { "Best ${best}" } else { "Time is up. Space starts again.   Best ${best}" }, 78.0, 574.0)
+                kit.font(mut g, 18.0)
+                g.text(if b.clock > 0.0 { "Best ${best}" } else { "Time is up. ${if g.has_pad(0) { "A" } else { "Space" }} starts again.   Best ${best}" }, 78.0, 574.0)
             } else {
                 g.color(b2d.hex(0xC9B8FF))
-                g.font_size(18.0)
-                g.text("Swap two gems with the mouse.\nPress Space to play.", 78.0, 544.0)
+                kit.font(mut g, 18.0)
+                g.text(if g.has_pad(0) { "Take a gem with A, then move it.\nPress A to play." } else { "Swap two gems with the mouse, or with\nthe arrow keys and Space.\nPress Space to play." }, 78.0, 544.0)
             }
+            seat.rest(mut g)
         }
     }
 }

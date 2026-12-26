@@ -57,6 +57,7 @@ let setup = b2d.Setup {
 | `fit` | `.Window` | How the picture fits the window. See below. |
 | `filter` | `.Smooth` | `.Sharp` keeps the pixels of pixel art square. |
 | `background` | nearly black | Colour behind everything. |
+| `spill` | `false` | With `.Scale`: also show what you draw outside the picture. See below. |
 | `vsync` | `true` | Follow the speed of the screen. |
 | `resizable` | `true` | The player can change the size of the window. |
 | `fullscreen` | `false` | Fill the screen. |
@@ -67,6 +68,10 @@ let setup = b2d.Setup {
 - With `fit: .Scale { width, height }`, your game always has this size. b2d makes the picture as large as the window allows, and keeps its form. Mouse positions follow.
 
 Use `.Scale` if the game must show the same area to each player.
+
+If the window has another form than the game, there are bars beside the picture. They have the colour of `background`, and b2d keeps them clean. With `spill: true`, the player also sees what you draw there, for example more of the sky.
+
+`g.pixels()` tells how many pixels of the screen one unit has. On a small screen, use it to keep text large enough.
 
 ## Change the window
 

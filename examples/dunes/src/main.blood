@@ -107,6 +107,8 @@ fn Ride.step(mut r: Ride, mut g: b2d.Game, mut w: b2d.World, taken: bool, mut du
         let (sx, sy) = kit.steer(g)
         lean = sx
         gas = std.f32.max(-sy, g.trigger(0, .Right)) - g.trigger(0, .Left)
+        if g.pad_down(0, .A) { gas = 1.0 }
+        if g.pad_down(0, .B) { gas = -1.0 }
     }
     if r.fuel <= 0.0 || r.over > 0.0 { gas = 0.0 }
     let (x, y) = (w.x(t.body), w.y(t.body))
@@ -361,8 +363,8 @@ pub fn main() fails { b2d.Error } {
                 r.clear(mut w)
                 r = Ride.new(mut g, mut w, 4 + g.random_below(1000).to_u32())
             }
-            let heard = r.step(mut g, mut w, seat.taken, mut dust)
-            w.step(g.dt())
+            let heard = if seat.paused { 0 } else { r.step(mut g, mut w, seat.taken, mut dust) }
+            if !seat.paused { w.step(g.dt()) }
             if heard & 1 != 0 { g.play(ding) }
             if heard & 2 != 0 { g.play(cheer) }
             if heard & 4 != 0 { g.play(thud) }
@@ -406,7 +408,7 @@ pub fn main() fails { b2d.Error } {
             g.color(b2d.hex(0xFFFFFF))
             g.font_size(30.0)
             g.text("${meters.to_u32()} m", 28.0, 20.0)
-            g.font_size(16.0)
+            kit.font(mut g, 16.0)
             g.text("${r.score} points   ·   best ${best}", 30.0, 58.0)
             g.color(b2d.hex(0x000000).with_alpha(0.3))
             g.round_rect(W - 230.0, 28.0, 200.0, 16.0, 8.0)
@@ -417,7 +419,7 @@ pub fn main() fails { b2d.Error } {
                 g.font_size(56.0)
                 g.text_in(if r.fuel <= 0.0 { "No fuel" } else { "Turned over" }, 0.0, 240.0, W, .Center)
             }
-            seat.sign(mut g, "DUNES", "Up is gas  ·  Down is the brake  ·  Left and Right lean", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "DUNES", "Up is gas  ·  Down is the brake  ·  Left and Right lean", "A is gas  ·  B is the brake  ·  Left and Right lean", b2d.hex(0xFFFFFF))
         }
     }
 }

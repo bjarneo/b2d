@@ -25,8 +25,8 @@ A game without files needs only the program.
 
 ## What the player needs
 
-- Linux with an x86-64 processor that has AVX2.
-- A graphics driver with OpenGL 4.5.
+- Linux with the kind of processor that you built for.
+- A graphics driver with OpenGL 4.5 or OpenGL ES 3.1. b2d takes the one that is there.
 - The libraries SDL 3, FreeType, libvorbis and mpg123.
 
 On Arch Linux:
@@ -38,3 +38,42 @@ sudo pacman -S --needed sdl3 freetype2 libvorbis mpg123 libglvnd
 Tell your players this command.
 
 A program also needs a C library that is not older than the one on your computer. Build on the oldest system that you want to support.
+
+## Build for other computers
+
+Without a setting, the compiler makes a program for processors with AVX2. That is most PCs since 2013. For all x86-64 processors, set `BLOOD_CPU`:
+
+```sh
+BLOOD_CPU=generic blood build catch.main --release -o catch
+```
+
+## Handhelds and other ARM computers
+
+b2d also runs on 64-bit ARM. Many handhelds have such a processor, and their drivers have OpenGL ES 3.1.
+
+You can build on the ARM computer itself. The commands are the same. Set `BLOOD_CPU=generic` there also, because small handhelds have an older kind of ARM.
+
+You can also build on your PC. For that you need `clang`, `lld` and a folder with the headers and libraries of the ARM system. Make a small script `arm-cc`:
+
+```sh
+#!/bin/sh
+exec clang --sysroot=/path/to/arm-system --gcc-toolchain=/path/to/arm-system/usr -fuse-ld=lld "$@"
+```
+
+Then:
+
+```sh
+BLOOD_CC=./arm-cc BLOOD_CPU=generic blood build catch.main --target linux-arm64 --release -o catch-arm
+```
+
+Pack the files on the ARM computer, or on your PC with [QEMU](https://www.qemu.org):
+
+```sh
+B2D_PACK=art:catch-arm.b2d qemu-aarch64 -L /path/to/arm-system ./catch-arm
+```
+
+A handheld has a small screen and no mouse or keyboard:
+
+- Let the player do everything with the gamepad. Ask `g.has_pad(0)` which keys to show.
+- Keep text at 13 pixels or more. `g.pixels()` tells how many pixels one unit has: `g.font_size(std.f32.max(16.0, 13.0 / g.pixels()))`.
+- Look at the game in that size: `B2D_SIZE=640x480 ./catch`.

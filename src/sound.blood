@@ -210,6 +210,11 @@ pub fn Game.change_loop(mut g: Game, l: Loop, how: Play) needs { Host } {
     let _ = Sdl.audio_gain(v, how.volume * g.audio.volume)
     let _ = Sdl.audio_ratio(v, std.f32.min(std.f32.max(how.pitch, 0.01), 100.0))
 }
+/// Hold a loop where it is, or let it go on.
+pub fn Game.pause_loop(mut g: Game, l: Loop, pause: bool) needs { Host } {
+    let v = g.audio.loops[l.at.to_u64()].voice
+    if v != 0 { Shim.hold(v, if pause { 1 } else { 0 }) }
+}
 /// Stop a loop.
 pub fn Game.stop_loop(mut g: Game, l: Loop) needs { Host } {
     let i = l.at.to_u64()

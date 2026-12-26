@@ -1,6 +1,8 @@
 /* The few things that need raw memory: b2d's own code has none. */
 #include <SDL3/SDL.h>
+#ifdef __x86_64__
 #include <immintrin.h>
+#endif
 #include <string.h>
 #include <mpg123.h>
 #include <vorbis/vorbisfile.h>
@@ -20,13 +22,44 @@ extern void glGetProgramiv(GLenum, GLenum, int *);
 extern void glGetProgramInfoLog(GLenum, int, int *, char *);
 extern const unsigned char *glGetString(GLenum);
 
+extern void *glMapBufferRange(GLenum, long, long, unsigned);
+extern unsigned char glUnmapBuffer(GLenum);
+
 /* Copy to memory that the GPU reads, past the cache. Whole blocks of 64 bytes; `to` is aligned to 32. */
-__attribute__((target("avx2"))) void b2d_stream(char *to, const char *from, unsigned long n) {
+#ifdef __x86_64__
+__attribute__((target("avx2"))) static void stream_wide(char *to, const char *from, unsigned long n) {
 	for (unsigned long i = 0; i < n; i += 64) {
 		_mm256_stream_si256((__m256i *)(to + i), _mm256_loadu_si256((const __m256i *)(from + i)));
 		_mm256_stream_si256((__m256i *)(to + i + 32), _mm256_loadu_si256((const __m256i *)(from + i + 32)));
 	}
 	_mm_sfence();
+}
+void b2d_stream(char *to, const char *from, unsigned long n) {
+	static int wide = -1;
+	if (wide < 0) wide = __builtin_cpu_supports("avx2") != 0;
+	if (wide) { stream_wide(to, from, n); return; }
+	for (unsigned long i = 0; i < n; i += 16) _mm_stream_si128((__m128i *)(to + i), _mm_loadu_si128((const __m128i *)(from + i)));
+	_mm_sfence();
+}
+#else
+void b2d_stream(char *to, const char *from, unsigned long n) { memcpy(to, from, n); }
+#endif
+
+/* OpenGL ES: quads wait in normal memory. b2d_send copies a part of it to the same place in the buffer that is bound.
+   The GPU never reads that place at the time, because the ring in stream.blood waits for it. */
+unsigned long b2d_room(unsigned long n) { return (unsigned long)SDL_aligned_alloc(64, n); }
+void b2d_room_done(unsigned long at) { SDL_aligned_free((void *)at); }
+void b2d_copy(char *to, const char *from, unsigned long n) { memcpy(to, from, n); }
+void b2d_send(const char *room, unsigned long at, unsigned long n) {
+	/* GL_ARRAY_BUFFER, and WRITE, INVALIDATE_RANGE and UNSYNCHRONIZED. */
+	void *to = glMapBufferRange(0x8892, (long)at, (long)n, 0x26);
+	if (to) { memcpy(to, room + at, n); glUnmapBuffer(0x8892); }
+}
+
+/* B2D_GL=es or B2D_GL=45 asks for one kind of OpenGL. */
+int b2d_want_gl(void) {
+	const char *s = SDL_getenv("B2D_GL");
+	return !s ? 0 : strcmp(s, "es") == 0 ? 31 : strcmp(s, "45") == 0 ? 45 : 0;
 }
 
 /* Compile one stage. Returns 0 and a message in `log` if it fails. */

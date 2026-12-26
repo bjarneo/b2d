@@ -32,8 +32,11 @@ A loop plays a sound over and over, without a gap. Use it for rain, an engine or
 ```blood
 let rain = g.play_loop(drops, b2d.Play { volume: 0.4 })
 g.change_loop(rain, b2d.Play { volume: 0.1 })
+g.pause_loop(rain, true)
 g.stop_loop(rain)
 ```
+
+`pause_loop` holds a loop, and `g.pause_loop(rain, false)` lets it go on.
 
 `change_loop` works while the sound plays, so a loop can follow the speed of a car or the distance to a river. Loops do not count as part of the 64 sounds.
 

@@ -514,7 +514,7 @@ pub fn main() fails { b2d.Error } {
         while g.next() {
             if seat.look(mut g) || l.hearts == 0 { l = Level.new(0, 3, 0) }
             if l.won > 2.2 { l = Level.new(l.n + 1, 3, l.got) }
-            let heard = l.step(mut g, seat.taken)
+            let heard = if seat.paused { 0 } else { l.step(mut g, seat.taken) }
             if heard & 1 != 0 { g.play(jump) }
             if heard & 2 != 0 { g.play(coin) }
             if heard & 4 != 0 { g.play(squish) }
@@ -541,8 +541,9 @@ pub fn main() fails { b2d.Error } {
                 g.color(b2d.hex(0xFFFFFF))
                 g.text_in("HOP", 0.0, 149.0, W, .Center)
                 g.font_size(6.5)
-                g.text_in("Arrow keys and Space  ·  Press Space to play", 0.0, 161.0, W, .Center)
+                g.text_in(seat.help(g, "Arrow keys and Space", "Left and Right  ·  A jumps"), 0.0, 161.0, W, .Center)
             }
+            seat.rest(mut g)
         }
     }
 }
