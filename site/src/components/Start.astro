@@ -1,0 +1,41 @@
+---
+import Command from './Command.astro';
+import Icon from './Icon.astro';
+import Logo from './Logo.astro';
+import { docs, repo } from '../data/links';
+const libs = 'sudo pacman -S --needed clang lld sdl3 freetype2 libvorbis mpg123 libglvnd';
+const play = 'git clone https://github.com/bjarneo/b2d\ncd b2d\nblood pkg fetch\nblood run swarm.main --release';
+const links = [
+  ['Documentation', `${docs}/README.md`],
+  ['All functions', `${docs}/api.md`],
+  ['Ten games', `${repo}/blob/master/examples/README.md`],
+  ['Releases', `${repo}/releases`],
+  ['Problems and questions', `${repo}/issues`],
+  ['Work on b2d', `${docs}/contributing.md`],
+];
+---
+<section id="start" class="chamfer relative z-40 bg-red pt-28 pb-24 text-ink md:pt-40 md:pb-36">
+  <div class="gutter grid gap-x-16 gap-y-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+    <div>
+      <h2 class="display text-huge">Three steps to play</h2>
+      <p class="mt-6 max-w-[44ch] text-xl leading-snug font-semibold">You need Linux, an x86-64 processor with AVX2, and a graphics driver with OpenGL 4.5.</p>
+      <p class="mt-10"><a href={`${docs}/getting-started.md`} class="plate ml-3 inline-flex items-center gap-3 px-7 py-4 text-xl font-bold text-white hover:[--plate:#fff] hover:text-ink">Make your own game <Icon name="right" class="size-5" /></a></p>
+      <p class="mt-5 max-w-[40ch] font-medium">The guide is one page. At the end you have a game where you catch falling stars.</p>
+    </div>
+    <ol class="flex min-w-0 flex-col gap-10">
+      <li><h3 class="text-2xl font-bold italic">1. Install the compiler</h3><p class="mt-1.5 font-medium">Get version 0.0.22 from <a href="https://blood-lang.org" class="font-bold underline decoration-2 underline-offset-4 hover:text-white">blood-lang.org</a>.</p></li>
+      <li><h3 class="text-2xl font-bold italic">2. Install the libraries</h3><p class="mt-1.5 mb-4 font-medium">On Arch Linux:</p><Command text={libs} /></li>
+      <li><h3 class="text-2xl font-bold italic">3. Get b2d and start a game</h3><p class="mt-1.5 mb-4 font-medium">The first start takes longest, because the compiler builds the game.</p><Command text={play} /></li>
+    </ol>
+  </div>
+</section>
+
+<footer class="relative z-40 overflow-hidden bg-ink pt-16 text-white md:pt-24">
+  <div class="gutter flex flex-wrap items-start justify-between gap-x-16 gap-y-10">
+    <p class="max-w-[34ch] text-xl leading-snug font-medium">b2d is free and open source, with the <a href={`${repo}/blob/master/LICENSE`} class="underline decoration-2 underline-offset-4 hover:text-red">MIT licence</a>. It is young: names can still change.</p>
+    <ul class="grid grid-cols-2 gap-x-12 gap-y-3 font-semibold md:grid-cols-3">
+      {links.map(([name, href]) => <li><a href={href} class="hover:text-red">{name}</a></li>)}
+    </ul>
+  </div>
+  <a href="#top" aria-label="b2d, to the top" class="gutter mt-16 block md:mt-24"><Logo class="-mb-[3.4%] block h-auto w-full" /></a>
+</footer>

@@ -1,0 +1,35 @@
+---
+import '@fontsource-variable/saira/standard.css';
+import '@fontsource-variable/saira/standard-italic.css';
+import '@fontsource-variable/martian-mono/standard.css';
+import '../styles/global.css';
+import { base } from '../data/links';
+const title = 'b2d: a fast 2D game engine for Linux';
+const text = 'Open a window. Loop. Draw. b2d is a fast, open 2D game engine for Linux, with ten complete games to play and to read.';
+const url = new URL(`${base}/`, Astro.site);
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={text} />
+    <link rel="canonical" href={url} />
+    <link rel="icon" type="image/svg+xml" href={`${base}/icon.svg`} />
+    <meta name="theme-color" content="#ff3b4e" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={text} />
+    <meta property="og:url" content={url} />
+    <meta property="og:image" content={new URL(`${base}/og.jpg`, Astro.site)} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="The letters b2d, cut out of red, with a game inside them" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preload" as="image" href={`${base}/media/swarm.jpg`} fetchpriority="high" />
+  </head>
+  <body class="bg-ink text-white font-sans text-lg leading-relaxed">
+    <slot />
+  </body>
+</html>

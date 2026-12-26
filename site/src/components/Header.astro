@@ -1,0 +1,36 @@
+---
+import Icon from './Icon.astro';
+import Logo from './Logo.astro';
+import { repo, docs } from '../data/links';
+const links = [
+  ['Games', '#games'],
+  ['Code', '#code'],
+  ['Speed', '#speed'],
+  ['Docs', `${docs}/README.md`],
+];
+---
+<header data-header class="pointer-events-none fixed inset-x-0 top-0 z-50 flex items-center justify-between gutter pt-4 transition-transform duration-300 ease-out focus-within:translate-y-0! data-away:-translate-y-24 md:pt-5">
+  <a href="#top" data-mark class="plate pointer-events-auto block -translate-y-24 px-3 py-2.5 text-white opacity-0 md:px-4 transition duration-300 ease-out data-on:translate-y-0 data-on:opacity-100 focus-visible:translate-y-0 focus-visible:opacity-100" aria-label="b2d, to the top">
+    <Logo class="h-4.5 w-auto md:h-5" />
+  </a>
+  <nav aria-label="Main" class="plate pointer-events-auto flex items-center gap-1 px-1 text-[0.9375rem] md:px-3 font-semibold text-white">
+    {links.map(([name, href]) => <a href={href} class="hidden px-3 py-2.5 hover:text-sun md:block">{name}</a>)}
+    <a href="#start" class="px-2.5 py-2.5 hover:text-sun md:px-3">Install</a>
+    <a href={repo} class="px-2.5 py-2.5 hover:text-sun md:px-3">GitHub</a>
+    <button type="button" data-motion class="group p-2.5 hover:text-sun" aria-pressed="false" aria-label="Stop all movement" title="Stop all movement">
+      <span class="group-aria-pressed:hidden"><Icon name="pause" class="size-4" /></span>
+      <span class="hidden group-aria-pressed:block"><Icon name="play" class="size-4" /></span>
+    </button>
+  </nav>
+</header>
+
+<script>
+  // Out of the way while you read down. Back when you scroll up.
+  const header = document.querySelector('[data-header]')!;
+  let last = scrollY;
+  addEventListener('scroll', () => {
+    if (Math.abs(scrollY - last) < 6) return;
+    header.toggleAttribute('data-away', scrollY > last && scrollY > innerHeight * 2);
+    last = scrollY;
+  }, { passive: true });
+</script>

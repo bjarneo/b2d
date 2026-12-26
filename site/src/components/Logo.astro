@@ -1,0 +1,6 @@
+---
+import { b, two, d, path, W, H } from '../data/logo';
+interface Props { class?: string; mid?: string }
+const { class: cls, mid = 'var(--color-red)' } = Astro.props;
+---
+<svg class={cls} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="b2d"><path fill="currentColor" fill-rule="evenodd" d={path(b) + path(d)} /><path fill={mid} d={path(two)} /></svg>

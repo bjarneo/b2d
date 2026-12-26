@@ -1,0 +1,91 @@
+@import 'tailwindcss';
+
+/* A phone on its side. */
+@custom-variant short (@media (max-height: 560px));
+
+@theme {
+  --color-*: initial;
+  --color-red: #ff3b4e;
+  --color-ink: #0e0d12;
+  --color-coal: #1b1a22;
+  --color-snow: #f3f3f7;
+  --color-white: #ffffff;
+  --color-sun: #ffc93b;
+  --color-fog: #b9b8c6;
+  --font-sans: 'Saira Variable', system-ui, sans-serif;
+  --font-mono: 'Martian Mono Variable', ui-monospace, monospace;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --text-huge: clamp(3rem, 7.4vw, 7.25rem);
+  --text-big: clamp(2.5rem, 5.2vw, 5rem);
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    scrollbar-color: var(--color-red) var(--color-ink);
+    background: var(--color-ink);
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    font-weight: 450;
+    font-stretch: 100%;
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection {
+    background: var(--color-sun);
+    color: var(--color-ink);
+  }
+  :focus-visible {
+    outline: 3px solid currentColor;
+    outline-offset: 4px;
+  }
+  button {
+    cursor: pointer;
+  }
+  code,
+  .font-mono {
+    font-stretch: 87.5%;
+    font-variant-ligatures: none;
+  }
+}
+
+/* The display voice: the slant and the square corners of the logo. */
+@utility display {
+  font-style: italic;
+  font-weight: 850;
+  font-stretch: 108%;
+  line-height: 0.95;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+/* A plate leans like the letters do: 14 degrees. Its colour is --plate. */
+@utility plate {
+  position: relative;
+  isolation: isolate;
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--plate, var(--color-ink));
+    transform: skewX(-14deg);
+    transition: background-color 0.25s var(--ease-out), inset 0.25s var(--ease-out);
+  }
+}
+
+/* The cut corner of the logo, at the top of a section. */
+@utility chamfer {
+  --cut: clamp(2.5rem, 7vw, 6.5rem);
+  clip-path: polygon(0 0, calc(100% - var(--cut) * 1.25) 0, 100% var(--cut), 100% 100%, 0 100%);
+  margin-top: calc(var(--cut) * -1);
+}
+
+@utility gutter {
+  padding-inline: clamp(1.25rem, 4.6vw, 5.5rem);
+}
+
+.still *,
+.still {
+  animation-play-state: paused !important;
+}

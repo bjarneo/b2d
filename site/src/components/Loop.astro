@@ -1,0 +1,110 @@
+---
+import Icon from './Icon.astro';
+import { docs } from '../data/links';
+// Every number in the frame can change while the game runs. The program is real: it is the first example of the docs.
+const num = 'scrub';
+---
+<section id="code" data-loop class="chamfer relative z-10 bg-snow pt-28 pb-36 text-ink md:pt-40 md:pb-56">
+  <div class="gutter">
+    <h2 class="display flex flex-wrap gap-x-[0.35em] text-huge">
+      <span data-word="open" class="transition-colors hover:text-red">Open.</span>
+      <span data-word="loop" class="transition-colors hover:text-red">Loop.</span>
+      <span data-word="draw" class="transition-colors hover:text-red">Draw.</span>
+    </h2>
+    <p class="mt-6 max-w-[56ch] text-xl leading-snug font-medium">This is a whole game. There are no callbacks, no scene files and no hidden state. Your loop is the game.</p>
+
+    <div class="mt-10 grid grid-cols-[minmax(0,1fr)] items-start gap-8 lg:mt-14 lg:grid-cols-[minmax(0,1.12fr)_minmax(0,1fr)] lg:gap-10">
+      <div class="bg-ink text-white [clip-path:polygon(0_0,calc(100%-3.5rem)_0,100%_2.8rem,100%_100%,0_100%)]">
+        <pre class="listing overflow-x-auto py-8 text-[clamp(0.7rem,0.92vw,0.875rem)] leading-[2.05] [scrollbar-width:thin]"><code><span class="row"><i>namespace</i> hello</span>
+<span class="row">&nbsp;</span>
+<span class="row"><i>pub fn</i> main() <i>fails</i> &#123; b2d.Error &#125; &#123;</span>
+<span class="row">    <i>provide</i> &#123; b2d.Host &#125; &#123;</span>
+<span class="row" data-row="open">        <i>let</i> g = b2d.open(b2d.Setup &#123; title: <q>"Hello"</q> &#125;)?</span>
+<span class="row" data-row="open">        <i>defer</i> g.close()</span>
+<span class="row">        <i>let</i> x: f32 = 640.0</span>
+<span class="row">&nbsp;</span>
+<span class="row" data-row="loop">        <i>while</i> g.next() &#123;</span>
+<span class="row" data-row="loop" data-if="left">            <i>if</i> g.down(.Left) &#123; x -= <b class={num} data-k="left" role="slider" tabindex="0" aria-label="Speed to the left" aria-valuemin="0" aria-valuemax="1600" data-step="10">400.0</b> * g.dt() &#125;</span>
+<span class="row" data-row="loop" data-if="right">            <i>if</i> g.down(.Right) &#123; x += <b class={num} data-k="right" role="slider" tabindex="0" aria-label="Speed to the right" aria-valuemin="0" aria-valuemax="1600" data-step="10">400.0</b> * g.dt() &#125;</span>
+<span class="row" data-row="draw">            g.color(b2d.hex(<label class="scrub"><span data-hex>0xFF3B4E</span><input data-color type="color" value="#ff3b4e" aria-label="Colour of the circle" /></label>))</span>
+<span class="row" data-row="draw">            g.circle(x, <b class={num} data-k="y" role="slider" tabindex="0" aria-label="Height of the circle" aria-valuemin="0" aria-valuemax="720" data-step="4">360.0</b>, <b class={num} data-k="r" role="slider" tabindex="0" aria-label="Radius of the circle" aria-valuemin="4" aria-valuemax="400" data-step="2">50.0</b>)</span>
+<span class="row" data-row="loop">        &#125;</span>
+<span class="row">    &#125;</span>
+<span class="row">&#125;</span></code></pre>
+      </div>
+
+      <div class="lg:sticky lg:top-24">
+        <canvas data-game width="1280" height="720" class="block aspect-video w-full touch-pan-y bg-[#0d0d12]" aria-label="The game: a circle that moves left and right"></canvas>
+        <div class="mt-5 flex flex-wrap items-center gap-x-6 gap-y-4">
+          <div class="ml-2 flex gap-4">
+            <button type="button" data-hold="left" class="plate touch-none px-6 py-4 text-white select-none data-down:[--plate:var(--color-red)] data-down:text-ink" aria-label="Move left"><Icon name="left" class="size-6" /></button>
+            <button type="button" data-hold="right" class="plate touch-none px-6 py-4 text-white select-none data-down:[--plate:var(--color-red)] data-down:text-ink" aria-label="Move right"><Icon name="right" class="size-6" /></button>
+          </div>
+          <p class="min-w-0 flex-1 basis-64 leading-snug font-medium"><strong class="font-bold">Drag the yellow numbers.</strong> The game changes while it runs. The arrows move the circle.</p>
+        </div>
+        <p class="mt-6 max-w-[52ch] text-base text-ink/75">This copy runs in your browser, so that you can try the loop here. The real b2d is a program for Linux and draws with your graphics card. <a href={`${docs}/game-loop.md`} class="font-semibold text-ink underline decoration-2 underline-offset-4 hover:text-red">Read about the loop</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  @reference '../styles/global.css';
+  .listing {
+    tab-size: 4;
+  }
+  .listing i {
+    font-style: normal;
+    color: #ff7583;
+  }
+  .listing q {
+    quotes: none;
+    color: #8fe3b0;
+  }
+  .row {
+    display: inline-block;
+    min-width: 100%;
+    padding-inline: clamp(1.25rem, 2.4vw, 2.5rem);
+    transition: background-color 0.18s;
+  }
+  .row[data-down],
+  [data-loop]:has([data-word='open']:hover) [data-row='open'],
+  [data-loop]:has([data-word='loop']:hover) [data-row='loop'],
+  [data-loop]:has([data-word='draw']:hover) [data-row='draw'] {
+    background: #3a1a26;
+  }
+  .scrub {
+    position: relative;
+    font-weight: 600;
+    color: var(--color-sun);
+    text-decoration: underline 2px dotted;
+    text-underline-offset: 0.4em;
+    cursor: ew-resize;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    padding-block: 0.4em;
+  }
+  .scrub:hover,
+  .scrub:active,
+  .scrub:focus-within {
+    background: var(--color-sun);
+    color: var(--color-ink);
+    text-decoration-color: transparent;
+  }
+  label.scrub {
+    cursor: pointer;
+  }
+  .scrub input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+  }
+</style>
+
+<script>
+  import '../scripts/loop';
+</script>

@@ -1,0 +1,73 @@
+---
+import Command from './Command.astro';
+import { docs } from '../data/links';
+const calls = [
+  ['g.rect or g.circle', 4],
+  ['g.image', 5],
+  ['g.place, turned and scaled', 15],
+  ['g.text, each letter', 22],
+] as const;
+---
+<section id="speed" data-speed class="chamfer relative z-20 overflow-hidden bg-ink text-white">
+  <div data-field class="relative flex flex-col lg:h-svh lg:min-h-[46rem] lg:justify-end">
+    <canvas data-dots class="absolute inset-x-0 top-0 h-[64svh] w-full lg:h-full" aria-hidden="true"></canvas>
+    <div class="gutter pointer-events-none relative pt-[60svh] lg:mb-auto lg:pt-[clamp(7rem,17svh,11rem)]">
+      <h2 class="display text-huge lg:max-w-[8ch]"><output data-count class="block tabular-nums">100,000</output> images. <span class="text-red"><output data-ms class="tabular-nums">0.5</output> ms.</span></h2>
+      <p class="mt-6 max-w-[44ch] lg:max-w-[34ch] text-xl leading-snug font-medium">Move the slider. This page draws that many dots. The bar shows how long b2d needs to place the same number of images.</p>
+      <label class="pointer-events-auto mt-7 flex max-w-md flex-col gap-1 text-base font-semibold">How many
+        <input data-many type="range" min="3" max="6" step="0.01" value="5" class="dial" />
+      </label>
+    </div>
+    <div class="gutter relative bg-ink pt-8 lg:pt-0 lg:pb-8">
+      <div class="relative h-14 bg-coal md:h-20"><div data-part class="absolute inset-y-0 left-0 w-[3%] min-w-1 bg-red"></div></div>
+      <div class="mt-3 flex flex-wrap justify-between gap-x-8 gap-y-1 text-base font-medium"><span><span data-share>3</span>% of a frame, for b2d</span><span class="text-fog">One frame, at 60 in a second: 16.7 ms</span></div>
+    </div>
+  </div>
+  <div class="gutter pt-16 pb-32 md:pt-20 md:pb-52">
+    <div class="grid grid-cols-[minmax(0,1fr)] gap-x-16 gap-y-10 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+      <table class="w-full self-start text-left">
+        <caption class="mb-3 text-left text-2xl font-bold italic">The time for one call</caption>
+        <tbody>
+          {calls.map(([name, ns]) => (
+            <tr class="border-t border-white/20"><th scope="row" class="py-3 pr-6 font-mono text-[0.8125rem] font-medium md:text-[0.9375rem]">{name}</th><td class="display py-2 text-right text-3xl whitespace-nowrap tabular-nums">{ns} ns</td></tr>
+          ))}
+        </tbody>
+      </table>
+      <div class="flex min-w-0 flex-col gap-5 self-end">
+        <p class="max-w-[46ch] text-fog">Measured on a Ryzen 5 2600X from 2018. This is the time of your code. The graphics card needs its own time to draw. Measure your computer:</p>
+        <Command text="blood run bench.main --release" class="bg-coal! [&>button]:bg-white/10" />
+        <a href={`${docs}/performance.md`} class="self-start font-semibold underline decoration-2 underline-offset-4 hover:text-red">How to make a game fast</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .dial {
+    appearance: none;
+    height: 2.75rem;
+    background: linear-gradient(#fff, #fff) center / 100% 4px no-repeat;
+    cursor: ew-resize;
+  }
+  .dial::-webkit-slider-thumb {
+    appearance: none;
+    width: 1.5rem;
+    height: 2.5rem;
+    background: var(--color-red);
+    transform: skewX(-14deg);
+    border: 0;
+    border-radius: 0;
+  }
+  .dial::-moz-range-thumb {
+    width: 1.5rem;
+    height: 2.5rem;
+    background: var(--color-red);
+    transform: skewX(-14deg);
+    border: 0;
+    border-radius: 0;
+  }
+</style>
+
+<script>
+  import '../scripts/speed';
+</script>

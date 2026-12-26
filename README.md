@@ -8,6 +8,7 @@
 <h3 align="center">A fast 2D game engine for Linux.</h3>
 
 <p align="center">
+  <a href="https://bjarneo.github.io/b2d/">Web page</a> ·
   <a href="docs/getting-started.md">Get started</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="docs/api.md">Functions</a> ·

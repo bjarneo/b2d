@@ -1,0 +1,23 @@
+---
+import Base from '../layouts/Base.astro';
+import Header from '../components/Header.astro';
+import Stage from '../components/Stage.astro';
+import Loop from '../components/Loop.astro';
+import Speed from '../components/Speed.astro';
+import Inside from '../components/Inside.astro';
+import Start from '../components/Start.astro';
+---
+<Base>
+  <a href="#code" class="fixed top-3 left-3 z-60 -translate-y-24 bg-white px-4 py-2 font-bold text-ink focus:translate-y-0">Skip the games</a>
+  <Header />
+  <main>
+    <Stage />
+    <Loop />
+    <Speed />
+    <Inside />
+    <Start />
+  </main>
+</Base>
+<script>
+  import '../scripts/copy';
+</script>
