@@ -604,7 +604,7 @@ extern void glProgramUniform4f(GLenum, int, float, float, float, float);
 extern void glProgramUniform4fv(GLenum, int, int, const float *);
 extern void glBlendFunc(GLenum, GLenum);
 extern void glBindVertexBuffer(GLenum, GLenum, long, int);
-typedef struct { unsigned full, id[6]; int one[6], old[6]; char *vertex, *pixel; float values[128]; int version, sharp; } Light;
+typedef struct { unsigned full, id[12]; int one[12], old[12]; char *vertex, *pixel; float values[128]; int version, sharp; } Light;
 static struct { Light *all; int n; float view[4]; } lights;
 void b2d_light(unsigned full, const char *vertex, unsigned long nv, const char *pixel, unsigned long np, int sharp) {
 	Light *l;
@@ -625,12 +625,24 @@ void b2d_light_value(unsigned full, int i, float x, float y, float z, float w) {
 		lights.all[k].version++;
 	}
 }
-static GLenum light_part(GLenum kind, const char *src, int slots, int sharp, int multiply) {
+/* Mali chips of the Bifrost kind read a texture by its number, and all pixels of a group are of one quad. */
+static int by_number(void) {
+	static int yes = -1;
+	if (yes < 0) {
+		const char *name = (const char *)glGetString(0x1F01), *more = (const char *)glGetString(0x1F03);
+		static const char *all[] = { "Mali-G31", "Mali-G51", "Mali-G52", "Mali-G71", "Mali-G72", "Mali-G76" };
+		yes = 0;
+		if (name && more && strstr(more, "GL_EXT_gpu_shader5")) for (int i = 0; i < 6; i++) if (strstr(name, all[i])) yes = 1;
+	}
+	return yes;
+}
+static GLenum light_part(GLenum kind, const char *src, int slots, int sharp, int multiply, int shapes) {
 	GLenum s = glCreateShader(kind);
-	char head[128];
+	char head[192];
 	const char *all[2] = { head, src };
 	int ok = 0;
-	SDL_snprintf(head, sizeof head, "#version 310 es\n#define SLOTS %d\n%s%s", slots, sharp ? "#define SHARP\n" : "", multiply ? "#define MULTIPLY\n" : "");
+	SDL_snprintf(head, sizeof head, "#version 310 es\n#define SLOTS %d\n%s%s%s%s", slots, sharp ? "#define SHARP\n" : "", multiply ? "#define MULTIPLY\n" : "",
+		shapes ? "#define SHAPES\n" : "", by_number() ? "#define BY_NUMBER\n" : "");
 	glShaderSource(s, 2, all, 0);
 	glCompileShader(s);
 	glGetShaderiv(s, 0x8B81, &ok);
@@ -641,21 +653,24 @@ static GLenum light_part(GLenum kind, const char *src, int slots, int sharp, int
 void b2d_draw_es(unsigned full, unsigned buffer, const char *ring, unsigned long first, unsigned long n, unsigned blend) {
 	const unsigned *q = (const unsigned *)(ring + first * 40);
 	unsigned any = 0, all = ~0u, id = 0;
-	int multiply = blend == 0x3060303;
+	int multiply = blend == 0x3060303, shapes = 0;
 	Light *l = 0;
 	for (unsigned long i = 0; i < n; i++) {
 		unsigned w = q[i * 10 + 9], kind = (w >> 8) & 255;
-		if (kind != 0 && kind != 8 && kind != 9) { any = ~0u; break; }
-		if (kind != 9) { any |= w & 255; all &= w & 255; }
+		/* Triangles and parts of circles need the full program. */
+		if (kind == 6 || kind == 7) { any = ~0u; break; }
+		if (kind == 0 || kind == 1 || kind == 8) { any |= w & 255; all &= w & 255; }
+		if (kind && kind < 6) shapes = 1;
 	}
+	if (all == ~0u) all = any;
 	if (any != ~0u) for (int k = 0; k < lights.n && !l; k++) if (lights.all[k].full == full) l = &lights.all[k];
 	if (l) {
-		int one = any == all, v = (one ? 0 : any < 4 ? 1 : 2) + multiply * 3;
+		int one = any == all, v = (one ? 0 : any < 4 && !by_number() ? 1 : 2) + multiply * 3 + shapes * 6;
 		if (!l->id[v]) {
 			int ok = 0;
 			l->id[v] = glCreateProgram();
-			glAttachShader(l->id[v], light_part(0x8B31, l->vertex, 1, 0, 0));
-			glAttachShader(l->id[v], light_part(0x8B30, l->pixel, one ? 1 : any < 4 ? 4 : 16, l->sharp, multiply));
+			glAttachShader(l->id[v], light_part(0x8B31, l->vertex, 1, 0, 0, shapes));
+			glAttachShader(l->id[v], light_part(0x8B30, l->pixel, one ? 1 : any < 4 && !by_number() ? 4 : 16, l->sharp, multiply, shapes));
 			glLinkProgram(l->id[v]);
 			glGetProgramiv(l->id[v], 0x8B82, &ok);
 			if (!ok) l->full = 0;

@@ -97,10 +97,15 @@ pub struct Shader { priv id: u32 }
 /// Make a shader from GLSL with this function: `vec4 pixel(vec4 color, vec2 uv)`.
 /// It gets the colour that b2d would use, and returns another one. `look(uv)` reads the image,
 /// and `value(0)` to `value(31)` are the numbers that the game sets.
+///
+/// A shader for a small graphics chip has this function instead: `vec4 raw_pixel(vec4 image, vec4 brush, vec2 uv)`.
+/// It gets the pixel of the image and the colour of `Game.color` before they are mixed. In these colours and in its result, red, green
+/// and blue are multiplied by alpha already. `raw_look(uv)` reads the image in the same form.
 pub fn Game.make_shader(mut g: Game, code: str) -> Shader needs { Host } fails { Error } {
-    let id = make_program("${PIXEL_OWN}${code}${PIXEL_OWN_END}", g.s.es)?
+    let raw = code.contains("raw_pixel(")
+    let id = make_program("${PIXEL_OWN}${code}${if raw { PIXEL_RAW_END } else { PIXEL_OWN_END }}", g.s.es)?
     g.programs.push(id)
-    if g.s.es { Shim.light(id, std.bytes.of_str(LIGHT_VERTEX), std.bytes.of_str("${LIGHT_HEAD}${PIXEL_OWN}${code}${LIGHT_OWN_END}"), if g.set.filter is .Sharp { 1 } else { 0 }) }
+    if g.s.es { Shim.light(id, std.bytes.of_str(LIGHT_VERTEX), std.bytes.of_str("${LIGHT_HEAD}${PIXEL_OWN}${code}${if raw { LIGHT_RAW_END } else { LIGHT_OWN_END }}"), if g.set.filter is .Sharp { 1 } else { 0 }) }
     Shader { id }
 }
 /// Give a shader four numbers, which it reads as `value(i)`.

@@ -261,6 +261,7 @@ vec4 b2d_plain() {
 /// Around the `pixel` function of a game's own shader.
 const PIXEL_OWN: str = "layout(location = 32) uniform vec4 b2d_values[32];
 vec4 b2d_screen() { return gl_FragCoord; }
+#define raw_look(uv) b2d_pick(uv)
 vec4 look(vec2 uv) { vec4 c = b2d_pick(uv); return c.a > 0.0 ? vec4(c.rgb / c.a, c.a) : vec4(0.0); }
 #define value(i) b2d_values[i]
 vec4 brush() { return shade.a > 0.0 ? vec4(shade.rgb / shade.a, shade.a) : shade; }
@@ -276,12 +277,21 @@ void main() {
 }
 "
 
+const PIXEL_RAW_END: str = "
+void main() {
+    vec4 p = kind == 0u || kind == 8u ? b2d_pick(at) : vec4(kind == 1u ? b2d_pick(at).r : b2d_cover());
+    vec4 c = raw_pixel(p, shade, at);
+    result = vec4(c.rgb, c.a * cover_up);
+}
+"
+
 const PIXEL_MAIN: str = "void main() { result = b2d_plain() * vec4(1.0, 1.0, 1.0, cover_up); }
 "
 
-/// OpenGL ES: a short program for batches that have only images, which are most batches of most games. A small graphics chip
-/// needs a half or less of the time for it. `SLOTS` is how many textures the batch can have. `MULTIPLY` gives the same result
-/// as `Blend.Multiply` with a kind of blending that such a chip has.
+/// OpenGL ES: a short program for batches that have only images, or images with boxes, circles and letters, which are most batches of most
+/// games. A small graphics chip needs a part of the time for it. `SLOTS` is how many textures the batch can have, and `SHAPES` tells that it has
+/// more than images. `BY_NUMBER` is for chips that read a texture by its number: they need no list of all of them. `MULTIPLY` gives the same
+/// result as `Blend.Multiply` with a kind of blending that such a chip has.
 const LIGHT_VERTEX: str = "precision highp float;
 precision highp int;
 layout(location = 0) uniform vec4 view;
@@ -295,6 +305,10 @@ out highp vec2 at;
 out highp vec4 shade;
 flat out mediump float cover_up;
 flat out highp uint slot;
+#ifdef SHAPES
+flat out highp uint kind_of;
+flat out highp vec4 form;
+#endif
 vec2 sin_cos(float angle) {
     float k = floor(angle * 0.63661975 + 0.5);
     float r = angle - k * 1.5703125 - k * 0.00048351288 - k * 0.00000031385570, z = r * r;
@@ -309,7 +323,13 @@ void main() {
     slot = word & 255u;
     cover_up = (word & 0x10000u) != 0u ? 0.0 : 1.0;
     vec2 ex = uintBitsToFloat(f0.xy), ey = uintBitsToFloat(f0.zw), p = uintBitsToFloat(f1.xy), to, t;
+#ifdef SHAPES
+    kind_of = kind;
+    form = vec4(0.0);
+    if (kind < 2u) {
+#else
     if (kind == 0u) {
+#endif
         if ((word & 0x20000u) != 0u) {
             vec2 s = sin_cos(ex.x), anchor = vec2(f0.z & 0xffffu, f0.z >> 16) / 16384.0 - 2.0;
             float wide = ex.y, high = ey.y;
@@ -324,42 +344,76 @@ void main() {
         uint u = i == 0 ? f1.w : i == 1 ? f1.z : i == 2 ? f4.x : f4.y;
         t = vec2(u & 0xffffu, u >> 16);
         to = i == 0 ? ey : i == 1 ? ex : i == 2 ? p : uintBitsToFloat(f3.xy);
-    } else {
+    }
+#ifdef SHAPES
+    else if (kind != 9u) {
+        // Shapes are measured in pixels from their middle, with a pixel of room around them.
+        vec2 l = max(vec2(length(ex), length(ey)), 1e-4);
+        vec2 u = k + (k * 2.0 - 1.0) / l;
+        t = (u - 0.5) * l;
+        form = vec4(l * 0.5, vec2(f1.z & 0xffffu, f1.z >> 16) / 16.0);
+        to = p + ex * u.x + ey * u.y;
+    }
+#endif
+    else {
         t = vec2(0.0);
         to = vec2(0.0);
     }
+#ifdef SHAPES
+    at = kind < 2u || kind == 8u ? t * 0.25 / size[slot].xy : t;
+#else
     at = t * 0.25 / size[slot].xy;
+#endif
     shade = unpackUnorm4x8(c);
     shade.rgb *= shade.a;
     gl_Position = vec4(to * view.xy + view.zw, 0.0, 1.0);
 }
 "
 const LIGHT_HEAD: str = "#extension GL_EXT_shader_implicit_conversions : enable
+#ifdef BY_NUMBER
+#extension GL_EXT_gpu_shader5 : enable
+#endif
 precision highp float;
 precision highp int;
+#ifdef SHARP
+precision mediump sampler2D;
+#else
 precision highp sampler2D;
+#endif
 in highp vec2 at;
-in highp vec4 shade;
+in mediump vec4 shade;
 flat in mediump float cover_up;
 flat in highp uint slot;
-layout(location = 0) out vec4 result;
+#ifdef SHAPES
+flat in highp uint kind_of;
+flat in highp vec4 form;
+#endif
+layout(location = 0) out mediump vec4 result;
+#ifdef SHARP
+#define READ(t) textureLod(t, uv, 0.0)
+#else
+#define READ(t) textureGrad(t, uv, x, y)
+#endif
 #if SLOTS == 1
 layout(location = 1) uniform sampler2D b2d_one;
+mediump vec4 b2d_pick(vec2 uv) {
 #ifdef SHARP
-vec4 b2d_pick(vec2 uv) { return textureLod(b2d_one, uv, 0.0); }
+    return textureLod(b2d_one, uv, 0.0);
 #else
-vec4 b2d_pick(vec2 uv) { return texture(b2d_one, uv); }
+    return texture(b2d_one, uv);
 #endif
+}
 #else
 layout(binding = 0) uniform sampler2D b2d_tex[SLOTS];
-#ifdef SHARP
-#define FROM(n) return textureLod(b2d_tex[n], uv, 0.0)
-vec4 b2d_pick(vec2 uv) {
-#else
-#define FROM(n) return textureGrad(b2d_tex[n], uv, x, y)
-vec4 b2d_pick(vec2 uv) {
+mediump vec4 b2d_pick(vec2 uv) {
+#ifndef SHARP
     vec2 x = dFdx(uv), y = dFdy(uv);
 #endif
+#ifdef BY_NUMBER
+    // All pixels of a group are of the same quad, so they have the same number.
+    return READ(b2d_tex[slot]);
+#else
+#define FROM(n) return READ(b2d_tex[n])
     if (slot < 2u) { if (slot == 0u) FROM(0); FROM(1); }
 #if SLOTS == 4
     if (slot == 2u) FROM(2);
@@ -372,7 +426,36 @@ vec4 b2d_pick(vec2 uv) {
     if (slot == 14u) FROM(14);
     FROM(15);
 #endif
+#endif
 }
+#endif
+#ifdef SHAPES
+// How much of this pixel a box or a circle covers.
+mediump float b2d_cover() {
+    vec2 m = form.xy;
+    float d, thick = form.w;
+    if (kind_of < 4u) {
+        if (m.x == m.y) d = length(at) - m.x;
+        else { float k = length(at / m), n = length(at / (m * m)); d = n == 0.0 ? -min(m.x, m.y) : k * (k - 1.0) / n; }
+    } else {
+        float r = min(form.z, min(m.x, m.y));
+        vec2 q = abs(at) - m + r;
+        d = max(q.x, q.y);
+        if (d < -1.0 && kind_of == 4u) return 1.0;
+        d = min(d, 0.0) + length(max(q, 0.0)) - r;
+    }
+    mediump float c = clamp(0.5 - d, 0.0, 1.0);
+    // A hole for an outline. Thin lines get fainter, not thinner than a pixel.
+    if ((kind_of & 1u) == 1u) c -= clamp(0.5 - d - thick, 0.0, 1.0);
+    return c;
+}
+// The pixel of the image, or how much a shape or a letter covers.
+mediump vec4 b2d_pixel() {
+    if (kind_of == 0u || kind_of == 8u) return b2d_pick(at);
+    return vec4(kind_of == 1u ? b2d_pick(at).r : b2d_cover());
+}
+#else
+#define b2d_pixel() b2d_pick(at)
 #endif
 #ifdef MULTIPLY
 #define RESULT(c) result = vec4((c).rgb + (1.0 - (c).a), 1.0)
@@ -380,12 +463,19 @@ vec4 b2d_pick(vec2 uv) {
 #define RESULT(c) result = vec4((c).rgb, (c).a * cover_up)
 #endif
 "
-const LIGHT_MAIN: str = "void main() { vec4 c = b2d_pick(at) * shade; RESULT(c); }
+const LIGHT_MAIN: str = "void main() { mediump vec4 c = b2d_pixel() * shade; RESULT(c); }
 "
 const LIGHT_OWN_END: str = "
 void main() {
     vec4 t = brush();
+#ifdef SHAPES
+    vec4 c = pixel(kind_of == 0u || kind_of == 8u ? look(at) * t : vec4(t.rgb, t.a * b2d_pixel().r), at);
+#else
     vec4 c = pixel(look(at) * t, at);
+#endif
     RESULT(vec4(c.rgb * c.a, c.a));
 }
+"
+const LIGHT_RAW_END: str = "
+void main() { mediump vec4 c = raw_pixel(b2d_pixel(), shade, at); RESULT(c); }
 "
