@@ -39,7 +39,7 @@ static inline void b2Pause( void )
 #elif ( defined( __arm__ ) && defined( __ARM_ARCH ) && __ARM_ARCH >= 7 ) || defined( __aarch64__ )
 static inline void b2Pause( void )
 {
-	__asm__ __volatile__( "yield" ::: "memory" );
+	__builtin_arm_yield();
 }
 #elif defined( _MSC_VER ) && ( defined( _M_IX86 ) || defined( _M_X64 ) )
 static inline void b2Pause( void )
@@ -226,7 +226,7 @@ static inline bool b2IsDenormalFlushEnabled( void )
 #if defined( _MSC_VER )
 	fpcr = _ReadStatusReg( ARM64_FPCR );
 #else
-	__asm__ __volatile__( "mrs %0, fpcr" : "=r"( fpcr ) );
+	fpcr = __builtin_arm_rsr64( "fpcr" );
 #endif
 	return ( fpcr & ( 1ull << 24 ) ) != 0;
 #else
