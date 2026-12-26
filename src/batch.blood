@@ -1,0 +1,331 @@
+/// Many things at once: crowds, particles, and layers that stay on the graphics card.
+namespace b2d
+
+/// What the quads of a batch are made from. The numbers are those of `batch.x` in the shader.
+const FROM_LAYER: u32 = 1
+const FROM_SPOTS: u32 = 2
+const FROM_SPECKS: u32 = 3
+const SPOT_SIZE: u64 = 24
+
+/// One copy of a picture, for `many`. Leave out what is fine as it is.
+@repr(C) @derive(Copy)
+pub struct Spot {
+    /// Where its middle is.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// Clockwise, in radians.
+    angle: f32 = 0.0
+    /// Its size against the file's. A negative number mirrors it from left to right.
+    size: f32 = 1.0
+    /// Which picture of the sheet it shows.
+    cell: u32 = 0
+    /// Its colour, from `Color.bits`. White leaves the picture as it is.
+    tint: u32 = 0xFFFFFFFF
+}
+/// The colour in one number, for `Spot.tint`.
+@inline
+pub fn Color.bits(c: Color) -> u32 { pack(c) }
+
+/// Give a batch its numbers, but not its records.
+fn Game.tell_batch(mut g: Game, what: u32, kind: u32, q0: u32, m: Mat, wash: Color) needs { Host } {
+    let p = g.program
+    Gl.uniform4u(p, 1, what, (g.s.head * SIZE / 4).to_u32(), kind, q0)
+    Gl.uniform4f(p, 2, m.a, m.b, m.c, m.d)
+    Gl.uniform4f(p, 3, m.x, m.y, m.scale, 0.0)
+    Gl.uniform4f(p, 4, wash.r, wash.g, wash.b, wash.a)
+}
+/// After a batch: quads are only quads again.
+fn Game.end_batch(mut g: Game) needs { Host } { Gl.uniform4u(g.program, 1, 0, 0, 0, 0) }
+
+/// The colour in use, as four numbers again.
+fn unpack(c: u32) -> Color {
+    Color { r: (c & 255).to_f32() / 255.0, g: ((c >> 8) & 255).to_f32() / 255.0, b: ((c >> 16) & 255).to_f32() / 255.0, a: (c >> 24).to_f32() / 255.0 }
+}
+
+/// Draw many copies of the pictures of a sheet, where each picture is `w` by `h`. This is the quickest way for a crowd:
+/// the graphics card turns and places them. The colour in use tints them all.
+pub fn Game.many(mut g: Game, sheet: Image, w: f32, h: f32, spots: [Spot]) needs { Host } {
+    if spots.len() == 0 { return }
+    assert !g.s.keeping
+    g.s.pick(sheet.t)
+    let kind = IMAGE | g.s.slot | g.flags
+    let across = (sheet.w / w).to_u32()
+    let at: u64 = 0
+    while at < spots.len() {
+        let n = least(spots.len() - at, MANY)
+        let to = g.s.room(n * SPOT_SIZE)
+        Shim.spots(to, spots, at, n)
+        g.tell_batch(FROM_SPOTS, kind, 0, g.m, unpack(g.color))
+        Gl.uniform4f(g.program, 6, sheet.x, sheet.y, w, h)
+        Gl.uniform4u(g.program, 7, across, 0, 0, 0)
+        g.s.batch(n, n * SPOT_SIZE, SPOT_SIZE.to_i32())
+        at += n
+    }
+    g.end_batch()
+}
+
+/// The most records in one piece. All of them fit in the first ring.
+const MANY: u64 = 32768
+
+/// Draw the particles. The graphics card gives each one its size and colour from its age.
+fn Game.specks(mut g: Game, p: Particles, kind: u32, q0: u32, q1: u32, tall: f32) needs { Host } {
+    let count = p.age.len()
+    let s = p.spray
+    let at: u64 = 0
+    while at < count {
+        let n = least(count - at, MANY)
+        // Three lists. Each starts on a whole block of memory.
+        let each = (n + 15) / 16 * 16
+        let to = g.s.room(each * 12)
+        Shim.specks(to, p.px, p.py, p.age, at, n, each)
+        g.tell_batch(FROM_SPECKS, kind, 0, g.m, s.color)
+        let e = s.color_end
+        Gl.uniform4f(g.program, 5, e.r, e.g, e.b, e.a)
+        Gl.uniform4f(g.program, 6, s.size, s.size_end, 1.0, tall)
+        Gl.uniform4u(g.program, 7, q0, q1, each.to_u32(), 0)
+        if g.s.es {
+            for i in 1..3u32 {
+                Gl.field_on(4 + i)
+                Gl.fields(i, g.s.buffer, g.s.head * SIZE + each * 4 * i.to_u64(), 4)
+            }
+        }
+        g.s.batch(n, each * 12, 4)
+        if g.s.es { for i in 1..3u32 { Gl.field_off(4 + i) } }
+        at += n
+    }
+    if count > 0 { g.end_batch() }
+}
+
+/// Room in the ring for a batch of small records, and its address. Nothing else waits then.
+fn Stream.room(mut s: Stream, bytes: u64) -> u64 needs { Host } {
+    s.submit()
+    s.head = (s.head + 7) / 8 * 8
+    if s.head + in_quads(bytes) > s.limit { s.next_part() }
+    s.first = s.head
+    s.ring + s.head * SIZE
+}
+/// Whole blocks of 8 quads, because copies start on whole blocks of memory.
+@inline fn in_quads(bytes: u64) -> u64 { (bytes + SIZE * 8 - 1) / (SIZE * 8) * 8 }
+
+/// Draw the `n` records that were copied to the room. They take this many bytes, and start `step` bytes apart.
+fn Stream.batch(mut s: Stream, n: u64, bytes: u64, step: i32) needs { Host } {
+    if s.es {
+        Shim.send(s.ring, s.head * SIZE, bytes)
+        Gl.fields(0, s.buffer, s.head * SIZE, step)
+        Gl.draw_many(5, 0, 4, n.to_i32())
+        s.draws += 1
+    } else { s.quads(0, n) }
+    s.drawn += n
+    s.head += in_quads(bytes)
+    s.first = s.head
+}
+/// Draw these quads of the buffer in use.
+fn Stream.quads(mut s: Stream, from: u64, n: u64) needs { Host } {
+    let at: u64 = 0
+    while at < n {
+        let k = least(n - at, MOST)
+        Gl.draw(4, (k * 6).to_i32(), 0x1403, 0, ((from + at) * 4).to_i32())
+        at += k
+        s.draws += 1
+    }
+}
+
+// Layers.
+
+/// Drawing that b2d keeps on the graphics card. It is small, so copy it freely.
+@derive(Copy)
+pub struct Layer { priv at: u64 }
+
+/// The quads of a layer that lie next to each other in it: b2d skips a block that is not on the screen.
+const BLOCK: u64 = 256
+
+/// A part of a layer with the same textures and blending.
+struct Segment { from: u64, n: u64, blend: u32, slots: Vec<Texture> }
+/// The space that a block takes, from its middle to its sides.
+@derive(Copy)
+struct Space { x: f32, y: f32, w: f32, h: f32 }
+struct Kept { buffer: u32, n: u64, scale: f32, parts: Vec<Segment>, spaces: Vec<Space> }
+
+/// Keep what is drawn from now on, until `end_layer`, instead of showing it. Use it for what does not change, such as
+/// the ground of a level. A layer has its own transform, which starts plain.
+pub fn Game.begin_layer(mut g: Game) needs { Host } {
+    assert !g.s.keeping
+    g.no_clip()
+    g.no_shader()
+    g.s.submit()
+    g.push()
+    g.m = Mat { a: g.base.scale, d: g.base.scale, scale: g.base.scale, ..STILL }
+    g.s.keep()
+}
+/// The layer is complete. Draw it with `layer`, as often as you want.
+pub fn Game.end_layer(mut g: Game) -> Layer needs { Host } {
+    assert g.s.keeping
+    let (ones, parts) = g.s.kept_all()
+    g.pop()
+    let spaces: Vec<Space> = []
+    let at: u64 = 0
+    while at < ones.len() {
+        let end = least(at + BLOCK, ones.len())
+        spaces.push(space_of(ones, at, end))
+        at = end
+    }
+    let n = ones.len()
+    // Each quad can read the one after it, so there is one more.
+    ones.push(ZERO)
+    let kind = if g.s.es { ARRAY } else { STORAGE }
+    let buffer: u32 = 0
+    Gl.new_buffers(1, mut buffer)
+    Gl.bind_buffer(kind, buffer)
+    Gl.buffer_empty(kind, ones.len() * SIZE + 80, 0, STATIC_DRAW)
+    Gl.buffer_ones(kind, 0, ones.len() * SIZE, ones)
+    Gl.bind_buffer(kind, g.s.buffer)
+    g.layers.push(Kept { buffer, n, scale: g.base.scale, parts: move parts, spaces: move spaces })
+    Layer { at: g.layers.len() - 1 }
+}
+/// Give the memory of a layer back. Do not draw it after that.
+pub fn Game.free_layer(mut g: Game, l: Layer) needs { Host } {
+    let k = g.layers[l.at].buffer
+    if k != 0 { Gl.delete_buffers(1, [k]) }
+    g.layers[l.at] = Kept { buffer: 0, n: 0, scale: 1.0, parts: [], spaces: [] }
+}
+
+/// Draw a layer. The transform moves it, and the colour in use tints it. What is not on the screen costs almost nothing.
+pub fn Game.layer(mut g: Game, l: Layer) needs { Host } {
+    assert !g.s.keeping
+    let n = g.layers[l.at].n
+    if n == 0 { return }
+    g.s.submit()
+    let k = 1.0 / g.layers[l.at].scale
+    let m = Mat { a: g.m.a * k, b: g.m.b * k, c: g.m.c * k, d: g.m.d * k, x: g.m.x, y: g.m.y, scale: g.m.scale * k, ..STILL }
+    g.tell_batch(FROM_LAYER, 0, 0, m, unpack(g.color))
+    let buffer = g.layers[l.at].buffer
+    if !g.s.es { Gl.buffer_base(STORAGE, 0, buffer) }
+    let blend = g.s.blend
+    let w = g.target.w.to_f32()
+    let h = g.target.h.to_f32()
+    for i in 0..g.layers[l.at].parts.len() {
+        for t in 0..g.layers[l.at].parts[i].slots.len() { g.s.hold(t, g.layers[l.at].parts[i].slots[t]) }
+        let code = g.layers[l.at].parts[i].blend
+        if code != g.s.blend { g.s.blend_with(code) }
+        let from = g.layers[l.at].parts[i].from
+        let end = from + g.layers[l.at].parts[i].n
+        // Blocks that are on the screen, with short gaps between them, go together.
+        let start = from
+        let until = from
+        let at = from
+        while at < end {
+            let b = at / BLOCK
+            let next = least((b + 1) * BLOCK, end)
+            if m.shows(g.layers[l.at].spaces[b], w, h) {
+                if at - until > BLOCK * 2 || until == start {
+                    g.s.kept_quads(buffer, start, until - start)
+                    start = at
+                }
+                until = next
+            }
+            at = next
+        }
+        g.s.kept_quads(buffer, start, until - start)
+    }
+    if blend != g.s.blend { g.s.blend_with(blend) }
+    if !g.s.es { Gl.buffer_base(STORAGE, 0, g.s.buffer) }
+    g.end_batch()
+}
+
+/// Draw quads of a layer.
+fn Stream.kept_quads(mut s: Stream, buffer: u32, from: u64, n: u64) needs { Host } {
+    if n == 0 { return }
+    s.drawn += n
+    if !s.es {
+        s.quads(from, n)
+        return
+    }
+    Gl.fields(0, buffer, from * SIZE, SIZE.to_i32())
+    Gl.draw_many(5, 0, 4, n.to_i32())
+    s.draws += 1
+}
+
+/// Whether this space can be on a target of this size.
+fn Mat.shows(m: Mat, s: Space, w: f32, h: f32) -> bool {
+    let x = m.a * s.x + m.c * s.y + m.x
+    let y = m.b * s.x + m.d * s.y + m.y
+    let to_x = std.f32.abs(m.a) * s.w + std.f32.abs(m.c) * s.h + 2.0
+    let to_y = std.f32.abs(m.b) * s.w + std.f32.abs(m.d) * s.h + 2.0
+    x + to_x > 0.0 && y + to_y > 0.0 && x - to_x < w && y - to_y < h
+}
+
+/// How far an image reaches from its anchor, against its size. The anchor is as in a `TURNED` quad.
+fn longest(at: u32) -> f32 {
+    let part = at.to_f32() / 16384.0 - 2.0
+    std.f32.max(std.f32.abs(part), std.f32.abs(1.0 - part))
+}
+
+/// The space that some quads take together.
+fn space_of(ones: Vec<One>, from: u64, end: u64) -> Space {
+    let x0: f32 = 1.0e30
+    let y0: f32 = 1.0e30
+    let x1: f32 = -1.0e30
+    let y1: f32 = -1.0e30
+    for i in from..end {
+        let o = ones[i]
+        let kind = o.kind & 0xFF00
+        if kind == REST { continue }
+        if (o.kind & TURNED) != 0 {
+            // In every angle, it stays within its longest reach from its place.
+            let at = std.f32.to_bits(o.c)
+            let reach = std.f32.abs(o.b) * longest(at & 0xFFFF) + std.f32.abs(o.d) * longest(at >> 16)
+            x0 = std.f32.min(x0, o.x - reach)
+            x1 = std.f32.max(x1, o.x + reach)
+            y0 = std.f32.min(y0, o.y - reach)
+            y1 = std.f32.max(y1, o.y + reach)
+            continue
+        }
+        // Three corners, and the fourth: free, or opposite the first.
+        let p = if kind == CORNERS { [o.a, o.b, o.c, o.d, o.x, o.y, o.x, o.y] } else if kind == QUAD { [o.a, o.b, o.c, o.d, o.x, o.y, ones[i + 1].a, ones[i + 1].b] } else { [o.x, o.y, o.x + o.a, o.y + o.b, o.x + o.c, o.y + o.d, o.x + o.a + o.c, o.y + o.b + o.d] }
+        for k in 0..4u64 {
+            x0 = std.f32.min(x0, p[k * 2])
+            x1 = std.f32.max(x1, p[k * 2])
+            y0 = std.f32.min(y0, p[k * 2 + 1])
+            y1 = std.f32.max(y1, p[k * 2 + 1])
+        }
+    }
+    if x1 < x0 { return Space { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    // A pixel more, because soft edges need it.
+    Space { x: (x0 + x1) * 0.5, y: (y0 + y1) * 0.5, w: (x1 - x0) * 0.5 + 1.0, h: (y1 - y0) * 0.5 + 1.0 }
+}
+
+/// Keep quads from now on.
+fn Stream.keep(mut s: Stream) {
+    s.keeping = true
+    s.forget()
+}
+/// Everything that was kept.
+fn Stream.kept_all(mut s: Stream) -> (Vec<One>, Vec<Segment>) needs { Host } {
+    s.submit()
+    s.keeping = false
+    s.forget()
+    let ones = std.mem.replace(mut s.kept, [])
+    let parts = std.mem.replace(mut s.parts, [])
+    (move ones, move parts)
+}
+/// While a layer is made, the end of a batch is the end of a part.
+fn Stream.keep_part(mut s: Stream) {
+    let from = if s.parts.len() == 0 { 0 } else { s.parts[s.parts.len() - 1].from + s.parts[s.parts.len() - 1].n }
+    let n = s.kept.len() - from
+    if n == 0 { return }
+    let slots: Vec<Texture> = []
+    for i in 0..s.n_slots { slots.push(s.slots[i]) }
+    s.parts.push(Segment { from, n, blend: s.blend, slots: move slots })
+}
+
+test "a layer knows what is on the screen" {
+    let quad = One { a: 10.0, d: 10.0, x: 100.0, y: 50.0, ..ZERO }
+    let s = space_of([quad, One { x: 190.0, ..quad }], 0, 2)
+    assert s.x == 150.0 && s.y == 55.0 && s.w == 51.0 && s.h == 6.0
+    assert STILL.shows(s, 640.0, 480.0)
+    assert !Mat { x: -210.0, ..STILL }.shows(s, 640.0, 480.0)
+    assert Mat { x: -190.0, ..STILL }.shows(s, 640.0, 480.0)
+    assert !Mat { y: 480.0, ..STILL }.shows(s, 640.0, 480.0)
+    // A turn by a quarter brings the row to the left of the screen.
+    assert !Mat { a: 0.0, b: 1.0, c: -1.0, d: 0.0, ..STILL }.shows(s, 640.0, 480.0)
+}

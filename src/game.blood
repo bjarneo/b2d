@@ -61,6 +61,9 @@ struct Mat {
     y: f32
     /// Pixels for each unit, for the width of lines.
     scale: f32
+    /// How far it turns, if it only moves, turns and scales both ways alike. Then `even` is true.
+    angle: f32
+    even: bool
 }
 
 /// An open game. Everything that b2d does goes through it.
@@ -70,7 +73,8 @@ pub linear struct Game {
     priv color: u32
     priv flags: u32
     priv width: f32
-    priv blend: Blend
+    /// Drawing that stays on the graphics card.
+    priv layers: Vec<Kept>
     priv stack: Vec<Mat>
     priv type: Type
     priv font: Font
@@ -117,7 +121,7 @@ pub linear struct Game {
     priv most: f32
 }
 
-const STILL: Mat = Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: 0.0, y: 0.0, scale: 1.0 }
+const STILL: Mat = Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: 0.0, y: 0.0, scale: 1.0, angle: 0.0, even: true }
 const WHITE: u32 = 0xFFFFFFFF
 
 /// Open the window.
@@ -157,7 +161,7 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let even = film > 0 || shot.len() > 0
     let seed = if even { 1 } else { Sdl.ticks() ^ context }
     let g = Game {
-        s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, blend: .Alpha, stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), set: move set
+        s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), set: move set
         window, context, program, plain: program, programs: [], mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, clipped: false, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
         work: 0.0, took: 0.0, most: 0.0, frames: 0, shot: move shot, shot_frame, film, film_w, film_h, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
@@ -219,6 +223,12 @@ fn Stream.start(mut s: Stream) needs { Host } {
             Gl.field_form(i, n, 0x1405, at)
             Gl.field_from(i, 0)
         }
+        // The second and the third list of particles. They are on only for those.
+        for i in 1..3u32 {
+            Gl.field_form(4 + i, 1, 0x1405, 0)
+            Gl.field_from(4 + i, i)
+            Gl.field_step(i, 1)
+        }
         Gl.field_step(0, 1)
         return
     }
@@ -239,7 +249,7 @@ fn make_program(end: str, es: bool) -> u32 needs { Host } fails { Error } {
     let n: i32 = 0
     let head = if es { HEAD_ES } else { HEAD_45 }
     let from = if es { FROM_FIELDS } else { FROM_LIST }
-    let first = "${head}${from}${VERTEX}"
+    let first = "${head}${BATCH}${from}${VERTEX}"
     let v = Shim.shader(0x8B31, std.bytes.of_str(first), mut log, mut n)
     if v == 0 { fail .BadShader { why: said(log, n.to_u64()) } }
     let source = "${head}${PIXEL_HEAD}${end}"
@@ -308,6 +318,7 @@ fn Game.begin(mut g: Game) needs { Host } {
     Gl.clear(0x4000)
     g.m = g.base
     g.stack.clear()
+    g.type.next_frame()
     g.color = WHITE
     g.width = 1.0
     g.font = Font { face: 0, size: 16.0 }

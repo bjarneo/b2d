@@ -30,37 +30,44 @@ pub struct Spray {
     most: u64 = 10000
 }
 
-@derive(Copy)
-struct Speck { x: f32, y: f32, vx: f32, vy: f32, age: f32, pace: f32 }
-
 /// A source of particles. Change `x`, `y` and `spray` at any time.
 pub struct Particles {
     /// You can change this at any time.
     spray: Spray
     x: f32
     y: f32
-    priv specks: Vec<Speck>
+    /// One list for each number, so that the processor can take eight particles at a time.
+    priv px: Vec<f32>
+    priv py: Vec<f32>
+    priv vx: Vec<f32>
+    priv vy: Vec<f32>
+    /// From 0 to 1, and how much of it goes by in a second.
+    priv age: Vec<f32>
+    priv pace: Vec<f32>
     priv due: f32
     priv dice: Random
 }
 
 /// Make a source of particles.
-pub fn Particles.new(s: Spray) -> Particles { Particles { spray: s, x: 0.0, y: 0.0, specks: [], due: 0.0, dice: Random.new(1) } }
+pub fn Particles.new(s: Spray) -> Particles { Particles { spray: s, x: 0.0, y: 0.0, px: [], py: [], vx: [], vy: [], age: [], pace: [], due: 0.0, dice: Random.new(1) } }
 
 /// How many there are now.
-pub fn Particles.count(p: Particles) -> u64 { p.specks.len() }
+pub fn Particles.count(p: Particles) -> u64 { p.age.len() }
 
 /// Add this many at once: an explosion.
 pub fn Particles.burst(mut p: Particles, n: u64) {
     let s = p.spray
     for _ in 0..n {
-        if p.specks.len() >= s.most { return }
+        if p.age.len() >= s.most { return }
         let (sin, cos) = sin_cos(s.angle + p.dice.range(-s.spread, s.spread))
         let v = p.dice.range(s.speed, s.speed_most)
         let life = std.f32.max(p.dice.range(s.life, s.life_most), 0.001)
-        let x = p.x + p.dice.range(-0.5, 0.5) * s.width
-        let y = p.y + p.dice.range(-0.5, 0.5) * s.height
-        p.specks.push(Speck { x, y, vx: cos * v, vy: sin * v, age: 0.0, pace: 1.0 / life })
+        p.px.push(p.x + p.dice.range(-0.5, 0.5) * s.width)
+        p.py.push(p.y + p.dice.range(-0.5, 0.5) * s.height)
+        p.vx.push(cos * v)
+        p.vy.push(sin * v)
+        p.age.push(0.0)
+        p.pace.push(1.0 / life)
     }
 }
 
@@ -71,45 +78,68 @@ pub fn Particles.update(mut p: Particles, dt: f32) {
     let slow = 1.0 / (1.0 + p.spray.drag * dt)
     // The old ones close up, so that nothing is left between them.
     let to: u64 = 0
-    for i in 0..p.specks.len() {
-        let s = p.specks[i]
-        s.age += s.pace * dt
-        if s.age < 1.0 {
-            s.vx = (s.vx + ax) * slow
-            s.vy = (s.vy + ay) * slow
-            s.x += s.vx * dt
-            s.y += s.vy * dt
-            p.specks[to] = s
-            to += 1
+    let i: u64 = 0
+    let n = p.age.len()
+    let wide_dt = std.simd.f32x8.splat(dt)
+    let wide_ax = std.simd.f32x8.splat(ax)
+    let wide_ay = std.simd.f32x8.splat(ay)
+    let wide_slow = std.simd.f32x8.splat(slow)
+    let one = std.simd.f32x8.splat(1.0)
+    while i + 8 <= n {
+        let pace = std.simd.f32x8.load_slice(p.pace, i)
+        let age = std.simd.f32x8.load_slice(p.age, i) + pace * wide_dt
+        // One bit for each that still lives.
+        let live = (age < one).bitmask()
+        if live == 0xFF {
+            let vx = (std.simd.f32x8.load_slice(p.vx, i) + wide_ax) * wide_slow
+            let vy = (std.simd.f32x8.load_slice(p.vy, i) + wide_ay) * wide_slow
+            let x = std.simd.f32x8.load_slice(p.px, i) + vx * wide_dt
+            let y = std.simd.f32x8.load_slice(p.py, i) + vy * wide_dt
+            x.store_slice(mut p.px, to)
+            y.store_slice(mut p.py, to)
+            vx.store_slice(mut p.vx, to)
+            vy.store_slice(mut p.vy, to)
+            age.store_slice(mut p.age, to)
+            if to != i { pace.store_slice(mut p.pace, to) }
+            to += 8
+        } else {
+            for k in i..i + 8 { p.step(k, mut to, dt, ax, ay, slow) }
         }
+        i += 8
     }
-    p.specks.truncate(to)
+    for k in i..n { p.step(k, mut to, dt, ax, ay, slow) }
+    p.px.truncate(to)
+    p.py.truncate(to)
+    p.vx.truncate(to)
+    p.vy.truncate(to)
+    p.age.truncate(to)
+    p.pace.truncate(to)
     p.due += p.spray.rate * dt
-    let n = std.f32.floor(p.due)
-    p.due -= n
-    if n > 0.0 { p.burst(n.to_u64()) }
+    let new = std.f32.floor(p.due)
+    p.due -= new
+    if new > 0.0 { p.burst(new.to_u64()) }
+}
+/// The same for one particle, which goes to place `to` if it still lives.
+fn Particles.step(mut p: Particles, i: u64, mut to: u64, dt: f32, ax: f32, ay: f32, slow: f32) {
+    let age = p.age[i] + p.pace[i] * dt
+    if !(age < 1.0) { return }
+    let vx = (p.vx[i] + ax) * slow
+    let vy = (p.vy[i] + ay) * slow
+    p.px[to] = p.px[i] + vx * dt
+    p.py[to] = p.py[i] + vy * dt
+    p.vx[to] = vx
+    p.vy[to] = vy
+    p.age[to] = age
+    p.pace[to] = p.pace[i]
+    to += 1
 }
 
 /// Draw particles as soft circles.
-pub fn Game.particles(mut g: Game, p: Particles) needs { Host } {
-    let color = g.color
-    for s in p.specks {
-        let r = (p.spray.size + (p.spray.size_end - p.spray.size) * s.age) * 0.5
-        g.color(p.spray.color.mix(p.spray.color_end, s.age))
-        g.circle(s.x, s.y, r)
-    }
-    g.color = color
-}
+pub fn Game.particles(mut g: Game, p: Particles) needs { Host } { g.specks(p, DISC | g.flags, 0, 0, 1.0) }
 /// Draw particles as an image.
 pub fn Game.particles_as(mut g: Game, p: Particles, i: Image) needs { Host } {
-    let color = g.color
-    let middle = i.centered()
-    for s in p.specks {
-        let k = (p.spray.size + (p.spray.size_end - p.spray.size) * s.age) / i.w
-        g.color(p.spray.color.mix(p.spray.color_end, s.age))
-        g.place(middle, Place { x: s.x, y: s.y, sx: k, sy: k })
-    }
-    g.color = color
+    g.s.pick(i.t)
+    g.specks(p, IMAGE | g.s.slot | g.flags, i.q0, i.q1, i.h / i.w)
 }
 
 test "particles live as long as they should" {
@@ -121,4 +151,21 @@ test "particles live as long as they should" {
     assert p.count() == 0
     p.burst(20)
     assert p.count() == 20
+}
+
+test "eight at a time is the same as one at a time" {
+    let spray = Spray { rate: 0.0, life: 0.1, life_most: 0.9, pull_x: 20.0, pull_y: 100.0, drag: 0.7, width: 50.0 }
+    let a = Particles.new(spray)
+    a.burst(1003)
+    let b = Particles.new(spray)
+    b.burst(1003)
+    for _ in 0..40u32 {
+        a.update(0.016)
+        let to: u64 = 0
+        for i in 0..b.age.len() { b.step(i, mut to, 0.016, 20.0 * 0.016, 100.0 * 0.016, 1.0 / (1.0 + 0.7 * 0.016)) }
+        b.age.truncate(to)
+        assert a.count() == to
+        for i in 0..to { assert a.px[i] == b.px[i] && a.py[i] == b.py[i] && a.vx[i] == b.vx[i] && a.age[i] == b.age[i] && a.pace[i] == b.pace[i] }
+    }
+    assert a.count() > 0 && a.count() < 1003
 }

@@ -18,6 +18,7 @@ pub shareable extern service Gl {
     fn buffer_empty(kind: u32, n: u64, data: u64, usage: u32) = "glBufferData"
     fn buffer_indices(kind: u32, n: u64, @ptr data: [u16], usage: u32) = "glBufferData"
     fn buffer_floats(kind: u32, at: u64, n: u64, @ptr data: [f32]) = "glBufferSubData"
+    fn buffer_ones(kind: u32, at: u64, n: u64, @ptr data: [One]) = "glBufferSubData"
     fn new_vaos(n: i32, mut v: u32) = "glGenVertexArrays"
     fn bind_vao(v: u32) = "glBindVertexArray"
     // Only OpenGL 4.5 has these.
@@ -26,6 +27,7 @@ pub shareable extern service Gl {
     fn draw(mode: u32, n: i32, kind: u32, at: u64, base: i32) = "glDrawElementsBaseVertex"
     // For OpenGL ES 3.1.
     fn field_on(i: u32) = "glEnableVertexAttribArray"
+    fn field_off(i: u32) = "glDisableVertexAttribArray"
     fn field_form(i: u32, n: i32, kind: u32, at: u32) = "glVertexAttribIFormat"
     fn field_from(i: u32, from: u32) = "glVertexAttribBinding"
     fn field_step(from: u32, every: u32) = "glVertexBindingDivisor"
@@ -55,6 +57,7 @@ pub shareable extern service Gl {
     fn use_program(p: u32) = "glUseProgram"
     fn uniform1i(p: u32, l: i32, v: i32) = "glProgramUniform1i"
     fn uniform4f(p: u32, l: i32, x: f32, y: f32, z: f32, w: f32) = "glProgramUniform4f"
+    fn uniform4u(p: u32, l: i32, x: u32, y: u32, z: u32, w: u32) = "glProgramUniform4ui"
 }
 
 pub shareable extern service Sdl {
@@ -92,6 +95,8 @@ pub shareable extern service Shim {
     fn room(n: u64) -> u64 = "b2d_room"
     fn room_done(at: u64) = "b2d_room_done"
     fn copy(to: u64, @ptr from: [One], n: u64) = "b2d_copy"
+    fn spots(to: u64, @ptr from: [Spot], at: u64, n: u64) = "b2d_spots"
+    fn specks(to: u64, @ptr x: [f32], @ptr y: [f32], @ptr age: [f32], at: u64, n: u64, room: u64) = "b2d_specks"
     fn send(room: u64, at: u64, n: u64) = "b2d_send"
     fn want_gl() -> i32 = "b2d_want_gl"
     fn shader(kind: u32, src: [u8], mut log: [u8], mut n: i32) -> u32 = "b2d_shader"

@@ -172,9 +172,6 @@ struct Image {
     /// Its size.
     w: f32
     h: f32
-    /// The point that goes to the place where you draw it, and that it turns around.
-    ox: f32
-    oy: f32
 }
 
 /// How to place an image. Leave out what is fine as it is.

@@ -33,6 +33,8 @@ const PIE: u32 = 0x700
 const QUAD: u32 = 0x800
 const REST: u32 = 0x900
 const ADD: u32 = 0x10000
+/// An image that the graphics card turns: `a` is the angle, `b` and `d` its size, `c` its anchor, and `x` and `y` its place.
+const TURNED: u32 = 0x20000
 
 /// Quads wait here, in the cache, before they go to the GPU's memory together.
 const FEW: u64 = 256
@@ -74,13 +76,23 @@ pub struct Stream {
     head: u64
     limit: u64
     fences: [u64; 4]
-    /// Which texture each slot has, and the slot of the last one that was used.
-    slots: [u32; 16]
+    /// Which texture each slot has.
+    slots: [Texture; 16]
     n_slots: u64
     /// The buffer that tells the shader how large they are.
     sizes: u32
+    /// Textures that have a slot, by the last six bits of their number: `find` has the others.
+    known: [u32; 64]
+    known_slot: [u32; 64]
+    /// The texture in use, and its slot.
     tex: u32
     slot: u32
+    /// How colours go over what is there, as OpenGL knows it.
+    blend: u32
+    /// Quads go to a layer that is being made, not to the screen.
+    keeping: bool
+    kept: Vec<One>
+    parts: Vec<Segment>
     /// Counted for this frame, and for the last one.
     drawn: u64
     draws: u64
@@ -92,7 +104,8 @@ fn Stream.new(es: bool) -> Stream {
     Stream {
         es
         ones: Vec.filled<One>(FEW, ZERO), few: 0, ring: 0, buffer: 0, part: 0, span: 0, first: 0, head: 0, limit: 0, fences: [0; 4]
-        slots: [0; 16], n_slots: 0, sizes: 0, tex: 0, slot: 0, drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
+        slots: [Texture { id: 0, w: 1.0, h: 1.0 }; 16], n_slots: 0, sizes: 0, known: [0; 64], known_slot: [0; 64], tex: 0, slot: 0
+        blend: 0x10303, keeping: false, kept: [], parts: [], drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
     }
 }
 
@@ -104,6 +117,18 @@ fn Stream.put(mut s: Stream, o: One) needs { Host } {
     if s.few >= FEW { s.spill() }
     s.ones[s.few] = o
     s.few += 1
+}
+
+/// Add quads that are ready. None of them may belong to a pair.
+fn Stream.put_all(mut s: Stream, all: Vec<One>) needs { Host } {
+    let at: u64 = 0
+    while at < all.len() {
+        if s.few >= FEW { s.spill() }
+        let n = least(FEW - s.few, all.len() - at)
+        for i in 0..n { s.ones[s.few + i] = all[at + i] }
+        s.few += n
+        at += n
+    }
 }
 
 /// Add two quads that must lie side by side.
@@ -124,9 +149,9 @@ fn Stream.make(mut s: Stream, span: u64) needs { Host } {
     let buf: u32 = 0
     Gl.new_buffers(1, mut buf)
     if s.es {
-        // One quad more than the ring has, because each quad also reads the one after it.
+        // Some quads more than the ring has, because each quad also reads the one after it.
         Gl.bind_buffer(ARRAY, buf)
-        Gl.buffer_empty(ARRAY, (span * 4 + 1) * SIZE, 0, STREAM_DRAW)
+        Gl.buffer_empty(ARRAY, (span * 4 + 4) * SIZE, 0, STREAM_DRAW)
         if s.ring != 0 { Shim.room_done(s.ring) }
         s.ring = Shim.room(span * 4 * SIZE)
     } else {
@@ -154,6 +179,11 @@ fn Stream.make(mut s: Stream, span: u64) needs { Host } {
 fn Stream.spill(mut s: Stream) needs { Host } {
     let n = s.few
     if n == 0 { return }
+    if s.keeping {
+        for i in 0..n { s.kept.push(s.ones[i]) }
+        s.few = 0
+        return
+    }
     if s.head + n > s.limit { s.next_part() }
     let to = s.ring + s.head * SIZE
     if s.es { Shim.copy(to, s.ones, n * SIZE) } else { Shim.stream(to, s.ones, n * SIZE) }
@@ -214,34 +244,57 @@ fn Stream.next_part(mut s: Stream) needs { Host } {
 /// Draw everything that waits. This must happen before anything changes how quads are drawn.
 fn Stream.submit(mut s: Stream) needs { Host } {
     s.spill()
-    s.flush()
+    if s.keeping { s.keep_part() } else { s.flush() }
 }
 
 /// The slot of a texture, which takes a free one if it has none.
 @inline
-fn Stream.pick(mut g: Stream, t: Texture) needs { Host } {
-    if g.tex != t.id { g.find(t) }
+fn Stream.pick(mut s: Stream, t: Texture) needs { Host } {
+    if s.tex != t.id { s.pick_other(t) }
+}
+
+@inline
+fn Stream.pick_other(mut s: Stream, t: Texture) needs { Host } {
+    s.tex = t.id
+    let k = (t.id & 63).to_u64()
+    if s.known[k] == t.id { s.slot = s.known_slot[k] } else { s.find(t) }
 }
 
 @inline(never)
 fn Stream.find(mut s: Stream, t: Texture) needs { Host } {
-    s.tex = t.id
-    for i in 0..s.n_slots {
-        if s.slots[i] == t.id {
-            s.slot = i.to_u32()
-            return
-        }
-    }
+    let i: u64 = 0
+    while i < s.n_slots && s.slots[i].id != t.id { i += 1 }
     // More than 16 textures: draw what waits, and start again.
-    if s.n_slots == SLOTS {
+    if i == SLOTS {
         s.submit()
-        s.n_slots = 0
+        s.forget()
+        i = 0
     }
-    let i = s.n_slots
-    s.slots[i] = t.id
+    if i == s.n_slots { s.hold(i, t) }
+    s.tex = t.id
     s.slot = i.to_u32()
-    s.n_slots += 1
-    Gl.unit(TEXTURE_0 + s.slot)
+    s.known[(t.id & 63).to_u64()] = t.id
+    s.known_slot[(t.id & 63).to_u64()] = s.slot
+}
+/// Put a texture in this slot.
+fn Stream.hold(mut s: Stream, i: u64, t: Texture) needs { Host } {
+    if i < s.n_slots && s.slots[i].id == t.id { return }
+    s.slots[i] = t
+    if i >= s.n_slots { s.n_slots = i + 1 }
+    s.known = [0; 64]
+    s.tex = 0
+    Gl.unit(TEXTURE_0 + i.to_u32())
     Gl.bind_texture(TEXTURE, t.id)
     Gl.buffer_floats(UNIFORM, i * 16, 16, [t.w, t.h, 0.0, 0.0])
+}
+/// No texture has a slot any more.
+fn Stream.forget(mut s: Stream) {
+    s.n_slots = 0
+    s.tex = 0
+    s.known = [0; 64]
+}
+/// Set how colours go over what is there. Nothing may wait.
+fn Stream.blend_with(mut s: Stream, code: u32) needs { Host } {
+    s.blend = code
+    Gl.blend_func(code >> 16, code & 0xFFFF)
 }

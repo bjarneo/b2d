@@ -16,10 +16,20 @@ pub fn Color.mix(c: Color, to: Color, k: f32) -> Color {
     Color { r: c.r + (to.r - c.r) * k, g: c.g + (to.g - c.g) * k, b: c.b + (to.b - c.b) * k, a: c.a + (to.a - c.a) * k }
 }
 
+/// A number from 0 to `most`, times `by`, rounded. After 2 to the power of 23 is added, the last bits of a number are its
+/// nearest whole number. That is quicker than to ask for one, and it works out what never changes when the game is built.
+/// The result is below 65536. These comparisons need no branch, and `std.f32.min` does.
 @inline
-fn part(v: f32) -> u32 { (std.f32.min(std.f32.max(v, 0.0), 1.0) * 255.0 + 0.5).to_u32() }
+fn whole(v: f32, most: f32, by: f32) -> u32 {
+    let up = if v > 0.0 { v } else { 0.0 }
+    let in_range = if up < most { up } else { most }
+    std.f32.to_bits(in_range * by + 8388608.0) & 0xFFFF
+}
+/// A part of a colour, from 0 to 255. It is a little more than 255, so that a half goes up.
 @inline
-fn pack(c: Color) -> u32 { part(c.r) | (part(c.g) << 8) | (part(c.b) << 16) | (part(c.a) << 24) }
+fn part_of(v: f32) -> u32 { whole(v, 1.0, 255.001) }
+@inline
+fn pack(c: Color) -> u32 { part_of(c.r) | (part_of(c.g) << 8) | (part_of(c.b) << 16) | (part_of(c.a) << 24) }
 
 /// Draw in this colour from now on. Images are tinted by it.
 @inline
@@ -28,13 +38,11 @@ pub fn Game.color(mut g: Game, c: Color) { g.color = pack(c) }
 /// How colours go over what is there, from now on.
 pub fn Game.blend(mut g: Game, b: Blend) needs { Host } {
     // `Alpha` and `Add` are the same to OpenGL, so they mix freely.
-    let was = blend_code(g.blend)
     let code = blend_code(b)
-    g.blend = b
     g.flags = if b is .Add { ADD } else { 0 }
-    if code == was { return }
+    if code == g.s.blend { return }
     g.s.submit()
-    Gl.blend_func(code >> 16, code & 0xFFFF)
+    g.s.blend_with(code)
 }
 fn blend_code(b: Blend) -> u32 {
     match b {
@@ -51,19 +59,34 @@ pub fn Game.line_width(mut g: Game, w: f32) { g.width = w }
 
 // Transforms.
 
+const SERIES_0: simd<f32, 4> = std.simd.f32x4.from_array([-0.16666655, 0.041666646, 0.0, 0.0])
+const SERIES_1: simd<f32, 4> = std.simd.f32x4.from_array([0.0083321609, -0.0013887316, 0.0, 0.0])
+const SERIES_2: simd<f32, 4> = std.simd.f32x4.from_array([-0.00019515296, 0.000024433157, 0.0, 0.0])
+
 /// Sine and cosine together, right to about 1 part in 10 million. Without branches, so it is quick.
 @inline
 fn sin_cos(angle: f32) -> (f32, f32) {
     if angle == 0.0 { return (0.0, 1.0) }
     // Far from 0 there are too few digits left for the short way.
     if !(std.f32.abs(angle) < 8192.0) { return std.f32.sin_cos(angle) }
-    let k = std.f32.floor(angle * 0.63661975 + 0.5)
+    // The nearest quarter of a turn. A large number in front leaves no room for the part after the point, so the
+    // last bits are that quarter.
+    let near = angle * 0.63661975 + 12582912.0
+    let k = near - 12582912.0
     let r = angle - k * 1.5703125 - k * 0.00048351288 - k * 0.00000031385570
     let z = r * r
-    let s = r + r * z * (-0.16666655 + z * (0.0083321609 - z * 0.00019515296))
-    let c = 1.0 - z * 0.5 + z * z * (0.041666646 + z * (-0.0013887316 + z * 0.000024433157))
-    let q = k.to_i32() & 3
-    if q == 0 { (s, c) } else if q == 1 { (c, -s) } else if q == 2 { (-s, -c) } else { (-c, s) }
+    // Both at the same time: first the sine, then the cosine.
+    let zz = std.simd.f32x4.splat(z)
+    let more = SERIES_0 + zz * (SERIES_1 + zz * SERIES_2)
+    let both = (std.simd.f32x4.from_array([r, 1.0 - z * 0.5, 0.0, 0.0]) + std.simd.f32x4.from_array([r * z, z * z, 0.0, 0.0]) * more).to_array()
+    let s = both[0]
+    let c = both[1]
+    // Which quarter it is says which of the two is which, and their signs. A branch here would guess wrong half of the time.
+    let q = std.f32.to_bits(near)
+    let other = (q & 1) != 0
+    let x = std.f32.to_bits(if other { c } else { s }) ^ ((q & 2) << 30)
+    let y = std.f32.to_bits(if other { s } else { c }) ^ (((q ^ (q << 1)) & 2) << 30)
+    (std.f32.from_bits(x), std.f32.from_bits(y))
 }
 
 /// Keep the transform, to come back to it with `pop`.
@@ -87,6 +110,9 @@ pub fn Game.turn(mut g: Game, angle: f32) {
     g.m.b = m.b * c + m.d * s
     g.m.c = m.c * c - m.a * s
     g.m.d = m.d * c - m.b * s
+    // More than a few turns lose digits, so then the matrix alone knows.
+    g.m.angle += angle
+    if !(std.f32.abs(g.m.angle) < 100.0) { g.m.even = false }
 }
 /// Make everything that is drawn after this larger or smaller.
 pub fn Game.scale(mut g: Game, x: f32, y: f32) {
@@ -95,6 +121,7 @@ pub fn Game.scale(mut g: Game, x: f32, y: f32) {
     g.m.c *= y
     g.m.d *= y
     g.m.scale *= std.f32.sqrt(std.f32.abs(x * y))
+    if x != y || !(x > 0.0) { g.m.even = false }
 }
 /// Look at a point: it goes to the middle of the picture.
 pub fn Game.camera(mut g: Game, x: f32, y: f32, zoom: f32, angle: f32) {
@@ -132,10 +159,15 @@ pub struct Image {
     /// Its size.
     w: f32
     h: f32
-    /// The point that goes to the place where you draw it, and that it turns around.
-    ox: f32
-    oy: f32
+    /// The point that goes to the place where you draw it, and that it turns around: how far it is from the top left.
+    /// `anchored` sets it.
+    priv ox: f32
+    priv oy: f32
+    /// The same for the graphics card: two parts of the size, in steps of 1/16384. 0 if it is too far away for that.
+    priv anchor: u32
 }
+/// The anchor at the top left.
+const CORNER: u32 = 0x80008000
 
 /// How to place an image. Leave out what is fine as it is.
 @derive(Copy)
@@ -179,7 +211,7 @@ pub fn Game.make_image(mut g: Game, w: u32, h: u32, move pixels: Vec<u8>) -> Ima
     Gl.tex_param(TEXTURE, 0x2802, 0x812F)
     Gl.tex_param(TEXTURE, 0x2803, 0x812F)
     let t = Texture { id, w: w.to_f32(), h: h.to_f32() }
-    Image { t, q0: 0, q1: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, ox: 0.0, oy: 0.0 }.part(0.0, 0.0, t.w, t.h)
+    Image { t, q0: 0, q1: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, ox: 0.0, oy: 0.0, anchor: CORNER }.part(0.0, 0.0, t.w, t.h)
 }
 
 /// Replace a part of an image with `w` by `h` new pixels. The top left of the part is at `x` and `y`.
@@ -200,22 +232,42 @@ pub fn Game.update_image(mut g: Game, i: Image, x: u32, y: u32, w: u32, h: u32, 
     if !(g.set.filter is .Sharp) { Gl.tex_mips(TEXTURE) }
 }
 
-@inline fn quarter(x: f32) -> u32 { (std.f32.min(std.f32.max(x, 0.0), 16383.0) * 4.0 + 0.5).to_u32() }
+@inline
+fn quarter(v: f32) -> u32 { whole(v, 16383.0, 4.0000005) }
+/// The corners of a part of a texture, in quarters of a pixel.
+@inline
+fn corners_of(x: f32, y: f32, x1: f32, y1: f32) -> (u32, u32) {
+    (quarter(x) | (quarter(y) << 16), quarter(x1) | (quarter(y1) << 16))
+}
 
 /// A part of the image, such as one picture of a sheet.
+@inline
 pub fn Image.part(i: Image, x: f32, y: f32, w: f32, h: f32) -> Image {
     let left = i.x + x
     let top = i.y + y
-    Image { x: left, y: top, w, h, ox: 0.0, oy: 0.0, q0: quarter(left) | (quarter(top) << 16), q1: quarter(left + w) | (quarter(top + h) << 16), ..i }
+    let (q0, q1) = corners_of(left, top, left + w, top + h)
+    Image { x: left, y: top, w, h, ox: 0.0, oy: 0.0, anchor: CORNER, q0, q1, ..i }
 }
 /// Picture number `n` of a sheet with pictures of this size, from the top left, row by row.
+@inline
 pub fn Image.cell(i: Image, n: u32, w: f32, h: f32) -> Image {
-    let across = (i.w / w).to_u32()
-    i.part((n % across).to_f32() * w, (n / across).to_f32() * h, w, h)
+    // Whole numbers up to 8 million are exact here, and this division is quicker than one of whole numbers.
+    assert w <= i.w && n < 8388608
+    let across = std.f32.floor(i.w / w)
+    let k = n.to_f32()
+    let row = std.f32.floor(k / across)
+    i.part((k - row * across) * w, row * h, w, h)
 }
 /// The same image, placed and turned by another point of it: (0, 0) is its top left, (1, 1) its bottom right.
-pub fn Image.anchored(i: Image, x: f32, y: f32) -> Image { Image { ox: i.w * x, oy: i.h * y, ..i } }
+@inline
+pub fn Image.anchored(i: Image, x: f32, y: f32) -> Image {
+    let near = x > -1.9 && x < 1.9 && y > -1.9 && y < 1.9
+    Image { ox: i.w * x, oy: i.h * y, anchor: if near { anchor_part(x) | (anchor_part(y) << 16) } else { 0 }, ..i }
+}
+@inline
+fn anchor_part(x: f32) -> u32 { std.f32.to_bits(x * 16384.0 + 8421376.0) & 0xFFFF }
 /// The same image, placed and turned by its middle.
+@inline
 pub fn Image.centered(i: Image) -> Image { i.anchored(0.5, 0.5) }
 
 /// Draw an image at a point.
@@ -236,6 +288,15 @@ pub fn Game.image(mut g: Game, i: Image, x: f32, y: f32) needs { Host } {
 pub fn Game.place(mut g: Game, i: Image, p: Place) needs { Host } {
     g.s.pick(i.t)
     let m = g.m
+    // Most of the time the graphics card can turn the image, and then nothing here has to wait for a sine.
+    if m.even && i.anchor != 0 && std.f32.abs(p.angle) < 8192.0 {
+        g.s.put(One {
+            a: p.angle + m.angle, b: p.sx * i.w * m.scale, c: std.f32.from_bits(i.anchor), d: p.sy * i.h * m.scale
+            x: m.a * p.x + m.c * p.y + m.x, y: m.b * p.x + m.d * p.y + m.y
+            q0: i.q0, q1: i.q1, color: g.color, kind: TURNED | g.s.slot | g.flags
+        })
+        return
+    }
     let (s, c) = sin_cos(p.angle)
     let a = m.a * c + m.c * s
     let b = m.b * c + m.d * s
@@ -263,13 +324,15 @@ pub fn Game.quad(mut g: Game, i: Image, p: Corner, q: Corner, r: Corner, s: Corn
     let left = (i.q0 & 0xFFFF).to_f32() * 0.25
     let top = (i.q0 >> 16).to_f32() * 0.25
     let kind = g.s.slot | g.flags
+    let (p0, q0) = corners_of(left + p.u, top + p.v, left + q.u, top + q.v)
+    let (r0, s0) = corners_of(left + r.u, top + r.v, left + s.u, top + s.v)
     g.s.put_pair(One {
         a: m.a * p.x + m.c * p.y + m.x, b: m.b * p.x + m.d * p.y + m.y, c: m.a * q.x + m.c * q.y + m.x, d: m.b * q.x + m.d * q.y + m.y
         x: m.a * r.x + m.c * r.y + m.x, y: m.b * r.x + m.d * r.y + m.y
-        q0: quarter(left + p.u) | (quarter(top + p.v) << 16), q1: quarter(left + q.u) | (quarter(top + q.v) << 16), color: pack(p.color), kind: QUAD | kind
+        q0: p0, q1: q0, color: pack(p.color), kind: QUAD | kind
     }, One {
         a: m.a * s.x + m.c * s.y + m.x, b: m.b * s.x + m.d * s.y + m.y, c: std.f32.from_bits(pack(r.color)), d: std.f32.from_bits(pack(s.color)), x: 0.0, y: 0.0
-        q0: quarter(left + r.u) | (quarter(top + r.v) << 16), q1: quarter(left + s.u) | (quarter(top + s.v) << 16), color: pack(q.color), kind: REST | kind
+        q0: r0, q1: s0, color: pack(q.color), kind: REST | kind
     })
 }
 
@@ -396,4 +459,39 @@ test "sin_cos is close everywhere" {
         worst = std.f32.max(worst, std.f32.max(std.f32.abs(s - s1), std.f32.abs(c - c1)))
     }
     assert worst < 0.000001
+}
+
+test "the pictures of a sheet lie row by row" {
+    let t = Texture { id: 1, w: 100.0, h: 80.0 }
+    let sheet = Image { t, q0: 0, q1: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, ox: 0.0, oy: 0.0, anchor: CORNER }.part(4.0, 8.0, 90.0, 60.0)
+    // 90 / 12 is 7 pictures across, and a rest.
+    for n in 0..35u32 {
+        let c = sheet.cell(n, 12.0, 10.0)
+        let x = 4 + n % 7 * 12
+        let y = 8 + n / 7 * 10
+        assert c.q0 == (x * 4) | ((y * 4) << 16) && c.q1 == ((x + 12) * 4) | (((y + 10) * 4) << 16)
+    }
+    for across in 1..70u32 { for n in [across * 119837 - 1, across * 119837, across * 119837 + 1] { assert std.f32.floor(n.to_f32() / across.to_f32()).to_u32() == n / across } }
+}
+
+test "the graphics card gets the anchor in small steps" {
+    let i = Image { t: Texture { id: 1, w: 100.0, h: 80.0 }, q0: 0, q1: 0, x: 0.0, y: 0.0, w: 100.0, h: 80.0, ox: 0.0, oy: 0.0, anchor: CORNER }
+    assert i.anchored(0.0, 0.0).anchor == CORNER && i.centered().anchor == 0xA000A000
+    assert i.anchored(1.0, -1.0).anchor == 0x4000C000
+    // Too far away: `place` turns those itself.
+    assert i.anchored(-2.0, 0.0).anchor == 0 && i.anchored(0.0, 7.0).anchor == 0
+}
+
+test "colours and corners round a half up" {
+    for i in 0..256u32 { assert part_of(i.to_f32() / 255.0) == i }
+    for i in 0..1001u32 {
+        let v = i.to_f32() / 1000.0
+        assert part_of(v) == (v * 255.0 + 0.5).to_u32()
+    }
+    assert part_of(-3.0) == 0 && part_of(7.0) == 255
+    for i in 0..131065u32 {
+        let v = i.to_f32() / 8.0
+        assert quarter(v) == (std.f32.min(v, 16383.0) * 4.0 + 0.5).to_u32()
+    }
+    assert quarter(-1.0) == 0 && quarter(99999.0) == 65532
 }

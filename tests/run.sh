@@ -6,7 +6,7 @@ export SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export XDG_DATA_HOME="$out/data"
 blood test b2d
-for t in pictures sounds world files; do blood build $t.main --lto thin -o "$out/$t"; done
+for t in pictures crowds sounds world files; do blood build $t.main --lto thin -o "$out/$t"; done
 games='hello orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems'
 for e in $games; do blood build $e.main --lto thin -o "$out/$e"; done
 cd "$out"
@@ -19,7 +19,7 @@ cp tone.wav art/
 echo "not a sound" > workspace.blood
 B2D_PACK=art:files.b2d ./files
 rm -r art
-./files.b2d & ./world & ./pictures & ./sounds &
+./files.b2d & ./world & ./pictures & ./crowds & (mkdir es && cd es && B2D_GL=es ../crowds) & ./sounds &
 for e in $games; do B2D_SHOT=60:$e.png ./$e & done
 for job in $(jobs -p); do wait "$job"; done
 if [ -n "$1" ]; then cp ./*.png "$1"; fi

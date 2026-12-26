@@ -1,0 +1,79 @@
+/// Whole frames of large scenes, in milliseconds: what the game and the engine do, and the frame with the graphics card.
+namespace bench.world
+
+@derive(Copy)
+struct Bug { x: f32, y: f32, vx: f32, vy: f32, angle: f32, cell: u32 }
+
+fn middle(all: Vec<f32>) -> f32 {
+    // The middle one: half of the frames were quicker.
+    let best = all[0]
+    for a in all {
+        let under: u64 = 0
+        for b in all { if b < a { under += 1 } }
+        if under <= all.len() / 2 && a > best || under == all.len() / 2 { best = a }
+    }
+    best
+}
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "world", width: 1920, height: 1080, vsync: false })?
+        defer g.close()
+        std.sys.Stdio.write_out("${g.graphics()}\n")?
+        let pixels: Vec<u8> = []
+        for y in 0..64u32 { for x in 0..64u32 {
+            let c = (x / 16 + y / 16 * 4)
+            let edge = x % 16 == 0 || y % 16 == 0
+            pixels.push((60 + c * 12).to_u8())
+            pixels.push((if edge { 40u32 } else { 200 - c * 8 }).to_u8())
+            pixels.push((90 + (c * 37) % 160).to_u8())
+            pixels.push(255)
+        } }
+        let sheet = g.make_image(64, 64, move pixels)
+        let r = b2d.Random.new(7)
+        let bugs: Vec<Bug> = []
+        for i in 0..200000u32 { bugs.push(Bug { x: r.range(0.0, 1920.0), y: r.range(0.0, 1080.0), vx: r.range(-90.0, 90.0), vy: r.range(-90.0, 90.0), angle: r.range(0.0, 6.0), cell: i % 16 }) }
+        let sand = b2d.Particles.new(b2d.Spray { rate: 100000.0, life: 2.0, life_most: 2.0, speed: 20.0, speed_most: 400.0, pull_y: 60.0, drag: 0.5, size: 5.0, size_end: 1.0, most: 200000, color: b2d.hex(0xFFB040), color_end: b2d.hex(0x4020FF).with_alpha(0.0) })
+        sand.x = 960.0
+        sand.y = 540.0
+        for _ in 0..125u32 { sand.update(0.016) }
+        let spots = Vec.filled<b2d.Spot>(bugs.len(), b2d.Spot {})
+        g.begin_layer()
+        for y in 0..400u32 { for x in 0..500u32 { g.image(sheet.cell((x * 7 + y * 13) % 16, 16.0, 16.0), x.to_f32() * 16.0, y.to_f32() * 16.0) } }
+        let ground = g.end_layer()
+        let names = ["200,000 bugs that move and turn", "200,000 particles", "200,000 tiles, the camera moves", "20,000 letters", "200,000 bugs that stand still: drawing alone"]
+        for k in 0..5u32 {
+            let work: Vec<f32> = []
+            let took: Vec<f32> = []
+            let n: u64 = 0
+            for f in 0..80u32 {
+                let _ = g.next()
+                if f > 20 { work.push(g.stats().work); took.push(g.stats().took); n = g.stats().quads }
+                match k {
+                    0 => { for i in 0..bugs.len() {
+                        let b = bugs[i]
+                        b.x += b.vx * 0.016
+                        b.y += b.vy * 0.016
+                        b.angle += 0.02
+                        if b.x < 0.0 || b.x > 1920.0 { b.vx = -b.vx }
+                        if b.y < 0.0 || b.y > 1080.0 { b.vy = -b.vy }
+                        bugs[i] = b
+                        spots[i] = b2d.Spot { x: b.x, y: b.y, angle: b.angle, size: 0.5, cell: b.cell }
+                    }
+                        g.many(sheet, 16.0, 16.0, spots)
+                    }
+                    1 => { sand.update(0.016); g.particles(sand) }
+                    2 => {
+                        g.camera(4000.0 + f.to_f32() * 3.0, 4000.0, 1.0, 0.0)
+                        g.layer(ground)
+                    }
+                    4 => {
+                        g.many(sheet, 16.0, 16.0, spots)
+                    }
+                    _ => { for l in 0..200u32 { g.text("The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. 0123456789", 10.0, (l * 5).to_f32()) } }
+                }
+            }
+            std.sys.Stdio.write_out("${names[k.to_u64()]}: work ${middle(work)} ms, frame ${middle(took)} ms, ${n} quads\n")?
+        }
+    }
+}

@@ -50,9 +50,20 @@ struct Type {
     /// Counts how often the texture was made again, which moves every letter.
     turns: u64
     pixels: Vec<u8>
+    /// Texts that games drew more than once, as quads, by the number of the text and of all that it depends on.
+    written: Vec<Written>
+    places: Map<u64, u64>
+    /// The numbers of the last texts that were new.
+    seen: [u64; 256]
+    /// Counts frames, to forget what is not drawn any more.
+    frame: u64
     /// The spacing of pairs of plain characters, 128 by 128 for each font. `UNKNOWN` was not asked for yet.
     pairs: Vec<f32>
 }
+
+const NOWHERE: u64 = 0xFFFFFFFFFFFFFFFF
+/// A text as quads.
+struct Written { key: u64, text: str, frame: u64, ones: Vec<One> }
 
 const UNKNOWN: f32 = 1000.0
 const NO_LETTER: Letter = Letter { there: 0, index: 0, q0: 0, q1: 0, w: 0.0, h: 0.0, left: 0.0, top: 0.0, advance: 0.0 }
@@ -61,7 +72,7 @@ const SMALL: u32 = 28
 const LARGE: u32 = 256
 
 fn Type.new() -> Type {
-    Type { faces: [], strikes: [], now: 0, t: Texture { id: 0, w: 1.0, h: 1.0 }, x: 1, y: 1, row: 0, size: 0, turns: 0, pixels: [], pairs: [] }
+    Type { faces: [], strikes: [], now: 0, t: Texture { id: 0, w: 1.0, h: 1.0 }, x: 1, y: 1, row: 0, size: 0, turns: 0, pixels: [], written: [], places: Map.new(), seen: [0; 256], frame: 0, pairs: [] }
 }
 
 /// Load a font: TrueType or OpenType.
@@ -105,7 +116,7 @@ fn Game.make_page(mut g: Game, size: i32) needs { Host } {
     Gl.tex_param(TEXTURE, 0x2800, 0x2601)
     Gl.tex_param(TEXTURE, 0x2802, 0x812F)
     Gl.tex_param(TEXTURE, 0x2803, 0x812F)
-    if g.type.t.id != 0 { g.s.drop_texture(g.type.t.id) }
+    if g.type.t.id != 0 { g.drop_texture(g.type.t.id) }
     g.type.t = Texture { id, w: size.to_f32(), h: size.to_f32() }
     g.type.size = size
     g.type.x = 1
@@ -113,14 +124,18 @@ fn Game.make_page(mut g: Game, size: i32) needs { Host } {
     g.type.row = 0
     g.type.turns += 1
     g.type.strikes.clear()
+    g.type.written.clear()
+    g.type.places.clear()
+    g.type.seen = [0; 256]
     g.type.now = 0
 }
 
-/// Forget a texture, so that no slot points at it.
-fn Stream.drop_texture(mut s: Stream, id: u32) needs { Host } {
-    s.submit()
-    s.n_slots = 0
-    s.tex = 0
+/// Forget a texture, so that no slot points at it. A layer that has letters from it still needs it.
+fn Game.drop_texture(mut g: Game, id: u32) needs { Host } {
+    g.s.submit()
+    g.s.forget()
+    for p in g.s.parts { for t in p.slots { if t.id == id { return } } }
+    for l in g.layers { for p in l.parts { for t in p.slots { if t.id == id { return } } } }
     Gl.delete_textures(1, [id])
 }
 
@@ -234,8 +249,86 @@ fn Game.font_pixels(g: Game) -> u32 {
     if p < 1.0 { 1 } else if p > LARGE.to_f32() { LARGE } else { p.to_u32() }
 }
 
+// Most texts of a game are the same in the next frame: scores, menus, names. b2d keeps the quads of a text that it
+// sees for the second time, and then it only copies them.
+
+/// A number for a text and for all that changes how it looks.
+fn Game.text_key(g: Game, s: str, x: f32, y: f32, width: f32, way: u32) -> u64 {
+    let m = g.m
+    let a = two(x, y) ^ std.hash.mix64(two(m.a, m.b))
+    let b = std.hash.mix64(a) ^ two(m.c, m.d)
+    let c = std.hash.mix64(b) ^ two(m.x, m.y)
+    let d = std.hash.mix64(c) ^ two(g.font.size, width)
+    let e = std.hash.mix64(d) ^ (g.color.to_u64() | (g.flags.to_u64() << 32) | (g.font.face.to_u64() << 40) | (way.to_u64() << 60))
+    std.hash.xxh64(std.bytes.of_str(s), std.hash.mix64(e)) | 1
+}
+@inline fn two(a: f32, b: f32) -> u64 { std.f32.to_bits(a).to_u64() | (std.f32.to_bits(b).to_u64() << 32) }
+
+/// Draw a text that b2d kept. Returns false if there is none.
+fn Game.write_again(mut g: Game, key: u64, s: str) -> bool needs { Host } {
+    let at = g.type.places.get(key) ?? NOWHERE
+    if at == NOWHERE { return false }
+    if g.type.written[at].text != s { return false }
+    g.type.written[at].frame = g.type.frame
+    let n = g.type.written[at].ones.len()
+    if n == 0 { return true }
+    g.s.pick(g.type.t)
+    let slot = g.s.slot
+    if g.type.written[at].ones[0].kind & 255 != slot {
+        for i in 0..n { g.type.written[at].ones[i].kind = (g.type.written[at].ones[i].kind & 0xFFFFFF00) | slot }
+    }
+    g.s.put_all(g.type.written[at].ones)
+    true
+}
+/// Whether this text was new not long ago.
+fn Game.is_known(mut g: Game, key: u64) -> bool {
+    if g.s.keeping { return false }
+    // The place changes with time, so two texts that share one do not keep each other out for long.
+    let k = (key >> ((g.type.frame / 2 % 6) * 8 + 8)) & 255
+    if g.type.seen[k] == key { return true }
+    g.type.seen[k] = key
+    false
+}
+
+/// Catch the quads of the text that comes now. All its letters are there, because it was drawn before.
+fn Game.start_writing(mut g: Game) needs { Host } {
+    g.strike(g.font.face, g.font_pixels())
+    g.s.pick(g.type.t)
+    g.s.submit()
+    g.s.keeping = true
+}
+/// Keep them, and draw them.
+fn Game.keep_written(mut g: Game, key: u64, s: str) needs { Host } {
+    g.s.spill()
+    g.s.keeping = false
+    let ones = std.mem.replace(mut g.s.kept, [])
+    g.s.put_all(ones)
+    let _ = g.type.places.insert(key, g.type.written.len())
+    g.type.written.push(Written { key, text: s.clone(), frame: g.type.frame, ones: move ones })
+}
+/// Count a frame, and forget the texts that no frame of the last ones had.
+fn Type.next_frame(mut t: Type) {
+    t.frame += 1
+    if t.frame % 128 != 0 || t.written.len() == 0 { return }
+    let old = std.mem.replace(mut t.written, [])
+    t.places.clear()
+    for w in move old {
+        if w.frame + 64 < t.frame { continue }
+        let _ = t.places.insert(w.key, t.written.len())
+        t.written.push(move w)
+    }
+}
+
 /// Draw text. The point is its top left. `\n` starts a new line.
 pub fn Game.text(mut g: Game, s: str, x: f32, y: f32) needs { Host } {
+    let key = g.text_key(s, x, y, 0.0, 0)
+    if g.write_again(key, s) { return }
+    let again = g.is_known(key)
+    if again { g.start_writing() }
+    g.text_now(s, x, y)
+    if again { g.keep_written(key, s) }
+}
+fn Game.text_now(mut g: Game, s: str, x: f32, y: f32) needs { Host } {
     g.strike(g.font.face, g.font_pixels())
     let i: u64 = 0
     let top = y
@@ -249,6 +342,14 @@ pub fn Game.text(mut g: Game, s: str, x: f32, y: f32) needs { Host } {
 
 /// Draw text in a column of this width. Lines that are too long continue on the next one.
 pub fn Game.text_in(mut g: Game, s: str, x: f32, y: f32, width: f32, align: Align) needs { Host } {
+    let key = g.text_key(s, x, y, width, match align { .Left => 1, .Center => 2, .Right => 3 })
+    if g.write_again(key, s) { return }
+    let again = g.is_known(key)
+    if again { g.start_writing() }
+    g.text_in_now(s, x, y, width, align)
+    if again { g.keep_written(key, s) }
+}
+fn Game.text_in_now(mut g: Game, s: str, x: f32, y: f32, width: f32, align: Align) needs { Host } {
     let i: u64 = 0
     let top = y
     while i < s.len() {

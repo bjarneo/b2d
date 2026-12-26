@@ -1,0 +1,160 @@
+/// Draws each scene two times: one thing at a time, and with the quick ways for many things. The pictures must be the same.
+namespace crowds
+
+/// Compare the last two pictures. Graphics cards may round in another way, so a part of a colour may be `far` off.
+fn same(name: str, far: u8) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let a = pixels("${name}-a.png")?
+    let b = pixels("${name}-b.png")?
+    assert a.len() == b.len()
+    let off: u64 = 0
+    let most: u8 = 0
+    let drawn: u64 = 0
+    for i in 0..a.len() {
+        let d = if a[i] > b[i] { a[i] - b[i] } else { b[i] - a[i] }
+        if d > far { off += 1 }
+        if d > most { most = d }
+        if a[i] != a[i % 4] { drawn += 1 }
+    }
+    let _ = try std.sys.Stdio.write_out("${name}: ${drawn} parts drawn, ${off} differ, by ${most} at most\n")
+    // A thin edge can fall on the other side of a pixel.
+    assert drawn > 10000 && off < a.len() / 5000
+}
+fn pixels(path: str) -> Vec<u8> needs { b2d.Host } fails { b2d.Error } {
+    let bytes = b2d.read_file(path)?
+    let i = try { image.decode(bytes, image.Caps {})? } catch { _ => fail .BadFile { path: path.clone() } }
+    i.pixels
+}
+
+/// A sheet of 8 by 4 pictures of 12 by 10 pixels, inside a larger image.
+fn sheet(mut g: b2d.Game) -> b2d.Image needs { b2d.Host } {
+    let px: Vec<u8> = []
+    for y in 0..64u32 { for x in 0..128u32 {
+        let on = (x / 12 + y / 10) % 2 == 0
+        px.push((x * 2).to_u8())
+        px.push((y * 4).to_u8())
+        px.push(if on { 220 } else { 40 })
+        px.push(if (x + y) % 7 == 0 { 90 } else { 255 })
+    } }
+    g.make_image(128, 64, px).part(6.0, 8.0, 100.0, 45.0)
+}
+
+fn ground(mut g: b2d.Game, all: b2d.Image, across: u32, down: u32) needs { b2d.Host } {
+    for y in 0..down { for x in 0..across { g.image(all.cell((x * 7 + y * 13) % 32, 12.0, 10.0), x.to_f32() * 12.0, y.to_f32() * 10.0) } }
+}
+/// A bit of everything.
+fn things(mut g: b2d.Game, all: b2d.Image, many: [b2d.Image], text: bool) needs { b2d.Host } {
+    for i in 0..many.len() { g.image(many[i], 10.0 + (i % 12).to_f32() * 40.0, 10.0 + (i / 12).to_f32() * 40.0) }
+    g.color(b2d.hex(0xFF8040))
+    g.rect(20.0, 140.0, 90.0, 40.0)
+    g.color(b2d.hex(0x40C0FF).with_alpha(0.6))
+    g.circle(110.0, 160.0, 30.0)
+    g.line_width(5.0)
+    g.rect_line(160.0, 140.0, 90.0, 40.0, 8.0)
+    g.circle_line(300.0, 160.0, 22.0)
+    g.line(340.0, 140.0, 420.0, 190.0)
+    g.triangle(430.0, 190.0, 460.0, 135.0, 490.0, 190.0)
+    g.blend(.Add)
+    g.color(b2d.hex(0x803010))
+    g.circle(60.0, 170.0, 30.0)
+    g.blend(.Multiply)
+    g.color(b2d.hex(0x8080FF))
+    g.rect(80.0, 130.0, 60.0, 60.0)
+    g.blend(.Alpha)
+    g.color(b2d.hex(0xFFFFFF))
+    g.push()
+    g.move_by(250.0, 250.0)
+    g.turn(0.4)
+    g.place(all.cell(9, 12.0, 10.0).centered(), b2d.Place { x: 30.0, y: 10.0, angle: 0.7, sx: 3.0, sy: -4.0 })
+    g.place(all.cell(3, 12.0, 10.0).anchored(2.5, -3.0), b2d.Place { x: 30.0, y: 10.0, angle: 0.7, sx: 3.0, sy: 2.0 })
+    g.scale(2.0, 1.0)
+    g.place(all.cell(12, 12.0, 10.0).centered(), b2d.Place { x: -20.0, y: 20.0, angle: 0.7, sx: 3.0, sy: 3.0 })
+    g.pop()
+    let c = b2d.hex(0xFFE060)
+    g.quad(all, b2d.Corner { x: 20.0, y: 210.0 }, b2d.Corner { x: 120.0, y: 230.0, u: 100.0, color: c }, b2d.Corner { x: 140.0, y: 290.0, u: 100.0, v: 45.0, color: b2d.hex(0x40FF80) }, b2d.Corner { x: 10.0, y: 280.0, v: 45.0 })
+    if text { g.text("Layers keep text too: 0123456789", 20.0, 310.0) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Crowds", width: 640, height: 360 })?
+        defer g.close()
+        let all = sheet(mut g)
+        let r = b2d.Random.new(3)
+        let spots: Vec<b2d.Spot> = []
+        // More than fit in one piece.
+        for i in 0..40000u32 {
+            let size = r.range(0.4, 1.6)
+            spots.push(b2d.Spot { x: r.range(-20.0, 660.0), y: r.range(-20.0, 380.0), angle: r.range(-9.0, 9.0), size: if i % 3 == 0 { -size } else { size }, cell: i % 32
+                tint: if i % 5 == 0 { b2d.hex(0x40FF90).with_alpha(0.5).bits() } else { 0xFFFFFFFF } })
+        }
+        for few in [true, false] {
+            if few { spots.truncate(300) } else { for i in 300..40000u32 { spots.push(b2d.Spot { x: r.range(-20.0, 660.0), y: r.range(-20.0, 380.0), angle: r.range(-9.0, 9.0), size: 0.7, cell: i % 32 }) } }
+            for way in 0..2u32 {
+                let _ = g.next()
+                g.clear(b2d.hex(0x203040))
+                g.camera(300.0, 190.0, 1.3, 0.2)
+                g.rect(280.0, 100.0, 50.0, 50.0)
+                if way == 0 {
+                    for s in spots {
+                        g.color(if s.tint == 0xFFFFFFFF { b2d.hex(0xFFFFFF) } else { b2d.hex(0x40FF90).with_alpha(0.5) })
+                        g.place(all.cell(s.cell, 12.0, 10.0).centered(), b2d.Place { x: s.x, y: s.y, angle: s.angle, sx: s.size, sy: std.f32.abs(s.size) })
+                    }
+                    g.color(b2d.hex(0xFFFFFF))
+                } else { g.many(all, 12.0, 10.0, spots) }
+                g.circle(300.0, 200.0, 20.0)
+                g.screenshot(if way == 0 { "many-a.png" } else { "many-b.png" })?
+            }
+            same("many", 3)?
+        }
+
+        let small: Vec<b2d.Image> = []
+        // More textures than one draw can have.
+        for i in 0..36u32 {
+            let px: Vec<u8> = []
+            for k in 0..256u32 { for v in [(i * 7).to_u8(), (k).to_u8(), (255 - i * 5).to_u8(), 255] { px.push(v) } }
+            small.push(g.make_image(16, 16, px))
+        }
+        let _ = g.next()
+        g.begin_layer()
+        ground(mut g, all, 300, 200)
+        let wide = g.end_layer()
+        for angle in [0.0f32, 0.35] {
+            // Letters start on whole pixels when they are kept, so turned ones are not quite the same.
+            g.begin_layer()
+            things(mut g, all, small, angle == 0.0)
+            let kept = g.end_layer()
+            for way in 0..2u32 {
+                let _ = g.next()
+                g.clear(b2d.hex(0x203040))
+                g.move_by(40.0, 12.0)
+                g.turn(angle)
+                g.blend(.Alpha)
+                if way == 0 { things(mut g, all, small, angle == 0.0) } else { g.layer(kept) }
+                g.rect(5.0, 5.0, 3.0, 3.0)
+                g.screenshot(if way == 0 { "layer-a.png" } else { "layer-b.png" })?
+            }
+            same("layer", 3)?
+            g.free_layer(kept)
+        }
+        // The camera sees a small part of a large ground, from many places. A pixel shader works too.
+        let s = g.make_shader("vec4 pixel(vec4 c, vec2 at) { return vec4(c.bgr, c.a); }")?
+        let views: [(f32, f32, f32, f32); 5] = [(100.0, 50.0, 1.0, 0.0), (1800.0, 1000.0, 0.5, 0.0), (3500.0, 1900.0, 2.0, 1.0), (1500.0, 700.0, 0.2, -0.4), (-3000.0, 90.0, 1.0, 0.0)]
+        for i in 0..5u64 {
+            let (x, y, zoom, angle) = views[i]
+            for way in 0..2u32 {
+                let _ = g.next()
+                g.clear(b2d.hex(0x203040))
+                g.rect(0.0, 0.0, 200.0, 200.0)
+                g.camera(x, y, zoom, angle)
+                if i == 2 { g.shader(s) }
+                if way == 0 { ground(mut g, all, 300, 200) } else { g.layer(wide) }
+                g.no_shader()
+                g.screenshot(if way == 0 { "ground-a.png" } else { "ground-b.png" })?
+            }
+            same("ground", 3)?
+            // Far away from the ground, almost nothing goes to the graphics card.
+            let _ = g.next()
+            if i == 4 { assert g.stats().quads < 100 }
+        }
+    }
+}

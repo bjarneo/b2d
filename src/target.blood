@@ -42,7 +42,7 @@ pub fn Game.make_canvas(mut g: Game, w: u32, h: u32) -> Canvas needs { Host } {
 
 /// Draw on a canvas from now on, until `end_canvas`. The canvas has its own transform, which starts plain.
 pub fn Game.begin_canvas(mut g: Game, c: Canvas) needs { Host } {
-    assert g.target.fbo == 0
+    assert g.target.fbo == 0 && !g.s.keeping
     g.no_clip()
     g.s.submit()
     g.push()
@@ -60,6 +60,7 @@ pub fn Game.end_canvas(mut g: Game) needs { Host } {
 
 /// Fill everything with one colour.
 pub fn Game.clear(mut g: Game, c: Color) needs { Host } {
+    assert !g.s.keeping
     g.s.submit()
     Gl.clear_color(c.r * c.a, c.g * c.a, c.b * c.a, c.a)
     Gl.clear(0x4000)
@@ -67,6 +68,7 @@ pub fn Game.clear(mut g: Game, c: Color) needs { Host } {
 
 /// Only draw inside this rectangle from now on. It follows the transform, but it does not turn.
 pub fn Game.clip(mut g: Game, x: f32, y: f32, w: f32, h: f32) needs { Host } {
+    assert !g.s.keeping
     g.s.submit()
     let m = g.m
     let x0 = std.f32.floor(m.a * x + m.x + 0.5)
@@ -114,6 +116,7 @@ pub fn Game.no_shader(mut g: Game) needs { Host } {
 }
 fn Game.use_program(mut g: Game, id: u32) needs { Host } {
     if g.program == id { return }
+    assert !g.s.keeping
     g.s.submit()
     g.program = id
     Gl.use_program(id)

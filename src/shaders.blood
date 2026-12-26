@@ -16,8 +16,14 @@ precision highp sampler2D;
 /// Where the vertex shader finds its quad. OpenGL 4.5 reads the ring as a list.
 const FROM_LIST: str = "struct One { float a, b; uint c, d, x; float y; uint q0, q1, color, kind; };
 layout(std430, binding = 0) readonly buffer Ones { One ones[]; };
+layout(std430, binding = 0) readonly buffer Words { uint words[]; };
 #define THIS_ONE ones[gl_VertexID >> 2]
 #define NEXT_ONE ones[(gl_VertexID >> 2) + 1]
+uvec3 words_at(uint i) { return uvec3(words[i], words[i + 1u], words[i + 2u]); }
+#define SPOT_1 words_at(batch.y + uint(gl_VertexID >> 2) * 6u)
+#define SPOT_2 words_at(batch.y + uint(gl_VertexID >> 2) * 6u + 3u)
+uvec3 speck_at(uint i) { return uvec3(words[i], words[i + part.z], words[i + part.z * 2u]); }
+#define SPECK speck_at(batch.y + uint(gl_VertexID >> 2))
 "
 /// In OpenGL ES each quad is one instance, which gets its own numbers and those of the quad after it.
 const FROM_FIELDS: str = "struct One { float a, b; uint c, d, x; float y; uint q0, q1, color, kind; };
@@ -26,12 +32,32 @@ layout(location = 1) in uvec4 f1;
 layout(location = 2) in uvec2 f2;
 layout(location = 3) in uvec4 f3;
 layout(location = 4) in uvec3 f4;
+layout(location = 5) in uint f5;
+layout(location = 6) in uint f6;
 #define THIS_ONE One(uintBitsToFloat(f0.x), uintBitsToFloat(f0.y), f0.z, f0.w, f1.x, uintBitsToFloat(f1.y), f1.z, f1.w, f2.x, f2.y)
 #define NEXT_ONE One(uintBitsToFloat(f3.x), uintBitsToFloat(f3.y), f3.z, f3.w, 0u, 0.0, f4.x, f4.y, f4.z, 0u)
+#define SPOT_1 f0.xyz
+#define SPOT_2 uvec3(f0.w, f1.xy)
+#define SPECK uvec3(f0.x, f5, f6)
 "
 
-const VERTEX: str = "layout(location = 0) uniform vec4 view;
-layout(std140, binding = 0) uniform Sizes { vec4 size[16]; };
+/// The numbers that the vertex shader gets for each batch. They stand before the part that reads the quads.
+const BATCH: str = "layout(location = 0) uniform vec4 view;
+// What the batch has: 0 quads, 1 a layer, 2 spots, 3 specks. Then its first word, and the kind of its quads.
+layout(location = 1) uniform uvec4 batch;
+// The transform of the batch, and its scale.
+layout(location = 2) uniform vec4 turn;
+layout(location = 3) uniform vec4 shift;
+// The colour of the batch. For specks, also the colour at the end of their life.
+layout(location = 4) uniform vec4 wash;
+layout(location = 5) uniform vec4 wash_end;
+// Spots: the place of the sheet in its texture and the size of a picture. Specks: their sizes and their form.
+layout(location = 6) uniform vec4 more;
+// Spots: how many pictures the sheet has across. Specks: the corners of their image, and how far their lists are apart.
+layout(location = 7) uniform uvec4 part;
+"
+
+const VERTEX: str = "layout(std140, binding = 0) uniform Sizes { vec4 size[16]; };
 out vec2 at;
 STRAIGHT out vec3 edge;
 flat out vec4 tint;
@@ -42,13 +68,69 @@ flat out vec4 form;
 flat out vec2 middle;
 flat out uint kind;
 flat out uint slot;
+// Sine and cosine together, the same way as in paint.blood: not every graphics card has good ones of its own.
+vec2 sin_cos(float angle) {
+    float k = floor(angle * 0.63661975 + 0.5);
+    float r = angle - k * 1.5703125 - k * 0.00048351288 - k * 0.00000031385570, z = r * r;
+    vec2 v = vec2(r + r * z * (-0.16666655 + z * (0.0083321609 - z * 0.00019515296)), 1.0 - z * 0.5 + z * z * (0.041666646 + z * (-0.0013887316 + z * 0.000024433157)));
+    int q = int(k) & 3;
+    return q == 0 ? v : q == 1 ? vec2(v.y, -v.x) : q == 2 ? -v : vec2(-v.y, v.x);
+}
+vec2 turned(vec2 v) { return turn.xy * v.x + turn.zw * v.y; }
+uint packed16(vec2 v) { uvec2 u = uvec2(v * 4.0 + 0.5); return u.x | (u.y << 16); }
+// A quad from its middle, its two sides and its part of an image.
+One placed(vec2 middle, vec2 ex, vec2 ey, uint q0, uint q1, uint color) {
+    vec2 p = turned(middle - (ex + ey) * 0.5) + shift.xy;
+    ex = turned(ex);
+    ey = turned(ey);
+    return One(ex.x, ex.y, floatBitsToUint(ey.x), floatBitsToUint(ey.y), floatBitsToUint(p.x), p.y, q0, q1, color, batch.z);
+}
+// One of many copies of a picture.
+One spot() {
+    uvec3 f = SPOT_1, g = SPOT_2;
+    vec2 at = uintBitsToFloat(f.xy);
+    float angle = uintBitsToFloat(f.z), by = uintBitsToFloat(g.x);
+    vec2 s = sin_cos(angle);
+    vec2 from = more.xy + more.zw * vec2(g.y % part.x, g.y / part.x);
+    vec2 l = more.zw * vec2(by, abs(by));
+    return placed(at, s.yx * l.x, vec2(-s.x, s.y) * l.y, packed16(from), packed16(from + more.zw), g.z);
+}
+// A particle: its size and its colour follow from its age.
+One speck() {
+    uvec3 f = SPECK;
+    float age = uintBitsToFloat(f.z);
+    vec2 l = more.zw * (more.x + (more.y - more.x) * age);
+    uint color = packUnorm4x8(wash + (wash_end - wash) * age);
+    return placed(uintBitsToFloat(f.xy), vec2(l.x, 0.0), vec2(0.0, l.y), part.x, part.y, color);
+}
 void main() {
-    One o = THIS_ONE;
+    One o;
+    if (batch.x < 2u) o = THIS_ONE;
+    else if (batch.x == 2u) o = spot();
+    else o = speck();
     vec2 k = vec2(gl_VertexID & 1, (gl_VertexID >> 1) & 1);
     vec2 ex = vec2(o.a, o.b), ey = uintBitsToFloat(uvec2(o.c, o.d)), p = vec2(uintBitsToFloat(o.x), o.y);
+    if ((o.kind & 0x20000u) != 0u) {
+        // An image that was not turned yet.
+        vec2 s = sin_cos(o.a), anchor = vec2(o.c & 0xffffu, o.c >> 16) / 16384.0 - 2.0;
+        ex = s.yx * o.b;
+        ey = vec2(-s.x, s.y) * uintBitsToFloat(o.d);
+        p -= ex * anchor.x + ey * anchor.y;
+    }
     kind = (o.kind >> 8) & 255u;
     slot = o.kind & 255u;
     tint = unpackUnorm4x8(o.color);
+    float larger = 1.0;
+    bool kept = batch.x == 1u;
+    if (kept) {
+        // A layer was kept in its own space.
+        larger = shift.z;
+        bool points = kind == 6u || kind == 8u;
+        ex = turned(ex) + (points ? shift.xy : vec2(0.0));
+        ey = turned(ey) + (points ? shift.xy : vec2(0.0));
+        p = turned(p) + shift.xy;
+    }
+    if (batch.x == 1u || batch.x == 2u) tint *= wash;
     tint.rgb *= tint.a;
     cover_up = (o.kind & 0x10000u) != 0u ? 0.0 : 1.0;
     vec4 q = vec4(o.q0 & 0xffffu, o.q0 >> 16, o.q1 & 0xffffu, o.q1 >> 16);
@@ -66,9 +148,10 @@ void main() {
         int i = gl_VertexID & 3;
         uint c = i == 0 ? r.color : i == 1 ? o.color : i == 2 ? r.c : r.d;
         uint t = i == 0 ? o.q1 : i == 1 ? o.q0 : i == 2 ? r.q0 : r.q1;
-        to = i == 0 ? ey : i == 1 ? ex : i == 2 ? p : vec2(r.a, r.b);
+        to = i == 0 ? ey : i == 1 ? ex : i == 2 ? p : kept ? turned(vec2(r.a, r.b)) + shift.xy : vec2(r.a, r.b);
         at = vec2(t & 0xffffu, t >> 16) * 0.25 / size[slot].xy;
         shade = unpackUnorm4x8(c);
+        if (kept) shade *= wash;
         shade.rgb *= shade.a;
     } else if (kind == 9u) {
         // The rest of the quad before it.
@@ -92,7 +175,7 @@ void main() {
         vec2 u = k + (k * 2.0 - 1.0) / l;
         at = (u - 0.5) * l;
         middle = l * 0.5;
-        form = vec4(q.xy / 16.0, q.zw * (6.283185307 / 65536.0));
+        form = vec4(q.xy / 16.0 * larger, q.zw * (6.283185307 / 65536.0));
         to = p + ex * u.x + ey * u.y;
     }
     gl_Position = vec4(to * view.xy + view.zw, 0.0, 1.0);

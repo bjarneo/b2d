@@ -28,6 +28,9 @@ fn put(mut g: b2d.Game, k: u64, i: u64, one: b2d.Image, two: b2d.Image) needs { 
         10 => g.triangle(x, y, x + 8.0, y, x, y + 8.0)
         11 => { if i % 100 == 0 { g.text("The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. 0123456789", 10.0, y) } }
         13 => { let c = b2d.hex(0x808080); g.quad(one, b2d.Corner { x, y, color: c }, b2d.Corner { x: x + 9.0, y, u: 16.0, color: c }, b2d.Corner { x: x + 9.0, y: y + 9.0, u: 16.0, v: 16.0, color: c }, b2d.Corner { x, y: y + 9.0, v: 16.0, color: c }) }
+        14 => g.image(one.cell((i & 15).to_u32(), 4.0, 4.0), x, y)
+        15 => { let a = (i * 7919 % 1021).to_f32() * 0.01; g.place(one, b2d.Place { x, y, angle: a }) }
+        16 => { let v = x * 0.001; g.color(b2d.Color { r: v, g: 1.0 - v, b: y * 0.001, a: 1.0 - y * 0.001 }); g.rect(x, y, 8.0, 8.0) }
         _ => { g.push(); g.move_by(x, y); g.turn(0.3); g.image(one, 0.0, 0.0); g.pop() }
     }
 }
@@ -39,7 +42,7 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
         std.sys.Stdio.write_out("${g.graphics()}\n")?
         let one = g.make_image(16, 16, Vec.filled<u8>(1024, 200))
         let two = g.make_image(16, 16, Vec.filled<u8>(1024, 90))
-        let names = ["image", "image, two in turn", "place turned", "place scaled", "rect", "rect_line", "circle", "circle_line", "line", "colour and rect", "triangle", "text, for each letter", "push move turn image pop", "quad with four colours"]
+        let names = ["image", "image, two in turn", "place turned", "place scaled", "rect", "rect_line", "circle", "circle_line", "line", "colour and rect", "triangle", "text, for each letter", "push move turn image pop", "quad with four colours", "picture of a sheet", "place, angles without order", "colour with four changing parts and rect"]
         for k in 0..names.len() {
             let all: [u64; 40] = [0; 40]
             for f in 0..FRAMES {
