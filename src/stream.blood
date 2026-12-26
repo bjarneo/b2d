@@ -82,6 +82,12 @@ pub struct Stream {
     n_slots: u64
     /// The buffer that tells the shader how large they are.
     sizes: u32
+    /// OpenGL ES: the sizes, and whether the shader has them. Each new list goes to the next buffer. A driver for a small graphics chip can
+    /// miss a change of a buffer that a draw of the same frame already uses, and then a picture gets the size of another one.
+    size_now: [f32; 64]
+    size_new: bool
+    size_bufs: Vec<u32>
+    size_at: u64
     /// The groups of particles, for the shader.
     groups: u32
     /// Textures that have a slot, by the last six bits of their number: `find` has the others.
@@ -109,7 +115,7 @@ fn Stream.new(es: bool) -> Stream {
     Stream {
         es
         ones: Vec.filled<One>(FEW, ZERO), few: 0, ring: 0, buffer: 0, part: 0, span: 0, first: 0, head: 0, limit: 0, fences: [0; 4]
-        slots: [Texture { id: 0, w: 1.0, h: 1.0 }; 16], n_slots: 0, sizes: 0, groups: 0, known: [0; 64], known_slot: [0; 64], tex: 0, slot: 0
+        slots: [Texture { id: 0, w: 1.0, h: 1.0 }; 16], n_slots: 0, sizes: 0, size_now: [0.0; 64], size_new: false, size_bufs: [], size_at: 0, groups: 0, known: [0; 64], known_slot: [0; 64], tex: 0, slot: 0
         blend: 0x10303, program: 0, keeping: false, kept: [], parts: [], drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
     }
 }
@@ -201,6 +207,7 @@ fn Stream.flush(mut s: Stream) needs { Host } {
     let n = s.head - s.first
     if n == 0 { return }
     if s.es {
+        s.tell_sizes()
         Shim.draw_es(s.program, s.buffer, s.ring, s.first, n, s.blend)
         s.draws += 1
         s.drawn += n
@@ -290,8 +297,31 @@ fn Stream.hold(mut s: Stream, i: u64, t: Texture) needs { Host } {
     s.tex = 0
     Gl.unit(TEXTURE_0 + i.to_u32())
     Gl.bind_texture(TEXTURE, t.id)
+    if s.es {
+        s.size_now[i * 4] = t.w
+        s.size_now[i * 4 + 1] = t.h
+        s.size_new = true
+        return
+    }
     Gl.bind_buffer(UNIFORM, s.sizes)
     Gl.buffer_floats(UNIFORM, i * 16, 16, [t.w, t.h, 0.0, 0.0])
+}
+/// Give the shader the sizes of the textures before a draw, when a slot has another texture than before.
+fn Stream.tell_sizes(mut s: Stream) needs { Host } {
+    if !s.size_new { return }
+    s.size_new = false
+    s.size_at = (s.size_at + 1) % 64
+    if s.size_bufs.len() <= s.size_at {
+        let b: u32 = 0
+        Gl.new_buffers(1, mut b)
+        Gl.bind_buffer(UNIFORM, b)
+        Gl.buffer_empty(UNIFORM, 256, 0, STREAM_DRAW)
+        s.size_bufs.push(b)
+        s.size_at = s.size_bufs.len() - 1
+    }
+    Gl.bind_buffer(UNIFORM, s.size_bufs[s.size_at])
+    Gl.buffer_floats(UNIFORM, 0, 256, s.size_now)
+    Gl.buffer_base(UNIFORM, 0, s.size_bufs[s.size_at])
 }
 /// No texture has a slot any more.
 fn Stream.forget(mut s: Stream) {

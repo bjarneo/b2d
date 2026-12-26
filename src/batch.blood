@@ -190,6 +190,7 @@ fn Stream.batch(mut s: Stream, n: u64, bytes: u64, step: i32) needs { Host } {
     if s.es {
         Shim.send(s.ring, s.head * SIZE, bytes)
         Gl.fields(0, s.buffer, s.head * SIZE, step)
+        g.s.tell_sizes()
         Gl.draw_many(5, 0, 4, n.to_i32())
         s.draws += 1
     } else { s.quads(0, n) }
@@ -319,6 +320,7 @@ fn Stream.kept_quads(mut s: Stream, buffer: u32, from: u64, n: u64) needs { Host
         return
     }
     Gl.fields(0, buffer, from * SIZE, SIZE.to_i32())
+    g.s.tell_sizes()
     Gl.draw_many(5, 0, 4, n.to_i32())
     s.draws += 1
 }
