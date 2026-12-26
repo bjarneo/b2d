@@ -16,7 +16,8 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/b2d.webp" alt="Ten games that are made with b2d" width="800">
+  <img src="docs/images/b2d.webp" alt="Ten games that are made with b2d" width="800"><br>
+  <a href="https://github.com/bjarneo/b2d/releases/download/v0.6.0/b2d-promo.mp4">Watch the video, with sound (1 minute)</a>
 </p>
 
 Open a window. Loop. Draw. That is a whole game:
@@ -43,7 +44,7 @@ There are no callbacks, no scene files and no hidden state. Your loop is the gam
 
 ## Ten games to play and to read
 
-Each one is a single file. None of them has an image or a sound file: the code draws every picture and makes every sound. Leave a game alone, and it plays itself.
+Each one is a single file, and they share a small [kit](examples/kit/src/kit.blood). None of them has an image or a sound file: the code draws every picture and makes every sound. Leave a game alone, and it plays itself.
 
 <table>
   <tr>
