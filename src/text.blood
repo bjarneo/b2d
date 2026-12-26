@@ -193,8 +193,10 @@ fn Game.new_letter(mut g: Game, code: u32, sub: u32) -> Letter needs { Host } {
         return g.new_letter(code, sub)
     }
     if d.w > 0 && d.h > 0 {
-        edit_texture(g.type.t.id)
-        Gl.tex_sub(TEXTURE, 0, g.type.x, g.type.y, d.w, d.h, 0x1903, 0x1401, g.type.pixels)
+        if g.s.es && d.w <= 1024 && d.h <= 1024 { Shim.put(g.type.t.id, g.type.x, g.type.y, d.w, d.h, 1, g.type.pixels) } else {
+            edit_texture(g.type.t.id)
+            Gl.tex_sub(TEXTURE, 0, g.type.x, g.type.y, d.w, d.h, 0x1903, 0x1401, g.type.pixels)
+        }
     }
     let u = g.type.x.to_u32() * 4
     let v = g.type.y.to_u32() * 4

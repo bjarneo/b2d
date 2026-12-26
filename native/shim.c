@@ -464,7 +464,7 @@ void b2d_film_end(void) {
 
 /* OpenGL ES: change a part of a texture that the GPU may still read.
    A tile-based driver such as Panfrost then copies the whole texture first, which can take longer than ten frames.
-   So the pixels go to a small texture that no frame of the last ones used, and the GPU draws them to their place. */
+   So all new pixels of a frame go to one texture that is free, and the GPU draws them to their places. */
 extern void glGetIntegerv(GLenum, int *);
 extern void glGenTextures(int, unsigned *);
 extern void glBindTexture(GLenum, unsigned);
@@ -480,14 +480,23 @@ extern void glBindVertexArray(unsigned);
 extern GLenum glCreateProgram(void);
 extern void glAttachShader(GLenum, GLenum);
 extern void glUseProgram(GLenum);
-extern void glUniform2i(int, int, int);
 extern void glViewport(int, int, int, int);
 extern void glEnable(GLenum);
 extern void glDisable(GLenum);
 extern unsigned char glIsEnabled(GLenum);
-extern void glDrawArrays(GLenum, int, int);
-typedef struct { unsigned id; int size; unsigned long used; } Crate;
-static struct { Crate *all; int n, room; unsigned program, fbo, vao; unsigned long frame; } crates;
+extern void glUniform4iv(int, int, const int *);
+#define CRATE 1024
+#define PUTS 128
+typedef struct { unsigned id; unsigned long used; } Crate;
+/* The new pixels of a frame wait in one large picture. Each of them has its texture, its place there and its place in the picture. */
+static struct {
+	Crate *all; int n; unsigned long frame;
+	unsigned program, fbo, vao;
+	unsigned char *mixed; int x, y, row, wide;
+	struct { unsigned tex; int x, y, w, h, fx, fy; } puts[PUTS]; int many;
+} crates;
+extern void glPixelStorei(GLenum, int);
+extern void glDrawArraysInstanced(GLenum, int, int, int);
 void b2d_crates_frame(void) { crates.frame++; }
 static GLenum part_of(GLenum kind, const char *src) {
 	GLenum s = glCreateShader(kind);
@@ -495,53 +504,98 @@ static GLenum part_of(GLenum kind, const char *src) {
 	glCompileShader(s);
 	return s;
 }
-void b2d_put(unsigned tex, int x, int y, int w, int h, const char *pixels) {
-	int program, vao, fbo, view[4], size = 64, scissor = glIsEnabled(0x0C11);
+/* Copy all pixels that wait to their textures. */
+void b2d_put_all(void) {
+	int program, vao, fbo, view[4], scissor, rows = crates.y + crates.row;
 	Crate *c = 0;
-	if (!crates.program) {
-		crates.program = glCreateProgram();
-		glAttachShader(crates.program, part_of(0x8B31, "#version 310 es\nvoid main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0); }\n"));
-		glAttachShader(crates.program, part_of(0x8B30, "#version 310 es\nprecision highp float; precision highp int;\n"
-			"layout(binding = 16) uniform highp sampler2D from; layout(location = 0) uniform ivec2 at; layout(location = 0) out vec4 result;\n"
-			"void main() { result = texelFetch(from, ivec2(gl_FragCoord.xy) - at, 0); }\n"));
-		glLinkProgram(crates.program);
-		glGenFramebuffers(1, &crates.fbo);
-		glGenVertexArrays(1, &crates.vao);
-	}
-	while (size < w || size < h) size *= 2;
-	glActiveTexture(0x84C0 + 16);
-	for (int i = 0; i < crates.n && !c; i++) if (crates.all[i].size == size && crates.all[i].used + 4 <= crates.frame) c = &crates.all[i];
-	if (!c) {
-		if (crates.n == crates.room) { crates.room = crates.room * 2 + 32; crates.all = SDL_realloc(crates.all, sizeof(Crate) * (size_t)crates.room); }
-		c = &crates.all[crates.n++];
-		c->size = size;
-		glGenTextures(1, &c->id);
-		glBindTexture(0x0DE1, c->id);
-		glTexStorage2D(0x0DE1, 1, 0x8058, size, size);
-		glTexParameteri(0x0DE1, 0x2801, 0x2600);
-		glTexParameteri(0x0DE1, 0x2800, 0x2600);
-	} else glBindTexture(0x0DE1, c->id);
-	c->used = crates.frame;
-	glTexSubImage2D(0x0DE1, 0, 0, 0, w, h, 0x1908, 0x1401, pixels);
+	if (!crates.many) return;
+	scissor = glIsEnabled(0x0C11);
 	glGetIntegerv(0x8B8D, &program);
 	glGetIntegerv(0x85B5, &vao);
 	glGetIntegerv(0x8CA6, &fbo);
 	glGetIntegerv(0x0BA2, view);
+	if (!crates.program) {
+		crates.program = glCreateProgram();
+		glAttachShader(crates.program, part_of(0x8B31, "#version 310 es\nprecision highp float; precision highp int;\n"
+			"layout(location = 0) uniform ivec4 box; layout(location = 1) uniform ivec4 one[128];\n"
+			"flat out ivec2 shift;\n"
+			"void main() { ivec4 a = one[gl_InstanceID * 2]; shift = one[gl_InstanceID * 2 + 1].xy - a.xy;\n"
+			"vec2 p = vec2(a.xy - box.xy) + vec2(a.zw) * vec2(gl_VertexID & 1, gl_VertexID >> 1); gl_Position = vec4(p / vec2(box.zw) * 2.0 - 1.0, 0.0, 1.0); }\n"));
+		/* Colours are kept multiplied by their alpha, so that edges stay clean. */
+		glAttachShader(crates.program, part_of(0x8B30, "#version 310 es\nprecision highp float; precision highp int;\n"
+			"layout(binding = 16) uniform sampler2D from; flat in ivec2 shift; layout(location = 0) out vec4 result;\n"
+			"void main() { vec4 c = texelFetch(from, ivec2(gl_FragCoord.xy) + shift, 0); result = vec4(c.rgb * c.a, c.a); }\n"));
+		glLinkProgram(crates.program);
+		glGenFramebuffers(1, &crates.fbo);
+		glGenVertexArrays(1, &crates.vao);
+	}
+	glActiveTexture(0x84C0 + 16);
+	/* A tile-based driver copies a texture that the GPU still reads, so take one that no frame of the last ones used. */
+	for (int i = 0; i < crates.n && !c; i++) if (crates.all[i].used + 3 <= crates.frame) c = &crates.all[i];
+	if (!c) {
+		crates.all = SDL_realloc(crates.all, sizeof(Crate) * (size_t)(crates.n + 1));
+		c = &crates.all[crates.n++];
+		glGenTextures(1, &c->id);
+		glBindTexture(0x0DE1, c->id);
+		glTexStorage2D(0x0DE1, 1, 0x8058, CRATE, CRATE);
+		glTexParameteri(0x0DE1, 0x2801, 0x2600);
+		glTexParameteri(0x0DE1, 0x2800, 0x2600);
+	} else glBindTexture(0x0DE1, c->id);
+	c->used = crates.frame;
+	glPixelStorei(0x0CF2, CRATE);
+	glTexSubImage2D(0x0DE1, 0, 0, 0, crates.wide, rows, 0x1908, 0x1401, crates.mixed);
+	glPixelStorei(0x0CF2, 0);
 	glBindFramebuffer(0x8D40, crates.fbo);
-	glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
-	glViewport(x, y, w, h);
 	glUseProgram(crates.program);
-	glUniform2i(0, x, y);
 	glBindVertexArray(crates.vao);
 	glDisable(0x0BE2);
 	if (scissor) glDisable(0x0C11);
-	glDrawArrays(4, 0, 3);
+	for (int i = 0; i < crates.many; i++) {
+		/* All parts of one texture go together. Only the tiles around them count for the GPU. */
+		unsigned tex = crates.puts[i].tex;
+		int one[256 * 2], n = 0, x0 = 1 << 20, y0 = 1 << 20, x1 = 0, y1 = 0, box[4];
+		if (!tex) continue;
+		for (int k = i; k < crates.many && n < 64; k++) if (crates.puts[k].tex == tex) {
+			int x = crates.puts[k].x, y = crates.puts[k].y, w = crates.puts[k].w, h = crates.puts[k].h, *o = one + n++ * 8;
+			o[0] = x; o[1] = y; o[2] = w; o[3] = h; o[4] = crates.puts[k].fx; o[5] = crates.puts[k].fy; o[6] = o[7] = 0;
+			if (x < x0) x0 = x;
+			if (y < y0) y0 = y;
+			if (x + w > x1) x1 = x + w;
+			if (y + h > y1) y1 = y + h;
+			crates.puts[k].tex = 0;
+		}
+		i--;
+		box[0] = x0; box[1] = y0; box[2] = x1 - x0; box[3] = y1 - y0;
+		glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+		glViewport(x0, y0, box[2], box[3]);
+		glUniform4iv(0, 1, box);
+		glUniform4iv(1, n * 2, one);
+		glDrawArraysInstanced(5, 0, 4, n);
+	}
+	crates.many = crates.x = crates.y = crates.row = crates.wide = 0;
 	if (scissor) glEnable(0x0C11);
 	glEnable(0x0BE2);
 	glBindVertexArray((unsigned)vao);
 	glUseProgram((unsigned)program);
 	glBindFramebuffer(0x8D40, (unsigned)fbo);
 	glViewport(view[0], view[1], view[2], view[3]);
+}
+/* Pixels of 4 bytes, or of 1 byte for a texture with one channel. They wait until the next draw. */
+void b2d_put(unsigned tex, int x, int y, int w, int h, int bytes, const unsigned char *pixels) {
+	if (!crates.mixed) crates.mixed = SDL_malloc(CRATE * CRATE * 4);
+	if (crates.x + w > CRATE) { crates.y += crates.row; crates.x = crates.row = 0; }
+	if (crates.y + h > CRATE || crates.many == PUTS) b2d_put_all();
+	for (int k = 0; k < h; k++) {
+		unsigned char *to = crates.mixed + ((size_t)(crates.y + k) * CRATE + (size_t)crates.x) * 4;
+		if (bytes == 4) memcpy(to, pixels + (size_t)k * (size_t)w * 4, (size_t)w * 4);
+		else for (int i = 0; i < w; i++) { to[i * 4] = to[i * 4 + 1] = to[i * 4 + 2] = pixels[(size_t)k * (size_t)w + (size_t)i]; to[i * 4 + 3] = 255; }
+	}
+	crates.puts[crates.many].tex = tex;
+	crates.puts[crates.many].x = x; crates.puts[crates.many].y = y; crates.puts[crates.many].w = w; crates.puts[crates.many].h = h;
+	crates.puts[crates.many].fx = crates.x; crates.puts[crates.many++].fy = crates.y;
+	crates.x += w;
+	if (h > crates.row) crates.row = h;
+	if (crates.x > crates.wide) crates.wide = crates.x;
 }
 
 /* OpenGL ES: the short programs of shaders.blood. They are made when a batch first needs them. */
@@ -550,7 +604,6 @@ extern void glProgramUniform4f(GLenum, int, float, float, float, float);
 extern void glProgramUniform4fv(GLenum, int, int, const float *);
 extern void glBlendFunc(GLenum, GLenum);
 extern void glBindVertexBuffer(GLenum, GLenum, long, int);
-extern void glDrawArraysInstanced(GLenum, int, int, int);
 typedef struct { unsigned full, id[6]; int one[6], old[6]; char *vertex, *pixel; float values[128]; int version, sharp; } Light;
 static struct { Light *all; int n; float view[4]; } lights;
 void b2d_light(unsigned full, const char *vertex, unsigned long nv, const char *pixel, unsigned long np, int sharp) {
@@ -615,6 +668,7 @@ void b2d_draw_es(unsigned full, unsigned buffer, const char *ring, unsigned long
 			if (one && l->one[v] != (int)any) { glProgramUniform1i(id, 1, (int)any); l->one[v] = (int)any; }
 		}
 	}
+	b2d_put_all();
 	b2d_send(ring, first * 40, n * 40);
 	glBindVertexBuffer(0, buffer, (long)first * 40, 40);
 	if (id) { glUseProgram(id); if (multiply) glBlendFunc(0x0306, 0); }

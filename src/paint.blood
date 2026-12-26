@@ -217,10 +217,19 @@ pub fn Game.make_image(mut g: Game, w: u32, h: u32, move pixels: Vec<u8>) -> Ima
 
 /// Replace a part of an image with `w` by `h` new pixels. The top left of the part is at `x` and `y`.
 /// Do this before you draw in a frame. Each call in the middle of a frame costs one more draw call.
-pub fn Game.update_image(mut g: Game, i: Image, x: u32, y: u32, w: u32, h: u32, pixels: Vec<u8>) needs { Host } {
+pub fn Game.update_image(mut g: Game, i: Image, x: u32, y: u32, w: u32, h: u32, pixels: [u8]) needs { Host } {
     let all = w.to_u64() * h.to_u64() * 4
     assert pixels.len() >= all && x + w <= i.w.to_u32() && y + h <= i.h.to_u32()
     if all == 0 { return }
+    let left = i.x.to_i32() + x.to_i32()
+    let top = i.y.to_i32() + y.to_i32()
+    if g.s.es && w <= 1024 && h <= 1024 {
+        // What is in the queue still needs the old pixels. The new ones go to the texture before the next draw.
+        if g.s.waits() { g.s.submit() }
+        Shim.put(i.t.id, left, top, w.to_i32(), h.to_i32(), 4, pixels)
+        if !(g.set.filter is .Sharp) { Shim.put_all(); edit_texture(i.t.id); Gl.tex_mips(TEXTURE) }
+        return
+    }
     g.s.submit()
     if g.mixed.len() < all { g.mixed = Vec.zeroed_u8(all) }
     for n in 0..all / 4 {
@@ -228,13 +237,8 @@ pub fn Game.update_image(mut g: Game, i: Image, x: u32, y: u32, w: u32, h: u32, 
         for k in 0..3 { g.mixed[n * 4 + k] = if a == 255 { pixels[n * 4 + k] } else { ((pixels[n * 4 + k].to_u32() * a + 127) / 255).to_u8() } }
         g.mixed[n * 4 + 3] = a.to_u8()
     }
-    if g.s.es {
-        Shim.put(i.t.id, i.x.to_i32() + x.to_i32(), i.y.to_i32() + y.to_i32(), w.to_i32(), h.to_i32(), g.mixed)
-        if !(g.set.filter is .Sharp) { edit_texture(i.t.id); Gl.tex_mips(TEXTURE) }
-        return
-    }
     edit_texture(i.t.id)
-    Gl.tex_sub(TEXTURE, 0, i.x.to_i32() + x.to_i32(), i.y.to_i32() + y.to_i32(), w.to_i32(), h.to_i32(), 0x1908, 0x1401, g.mixed)
+    Gl.tex_sub(TEXTURE, 0, left, top, w.to_i32(), h.to_i32(), 0x1908, 0x1401, g.mixed)
     if !(g.set.filter is .Sharp) { Gl.tex_mips(TEXTURE) }
 }
 

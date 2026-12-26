@@ -247,7 +247,10 @@ fn Stream.next_part(mut s: Stream) needs { Host } {
 fn Stream.submit(mut s: Stream) needs { Host } {
     s.spill()
     if s.keeping { s.keep_part() } else { s.flush() }
+    if s.es { Shim.put_all() }
 }
+/// Whether quads wait for a draw.
+@inline fn Stream.waits(s: Stream) -> bool { s.few > 0 || s.head != s.first }
 
 /// The slot of a texture, which takes a free one if it has none.
 @inline
