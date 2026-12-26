@@ -115,6 +115,9 @@ fn Game.set_title(mut g: Game, title: str)
 /// Fill the screen, or go back to a window.
 fn Game.set_fullscreen(mut g: Game, on: bool)
 
+/// Wait until the graphics card has drawn everything. A game does not need this: it is for measuring.
+fn Game.finish(mut g: Game)
+
 /// The picture so far, as a PNG file.
 fn Game.screenshot(mut g: Game, path: str) fails
 ```
@@ -169,6 +172,7 @@ fn Game.to_world(g: Game, x: f32, y: f32) -> (f32, f32)
 
 /// An image, or a part of one. It is small, so copy it freely.
 struct Image {
+    // The order matters: numbers that are read together lie together, also after a copy of 32 bytes at a time.
     /// Its size.
     w: f32
     h: f32

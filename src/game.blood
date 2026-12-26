@@ -75,6 +75,7 @@ pub linear struct Game {
     priv width: f32
     /// Drawing that stays on the graphics card.
     priv layers: Vec<Kept>
+    priv clouds: Vec<Cloud>
     priv stack: Vec<Mat>
     priv type: Type
     priv font: Font
@@ -161,7 +162,7 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let even = film > 0 || shot.len() > 0
     let seed = if even { 1 } else { Sdl.ticks() ^ context }
     let g = Game {
-        s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), set: move set
+        s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], clouds: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), set: move set
         window, context, program, plain: program, programs: [], mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, clipped: false, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
         work: 0.0, took: 0.0, most: 0.0, frames: 0, shot: move shot, shot_frame, film, film_w, film_h, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
@@ -211,6 +212,9 @@ fn Stream.start(mut s: Stream) needs { Host } {
     Gl.new_vaos(1, mut vao)
     Gl.bind_vao(vao)
     s.make(PART_FIRST)
+    Gl.new_buffers(1, mut s.groups)
+    Gl.buffer_base(UNIFORM, 1, s.groups)
+    Gl.buffer_empty(UNIFORM, GROUPS * 16, 0, STREAM_DRAW)
     Gl.new_buffers(1, mut s.sizes)
     Gl.buffer_base(UNIFORM, 0, s.sizes)
     Gl.buffer_empty(UNIFORM, 256, 0, STREAM_DRAW)
@@ -222,12 +226,6 @@ fn Stream.start(mut s: Stream) needs { Host } {
             Gl.field_on(i)
             Gl.field_form(i, n, 0x1405, at)
             Gl.field_from(i, 0)
-        }
-        // The second and the third list of particles. They are on only for those.
-        for i in 1..3u32 {
-            Gl.field_form(4 + i, 1, 0x1405, 0)
-            Gl.field_from(4 + i, i)
-            Gl.field_step(i, 1)
         }
         Gl.field_step(0, 1)
         return
@@ -385,6 +383,7 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
         assert g.target.fbo == 0
         let _ = Sdl.swap(g.window)
         g.frames += 1
+        g.old_clouds()
     }
     g.started = true
     g.listen()
@@ -454,6 +453,12 @@ pub fn Game.graphics(g: Game) -> str needs { Host } {
 pub fn Game.set_title(mut g: Game, title: str) needs { Host } { let _ = Shim.retitle(g.window, std.bytes.of_str(title)) }
 /// Fill the screen, or go back to a window.
 pub fn Game.set_fullscreen(mut g: Game, on: bool) needs { Host } { let _ = Sdl.fullscreen(g.window, on) }
+
+/// Wait until the graphics card has drawn everything. A game does not need this: it is for measuring.
+pub fn Game.finish(mut g: Game) needs { Host } {
+    g.s.submit()
+    Gl.finish()
+}
 
 /// The picture so far, as a PNG file.
 pub fn Game.screenshot(mut g: Game, path: str) needs { Host } fails { Error } {

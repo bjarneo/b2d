@@ -1,0 +1,151 @@
+/// One million things in one picture: 600,000 fish, 300,000 sparks and a sea of 129,600 tiles.
+/// It moves in even steps of 1/60 second, and writes how long each frame took. `B2D_FILM` films it.
+namespace bench.million
+
+const FISH: u64 = 100000
+const RING: u64 = 100
+const SHOALS: u64 = 6
+const FRAMES: u32 = 1260
+const W: f32 = 3840.0
+const H: f32 = 2160.0
+
+/// How a ring of fish swims around the middle of its shoal: the turn of one frame.
+@derive(Copy)
+struct Swim { cos: f32, sin: f32, by: f32 }
+/// The fish of a ring come after each other.
+struct Shoal { x: f32, y: f32, fish: Vec<b2d.Spot>, swim: Vec<Swim> }
+
+/// A sheet of 16 fish, of 16 by 16 pixels each.
+fn draw_fish(mut g: b2d.Game) -> b2d.Image needs { b2d.Host } {
+    let hues: [u32; 6] = [0xFF4B5C, 0xFFB03B, 0x39D9C8, 0x8C6BFF, 0xFF6FC4, 0x4FA8FF]
+    let px: Vec<u8> = []
+    for y in 0..64u32 { for x in 0..64u32 {
+        let n = x / 16 + y / 16 * 4
+        let c = b2d.hex(hues[(n % 6).to_u64()]).mix(b2d.hex(0xFFFFFF), (n / 6).to_f32() * 0.22)
+        let u = (x % 16).to_f32() - 7.5
+        let v = std.f32.abs((y % 16).to_f32() - 7.5)
+        // A body with a bright front, two fins and a tail.
+        let body = 1.0 - (u - 1.5) * (u - 1.5) / 26.0 - v * v / 7.0
+        let tail = u < -3.0 && u > -7.6 && v < (-u - 2.4) * 0.8
+        let fin = u > -1.5 && u < 2.0 && v < 5.5 - (u + 1.5) * 0.5
+        let a = if body > 0.0 { std.f32.min(body * 3.0, 1.0) } else if tail || fin { 0.75 } else { 0.0 }
+        let light = if body > 0.0 { std.f32.min(0.62 + body * 0.5, 1.0) } else { 0.55 }
+        let eye = u > 3.0 && u < 5.0 && v > 0.5 && v < 2.0
+        for part in [c.r, c.g, c.b] { px.push(if eye { 20 } else { (part * light * 255.0).to_u8() }) }
+        px.push((a * 255.0).to_u8())
+    } }
+    g.make_image(64, 64, move px)
+}
+/// Sixteen tiles of water, of 8 by 8 pixels each.
+fn draw_water(mut g: b2d.Game) -> b2d.Image needs { b2d.Host } {
+    let r = b2d.Random.new(5)
+    let px: Vec<u8> = []
+    for y in 0..32u32 { for x in 0..32u32 {
+        let n = x / 8 + y / 8 * 4
+        let light = 0.8 + (n % 5).to_f32() * 0.1 + r.range(-0.08, 0.08) + (if (x + y * 2) % 8 == 0 { 0.25 } else { 0.0 })
+        for part in [0.030f32, 0.062, 0.115] { px.push((part * light * 255.0 + 0.5).to_u8()) }
+        px.push(255)
+    } }
+    g.make_image(32, 32, move px)
+}
+fn tile(x: u32, y: u32) -> u32 { (x * 7 + y * 13 + x * y % 5) % 16 }
+
+fn make_shoals() -> Vec<Shoal> {
+    let r = b2d.Random.new(11)
+    let all: Vec<Shoal> = []
+    let places: [(f32, f32, f32); 6] = [(760.0, 620.0, 560.0), (1960.0, 1080.0, 820.0), (3120.0, 560.0, 520.0), (3160.0, 1560.0, 600.0), (700.0, 1600.0, 540.0), (1960.0, 300.0, 330.0)]
+    for k in 0..SHOALS {
+        let (x, y, size) = places[k]
+        let s = Shoal { x, y, fish: [], swim: [] }
+        let way: f32 = if k % 2 == 0 { 1.0 } else { -1.0 }
+        for i in 0..FISH {
+            // Arms that wind up, because fish near the middle swim around it in less time.
+            let q = (i / RING * RING).to_f32() / FISH.to_f32()
+            let far = 0.06 + 0.94 * std.f32.sqrt(q)
+            let arm = (i % 4).to_f32() * 1.5707963
+            let at = arm + far * 3.4 + r.range(-1.0, 1.0) * r.range(0.1, 0.75)
+            let by = way * 0.0105 / (0.25 + far)
+            let ring = (far + r.range(0.0, 0.004)) * size
+            s.fish.push(b2d.Spot { x: std.f32.cos(at * way) * ring, y: std.f32.sin(at * way) * ring * 0.94, angle: at * way + way * 1.5707963, size: r.range(0.4, 0.75), cell: (k % 6 + (i % 3) * 6).to_u32() % 16 })
+            if i % RING == 0 { s.swim.push(Swim { cos: std.f32.cos(by), sin: std.f32.sin(by), by }) }
+        }
+        all.push(move s)
+    }
+    all
+}
+/// The game's own work: every fish swims on.
+fn swim(mut s: Shoal) {
+    for r in 0..s.swim.len() {
+        let m = s.swim[r]
+        for i in r * RING..(r + 1) * RING {
+            let f = s.fish[i]
+            s.fish[i] = b2d.Spot { x: f.x * m.cos - f.y * m.sin, y: f.x * m.sin + f.y * m.cos, angle: f.angle + m.by, ..f }
+        }
+    }
+}
+
+fn ease(x: f32) -> f32 { let k = std.f32.min(std.f32.max(x, 0.0), 1.0); k * k * (3.0 - 2.0 * k) }
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "One million things", width: 1920, height: 1080, vsync: false })?
+        defer g.close()
+        let sheet = draw_fish(mut g)
+        let water = draw_water(mut g)
+        let shoals = make_shoals()
+        let sparks: Vec<b2d.Particles> = []
+        let hot: [u32; 4] = [0xFFC060, 0xFF5A6E, 0x60E0FF, 0xB48CFF]
+        for k in 0..4u64 { sparks.push(b2d.Particles.new(b2d.Spray { rate: 37500.0, life: 2.0, life_most: 2.0, speed: 10.0, speed_most: 190.0, drag: 0.8, size: 9.0, size_end: 2.0, most: 75000, color: b2d.hex(hot[k]).with_alpha(0.75), color_end: b2d.hex(hot[k]).with_alpha(0.0) })) }
+        //NEW: the sea stays on the graphics card
+        g.begin_layer()
+        for y in 0..270u32 { for x in 0..480u32 { g.image(water.cell(tile(x, y), 8.0, 8.0), x.to_f32() * 8.0, y.to_f32() * 8.0) } }
+        let sea = g.end_layer()
+        //END
+        let dt: f32 = 1.0 / 60.0
+        for _ in 0..125u32 { for k in 0..4u64 { fly(mut sparks[k], k, 0.0); sparks[k].update(dt) } }
+        let log: Vec<(f32, f32)> = []
+        for f in 0..FRAMES {
+            let _ = g.next()
+            if f > 0 { log.push((g.stats().work, g.stats().took)) }
+            let t = f.to_f32() * dt
+
+            // The camera starts near one fish, and moves back until everything is in the picture.
+            let back = ease((t - 1.0) / 6.0)
+            let zoom = 5.0 * std.f32.pow(0.1, back)
+            let cx = 1560.0 + (W * 0.5 - 1560.0) * back
+            let cy = 1060.0 + (H * 0.5 - 1060.0) * back
+            g.push()
+            g.camera(cx, cy, zoom, 0.0)
+            let half_w = 960.0 / zoom
+            let half_h = 540.0 / zoom
+            //NEW: one call for each kind of thing
+            g.layer(sea)
+            for k in 0..SHOALS {
+                // Move and draw one shoal at a time, while its numbers are still near the processor.
+                swim(mut shoals[k])
+                g.push()
+                g.move_by(shoals[k].x, shoals[k].y)
+                g.many(sheet, 16.0, 16.0, shoals[k].fish)
+                g.pop()
+            }
+            //END
+            g.blend(.Add)
+            for k in 0..4u64 {
+                fly(mut sparks[k], k, t)
+                sparks[k].update(dt)
+                g.particles(sparks[k])
+            }
+            g.blend(.Alpha)
+            g.pop()
+        }
+        let _ = g.next()
+        for i in 0..log.len() { let (work, took) = log[i]; std.sys.Stdio.write_out("${work} ${took}\n")? }
+    }
+}
+
+/// Four sources of sparks swim through the picture.
+fn fly(mut p: b2d.Particles, k: u64, t: f32) {
+    let a = t * (0.5 + k.to_f32() * 0.13) + k.to_f32() * 1.7
+    p.x = W * 0.5 + std.f32.cos(a) * (900.0 + k.to_f32() * 230.0)
+    p.y = H * 0.5 + std.f32.sin(a * 1.3) * (420.0 + k.to_f32() * 130.0)
+}

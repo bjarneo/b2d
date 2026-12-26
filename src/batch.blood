@@ -46,7 +46,18 @@ fn unpack(c: u32) -> Color {
 /// the graphics card turns and places them. The colour in use tints them all.
 pub fn Game.many(mut g: Game, sheet: Image, w: f32, h: f32, spots: [Spot]) needs { Host } {
     if spots.len() == 0 { return }
-    assert !g.s.keeping
+    if g.s.keeping {
+        // A layer keeps quads, so here they become quads.
+        let color = g.color
+        let c = unpack(color)
+        for s in spots {
+            let t = unpack(s.tint)
+            g.color = if color == WHITE { s.tint } else { pack(Color { r: c.r * t.r, g: c.g * t.g, b: c.b * t.b, a: c.a * t.a }) }
+            g.place(sheet.cell(s.cell, w, h).centered(), Place { x: s.x, y: s.y, angle: s.angle, sx: s.size, sy: std.f32.abs(s.size) })
+        }
+        g.color = color
+        return
+    }
     g.s.pick(sheet.t)
     let kind = IMAGE | g.s.slot | g.flags
     let across = (sheet.w / w).to_u32()
@@ -67,33 +78,100 @@ pub fn Game.many(mut g: Game, sheet: Image, w: f32, h: f32, spots: [Spot]) needs
 /// The most records in one piece. All of them fit in the first ring.
 const MANY: u64 = 32768
 
-/// Draw the particles. The graphics card gives each one its size and colour from its age.
+/// The most groups that the shader can see at one time: 4 numbers for each make 16 KB, which is safe everywhere.
+const GROUPS: u64 = 1024
+/// A source with this many particles or more keeps them on the graphics card.
+const MASS: u64 = 2048
+/// The particles of one source on the graphics card. They go around in it, and it knows all up to `until`.
+struct Cloud { id: u64, buffer: u32, room: u64, until: u64, used: u64 }
+
+/// Draw particles. The graphics card gives each one its place, its size and its colour.
 fn Game.specks(mut g: Game, p: Particles, kind: u32, q0: u32, q1: u32, tall: f32) needs { Host } {
-    let count = p.age.len()
+    if p.over == p.born.len() { return }
+    assert !g.s.keeping
     let s = p.spray
-    let at: u64 = 0
-    while at < count {
-        let n = least(count - at, MANY)
-        // Three lists. Each starts on a whole block of memory.
-        let each = (n + 15) / 16 * 16
-        let to = g.s.room(each * 12)
-        Shim.specks(to, p.px, p.py, p.age, at, n, each)
-        g.tell_batch(FROM_SPECKS, kind, 0, g.m, s.color)
-        let e = s.color_end
-        Gl.uniform4f(g.program, 5, e.r, e.g, e.b, e.a)
-        Gl.uniform4f(g.program, 6, s.size, s.size_end, 1.0, tall)
-        Gl.uniform4u(g.program, 7, q0, q1, each.to_u32(), 0)
-        if g.s.es {
-            for i in 1..3u32 {
-                Gl.field_on(4 + i)
-                Gl.fields(i, g.s.buffer, g.s.head * SIZE + each * 4 * i.to_u64(), 4)
+    let e = s.color_end
+    let first = p.gone + p.over
+    let cloud = if !g.s.es && p.born.len() - p.over >= MASS { g.cloud(p) } else { NOWHERE }
+    let from = first
+    let k = p.groups_over
+    while k < p.groups.len() {
+        let end = least(k + GROUPS, p.groups.len())
+        let table: Vec<f32> = []
+        for i in k..end { let u = p.groups[i]; for v in [u.far, u.shift_x, u.shift_y, u.time] { table.push(v) } }
+        g.s.submit()
+        Gl.bind_buffer(UNIFORM, g.s.groups)
+        Gl.buffer_empty(UNIFORM, GROUPS * 16, 0, STREAM_DRAW)
+        Gl.buffer_floats(UNIFORM, 0, table.len() * 4, table)
+        let until = p.groups[end - 1].end
+        while from < until {
+            // One piece: what fits in the ring, or up to where the cloud starts again.
+            let n = until - from
+            let start: u64 = 0
+            if cloud == NOWHERE {
+                n = least(n, MANY)
+                Shim.born(g.s.room(n * SPOT_SIZE), p.born, from - p.gone, n)
+            } else {
+                start = from % g.clouds[cloud].room
+                n = least(n, g.clouds[cloud].room - start)
+                Gl.buffer_base(STORAGE, 0, g.clouds[cloud].buffer)
             }
+            g.tell_batch(FROM_SPECKS, kind, 0, g.m, s.color)
+            Gl.uniform4f(g.program, 5, e.r, e.g, e.b, e.a)
+            Gl.uniform4f(g.program, 6, s.size, s.size_end, 1.0, tall)
+            Gl.uniform4u(g.program, 7, q0, q1, ((p.groups_gone + k) & 0xFFFFFFFF).to_u32(), 0)
+            if cloud == NOWHERE { g.s.batch(n, n * SPOT_SIZE, SPOT_SIZE.to_i32()) } else {
+                Gl.uniform4u(g.program, 1, FROM_SPECKS, 0, kind, 0)
+                g.s.quads(start, n)
+                g.s.drawn += n
+            }
+            from += n
         }
-        g.s.batch(n, each * 12, 4)
-        if g.s.es { for i in 1..3u32 { Gl.field_off(4 + i) } }
+        k = end
+    }
+    if cloud != NOWHERE { Gl.buffer_base(STORAGE, 0, g.s.buffer) }
+    g.end_batch()
+}
+
+/// The place in `clouds` of this source, after the graphics card got the particles that it does not have yet.
+fn Game.cloud(mut g: Game, p: Particles) -> u64 needs { Host } {
+    let i: u64 = 0
+    while i < g.clouds.len() && g.clouds[i].id != p.id { i += 1 }
+    if i == g.clouds.len() { g.clouds.push(Cloud { id: p.id, buffer: 0, room: 0, until: 0, used: 0 }) }
+    let first = p.gone + p.over
+    let end = p.gone + p.born.len()
+    if end - first > g.clouds[i].room {
+        // Twice as many as now, so that this is rare.
+        let room = MASS * 2
+        while room < (end - first) * 2 { room *= 2 }
+        if g.clouds[i].buffer != 0 { Gl.delete_buffers(1, [g.clouds[i].buffer]) }
+        let buffer: u32 = 0
+        Gl.new_buffers(1, mut buffer)
+        Gl.bind_buffer(STORAGE, buffer)
+        Gl.buffer_empty(STORAGE, room * SPOT_SIZE, 0, DYNAMIC_DRAW)
+        g.clouds[i] = Cloud { id: p.id, buffer, room, until: 0, used: 0 }
+    }
+    g.clouds[i].used = g.frames
+    let at = std.num.max(g.clouds[i].until, first)
+    if at < end { Gl.bind_buffer(STORAGE, g.clouds[i].buffer) }
+    while at < end {
+        let to = at % g.clouds[i].room
+        let n = least(end - at, g.clouds[i].room - to)
+        Shim.give(STORAGE, to, p.born, at - p.gone, n)
         at += n
     }
-    if count > 0 { g.end_batch() }
+    g.clouds[i].until = end
+    i
+}
+/// Give back the memory of sources that were not drawn for some seconds.
+fn Game.old_clouds(mut g: Game) needs { Host } {
+    let i: u64 = 0
+    while i < g.clouds.len() {
+        if g.clouds[i].used + 300 < g.frames {
+            Gl.delete_buffers(1, [g.clouds[i].buffer])
+            let _ = g.clouds.swap_remove(i) ?? Cloud { id: 0, buffer: 0, room: 0, until: 0, used: 0 }
+        } else { i += 1 }
+    }
 }
 
 /// Room in the ring for a batch of small records, and its address. Nothing else waits then.

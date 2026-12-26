@@ -122,6 +122,7 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
             // Letters start on whole pixels when they are kept, so turned ones are not quite the same.
             g.begin_layer()
             things(mut g, all, small, angle == 0.0)
+            g.many(all, 12.0, 10.0, spots[0..300])
             let kept = g.end_layer()
             for way in 0..2u32 {
                 let _ = g.next()
@@ -129,13 +130,71 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
                 g.move_by(40.0, 12.0)
                 g.turn(angle)
                 g.blend(.Alpha)
-                if way == 0 { things(mut g, all, small, angle == 0.0) } else { g.layer(kept) }
+                if way == 0 {
+                    things(mut g, all, small, angle == 0.0)
+                    g.many(all, 12.0, 10.0, spots[0..300])
+                } else { g.layer(kept) }
                 g.rect(5.0, 5.0, 3.0, 3.0)
                 g.screenshot(if way == 0 { "layer-a.png" } else { "layer-b.png" })?
             }
             same("layer", 3)?
             g.free_layer(kept)
         }
+        // A large source stays on the graphics card, and a small one goes there in each frame. Here one source of 12000
+        // stands against 12 of 1000 that do the same.
+        let spray = b2d.Spray { rate: 0.0, life: 0.5, life_most: 0.5, angle: -1.2, spread: 0.0, speed: 300.0, speed_most: 300.0, pull_x: 60.0, pull_y: 500.0, drag: 0.8, size: 7.0, size_end: 2.0, color: b2d.hex(0xFFC040), color_end: b2d.hex(0x4030FF).with_alpha(0.2), most: 12000 }
+        for way in 0..2u32 {
+            let all: Vec<b2d.Particles> = []
+            for _ in 0..(if way == 0 { 12u32 } else { 1 }) { all.push(b2d.Particles.new(spray)) }
+            for f in 0..90u32 {
+                let _ = g.next()
+                g.clear(b2d.hex(0x203040))
+                g.camera(330.0, 200.0, 1.1, 0.1)
+                for i in 0..12u64 {
+                    let k = if way == 0 { i } else { 0 }
+                    // Eight for each place in each frame, which the next step moves.
+                    all[k].x = 60.0 + i.to_f32() * 44.0 + f.to_f32() * 0.3
+                    all[k].y = 260.0 + (f * 7 % 90).to_f32()
+                    all[k].burst(8)
+                }
+                for i in 0..all.len() {
+                    all[i].spray.pull_x = 60.0 + f.to_f32()
+                    all[i].update(0.016)
+                }
+                for i in 0..all.len() { g.particles(all[i]) }
+            }
+            g.screenshot(if way == 0 { "sparks-a.png" } else { "sparks-b.png" })?
+            if way == 1 {
+                same("sparks", 3)?
+                // After a long pause, the graphics card has to get them again.
+                for _ in 0..320u32 { let _ = g.next() }
+                g.clear(b2d.hex(0x203040))
+                g.camera(330.0, 200.0, 1.1, 0.1)
+                g.particles(all[0])
+                g.screenshot("sparks-b.png")?
+                same("sparks", 3)?
+            }
+        }
+        // More groups than the shader can see at one time.
+        for way in 0..2u32 {
+            let all: Vec<b2d.Particles> = []
+            for _ in 0..(if way == 0 { 2u32 } else { 1 }) { all.push(b2d.Particles.new(b2d.Spray { rate: 0.0, life: 60.0, life_most: 60.0, speed: 0.0, speed_most: 0.0, pull_x: 4.0, size: 6.0, size_end: 6.0, color_end: b2d.hex(0xFF4060) })) }
+            for f in 0..1500u32 {
+                for i in 0..2u64 {
+                    let k = if way == 0 { i } else { 0 }
+                    all[k].x = 5.0 + (f % 40).to_f32()
+                    all[k].y = 40.0 + i.to_f32() * 180.0 + (f / 40).to_f32() * 3.0
+                    all[k].burst(1)
+                }
+                for i in 0..all.len() { all[i].update(0.01) }
+            }
+            let _ = g.next()
+            g.clear(b2d.hex(0x203040))
+            for i in 0..all.len() { g.particles(all[i]) }
+            g.screenshot(if way == 0 { "groups-a.png" } else { "groups-b.png" })?
+        }
+        same("groups", 3)?
+
         // The camera sees a small part of a large ground, from many places. A pixel shader works too.
         let s = g.make_shader("vec4 pixel(vec4 c, vec2 at) { return vec4(c.bgr, c.a); }")?
         let views: [(f32, f32, f32, f32); 5] = [(100.0, 50.0, 1.0, 0.0), (1800.0, 1000.0, 0.5, 0.0), (3500.0, 1900.0, 2.0, 1.0), (1500.0, 700.0, 0.2, -0.4), (-3000.0, 90.0, 1.0, 0.0)]

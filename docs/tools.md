@@ -26,6 +26,7 @@ while g.next() {
 - `burst(50)` makes 50 particles at once. Use it with `rate: 0.0` for an explosion.
 - `g.particles_as(fire, image)` draws each one as an image.
 - You can change `fire.spray` at any time.
+- A source has 10,000 particles at most. `most: 200000` allows more: the graphics card moves them, so many are no problem.
 
 ## Random numbers
 

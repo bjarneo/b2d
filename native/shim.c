@@ -23,6 +23,7 @@ extern void glGetProgramInfoLog(GLenum, int, int *, char *);
 extern const unsigned char *glGetString(GLenum);
 
 extern void *glMapBufferRange(GLenum, long, long, unsigned);
+extern void glBufferSubData(GLenum, long, long, const void *);
 extern unsigned char glUnmapBuffer(GLenum);
 
 /* Copy to memory that the GPU reads, past the cache. Whole blocks of 64 bytes; `to` is aligned to 32. */
@@ -51,14 +52,10 @@ static void pour(char *to, const char *from, unsigned long n) {
 	if (whole) b2d_stream(to, from, whole);
 	memcpy(to + whole, from + whole, n - whole);
 }
-/* Records of 24 bytes for many copies of a picture. */
+/* Records of 24 bytes for many copies of a picture, and for particles. */
 void b2d_spots(char *to, const char *from, unsigned long at, unsigned long n) { pour(to, from + at * 24, n * 24); }
-/* Particles: a list of each number, one after the other, with `room` numbers in each. */
-void b2d_specks(char *to, const float *x, const float *y, const float *age, unsigned long at, unsigned long n, unsigned long room) {
-	pour(to, (const char *)(x + at), n * 4);
-	pour(to + room * 4, (const char *)(y + at), n * 4);
-	pour(to + room * 8, (const char *)(age + at), n * 4);
-}
+/* The same records for a buffer that stays on the graphics card. */
+void b2d_give(unsigned kind, unsigned long to, const char *from, unsigned long at, unsigned long n) { glBufferSubData(kind, (long)to * 24, (long)n * 24, from + at * 24); }
 
 /* OpenGL ES: quads wait in normal memory. b2d_send copies a part of it to the same place in the buffer that is bound.
    The GPU never reads that place at the time, because the ring in stream.blood waits for it. */

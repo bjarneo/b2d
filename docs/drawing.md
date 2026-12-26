@@ -78,6 +78,25 @@ g.image(sheet.part(0.0, 16.0, 32.0, 16.0), 200.0, 200.0)
 
 An `Image` is only a small handle. A copy or a part of it does not use more memory.
 
+### Many at once
+
+`g.many` draws a whole list with the pictures of one sheet. The graphics card turns and places them, so this is the quickest way for a crowd:
+
+```blood
+let birds: Vec<b2d.Spot> = []
+for i in 0..10000u32 {
+    birds.push(b2d.Spot { x: g.random(0.0, 1280.0), y: g.random(0.0, 720.0), cell: i % 4 })
+}
+while g.next() {
+    for i in 0..birds.len() { birds[i].x += 60.0 * g.dt() }
+    g.many(sheet, 16.0, 16.0, birds)
+}
+```
+
+`x` and `y` are the middle of the picture. A `Spot` also has an `angle`, a `size`, the `cell` of the sheet, and a `tint`. A negative `size` mirrors the picture. `tint` is a colour in one number: `b2d.hex(0xFF8040).bits()`.
+
+The list can be your game's own list: change the numbers in it, and draw it again.
+
 ### Images from pixels
 
 `make_image` makes an image from a list of pixels. Each pixel has four numbers from 0 to 255: red, green, blue and alpha. `update_image` replaces a part of an image:
@@ -200,6 +219,35 @@ g.image(map.image, 20.0, 20.0)
 ```
 
 A canvas keeps its picture until you draw on it again.
+
+## Layers
+
+A layer keeps drawing on the graphics card. Use it for things that do not change, such as the ground of a level:
+
+```blood
+g.begin_layer()
+for y in 0..400u32 {
+    for x in 0..500u32 {
+        let kind = (x * 7 + y * 3) % 4
+        g.image(sheet.cell(kind, 16.0, 16.0), x.to_f32() * 16.0, y.to_f32() * 16.0)
+    }
+}
+let ground = g.end_layer()
+
+while g.next() {
+    g.camera(player.x, player.y, 1.0, 0.0)
+    g.layer(ground)
+}
+```
+
+- Make a layer one time, before the loop. Draw it in each frame, as often as you want.
+- It can hold images, shapes, text and blend modes. It cannot hold a clip, a canvas, a shader, particles, or another layer.
+- `many` also works in a layer, for example for a sky with 50,000 stars.
+- `move_by`, `turn`, `scale` and `camera` move the whole layer. The colour in use tints it.
+- b2d skips the parts that are not on the screen, so a large level is no problem.
+- `g.free_layer(ground)` gives the memory back, for example at the end of a level.
+
+A canvas keeps pixels, and a layer keeps things. So a layer is sharp in every zoom.
 
 ## Shaders
 

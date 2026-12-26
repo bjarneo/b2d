@@ -22,8 +22,6 @@ layout(std430, binding = 0) readonly buffer Words { uint words[]; };
 uvec3 words_at(uint i) { return uvec3(words[i], words[i + 1u], words[i + 2u]); }
 #define SPOT_1 words_at(batch.y + uint(gl_VertexID >> 2) * 6u)
 #define SPOT_2 words_at(batch.y + uint(gl_VertexID >> 2) * 6u + 3u)
-uvec3 speck_at(uint i) { return uvec3(words[i], words[i + part.z], words[i + part.z * 2u]); }
-#define SPECK speck_at(batch.y + uint(gl_VertexID >> 2))
 "
 /// In OpenGL ES each quad is one instance, which gets its own numbers and those of the quad after it.
 const FROM_FIELDS: str = "struct One { float a, b; uint c, d, x; float y; uint q0, q1, color, kind; };
@@ -32,13 +30,10 @@ layout(location = 1) in uvec4 f1;
 layout(location = 2) in uvec2 f2;
 layout(location = 3) in uvec4 f3;
 layout(location = 4) in uvec3 f4;
-layout(location = 5) in uint f5;
-layout(location = 6) in uint f6;
 #define THIS_ONE One(uintBitsToFloat(f0.x), uintBitsToFloat(f0.y), f0.z, f0.w, f1.x, uintBitsToFloat(f1.y), f1.z, f1.w, f2.x, f2.y)
 #define NEXT_ONE One(uintBitsToFloat(f3.x), uintBitsToFloat(f3.y), f3.z, f3.w, 0u, 0.0, f4.x, f4.y, f4.z, 0u)
 #define SPOT_1 f0.xyz
 #define SPOT_2 uvec3(f0.w, f1.xy)
-#define SPECK uvec3(f0.x, f5, f6)
 "
 
 /// The numbers that the vertex shader gets for each batch. They stand before the part that reads the quads.
@@ -53,11 +48,13 @@ layout(location = 4) uniform vec4 wash;
 layout(location = 5) uniform vec4 wash_end;
 // Spots: the place of the sheet in its texture and the size of a picture. Specks: their sizes and their form.
 layout(location = 6) uniform vec4 more;
-// Spots: how many pictures the sheet has across. Specks: the corners of their image, and how far their lists are apart.
+// Spots: how many pictures the sheet has across. Specks: the corners of their image, and the number of the first group.
 layout(location = 7) uniform uvec4 part;
 "
 
 const VERTEX: str = "layout(std140, binding = 0) uniform Sizes { vec4 size[16]; };
+// The groups of particles: how far, two shifts, and the time.
+layout(std140, binding = 1) uniform Groups { vec4 group[1024]; };
 out vec2 at;
 STRAIGHT out vec3 edge;
 flat out vec4 tint;
@@ -95,13 +92,15 @@ One spot() {
     vec2 l = more.zw * vec2(by, abs(by));
     return placed(at, s.yx * l.x, vec2(-s.x, s.y) * l.y, packed16(from), packed16(from + more.zw), g.z);
 }
-// A particle: its size and its colour follow from its age.
+// A particle: its place follows from its start and from its group, and its size and its colour from its age.
 One speck() {
-    uvec3 f = SPECK;
-    float age = uintBitsToFloat(f.z);
-    vec2 l = more.zw * (more.x + (more.y - more.x) * age);
+    uvec3 f = SPOT_1, g = SPOT_2;
+    vec4 now = group[(g.z - part.z) & 1023u];
+    float age = uintBitsToFloat(g.y) * now.w;
+    vec2 at = uintBitsToFloat(f.xy) + uintBitsToFloat(uvec2(f.z, g.x)) * now.x + now.yz;
+    vec2 l = age < 1.0 ? more.zw * (more.x + (more.y - more.x) * age) : vec2(0.0);
     uint color = packUnorm4x8(wash + (wash_end - wash) * age);
-    return placed(uintBitsToFloat(f.xy), vec2(l.x, 0.0), vec2(0.0, l.y), part.x, part.y, color);
+    return placed(at, vec2(l.x, 0.0), vec2(0.0, l.y), part.x, part.y, color);
 }
 void main() {
     One o;

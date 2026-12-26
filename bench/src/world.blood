@@ -1,4 +1,4 @@
-/// Whole frames of large scenes, in milliseconds: what the game and the engine do, and the frame with the graphics card.
+/// Whole frames of large scenes, in milliseconds: the work of the processor, and the frame with the graphics card.
 namespace bench.world
 
 @derive(Copy)
@@ -44,11 +44,15 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
         let names = ["200,000 bugs that move and turn", "200,000 particles", "200,000 tiles, the camera moves", "20,000 letters", "200,000 bugs that stand still: drawing alone"]
         for k in 0..5u32 {
             let work: Vec<f32> = []
-            let took: Vec<f32> = []
             let n: u64 = 0
-            for f in 0..80u32 {
+            let begun: u64 = 0
+            for f in 0..220u32 {
                 let _ = g.next()
-                if f > 20 { work.push(g.stats().work); took.push(g.stats().took); n = g.stats().quads }
+                if f == 20 {
+                    g.finish()
+                    begun = std.perf.now_ns()
+                }
+                if f > 20 { work.push(g.stats().work); n = g.stats().quads }
                 match k {
                     0 => { for i in 0..bugs.len() {
                         let b = bugs[i]
@@ -73,7 +77,10 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
                     _ => { for l in 0..200u32 { g.text("The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. 0123456789", 10.0, (l * 5).to_f32()) } }
                 }
             }
-            std.sys.Stdio.write_out("${names[k.to_u64()]}: work ${middle(work)} ms, frame ${middle(took)} ms, ${n} quads\n")?
+            let _ = g.next()
+            g.finish()
+            let all = (std.perf.now_ns() - begun).to_f64() / 200000000.0
+            std.sys.Stdio.write_out("${names[k.to_u64()]}: work ${middle(work)} ms, frame ${all} ms, ${n} quads\n")?
         }
     }
 }

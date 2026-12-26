@@ -16,6 +16,21 @@ g.text("${g.fps().to_u32()} fps, ${s.quads} quads, ${s.draws} draws", 20.0, 20.0
 
 Always measure with `blood run --release`. A normal `blood run` is much slower.
 
+## Draw many things at once
+
+One call for each thing is fine for some thousands of things. For more, tell b2d about all of them at once.
+
+| You have | Use | A frame with 200,000 of them |
+|---|---|---|
+| Things that all move: a crowd, bullets, birds | [`many`](drawing.md#many-at-once) | 0.8 ms |
+| Things that stay as they are: ground, walls, stars | [a layer](drawing.md#layers) | 0.05 ms |
+| Fire, smoke, sparks, rain | [`Particles`](tools.md#particles) | 0.4 ms |
+| Anything else | one call for each | 2 to 3 ms |
+
+These numbers include the graphics card. The computer has a Ryzen 5 2600X from 2018 and an RTX 2080 SUPER, and other programs were in use.
+
+With them, one million things fit in 4 ms. `blood run bench.million.main --release` shows that scene: 600,000 fish that each swim, 300,000 sparks and 129,600 tiles.
+
 ## What costs time
 
 b2d collects quads and draws up to 16,384 with one order. These things end a batch and start a new order:
@@ -27,17 +42,20 @@ b2d collects quads and draws up to 16,384 with one order. These things end a bat
 | `.Alpha` and `.Add` | No |
 | `.Multiply`, `.Screen`, `.Replace` | Yes |
 | `clip`, `begin_canvas`, `shader` | Yes |
+| `many`, `layer`, `particles` | Yes, each call is one batch or a few |
 
 So:
 
 - **Draw things with the same shader or clip together.** Do not change it for each thing.
 - **Put small images on one sheet.** This matters only if you use more than 16 images.
-- **Draw a still background one time, on a canvas.** Then draw the canvas.
+- **Keep a still background in a layer.** A layer stays sharp in every zoom, and b2d skips the parts that are not on the screen. A canvas is better if the background has many images on top of each other.
+- **Do not make a call to `many` for each thing.** Put all things with the same sheet in one list.
 
 ## Cheap things
 
 - A circle costs the same as a box, in each size. It has no triangles.
-- Text costs about four images for each letter.
+- A letter costs the same as an image, if the text is the same as in the last frame. A new text costs about four images for each letter.
+- The camera, and a turned or scaled image, cost no more than a straight one: the graphics card turns it.
 - An `Image`, a `Font` and a `Body` are small handles. Copy them freely.
 
 ## Load before the loop
@@ -50,7 +68,13 @@ The graphics card must colour each pixel of each thing. Many large, transparent 
 
 ## Compare
 
-`blood run bench.main --release` prints the time of each drawing function on your computer.
+These programs measure your own computer. Close other programs first.
+
+- `blood run bench.main --release` prints the time of each drawing function, without the graphics card.
+- `blood run bench.world.main --release` prints the time of whole frames with 200,000 things.
+- `blood run bench.million.main --release` draws one million things, and prints the time of each frame.
+
+The graphics card works at the same time as your code. So `work` can be small while the card is still busy. To measure both, draw some hundred frames, call `g.finish()`, and divide the time by the number of frames.
 
 ## Save power
 

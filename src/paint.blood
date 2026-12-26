@@ -151,11 +151,12 @@ struct Texture { id: u32, w: f32, h: f32 }
 /// An image, or a part of one. It is small, so copy it freely.
 @derive(Copy)
 pub struct Image {
+    // The order matters: numbers that are read together lie together, also after a copy of 32 bytes at a time.
     priv t: Texture
+    /// `ox` and `oy` for the graphics card: two parts of the size, in steps of 1/16384. 0 if it is too far away for that.
+    priv anchor: u32
     priv q0: u32
     priv q1: u32
-    priv x: f32
-    priv y: f32
     /// Its size.
     w: f32
     h: f32
@@ -163,8 +164,8 @@ pub struct Image {
     /// `anchored` sets it.
     priv ox: f32
     priv oy: f32
-    /// The same for the graphics card: two parts of the size, in steps of 1/16384. 0 if it is too far away for that.
-    priv anchor: u32
+    priv x: f32
+    priv y: f32
 }
 /// The anchor at the top left.
 const CORNER: u32 = 0x80008000
@@ -284,7 +285,7 @@ pub fn Game.image(mut g: Game, i: Image, x: f32, y: f32) needs { Host } {
 }
 
 /// Draw an image turned or scaled.
-@inline
+@inline(always)
 pub fn Game.place(mut g: Game, i: Image, p: Place) needs { Host } {
     g.s.pick(i.t)
     let m = g.m
@@ -297,6 +298,12 @@ pub fn Game.place(mut g: Game, i: Image, p: Place) needs { Host } {
         })
         return
     }
+    g.place_bent(i, p)
+}
+/// The same where the graphics card can not turn it: the transform is wider than it is high, or the anchor is far away.
+@inline(never)
+fn Game.place_bent(mut g: Game, i: Image, p: Place) needs { Host } {
+    let m = g.m
     let (s, c) = sin_cos(p.angle)
     let a = m.a * c + m.c * s
     let b = m.b * c + m.d * s

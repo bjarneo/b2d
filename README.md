@@ -76,7 +76,7 @@ New here? Read [hello](examples/hello/src/main.blood) first, then [tumble](examp
 
 | | |
 |---|---|
-| **[Drawing](docs/drawing.md)** | Circles, boxes, lines, arcs and polygons with smooth edges in every size. Images, sheets, blend modes, a camera. |
+| **[Drawing](docs/drawing.md)** | Circles, boxes, lines, arcs and polygons with smooth edges in every size. Images, sheets, crowds, layers, blend modes, a camera. |
 | **[Text](docs/drawing.md#text)** | Sharp in every zoom. A font is included. |
 | **[Canvases and shaders](docs/drawing.md#canvases)** | Draw on an image. Change each pixel with a few lines of GLSL. |
 | **[Physics](docs/physics.md)** | Bodies, joints, sensors, rays and groups. Box2D is inside. |
@@ -89,6 +89,7 @@ New here? Read [hello](examples/hello/src/main.blood) first, then [tumble](examp
 
 - **One form for everything.** An image, a letter and a circle are each 40 bytes for the graphics card. They go there together, in one order.
 - **No waste on the way.** b2d writes directly to memory that the graphics card reads.
+- **The graphics card does the work.** It turns the images, moves the particles, and keeps the parts of a level that do not change.
 - **No pauses.** Nothing collects garbage while you play.
 
 This is the time for one call, on a Ryzen 5 2600X from 2018:
@@ -97,10 +98,18 @@ This is the time for one call, on a Ryzen 5 2600X from 2018:
 |---|---|
 | `g.rect` or `g.circle` | 4 ns |
 | `g.image` | 5 ns |
-| `g.place`, turned and scaled | 15 ns |
-| `g.text`, each letter | 22 ns |
+| `g.place`, turned and scaled | 7 ns |
+| `g.text`, each letter of a text that stays the same | 6 ns |
 
-So your code can place 100,000 images in half a millisecond. Measure your own computer with `blood run bench.main --release`.
+For large numbers there are [quicker ways](docs/performance.md#draw-many-things-at-once). This is a whole frame with 200,000 things on the same computer, with an RTX 2080 SUPER:
+
+| Things | Time |
+|---|---|
+| A crowd: [`g.many`](docs/drawing.md#many-at-once) | 0.8 ms |
+| Particles: [`g.particles`](docs/tools.md#particles) | 0.4 ms |
+| The tiles of a level: [`g.layer`](docs/drawing.md#layers) | 0.05 ms |
+
+One million things that move fit in 4 ms: `blood run bench.million.main --release`. A frame at 60 frames in a second has 16.7 ms.
 
 ## Install
 

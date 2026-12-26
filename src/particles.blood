@@ -30,45 +30,98 @@ pub struct Spray {
     most: u64 = 10000
 }
 
+/// A particle as it was in its first moment. This never changes, so the graphics card needs it only one time.
+@repr(C) @derive(Copy)
+struct Born {
+    x: f32
+    y: f32
+    vx: f32
+    vy: f32
+    /// How much of its life goes by in a second.
+    pace: f32
+    /// The number of its group.
+    group: u32
+}
+/// Particles that started in the same moment. What pulls them and slows them down does the same to all of them, so a few
+/// numbers say where each one is now: `x + vx * far + shift_x`. That is exact, also when the spray changes on the way.
+@derive(Copy)
+struct Group {
+    /// Its particles go up to this one, counted from the first that the source ever made.
+    end: u64
+    /// How long ago they started, and how much of a life goes by in a second for the ones that live longest.
+    time: f32
+    pace: f32
+    far: f32
+    shift_x: f32
+    shift_y: f32
+    /// Their speed now: `vx * keep + push_x`.
+    keep: f32
+    push_x: f32
+    push_y: f32
+}
+
 /// A source of particles. Change `x`, `y` and `spray` at any time.
 pub struct Particles {
     /// You can change this at any time.
     spray: Spray
     x: f32
     y: f32
-    /// One list for each number, so that the processor can take eight particles at a time.
-    priv px: Vec<f32>
-    priv py: Vec<f32>
-    priv vx: Vec<f32>
-    priv vy: Vec<f32>
-    /// From 0 to 1, and how much of it goes by in a second.
-    priv age: Vec<f32>
-    priv pace: Vec<f32>
+    priv born: Vec<Born>
+    priv groups: Vec<Group>
+    /// How many are not in the lists any more, and how many in the lists are over. They leave from the front.
+    priv gone: u64
+    priv groups_gone: u64
+    priv over: u64
+    priv groups_over: u64
     priv due: f32
     priv dice: Random
+    /// Every source has its own number.
+    priv id: u64
 }
 
 /// Make a source of particles.
-pub fn Particles.new(s: Spray) -> Particles { Particles { spray: s, x: 0.0, y: 0.0, px: [], py: [], vx: [], vy: [], age: [], pace: [], due: 0.0, dice: Random.new(1) } }
+pub fn Particles.new(s: Spray) -> Particles {
+    Particles { spray: s, x: 0.0, y: 0.0, born: [], groups: [], gone: 0, groups_gone: 0, over: 0, groups_over: 0, due: 0.0, dice: Random.new(1), id: std.sync.next_unique_id() }
+}
 
 /// How many there are now.
-pub fn Particles.count(p: Particles) -> u64 { p.age.len() }
+pub fn Particles.count(p: Particles) -> u64 {
+    let n: u64 = 0
+    let i = p.over
+    for k in p.groups_over..p.groups.len() {
+        let time = p.groups[k].time
+        while i < p.groups[k].end - p.gone {
+            if p.born[i].pace * time < 1.0 { n += 1 }
+            i += 1
+        }
+    }
+    n
+}
 
 /// Add this many at once: an explosion.
 pub fn Particles.burst(mut p: Particles, n: u64) {
     let s = p.spray
-    for _ in 0..n {
-        if p.age.len() >= s.most { return }
+    // Some that are in the lists can be over. Count only if there may be too many.
+    let room = if p.born.len() - p.over + n <= s.most { n } else { least(n, s.most - least(p.count(), s.most)) }
+    if room == 0 { return }
+    let last = p.groups.len()
+    if last == p.groups_over || p.groups[last - 1].time > 0.0 {
+        p.groups.push(Group { end: 0, time: 0.0, pace: 1.0e30, far: 0.0, shift_x: 0.0, shift_y: 0.0, keep: 1.0, push_x: 0.0, push_y: 0.0 })
+        last += 1
+    }
+    let group = ((p.groups_gone + last - 1) & 0xFFFFFFFF).to_u32()
+    let pace = p.groups[last - 1].pace
+    for _ in 0..room {
         let (sin, cos) = sin_cos(s.angle + p.dice.range(-s.spread, s.spread))
         let v = p.dice.range(s.speed, s.speed_most)
-        let life = std.f32.max(p.dice.range(s.life, s.life_most), 0.001)
-        p.px.push(p.x + p.dice.range(-0.5, 0.5) * s.width)
-        p.py.push(p.y + p.dice.range(-0.5, 0.5) * s.height)
-        p.vx.push(cos * v)
-        p.vy.push(sin * v)
-        p.age.push(0.0)
-        p.pace.push(1.0 / life)
+        let mine = 1.0 / std.f32.max(p.dice.range(s.life, s.life_most), 0.001)
+        let x = p.x + p.dice.range(-0.5, 0.5) * s.width
+        let y = p.y + p.dice.range(-0.5, 0.5) * s.height
+        if mine < pace { pace = mine }
+        p.born.push(Born { x, y, vx: cos * v, vy: sin * v, pace: mine, group })
     }
+    p.groups[last - 1].pace = pace
+    p.groups[last - 1].end = p.gone + p.born.len()
 }
 
 /// Let time pass: give it `game.dt()`.
@@ -76,62 +129,35 @@ pub fn Particles.update(mut p: Particles, dt: f32) {
     let ax = p.spray.pull_x * dt
     let ay = p.spray.pull_y * dt
     let slow = 1.0 / (1.0 + p.spray.drag * dt)
-    // The old ones close up, so that nothing is left between them.
-    let to: u64 = 0
-    let i: u64 = 0
-    let n = p.age.len()
-    let wide_dt = std.simd.f32x8.splat(dt)
-    let wide_ax = std.simd.f32x8.splat(ax)
-    let wide_ay = std.simd.f32x8.splat(ay)
-    let wide_slow = std.simd.f32x8.splat(slow)
-    let one = std.simd.f32x8.splat(1.0)
-    while i + 8 <= n {
-        let pace = std.simd.f32x8.load_slice(p.pace, i)
-        let age = std.simd.f32x8.load_slice(p.age, i) + pace * wide_dt
-        // One bit for each that still lives.
-        let live = (age < one).bitmask()
-        if live == 0xFF {
-            let vx = (std.simd.f32x8.load_slice(p.vx, i) + wide_ax) * wide_slow
-            let vy = (std.simd.f32x8.load_slice(p.vy, i) + wide_ay) * wide_slow
-            let x = std.simd.f32x8.load_slice(p.px, i) + vx * wide_dt
-            let y = std.simd.f32x8.load_slice(p.py, i) + vy * wide_dt
-            x.store_slice(mut p.px, to)
-            y.store_slice(mut p.py, to)
-            vx.store_slice(mut p.vx, to)
-            vy.store_slice(mut p.vy, to)
-            age.store_slice(mut p.age, to)
-            if to != i { pace.store_slice(mut p.pace, to) }
-            to += 8
-        } else {
-            for k in i..i + 8 { p.step(k, mut to, dt, ax, ay, slow) }
-        }
-        i += 8
+    for i in p.groups_over..p.groups.len() {
+        let g = p.groups[i]
+        let keep = g.keep * slow
+        let push_x = (g.push_x + ax) * slow
+        let push_y = (g.push_y + ay) * slow
+        p.groups[i] = Group { time: g.time + dt, keep, push_x, push_y, far: g.far + keep * dt, shift_x: g.shift_x + push_x * dt, shift_y: g.shift_y + push_y * dt, ..g }
     }
-    for k in i..n { p.step(k, mut to, dt, ax, ay, slow) }
-    p.px.truncate(to)
-    p.py.truncate(to)
-    p.vx.truncate(to)
-    p.vy.truncate(to)
-    p.age.truncate(to)
-    p.pace.truncate(to)
+    // Groups whose last particle is over.
+    while p.groups_over < p.groups.len() && p.groups[p.groups_over].time * p.groups[p.groups_over].pace >= 1.0 {
+        p.over = p.groups[p.groups_over].end - p.gone
+        p.groups_over += 1
+    }
+    // The rest closes up when half of a list is over.
+    if p.over > 256 && p.over * 2 > p.born.len() || p.over == p.born.len() && p.over > 0 {
+        let n = p.born.len() - p.over
+        p.born.copy_within(0, p.over, n)
+        p.born.truncate(n)
+        p.gone += p.over
+        p.over = 0
+        let k = p.groups.len() - p.groups_over
+        p.groups.copy_within(0, p.groups_over, k)
+        p.groups.truncate(k)
+        p.groups_gone += p.groups_over
+        p.groups_over = 0
+    }
     p.due += p.spray.rate * dt
     let new = std.f32.floor(p.due)
     p.due -= new
     if new > 0.0 { p.burst(new.to_u64()) }
-}
-/// The same for one particle, which goes to place `to` if it still lives.
-fn Particles.step(mut p: Particles, i: u64, mut to: u64, dt: f32, ax: f32, ay: f32, slow: f32) {
-    let age = p.age[i] + p.pace[i] * dt
-    if !(age < 1.0) { return }
-    let vx = (p.vx[i] + ax) * slow
-    let vy = (p.vy[i] + ay) * slow
-    p.px[to] = p.px[i] + vx * dt
-    p.py[to] = p.py[i] + vy * dt
-    p.vx[to] = vx
-    p.vy[to] = vy
-    p.age[to] = age
-    p.pace[to] = p.pace[i]
-    to += 1
 }
 
 /// Draw particles as soft circles.
@@ -153,19 +179,53 @@ test "particles live as long as they should" {
     assert p.count() == 20
 }
 
-test "eight at a time is the same as one at a time" {
-    let spray = Spray { rate: 0.0, life: 0.1, life_most: 0.9, pull_x: 20.0, pull_y: 100.0, drag: 0.7, width: 50.0 }
-    let a = Particles.new(spray)
-    a.burst(1003)
-    let b = Particles.new(spray)
-    b.burst(1003)
-    for _ in 0..40u32 {
-        a.update(0.016)
-        let to: u64 = 0
-        for i in 0..b.age.len() { b.step(i, mut to, 0.016, 20.0 * 0.016, 100.0 * 0.016, 1.0 / (1.0 + 0.7 * 0.016)) }
-        b.age.truncate(to)
-        assert a.count() == to
-        for i in 0..to { assert a.px[i] == b.px[i] && a.py[i] == b.py[i] && a.vx[i] == b.vx[i] && a.age[i] == b.age[i] && a.pace[i] == b.pace[i] }
+test "there are never more than the most" {
+    let p = Particles.new(Spray { rate: 5000.0, life: 0.2, life_most: 1.5, most: 1000 })
+    for i in 0..300u32 {
+        p.update(0.016)
+        assert p.count() <= 1000 && (i < 60 || p.count() > 900)
     }
-    assert a.count() > 0 && a.count() < 1003
+    // The lists do not grow for ever.
+    assert p.born.len() < 8000 && p.groups.len() < 400
+}
+
+test "groups are the same as steps" {
+    let spray = Spray { rate: 0.0, life: 0.1, life_most: 0.9, pull_x: 20.0, pull_y: 100.0, drag: 0.7, width: 50.0 }
+    let p = Particles.new(spray)
+    p.burst(500)
+    let all: Vec<(Born, f32)> = []
+    for b in p.born { all.push((b, 0.0)) }
+    for step in 0..50u32 {
+        // The time of a step, the wind and the drag change on the way, and more particles come.
+        let dt = 0.004 + (step % 5).to_f32() * 0.004
+        p.spray.pull_x = 20.0 - step.to_f32() * 9.0
+        p.spray.drag = 0.7 + (step % 7).to_f32()
+        let slow = 1.0 / (1.0 + p.spray.drag * dt)
+        for i in 0..all.len() {
+            let (b, age) = all[i]
+            b.vx = (b.vx + p.spray.pull_x * dt) * slow
+            b.vy = (b.vy + 100.0 * dt) * slow
+            b.x += b.vx * dt
+            b.y += b.vy * dt
+            all[i] = (b, age + b.pace * dt)
+        }
+        p.update(dt)
+        let live: u64 = 0
+        for (b, age) in all { if age < 1.0 { live += 1 } }
+        assert std.num.max(p.count(), live) - std.num.min(p.count(), live) <= 1
+        let i = p.over
+        for k in p.groups_over..p.groups.len() {
+            let g = p.groups[k]
+            while i < g.end - p.gone {
+                let b = p.born[i]
+                let (o, age) = all[(p.gone + i)]
+                assert std.f32.abs(b.x + b.vx * g.far + g.shift_x - o.x) < 0.002 && std.f32.abs(b.y + b.vy * g.far + g.shift_y - o.y) < 0.002
+                assert std.f32.abs(b.pace * g.time - age) < 0.0001 && b.group == (p.groups_gone + k).to_u32()
+                i += 1
+            }
+        }
+        let had = p.gone + p.born.len()
+        p.burst(7)
+        for i in had..p.gone + p.born.len() { all.push((p.born[i - p.gone], 0.0)) }
+    }
 }
