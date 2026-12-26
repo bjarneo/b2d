@@ -112,6 +112,8 @@ This makes one pixel of the image red, at 10, 20. Use it for a map that opens up
 `fill_image` does the same for a part that no picture in this frame has shown yet. It costs no draw call, so you can use it in the middle of a frame:
 
 ```blood
+let page = g.make_image(128, 64, Vec.filled<u8>(128 * 64 * 4, 0))
+let pixels = Vec.filled<u8>(32 * 32 * 4, 255)
 g.fill_image(page, 64, 0, 32, 32, pixels)
 g.image(page.part(64.0, 0.0, 32.0, 32.0), 100.0, 100.0)
 ```
