@@ -404,7 +404,8 @@ mediump vec4 b2d_pick(vec2 uv) {
 #endif
 }
 #else
-layout(binding = 0) uniform sampler2D b2d_tex[SLOTS];
+// The numbers 32 to 63 belong to the values of a shader. Without a number of its own, the last texture would get number 32.
+layout(location = 8, binding = 0) uniform sampler2D b2d_tex[SLOTS];
 mediump vec4 b2d_pick(vec2 uv) {
 #ifndef SHARP
     vec2 x = dFdx(uv), y = dFdy(uv);
