@@ -1,8 +1,9 @@
 # Examples
 
-Start any of them from the folder of b2d:
+Start any of them from the folder of b2d. You need the first line only one time:
 
 ```sh
+blood pkg fetch
 blood run swarm.main --release
 ```
 

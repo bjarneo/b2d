@@ -127,8 +127,11 @@ You need Linux, an x86-64 processor with AVX2, and a graphics driver with OpenGL
    ```sh
    git clone https://github.com/bjarneo/b2d
    cd b2d
+   blood pkg fetch
    blood run swarm.main --release
    ```
+
+   You need `blood pkg fetch` only one time. The first start of a game takes longest, because the compiler builds it.
 
 Now [make your own game](docs/getting-started.md). It takes one page.
 
