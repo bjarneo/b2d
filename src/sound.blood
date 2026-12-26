@@ -158,7 +158,7 @@ fn Audio.put(mut a: Audio, v: u64, at: u64, pan: f32) needs { Host } {
         let right = if p < 0.0 { 1.0 + p } else { 1.0 }
         let n = a.sounds[at].data.len()
         while a.both.len() < n { a.both.push(0) }
-        Shim.pan(a.both, a.sounds[at].data, n / 2, left, right)
+        Shim.pan(mut a.both, a.sounds[at].data, n / 2, left, right)
         let _ = Sdl.put_audio(v, a.both, bytes)
     }
 }
