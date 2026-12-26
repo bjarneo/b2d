@@ -366,6 +366,15 @@ unsigned long b2d_voice(int rate, int channels) {
 	return (unsigned long)v;
 }
 
+/* Copy `n` pairs of samples, with another loudness for each side. */
+void b2d_pan(short *restrict to, const short *restrict from, unsigned long n, float left, float right) {
+	const int l = (int)(left * 32767.0f + 0.5f), r = (int)(right * 32767.0f + 0.5f);
+	for (unsigned long i = 0; i < n; i++) {
+		to[2 * i] = (short)(from[2 * i] * l >> 15);
+		to[2 * i + 1] = (short)(from[2 * i + 1] * r >> 15);
+	}
+}
+
 /* A voice without speakers keeps its place in the sound. */
 void b2d_hold(unsigned long v, int on) {
 	if (on) SDL_UnbindAudioStream((SDL_AudioStream *)v);
