@@ -92,6 +92,8 @@ pub struct Stream {
     slot: u32
     /// How colours go over what is there, as OpenGL knows it.
     blend: u32
+    /// The program in use, for the choice of a short one in OpenGL ES.
+    program: u32
     /// Quads go to a layer that is being made, not to the screen.
     keeping: bool
     kept: Vec<One>
@@ -108,7 +110,7 @@ fn Stream.new(es: bool) -> Stream {
         es
         ones: Vec.filled<One>(FEW, ZERO), few: 0, ring: 0, buffer: 0, part: 0, span: 0, first: 0, head: 0, limit: 0, fences: [0; 4]
         slots: [Texture { id: 0, w: 1.0, h: 1.0 }; 16], n_slots: 0, sizes: 0, groups: 0, known: [0; 64], known_slot: [0; 64], tex: 0, slot: 0
-        blend: 0x10303, keeping: false, kept: [], parts: [], drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
+        blend: 0x10303, program: 0, keeping: false, kept: [], parts: [], drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
     }
 }
 
@@ -199,10 +201,7 @@ fn Stream.flush(mut s: Stream) needs { Host } {
     let n = s.head - s.first
     if n == 0 { return }
     if s.es {
-        Shim.send(s.ring, s.first * SIZE, n * SIZE)
-        Gl.fields(0, s.buffer, s.first * SIZE, SIZE.to_i32())
-        // GL_TRIANGLE_STRIP
-        Gl.draw_many(5, 0, 4, n.to_i32())
+        Shim.draw_es(s.program, s.buffer, s.ring, s.first, n, s.blend)
         s.draws += 1
         s.drawn += n
         s.first = s.head

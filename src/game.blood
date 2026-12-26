@@ -152,6 +152,8 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     s.start()
     let program = make_program(PIXEL_MAIN, es)?
     Gl.use_program(program)
+    s.program = program
+    if es { Shim.light(program, std.bytes.of_str(LIGHT_VERTEX), std.bytes.of_str("${LIGHT_HEAD}${LIGHT_MAIN}"), if set.filter is .Sharp { 1 } else { 0 }) }
     let at: [u8; 1024] = [0; 1024]
     let shot_frame: u32 = 0
     let shot_len = Shim.shot(mut at, mut shot_frame)

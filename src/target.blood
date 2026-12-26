@@ -24,6 +24,7 @@ fn Game.aim(mut g: Game, t: Target) needs { Host } {
 fn Game.tell_view(mut g: Game) needs { Host } {
     let w = g.target.w.to_f32()
     let h = g.target.h.to_f32()
+    if g.s.es { if g.target.fbo == 0 { Shim.light_view(2.0 / w, -2.0 / h, -1.0, 1.0) } else { Shim.light_view(2.0 / w, 2.0 / h, -1.0, -1.0) } }
     if g.target.fbo == 0 { Gl.uniform4f(g.program, 0, 2.0 / w, -2.0 / h, -1.0, 1.0) } else { Gl.uniform4f(g.program, 0, 2.0 / w, 2.0 / h, -1.0, -1.0) }
 }
 
@@ -99,6 +100,7 @@ pub struct Shader { priv id: u32 }
 pub fn Game.make_shader(mut g: Game, code: str) -> Shader needs { Host } fails { Error } {
     let id = make_program("${PIXEL_OWN}${code}${PIXEL_OWN_END}", g.s.es)?
     g.programs.push(id)
+    if g.s.es { Shim.light(id, std.bytes.of_str(LIGHT_VERTEX), std.bytes.of_str("${LIGHT_HEAD}${PIXEL_OWN}${code}${LIGHT_OWN_END}"), if g.set.filter is .Sharp { 1 } else { 0 }) }
     Shader { id }
 }
 /// Give a shader four numbers, which it reads as `value(i)`.
@@ -106,6 +108,7 @@ pub fn Game.shader_value(mut g: Game, s: Shader, i: u32, x: f32, y: f32, z: f32,
     assert i < 32
     if g.program == s.id { g.s.submit() }
     Gl.uniform4f(s.id, 32 + i.to_i32(), x, y, z, w)
+    if g.s.es { Shim.light_value(s.id, i.to_i32(), x, y, z, w) }
 }
 /// Draw with this shader from now on.
 pub fn Game.shader(mut g: Game, s: Shader) needs { Host } { g.use_program(s.id) }
@@ -119,6 +122,7 @@ fn Game.use_program(mut g: Game, id: u32) needs { Host } {
     assert !g.s.keeping
     g.s.submit()
     g.program = id
+    g.s.program = id
     Gl.use_program(id)
     g.tell_view()
 }

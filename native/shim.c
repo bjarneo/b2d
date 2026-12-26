@@ -543,3 +543,81 @@ void b2d_put(unsigned tex, int x, int y, int w, int h, const char *pixels) {
 	glBindFramebuffer(0x8D40, (unsigned)fbo);
 	glViewport(view[0], view[1], view[2], view[3]);
 }
+
+/* OpenGL ES: the short programs of shaders.blood. They are made when a batch first needs them. */
+extern void glProgramUniform1i(GLenum, int, int);
+extern void glProgramUniform4f(GLenum, int, float, float, float, float);
+extern void glProgramUniform4fv(GLenum, int, int, const float *);
+extern void glBlendFunc(GLenum, GLenum);
+extern void glBindVertexBuffer(GLenum, GLenum, long, int);
+extern void glDrawArraysInstanced(GLenum, int, int, int);
+typedef struct { unsigned full, id[6]; int one[6], old[6]; char *vertex, *pixel; float values[128]; int version, sharp; } Light;
+static struct { Light *all; int n; float view[4]; } lights;
+void b2d_light(unsigned full, const char *vertex, unsigned long nv, const char *pixel, unsigned long np, int sharp) {
+	Light *l;
+	lights.all = SDL_realloc(lights.all, sizeof(Light) * (size_t)(lights.n + 1));
+	l = &lights.all[lights.n++];
+	memset(l, 0, sizeof *l);
+	l->full = full;
+	l->sharp = sharp;
+	l->version = 1;
+	l->vertex = SDL_strndup(vertex, nv);
+	l->pixel = SDL_strndup(pixel, np);
+}
+void b2d_light_view(float x, float y, float z, float w) { lights.view[0] = x; lights.view[1] = y; lights.view[2] = z; lights.view[3] = w; }
+void b2d_light_value(unsigned full, int i, float x, float y, float z, float w) {
+	for (int k = 0; k < lights.n; k++) if (lights.all[k].full == full) {
+		float *v = lights.all[k].values + i * 4;
+		v[0] = x; v[1] = y; v[2] = z; v[3] = w;
+		lights.all[k].version++;
+	}
+}
+static GLenum light_part(GLenum kind, const char *src, int slots, int sharp, int multiply) {
+	GLenum s = glCreateShader(kind);
+	char head[128];
+	const char *all[2] = { head, src };
+	int ok = 0;
+	SDL_snprintf(head, sizeof head, "#version 310 es\n#define SLOTS %d\n%s%s", slots, sharp ? "#define SHARP\n" : "", multiply ? "#define MULTIPLY\n" : "");
+	glShaderSource(s, 2, all, 0);
+	glCompileShader(s);
+	glGetShaderiv(s, 0x8B81, &ok);
+	if (!ok) { char log[2048]; int n; glGetShaderInfoLog(s, sizeof log, &n, log); SDL_Log("b2d: a short shader: %s", log); }
+	return s;
+}
+/* Draw `n` quads of 40 bytes that are in the ring from number `first`. */
+void b2d_draw_es(unsigned full, unsigned buffer, const char *ring, unsigned long first, unsigned long n, unsigned blend) {
+	const unsigned *q = (const unsigned *)(ring + first * 40);
+	unsigned any = 0, all = ~0u, id = 0;
+	int multiply = blend == 0x3060303;
+	Light *l = 0;
+	for (unsigned long i = 0; i < n; i++) {
+		unsigned w = q[i * 10 + 9], kind = (w >> 8) & 255;
+		if (kind != 0 && kind != 8 && kind != 9) { any = ~0u; break; }
+		if (kind != 9) { any |= w & 255; all &= w & 255; }
+	}
+	if (any != ~0u) for (int k = 0; k < lights.n && !l; k++) if (lights.all[k].full == full) l = &lights.all[k];
+	if (l) {
+		int one = any == all, v = (one ? 0 : any < 4 ? 1 : 2) + multiply * 3;
+		if (!l->id[v]) {
+			int ok = 0;
+			l->id[v] = glCreateProgram();
+			glAttachShader(l->id[v], light_part(0x8B31, l->vertex, 1, 0, 0));
+			glAttachShader(l->id[v], light_part(0x8B30, l->pixel, one ? 1 : any < 4 ? 4 : 16, l->sharp, multiply));
+			glLinkProgram(l->id[v]);
+			glGetProgramiv(l->id[v], 0x8B82, &ok);
+			if (!ok) l->full = 0;
+			l->one[v] = -1;
+		}
+		if (l->full) {
+			id = l->id[v];
+			if (l->old[v] != l->version) { glProgramUniform4fv(id, 32, 32, l->values); l->old[v] = l->version; }
+			glProgramUniform4f(id, 0, lights.view[0], lights.view[1], lights.view[2], lights.view[3]);
+			if (one && l->one[v] != (int)any) { glProgramUniform1i(id, 1, (int)any); l->one[v] = (int)any; }
+		}
+	}
+	b2d_send(ring, first * 40, n * 40);
+	glBindVertexBuffer(0, buffer, (long)first * 40, 40);
+	if (id) { glUseProgram(id); if (multiply) glBlendFunc(0x0306, 0); }
+	glDrawArraysInstanced(5, 0, 4, (int)n);
+	if (id) { glUseProgram(full); if (multiply) glBlendFunc(0x0306, 0x0303); }
+}

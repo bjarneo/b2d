@@ -278,3 +278,114 @@ void main() {
 
 const PIXEL_MAIN: str = "void main() { result = b2d_plain() * vec4(1.0, 1.0, 1.0, cover_up); }
 "
+
+/// OpenGL ES: a short program for batches that have only images, which are most batches of most games. A small graphics chip
+/// needs a half or less of the time for it. `SLOTS` is how many textures the batch can have. `MULTIPLY` gives the same result
+/// as `Blend.Multiply` with a kind of blending that such a chip has.
+const LIGHT_VERTEX: str = "precision highp float;
+precision highp int;
+layout(location = 0) uniform vec4 view;
+layout(std140, binding = 0) uniform Sizes { vec4 size[16]; };
+layout(location = 0) in uvec4 f0;
+layout(location = 1) in uvec4 f1;
+layout(location = 2) in uvec2 f2;
+layout(location = 3) in uvec4 f3;
+layout(location = 4) in uvec3 f4;
+out highp vec2 at;
+out highp vec4 shade;
+flat out mediump float cover_up;
+flat out highp uint slot;
+vec2 sin_cos(float angle) {
+    float k = floor(angle * 0.63661975 + 0.5);
+    float r = angle - k * 1.5703125 - k * 0.00048351288 - k * 0.00000031385570, z = r * r;
+    vec2 v = vec2(r + r * z * (-0.16666655 + z * (0.0083321609 - z * 0.00019515296)), 1.0 - z * 0.5 + z * z * (0.041666646 + z * (-0.0013887316 + z * 0.000024433157)));
+    int q = int(k) & 3;
+    return q == 0 ? v : q == 1 ? vec2(v.y, -v.x) : q == 2 ? -v : vec2(-v.y, v.x);
+}
+void main() {
+    int i = gl_VertexID & 3;
+    vec2 k = vec2(i & 1, i >> 1);
+    uint word = f2.y, kind = (word >> 8) & 255u, c = f2.x;
+    slot = word & 255u;
+    cover_up = (word & 0x10000u) != 0u ? 0.0 : 1.0;
+    vec2 ex = uintBitsToFloat(f0.xy), ey = uintBitsToFloat(f0.zw), p = uintBitsToFloat(f1.xy), to, t;
+    if (kind == 0u) {
+        if ((word & 0x20000u) != 0u) {
+            vec2 s = sin_cos(ex.x), anchor = vec2(f0.z & 0xffffu, f0.z >> 16) / 16384.0 - 2.0;
+            float wide = ex.y, high = ey.y;
+            ex = s.yx * wide;
+            ey = vec2(-s.x, s.y) * high;
+            p -= ex * anchor.x + ey * anchor.y;
+        }
+        t = mix(vec2(f1.z & 0xffffu, f1.z >> 16), vec2(f1.w & 0xffffu, f1.w >> 16), k);
+        to = p + ex * k.x + ey * k.y;
+    } else if (kind == 8u) {
+        c = i == 0 ? f4.z : i == 1 ? f2.x : i == 2 ? f3.z : f3.w;
+        uint u = i == 0 ? f1.w : i == 1 ? f1.z : i == 2 ? f4.x : f4.y;
+        t = vec2(u & 0xffffu, u >> 16);
+        to = i == 0 ? ey : i == 1 ? ex : i == 2 ? p : uintBitsToFloat(f3.xy);
+    } else {
+        t = vec2(0.0);
+        to = vec2(0.0);
+    }
+    at = t * 0.25 / size[slot].xy;
+    shade = unpackUnorm4x8(c);
+    shade.rgb *= shade.a;
+    gl_Position = vec4(to * view.xy + view.zw, 0.0, 1.0);
+}
+"
+const LIGHT_HEAD: str = "#extension GL_EXT_shader_implicit_conversions : enable
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+in highp vec2 at;
+in highp vec4 shade;
+flat in mediump float cover_up;
+flat in highp uint slot;
+layout(location = 0) out vec4 result;
+#if SLOTS == 1
+layout(location = 1) uniform sampler2D b2d_one;
+#ifdef SHARP
+vec4 b2d_pick(vec2 uv) { return textureLod(b2d_one, uv, 0.0); }
+#else
+vec4 b2d_pick(vec2 uv) { return texture(b2d_one, uv); }
+#endif
+#else
+layout(binding = 0) uniform sampler2D b2d_tex[SLOTS];
+#ifdef SHARP
+#define FROM(n) return textureLod(b2d_tex[n], uv, 0.0)
+vec4 b2d_pick(vec2 uv) {
+#else
+#define FROM(n) return textureGrad(b2d_tex[n], uv, x, y)
+vec4 b2d_pick(vec2 uv) {
+    vec2 x = dFdx(uv), y = dFdy(uv);
+#endif
+    if (slot < 2u) { if (slot == 0u) FROM(0); FROM(1); }
+#if SLOTS == 4
+    if (slot == 2u) FROM(2);
+    FROM(3);
+#else
+    if (slot < 4u) { if (slot == 2u) FROM(2); FROM(3); }
+    if (slot < 8u) { if (slot < 6u) { if (slot == 4u) FROM(4); FROM(5); } if (slot == 6u) FROM(6); FROM(7); }
+    if (slot < 12u) { if (slot < 10u) { if (slot == 8u) FROM(8); FROM(9); } if (slot == 10u) FROM(10); FROM(11); }
+    if (slot < 14u) { if (slot == 12u) FROM(12); FROM(13); }
+    if (slot == 14u) FROM(14);
+    FROM(15);
+#endif
+}
+#endif
+#ifdef MULTIPLY
+#define RESULT(c) result = vec4((c).rgb + (1.0 - (c).a), 1.0)
+#else
+#define RESULT(c) result = vec4((c).rgb, (c).a * cover_up)
+#endif
+"
+const LIGHT_MAIN: str = "void main() { vec4 c = b2d_pick(at) * shade; RESULT(c); }
+"
+const LIGHT_OWN_END: str = "
+void main() {
+    vec4 t = brush();
+    vec4 c = pixel(look(at) * t, at);
+    RESULT(vec4(c.rgb * c.a, c.a));
+}
+"
