@@ -98,6 +98,7 @@ pub struct Glide {
 pub fn Glide.new() -> Glide { Glide { leap: 1.0e30, beat: NO_BEAT, x: [0.0; 32], y: [0.0; 32], angle: [0.0; 32], off_x: 0.0, off_y: 0.0, off_angle: 0.0 } }
 /// A state came: when it was sent, `net.sent()`, what time it is, `net.time()`, and the state.
 pub fn Glide.hear(mut g: Glide, sent: f64, now: f64, x: f32, y: f32, angle: f32) {
+    if !fair(x) || !fair(y) || !fair(angle) { return }
     let (was_x, was_y, was_angle) = g.raw()
     let top = g.beat.top
     let known = g.beat.n > 0
@@ -172,6 +173,7 @@ const NO_TURN: Turn = Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
 pub fn Glide3.new() -> Glide3 { Glide3 { leap: 1.0e30, beat: NO_BEAT, point: [NO_POINT; 32], turn: [NO_TURN; 32], off: NO_POINT, off_turn: NO_TURN } }
 /// A state came: when it was sent, `net.sent()`, what time it is, `net.time()`, and the state.
 pub fn Glide3.hear(mut g: Glide3, sent: f64, now: f64, point: V3, turn: Turn) {
+    if !fair(point.x) || !fair(point.y) || !fair(point.z) || !fair(turn.x) || !fair(turn.y) || !fair(turn.z) || !fair(turn.w) { return }
     let (was, was_turn) = g.raw()
     let top = g.beat.top
     let known = g.beat.n > 0
@@ -219,6 +221,9 @@ pub fn Glide3.age(g: Glide3, now: f64) -> f32 { if g.beat.n == 0 { 1.0e30 } else
 /// How many seconds the picture is behind.
 pub fn Glide3.delay(g: Glide3) -> f32 { g.beat.delay.to_f32() }
 
+/// Whether a number can be a place. Somebody can send any number, and one that is too large would stay in the sum for ever.
+@inline
+fn fair(v: f32) -> bool { std.f32.abs(v) < 1.0e15 }
 /// What is left of a correction after this time: a third after a tenth of a second.
 fn fade(dt: f64) -> f32 { std.f32.exp(dt.to_f32() * -11.0) }
 /// The same turn on the short way: from minus half a turn to half a turn.
@@ -307,4 +312,21 @@ test "a glide in space turns on the short way" {
     }
     g.hear(100.0, 100.0, v3(900.0, 0.0, 0.0), Turn {})
     assert g.at(100.0).at.x == 900.0
+}
+test "a state with impossible numbers does nothing" {
+    let g = Glide.new()
+    let q = Glide3.new()
+    let bad: [f32; 5] = [3.0e38, -3.0e38, 1.0e30, 1.0 / 0.0, 0.0 / 0.0]
+    for i in 0..40u32 {
+        let t = i.to_f64() * 0.05
+        let v = bad[(i % 5).to_u64()]
+        if i % 2 == 0 { g.hear(t, t, 5.0, 6.0, 0.5) } else { g.hear(t, t, v, 6.0, 0.5); g.hear(t, t, 5.0, v, 0.5); g.hear(t, t, 5.0, 6.0, v) }
+        if i % 2 == 0 { q.hear(t, t, v3(5.0, 6.0, 7.0), Turn {}) } else { q.hear(t, t, v3(5.0, v, 7.0), Turn {}); q.hear(t, t, v3(5.0, 6.0, 7.0), Turn { x: v }) }
+        let _ = g.at(t)
+        let _ = q.at(t)
+    }
+    let p = g.at(2.0)
+    let o = q.at(2.0)
+    assert std.f32.abs(p.x - 5.0) < 0.001 && std.f32.abs(p.y - 6.0) < 0.001 && std.f32.abs(p.angle - 0.5) < 0.001
+    assert o.at.far(v3(5.0, 6.0, 7.0)) < 0.001 && std.f32.abs(o.turn.w) > 0.999
 }

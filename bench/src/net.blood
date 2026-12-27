@@ -94,6 +94,33 @@ fn frames(many: u32) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error, std.sy
     say("    a guest: ${g.bytes_in} bytes in, ${g.bytes_out} bytes out")?
 }
 
+/// The same packets with nothing but the calls of the system: no host can take less time than this.
+fn bare(many: u32, large: u32) needs { b2d.Host, std.sys.Stdio } fails { std.sys.IoError } {
+    let wires: Vec<u64> = []
+    let ports: Vec<u32> = []
+    for _ in 0..many {
+        let (port, why) = (0u32, 0i32)
+        wires.push(b2d.Wire.open(0, 0, mut port, mut why))
+        ports.push(port)
+    }
+    let bytes = Vec.zeroed_u8(64 * 1280)
+    let list = Vec.filled<b2d.RawSlip>(64, b2d.RawSlip { ip: 0, port: 0, at: 0, len: 0, when: 0.0 })
+    let to: Vec<b2d.RawSlip> = []
+    for i in 1..many.to_u64() { to.push(b2d.RawSlip { ip: 0x7F000001, port: ports[i], at: 0, len: large, when: 0.0 }) }
+    let took = 0.0f64
+    for _ in 0..600u32 {
+        for i in 1..many.to_u64() { b2d.Wire.give(wires[i], bytes, [b2d.RawSlip { ip: 0x7F000001, port: ports[0], at: 0, len: 37, when: 0.0 }]) }
+        b2d.Sdl.wait(2000000)
+        let t0 = b2d.Wire.now()
+        while b2d.Wire.take(wires[0], mut bytes, mut list) == 64 {}
+        b2d.Wire.give(wires[0], bytes, to)
+        took += b2d.Wire.now() - t0
+        for i in 1..many.to_u64() { let _ = b2d.Wire.take(wires[i], mut bytes, mut list) }
+    }
+    for w in wires { b2d.Wire.close(w) }
+    say("    of that, the system needs ${round(took / 600.0 * 1.0e6)} us to take and give these packets")?
+}
+
 /// How many messages go from one to the other in a second.
 fn flood(safe: bool, size: u64, each: u32) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
     let nets = party(2)?
@@ -124,6 +151,7 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
         frames(2)?
         frames(8)?
         frames(32)?
+        bare(32, 580)?
         flood(false, 20, 500)?
         flood(false, 1000, 60)?
         flood(true, 20, 500)?

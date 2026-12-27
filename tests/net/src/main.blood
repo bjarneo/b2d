@@ -554,17 +554,21 @@ fn player(hosts: bool) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error, std.
                     got += 1
                 }
                 // What was on the way through the old host may be lost.
+                // The new host stops some seconds later too, and then the next one takes over.
                 .NewHost { .. } => {
-                    new_hosts += 1
                     for i in 0..64u64 { next[i] = 0 }
-                    end = b2d.Wire.now() + 3.0
+                    if new_hosts == 0 { end = b2d.Wire.now() + 3.0 }
+                    new_hosts += 1
                 }
-                .Refused { .. } => { assert false }
+                // The late one can ask the old host in its last moment. Then it looks again.
+                .Refused { why } => { assert why == .NoAnswer }
                 .Ended { .. } => { assert false }
                 _ => {}
             }
         }
         if n.in_game() {
+            // It came after the new host.
+            if !hosts && new_hosts == 0 && n.host_player() != 0 { end = std.f64.min(end, b2d.Wire.now() + 3.0) }
             most = std.num.max(most, n.count())
             if frame % 6 == 0 {
                 k += 1
@@ -577,8 +581,8 @@ fn player(hosts: bool) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error, std.
         frame += 1
         rest(16)
     }
-    assert n.in_game() && new_hosts == 1
-    say("player ${n.me()} saw $most players, heard $got messages, and the new host is player ${n.host_player()}")?
+    assert n.in_game() && n.host_player() != 0 && got > 50
+    say("player ${n.me()} saw $most players, heard $got messages, and $new_hosts new hosts. The last one is player ${n.host_player()}")?
 }
 
 /// A host and a guest who meet, for a test with several computers: see `walls.sh`. The guest says how long it looked.

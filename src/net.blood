@@ -1001,9 +1001,9 @@ fn Net.seek(mut n: Net) needs { Host } {
     let start = n.letter(L_SEEK, (n.find_nonce & ~0xFFFFFF) | ((now * 10000.0).to_u64() & 0xFFFFFF))
     n.end_letter(start, SEEK_SIZE)
     if all {
-        // Two quick ones first, because Wi-Fi often loses what goes to all.
-        n.find_next = now + (if n.find_at < 0.5 { 0.25 } else { 1.0 })
-        n.find_at += 0.25
+        // Some quick ones first, because Wi-Fi often loses what goes to all.
+        n.find_at = std.f64.min(n.find_at * 1.6 + 0.1, 1.0)
+        n.find_next = now + n.find_at
         for i in 0..n.cards.len() {
             let c = n.cards[i]
             let to = if c.here != 0 { LOCAL } else { c.all }
