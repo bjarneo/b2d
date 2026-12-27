@@ -45,6 +45,7 @@ blood run floe.main -- join
 ```
 
 [Multiplayer](../docs/multiplayer.md) tells how it works.
+
 ## A game with menus
 
 | Game | You play it with | What you learn |

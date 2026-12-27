@@ -1,4 +1,4 @@
-/// b2d: a 2D game engine for Linux.
+/// b2d: a game engine for 2D and 3D, on Linux and Android.
 Package {
     name: "b2d"
     src: "src"

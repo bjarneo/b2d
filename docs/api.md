@@ -515,6 +515,353 @@ fn Game.fingers(g: Game) -> Vec<Finger>
 fn Game.safe_area(g: Game) -> (f32, f32, f32, f32)
 ```
 
+## Own keys
+
+```text
+/// One way to do something: a key, a button of the mouse, its wheel, or a part of a gamepad.
+enum Press {
+    Key(Key), Mouse(Button), WheelUp, WheelDown
+    Pad(PadButton), StickLeft(Side), StickRight(Side), StickUp(Side), StickDown(Side), Trigger(Side)
+}
+
+/// An action of `Actions`. It is small, so copy it freely.
+struct Action { .. }
+
+/// What the player can do, and with what. Make one for each player.
+struct Actions {
+    /// The gamepad of this player, from 0 to 3.
+    pad: u64
+    /// The words on the page of `keys_page`, for other languages.
+    ask_key: str
+    ask_pad: str
+    first_keys: str
+}
+
+/// No actions yet.
+fn Actions.new() -> Actions
+
+/// Add an action, with the keys and buttons that it has at first: at most two keys or mouse buttons, and two parts of a gamepad.
+fn Actions.add(mut a: Actions, name: str, how: [Press]) -> Action
+
+/// Give an action other keys and buttons, as `add` does.
+fn Actions.set(mut a: Actions, act: Action, how: [Press])
+
+/// The name of an action.
+fn Actions.name(a: Actions, act: Action) -> str
+
+/// Use the keys and buttons of the start again.
+fn Actions.reset(mut a: Actions)
+
+/// Whether the player does this now.
+fn Game.does(g: Game, a: Actions, act: Action) -> bool
+
+/// Whether the player began to do this since the last frame.
+fn Game.begins(g: Game, a: Actions, act: Action) -> bool
+
+/// Whether the player stopped doing this since the last frame.
+fn Game.ends(g: Game, a: Actions, act: Action) -> bool
+
+/// How much the player does this, from 0 to 1: a key has only 0 and 1, and a stick or a trigger has all between.
+fn Game.much(g: Game, a: Actions, act: Action) -> f32
+
+/// A direction from four actions. It is never longer than 1, so nobody runs faster from corner to corner.
+fn Game.steer(g: Game, a: Actions, left: Action, right: Action, up: Action, down: Action) -> (f32, f32)
+
+/// The keys of all actions as text, for `Game.save`.
+fn Actions.text(a: Actions) -> str
+
+/// Take over the keys that `text` wrote. Actions that are not in the text, and words that b2d does not know, change nothing.
+fn Actions.read(mut a: Actions, text: str)
+
+/// The name of a key or a button, as the player sees it: a letter of their own keyboard, or the sign on their own gamepad.
+fn Game.press_name(g: Game, p: Press, pad: u64) -> str
+
+/// The name of the key or the button for an action, for a help text: "Space", or "A" for a player with a gamepad.
+fn Game.hint(g: Game, mut a: Actions, act: Action) -> str
+
+/// Draw the key or the button for an action as a small picture with its top left at this place. Returns how wide it is.
+fn Game.draw_hint(mut g: Game, mut a: Actions, act: Action, x: f32, y: f32, height: f32) -> f32
+
+/// A page in a menu where the player changes the keys: a row for each action, and a button to go back to the first ones. Returns true when something
+/// changed, so that the game can save it. While the page waits for a key, Escape stops it.
+fn Game.keys_page(mut g: Game, mut a: Actions) -> bool
+```
+
+## Menus
+
+```text
+/// How a button looks. Leave out what is fine as it is.
+struct Item {
+    /// The most important button of a menu. It has the accent colour, and the focus when the menu opens.
+    main: bool = false
+    /// The player cannot use it now.
+    off: bool = false
+    /// It is the chosen one, such as a row of a list.
+    on: bool = false
+    /// An image at its left side.
+    picture: Option<Image> = .None
+    align: Align = Align.Center
+    /// Text at its right side: a price, a number of players, a key.
+    note: str = ""
+    /// Its height in the unit of menus. 0 is the height of all buttons.
+    height: f32 = 0.0
+}
+
+/// The numbers that a slider can have.
+struct Range {
+    from: f32 = 0.0
+    to: f32 = 1.0
+    /// The way from one number to the next. 0 allows all numbers.
+    step: f32 = 0.0
+    /// What stands behind the number. A slider from 0 to 1 without a unit shows percent.
+    unit: str = ""
+}
+
+/// What a cell of a grid shows. Leave out what is fine as it is.
+struct Slot {
+    picture: Option<Image> = .None
+    tint: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
+    /// How many there are. 0 and 1 show no number.
+    count: u32 = 0
+    /// A small bar at the bottom, from 0 to 1. Less than 0 is no bar.
+    bar: f32 = -1.0
+    /// It is the chosen one.
+    on: bool = false
+    /// Nothing can be put here.
+    off: bool = false
+    /// The colour of its ground, such as for rare things. Clear is the usual one.
+    ground: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+}
+
+/// What the player did with a cell.
+struct Cell {
+    /// A click or a tap.
+    pressed: bool
+    /// The second mouse button, X, or a finger that rests on it.
+    second: bool
+    /// The mouse is over it, or it has the focus. Use it to show what the thing is.
+    hot: bool
+}
+
+/// How the menus look from now on.
+fn Game.menu_style(mut g: Game, s: Style)
+
+/// The sounds of the menus from now on.
+fn Game.menu_sounds(mut g: Game, s: MenuSounds)
+
+/// What the player used last: the mouse, keys, a gamepad or a finger.
+fn Game.hand(g: Game) -> Hand
+
+/// One unit of menus in the units of the game: 1/720 of the height of the picture, and more on a small screen, so that people can read it
+/// and a thumb finds the buttons.
+fn Game.menu_unit(g: Game) -> f32
+
+/// Whether the player wants to leave this menu: Escape, B, or the Back button of a phone. In a text field, and while the player carries
+/// something, it only ends that.
+fn Game.menu_back(g: Game) -> bool
+
+/// Whether a menu has the keys now, or the mouse or the finger is on one. The game should not walk or shoot then.
+fn Game.in_menu(g: Game) -> bool
+
+/// Draw an image with nine parts in a rectangle. The colour in use tints it.
+fn Game.patch(mut g: Game, p: Patch, x: f32, y: f32, w: f32, h: f32)
+
+/// Start a menu. Its parts stand under each other until `end_menu`. The title is its name too: a menu with another title is another menu, with its
+/// own focus. It can be empty.
+fn Game.begin_menu(mut g: Game, title: str, p: Panel)
+
+/// The menu is complete.
+fn Game.end_menu(mut g: Game)
+
+/// The next parts stand side by side. Each number is the weight of one part: `[1.0, 2.0]` gives the second one two thirds.
+fn Game.row(mut g: Game, parts: [f32])
+
+/// Start a column inside of a row: the next parts stand under each other in it, until `end_column`.
+fn Game.begin_column(mut g: Game)
+
+/// The column is complete.
+fn Game.end_column(mut g: Game)
+
+/// The next part stands in this rectangle of the picture, also outside of a menu: a button beside the map, a bar over the head of a foe.
+fn Game.at(mut g: Game, x: f32, y: f32, w: f32, h: f32)
+
+/// An empty place for the game's own drawing: x, y, width and height in the units of the game. `height` is in the unit of menus.
+fn Game.blank(mut g: Game, height: f32) -> (f32, f32, f32, f32)
+
+/// More space before the next part.
+fn Game.space(mut g: Game, height: f32)
+
+/// A thin line between two groups of parts.
+fn Game.divider(mut g: Game)
+
+/// A small title over a group of parts.
+fn Game.heading(mut g: Game, text: str)
+
+/// Text in as many lines as it needs.
+fn Game.label(mut g: Game, text: str)
+
+/// The same with its own place and colour.
+fn Game.label_as(mut g: Game, text: str, align: Align, c: Color)
+
+/// An image in the middle of the menu, this high.
+fn Game.picture(mut g: Game, i: Image, height: f32)
+
+/// A button. Returns true when the player pressed it.
+fn Game.button(mut g: Game, label: str) -> bool
+
+/// A button with more on it, such as the main button of a menu or a row of a list.
+fn Game.button_with(mut g: Game, label: str, i: Item) -> bool
+
+/// A switch. Returns true when the player changed it.
+fn Game.toggle(mut g: Game, label: str, mut on: bool) -> bool
+
+/// A slider for a number. Returns true in each frame in which the player changes it.
+fn Game.slider(mut g: Game, label: str, mut v: f32, r: Range) -> bool
+
+/// One of several words. Returns true when the player took another one.
+fn Game.choice(mut g: Game, label: str, all: [str], mut at: u64) -> bool
+
+/// The pages of a menu, side by side. Q and E or the shoulder buttons of a gamepad go from page to page. Returns true when another one opens.
+fn Game.tabs(mut g: Game, all: [str], mut at: u64) -> bool
+
+/// A bar for life, time or a download. `v` goes from 0 to 1.
+fn Game.bar(mut g: Game, label: str, v: f32, c: Color)
+
+/// A field for text, such as a name or an address, with at most `most` characters. A press on it starts writing. Returns true when the player
+/// is done with Enter.
+fn Game.field(mut g: Game, label: str, mut s: str, most: u64) -> bool
+
+/// Start a list that scrolls, this high. 0 takes the rest of a menu with a fixed height.
+fn Game.begin_list(mut g: Game, height: f32)
+
+/// The rows of a long list, `height` each. Draw only those from the first number up to the second one: the others are not in sight. A list
+/// with 100,000 rows then costs no more than a short one.
+fn Game.rows(mut g: Game, n: u64, height: f32) -> (u64, u64)
+
+/// The list is complete.
+fn Game.end_list(mut g: Game)
+
+/// Start a grid of cells, such as a bag. `bag` is its number, which `carried` tells. `size` is one cell in the unit of menus. 0 columns are as many as fit.
+fn Game.begin_cells(mut g: Game, bag: u32, columns: u64, size: f32)
+
+/// The next cell of the grid. The player can carry its thing to another cell: ask `carried` where it went.
+fn Game.cell(mut g: Game, s: Slot) -> Cell
+
+/// The grid is complete.
+fn Game.end_cells(mut g: Game)
+
+/// What the player carried from one cell to another in this frame. The game moves the thing in its own list.
+fn Game.carried(g: Game) -> Option<Carried>
+
+/// Show a short message at the top of the picture. It goes away after some seconds.
+fn Game.note(mut g: Game, text: str)
+
+/// The same with its own time and colour.
+fn Game.note_as(mut g: Game, text: str, seconds: f32, c: Color)
+
+/// Text beside the mouse or beside the part that has the focus, for this frame: what a thing is.
+fn Game.tip(mut g: Game, text: str)
+```
+
+## Menus: look and place
+
+```text
+/// What the player used last.
+enum Hand { Mouse, Keys, Pad, Touch }
+
+/// An image with nine parts, for a frame in each size: the corners stay as they are, and the rest is stretched.
+struct Patch {
+    image: Image
+    /// The width of its border, in pixels of the image.
+    edge: f32
+    /// How large the border is on the screen, against the image. In a menu, 1 grows with the menu.
+    size: f32 = 1.0
+    tint: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
+}
+
+/// How all menus look. Leave out what is fine as it is. Sizes are in the unit of menus, see `menu_unit`.
+struct Style {
+    /// The font of all text, and another one for titles. Their sizes do not count here.
+    font: Option<Font> = .None
+    title_font: Option<Font> = .None
+    /// Everything is this much larger. Give it to the player as a setting.
+    size: f32 = 1.0
+    /// The height of text, and of titles.
+    text: f32 = 17.0
+    title: f32 = 28.0
+    /// The height of a button, the space between two, and the space around all of them.
+    row: f32 = 46.0
+    gap: f32 = 8.0
+    pad: f32 = 26.0
+    /// How round corners are.
+    round: f32 = 11.0
+    /// Text, and text that is less important.
+    ink: Color = Color { r: 0.95, g: 0.945, b: 0.92 }
+    soft: Color = Color { r: 0.66, g: 0.68, b: 0.75 }
+    /// The colour that shows what is chosen, and the text on it.
+    accent: Color = Color { r: 0.965, g: 0.745, b: 0.42 }
+    on_accent: Color = Color { r: 0.10, g: 0.09, b: 0.12 }
+    /// The card behind a menu. A button on it, and one under the mouse. What is cut into it, such as a list.
+    card: Color = Color { r: 0.085, g: 0.098, b: 0.15, a: 0.95 }
+    button: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.065 }
+    button_hot: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.15 }
+    well: Color = Color { r: 0.0, g: 0.0, b: 0.02, a: 0.30 }
+    /// How dark the shadow of a card is.
+    shadow: f32 = 0.45
+    /// Images in place of the colours above.
+    card_image: Option<Patch> = .None
+    button_image: Option<Patch> = .None
+    button_hot_image: Option<Patch> = .None
+    cell_image: Option<Patch> = .None
+    /// Things move softly. Without it they are there at once.
+    motion: bool = true
+}
+
+/// The sounds of all menus.
+struct MenuSounds {
+    /// The focus goes to another button.
+    step: Option<Sound> = .None
+    press: Option<Sound> = .None
+    /// A switch, a slider or a choice changes.
+    change: Option<Sound> = .None
+    back: Option<Sound> = .None
+    volume: f32 = 1.0
+}
+
+/// Where a menu stands. Leave out what is fine as it is.
+struct Panel {
+    /// Its place in the picture: 0 is left or at the top, 0.5 is the middle, 1 is right or at the bottom.
+    x: f32 = 0.5
+    y: f32 = 0.5
+    /// Its size in the unit of menus. It is never wider than the screen. Without a height, it is as high as its content.
+    /// What does not fit on the screen scrolls.
+    width: f32 = 400.0
+    height: f32 = 0.0
+    /// The space to the sides of the screen.
+    margin: f32 = 24.0
+    /// How dark the picture behind it gets, from 0 to 1.
+    dim: f32 = 0.0
+    /// Draw a card behind it.
+    card: bool = true
+    /// Where its title stands.
+    align: Align = Align.Center
+    /// It is a part of the game's picture, and the game goes on: the mouse and fingers reach it, but keys and gamepads do not.
+    aside: bool = false
+}
+
+/// The player carried a thing from one cell to another, or out of the menu.
+struct Carried {
+    /// The number of the grid and of the cell that it comes from.
+    from: u32
+    from_at: u64
+    /// Where it goes to. This is `.None` if the player dropped it beside all menus.
+    to: Option<u32>
+    to_at: u64
+    /// The player took it with the second button: half of a pile, if the game wants that.
+    half: bool
+}
+```
+
 ## Animation and movement
 
 ```text
@@ -1087,353 +1434,6 @@ fn Game.night(mut g: Game, mut n: Night)
 fn Game.free_night(mut g: Game, move n: Night)
 ```
 
-## Own keys
-
-```text
-/// One way to do something: a key, a button of the mouse, its wheel, or a part of a gamepad.
-enum Press {
-    Key(Key), Mouse(Button), WheelUp, WheelDown
-    Pad(PadButton), StickLeft(Side), StickRight(Side), StickUp(Side), StickDown(Side), Trigger(Side)
-}
-
-/// An action of `Actions`. It is small, so copy it freely.
-struct Action { .. }
-
-/// What the player can do, and with what. Make one for each player.
-struct Actions {
-    /// The gamepad of this player, from 0 to 3.
-    pad: u64
-    /// The words on the page of `keys_page`, for other languages.
-    ask_key: str
-    ask_pad: str
-    first_keys: str
-}
-
-/// No actions yet.
-fn Actions.new() -> Actions
-
-/// Add an action, with the keys and buttons that it has at first: at most two keys or mouse buttons, and two parts of a gamepad.
-fn Actions.add(mut a: Actions, name: str, how: [Press]) -> Action
-
-/// Give an action other keys and buttons, as `add` does.
-fn Actions.set(mut a: Actions, act: Action, how: [Press])
-
-/// The name of an action.
-fn Actions.name(a: Actions, act: Action) -> str
-
-/// Use the keys and buttons of the start again.
-fn Actions.reset(mut a: Actions)
-
-/// Whether the player does this now.
-fn Game.does(g: Game, a: Actions, act: Action) -> bool
-
-/// Whether the player began to do this since the last frame.
-fn Game.begins(g: Game, a: Actions, act: Action) -> bool
-
-/// Whether the player stopped doing this since the last frame.
-fn Game.ends(g: Game, a: Actions, act: Action) -> bool
-
-/// How much the player does this, from 0 to 1: a key has only 0 and 1, and a stick or a trigger has all between.
-fn Game.much(g: Game, a: Actions, act: Action) -> f32
-
-/// A direction from four actions. It is never longer than 1, so nobody runs faster from corner to corner.
-fn Game.steer(g: Game, a: Actions, left: Action, right: Action, up: Action, down: Action) -> (f32, f32)
-
-/// The keys of all actions as text, for `Game.save`.
-fn Actions.text(a: Actions) -> str
-
-/// Take over the keys that `text` wrote. Actions that are not in the text, and words that b2d does not know, change nothing.
-fn Actions.read(mut a: Actions, text: str)
-
-/// The name of a key or a button, as the player sees it: a letter of their own keyboard, or the sign on their own gamepad.
-fn Game.press_name(g: Game, p: Press, pad: u64) -> str
-
-/// The name of the key or the button for an action, for a help text: "Space", or "A" for a player with a gamepad.
-fn Game.hint(g: Game, mut a: Actions, act: Action) -> str
-
-/// Draw the key or the button for an action as a small picture with its top left at this place. Returns how wide it is.
-fn Game.draw_hint(mut g: Game, mut a: Actions, act: Action, x: f32, y: f32, height: f32) -> f32
-
-/// A page in a menu where the player changes the keys: a row for each action, and a button to go back to the first ones. Returns true when something
-/// changed, so that the game can save it. While the page waits for a key, Escape stops it.
-fn Game.keys_page(mut g: Game, mut a: Actions) -> bool
-```
-
-## Menus
-
-```text
-/// How a button looks. Leave out what is fine as it is.
-struct Item {
-    /// The most important button of a menu. It has the accent colour, and the focus when the menu opens.
-    main: bool = false
-    /// The player cannot use it now.
-    off: bool = false
-    /// It is the chosen one, such as a row of a list.
-    on: bool = false
-    /// An image at its left side.
-    picture: Option<Image> = .None
-    align: Align = Align.Center
-    /// Text at its right side: a price, a number of players, a key.
-    note: str = ""
-    /// Its height in the unit of menus. 0 is the height of all buttons.
-    height: f32 = 0.0
-}
-
-/// The numbers that a slider can have.
-struct Range {
-    from: f32 = 0.0
-    to: f32 = 1.0
-    /// The way from one number to the next. 0 allows all numbers.
-    step: f32 = 0.0
-    /// What stands behind the number. A slider from 0 to 1 without a unit shows percent.
-    unit: str = ""
-}
-
-/// What a cell of a grid shows. Leave out what is fine as it is.
-struct Slot {
-    picture: Option<Image> = .None
-    tint: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
-    /// How many there are. 0 and 1 show no number.
-    count: u32 = 0
-    /// A small bar at the bottom, from 0 to 1. Less than 0 is no bar.
-    bar: f32 = -1.0
-    /// It is the chosen one.
-    on: bool = false
-    /// Nothing can be put here.
-    off: bool = false
-    /// The colour of its ground, such as for rare things. Clear is the usual one.
-    ground: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
-}
-
-/// What the player did with a cell.
-struct Cell {
-    /// A click or a tap.
-    pressed: bool
-    /// The second mouse button, X, or a finger that rests on it.
-    second: bool
-    /// The mouse is over it, or it has the focus. Use it to show what the thing is.
-    hot: bool
-}
-
-/// How the menus look from now on.
-fn Game.menu_style(mut g: Game, s: Style)
-
-/// The sounds of the menus from now on.
-fn Game.menu_sounds(mut g: Game, s: MenuSounds)
-
-/// What the player used last: the mouse, keys, a gamepad or a finger.
-fn Game.hand(g: Game) -> Hand
-
-/// One unit of menus in the units of the game: 1/720 of the height of the picture, and more on a small screen, so that people can read it
-/// and a thumb finds the buttons.
-fn Game.menu_unit(g: Game) -> f32
-
-/// Whether the player wants to leave this menu: Escape, B, or the Back button of a phone. In a text field, and while the player carries
-/// something, it only ends that.
-fn Game.menu_back(g: Game) -> bool
-
-/// Whether a menu has the keys now, or the mouse or the finger is on one. The game should not walk or shoot then.
-fn Game.in_menu(g: Game) -> bool
-
-/// Draw an image with nine parts in a rectangle. The colour in use tints it.
-fn Game.patch(mut g: Game, p: Patch, x: f32, y: f32, w: f32, h: f32)
-
-/// Start a menu. Its parts stand under each other until `end_menu`. The title is its name too: a menu with another title is another menu, with its
-/// own focus. It can be empty.
-fn Game.begin_menu(mut g: Game, title: str, p: Panel)
-
-/// The menu is complete.
-fn Game.end_menu(mut g: Game)
-
-/// The next parts stand side by side. Each number is the weight of one part: `[1.0, 2.0]` gives the second one two thirds.
-fn Game.row(mut g: Game, parts: [f32])
-
-/// Start a column inside of a row: the next parts stand under each other in it, until `end_column`.
-fn Game.begin_column(mut g: Game)
-
-/// The column is complete.
-fn Game.end_column(mut g: Game)
-
-/// The next part stands in this rectangle of the picture, also outside of a menu: a button beside the map, a bar over the head of a foe.
-fn Game.at(mut g: Game, x: f32, y: f32, w: f32, h: f32)
-
-/// An empty place for the game's own drawing: x, y, width and height in the units of the game. `height` is in the unit of menus.
-fn Game.blank(mut g: Game, height: f32) -> (f32, f32, f32, f32)
-
-/// More space before the next part.
-fn Game.space(mut g: Game, height: f32)
-
-/// A thin line between two groups of parts.
-fn Game.divider(mut g: Game)
-
-/// A small title over a group of parts.
-fn Game.heading(mut g: Game, text: str)
-
-/// Text in as many lines as it needs.
-fn Game.label(mut g: Game, text: str)
-
-/// The same with its own place and colour.
-fn Game.label_as(mut g: Game, text: str, align: Align, c: Color)
-
-/// An image in the middle of the menu, this high.
-fn Game.picture(mut g: Game, i: Image, height: f32)
-
-/// A button. Returns true when the player pressed it.
-fn Game.button(mut g: Game, label: str) -> bool
-
-/// A button with more on it, such as the main button of a menu or a row of a list.
-fn Game.button_with(mut g: Game, label: str, i: Item) -> bool
-
-/// A switch. Returns true when the player changed it.
-fn Game.toggle(mut g: Game, label: str, mut on: bool) -> bool
-
-/// A slider for a number. Returns true in each frame in which the player changes it.
-fn Game.slider(mut g: Game, label: str, mut v: f32, r: Range) -> bool
-
-/// One of several words. Returns true when the player took another one.
-fn Game.choice(mut g: Game, label: str, all: [str], mut at: u64) -> bool
-
-/// The pages of a menu, side by side. Q and E or the shoulder buttons of a gamepad go from page to page. Returns true when another one opens.
-fn Game.tabs(mut g: Game, all: [str], mut at: u64) -> bool
-
-/// A bar for life, time or a download. `v` goes from 0 to 1.
-fn Game.bar(mut g: Game, label: str, v: f32, c: Color)
-
-/// A field for text, such as a name or an address, with at most `most` characters. A press on it starts writing. Returns true when the player
-/// is done with Enter.
-fn Game.field(mut g: Game, label: str, mut s: str, most: u64) -> bool
-
-/// Start a list that scrolls, this high. 0 takes the rest of a menu with a fixed height.
-fn Game.begin_list(mut g: Game, height: f32)
-
-/// The rows of a long list, `height` each. Draw only those from the first number up to the second one: the others are not in sight. A list
-/// with 100,000 rows then costs no more than a short one.
-fn Game.rows(mut g: Game, n: u64, height: f32) -> (u64, u64)
-
-/// The list is complete.
-fn Game.end_list(mut g: Game)
-
-/// Start a grid of cells, such as a bag. `bag` is its number, which `carried` tells. `size` is one cell in the unit of menus. 0 columns are as many as fit.
-fn Game.begin_cells(mut g: Game, bag: u32, columns: u64, size: f32)
-
-/// The next cell of the grid. The player can carry its thing to another cell: ask `carried` where it went.
-fn Game.cell(mut g: Game, s: Slot) -> Cell
-
-/// The grid is complete.
-fn Game.end_cells(mut g: Game)
-
-/// What the player carried from one cell to another in this frame. The game moves the thing in its own list.
-fn Game.carried(g: Game) -> Option<Carried>
-
-/// Show a short message at the top of the picture. It goes away after some seconds.
-fn Game.note(mut g: Game, text: str)
-
-/// The same with its own time and colour.
-fn Game.note_as(mut g: Game, text: str, seconds: f32, c: Color)
-
-/// Text beside the mouse or beside the part that has the focus, for this frame: what a thing is.
-fn Game.tip(mut g: Game, text: str)
-```
-
-## Menus: look and place
-
-```text
-/// What the player used last.
-enum Hand { Mouse, Keys, Pad, Touch }
-
-/// An image with nine parts, for a frame in each size: the corners stay as they are, and the rest is stretched.
-struct Patch {
-    image: Image
-    /// The width of its border, in pixels of the image.
-    edge: f32
-    /// How large the border is on the screen, against the image. In a menu, 1 grows with the menu.
-    size: f32 = 1.0
-    tint: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
-}
-
-/// How all menus look. Leave out what is fine as it is. Sizes are in the unit of menus, see `menu_unit`.
-struct Style {
-    /// The font of all text, and another one for titles. Their sizes do not count here.
-    font: Option<Font> = .None
-    title_font: Option<Font> = .None
-    /// Everything is this much larger. Give it to the player as a setting.
-    size: f32 = 1.0
-    /// The height of text, and of titles.
-    text: f32 = 17.0
-    title: f32 = 28.0
-    /// The height of a button, the space between two, and the space around all of them.
-    row: f32 = 46.0
-    gap: f32 = 8.0
-    pad: f32 = 26.0
-    /// How round corners are.
-    round: f32 = 11.0
-    /// Text, and text that is less important.
-    ink: Color = Color { r: 0.95, g: 0.945, b: 0.92 }
-    soft: Color = Color { r: 0.66, g: 0.68, b: 0.75 }
-    /// The colour that shows what is chosen, and the text on it.
-    accent: Color = Color { r: 0.965, g: 0.745, b: 0.42 }
-    on_accent: Color = Color { r: 0.10, g: 0.09, b: 0.12 }
-    /// The card behind a menu. A button on it, and one under the mouse. What is cut into it, such as a list.
-    card: Color = Color { r: 0.085, g: 0.098, b: 0.15, a: 0.95 }
-    button: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.065 }
-    button_hot: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.15 }
-    well: Color = Color { r: 0.0, g: 0.0, b: 0.02, a: 0.30 }
-    /// How dark the shadow of a card is.
-    shadow: f32 = 0.45
-    /// Images in place of the colours above.
-    card_image: Option<Patch> = .None
-    button_image: Option<Patch> = .None
-    button_hot_image: Option<Patch> = .None
-    cell_image: Option<Patch> = .None
-    /// Things move softly. Without it they are there at once.
-    motion: bool = true
-}
-
-/// The sounds of all menus.
-struct MenuSounds {
-    /// The focus goes to another button.
-    step: Option<Sound> = .None
-    press: Option<Sound> = .None
-    /// A switch, a slider or a choice changes.
-    change: Option<Sound> = .None
-    back: Option<Sound> = .None
-    volume: f32 = 1.0
-}
-
-/// Where a menu stands. Leave out what is fine as it is.
-struct Panel {
-    /// Its place in the picture: 0 is left or at the top, 0.5 is the middle, 1 is right or at the bottom.
-    x: f32 = 0.5
-    y: f32 = 0.5
-    /// Its size in the unit of menus. It is never wider than the screen. Without a height, it is as high as its content.
-    /// What does not fit on the screen scrolls.
-    width: f32 = 400.0
-    height: f32 = 0.0
-    /// The space to the sides of the screen.
-    margin: f32 = 24.0
-    /// How dark the picture behind it gets, from 0 to 1.
-    dim: f32 = 0.0
-    /// Draw a card behind it.
-    card: bool = true
-    /// Where its title stands.
-    align: Align = Align.Center
-    /// It is a part of the game's picture, and the game goes on: the mouse and fingers reach it, but keys and gamepads do not.
-    aside: bool = false
-}
-
-/// The player carried a thing from one cell to another, or out of the menu.
-struct Carried {
-    /// The number of the grid and of the cell that it comes from.
-    from: u32
-    from_at: u64
-    /// Where it goes to. This is `.None` if the player dropped it beside all menus.
-    to: Option<u32>
-    to_at: u64
-    /// The player took it with the second button: half of a pile, if the game wants that.
-    half: bool
-}
-```
-
 ## Sound
 
 ```text
@@ -1526,6 +1526,22 @@ fn Game.music_plays(g: Game) -> bool
 
 /// The same sound in a room, with its echo. This is slow work, so do it once for each sound.
 fn Game.echo_sound(mut g: Game, s: Sound, room: Room) -> Sound
+```
+
+## Sound in 3D
+
+```text
+/// Sounds with a place reach this camera from now on. Call it in each frame.
+fn Game.listen_at(mut g: Game, c: Camera3)
+
+/// How a sound from a place reaches the camera: how loud it is there, and from which side it comes. Nobody hears it farther away than `reach`.
+fn Game.heard(g: Game, at: V3, reach: f32, how: Play) -> Play
+
+/// Play a sound at a place in the world: a step, a shot, a door.
+fn Game.play_at(mut g: Game, s: Sound, at: V3, reach: f32, how: Play)
+
+/// Bring a loop to a place in the world: an engine, a waterfall. Call it in each frame if the camera or the thing moves.
+fn Game.place_loop(mut g: Game, l: Loop, at: V3, reach: f32, how: Play)
 ```
 
 ## Physics
@@ -1678,22 +1694,6 @@ enum Joint {
 fn World.join(mut w: World, a: Body, b: Body, how: Joint)
 ```
 
-## Sound in 3D
-
-```text
-/// Sounds with a place reach this camera from now on. Call it in each frame.
-fn Game.listen_at(mut g: Game, c: Camera3)
-
-/// How a sound from a place reaches the camera: how loud it is there, and from which side it comes. Nobody hears it farther away than `reach`.
-fn Game.heard(g: Game, at: V3, reach: f32, how: Play) -> Play
-
-/// Play a sound at a place in the world: a step, a shot, a door.
-fn Game.play_at(mut g: Game, s: Sound, at: V3, reach: f32, how: Play)
-
-/// Bring a loop to a place in the world: an engine, a waterfall. Call it in each frame if the camera or the thing moves.
-fn Game.place_loop(mut g: Game, l: Loop, at: V3, reach: f32, how: Play)
-```
-
 ## Particles
 
 ```text
@@ -1750,67 +1750,6 @@ fn Game.particles(mut g: Game, p: Particles)
 
 /// Draw particles as an image.
 fn Game.particles_as(mut g: Game, p: Particles, i: Image)
-```
-
-## 3D: particles
-
-```text
-/// What particles in 3D are like. Leave out what is fine as it is. All sizes are in units of the world.
-struct Spray3 {
-    /// New particles in a second.
-    rate: f32 = 50.0
-    /// How long each lives, in seconds: a random time between the two.
-    life: f32 = 1.0
-    life_most: f32 = 1.5
-    /// Where they go, how far to all sides of that, in radians, and how quickly. A `spread` of 3.2 is all directions.
-    way: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }
-    spread: f32 = 0.4
-    speed: f32 = 1.0
-    speed_most: f32 = 2.0
-    /// New ones start in a box of this size around the place.
-    room: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
-    /// What pulls them, and how quickly the air slows them down. For things that fall, use `y: -9.8`. Smoke goes up.
-    pull: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
-    drag: f32 = 0.0
-    /// The size at the start, in the middle of the life and at the end. A particle is up to `differ` larger or smaller than that.
-    size: f32 = 0.2
-    size_middle: f32 = 0.3
-    size_end: f32 = 0.4
-    differ: f32 = 0.3
-    /// How quickly they turn, to both sides, in radians for a second.
-    spin: f32 = 1.0
-    color: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
-    color_end: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0 }
-    /// They fall on ground at this height, and jump back with this part of their speed.
-    floor: Option<f32> = .None
-    bounce: f32 = 0.3
-    /// The most particles at one time.
-    most: u64 = 10000
-}
-
-/// A source of particles in the world. Change `at`, `speed` and `spray` at any time.
-struct Particles3 {
-    spray: Spray3
-    at: V3
-    /// How the source itself moves. New particles get this speed too.
-    speed: V3
-}
-
-/// Make a source of particles at a place.
-fn Particles3.new(s: Spray3, at: V3) -> Particles3
-
-/// How many there are now.
-fn Particles3.count(p: Particles3) -> u64
-
-/// Add this many at once: an explosion.
-fn Particles3.burst(mut p: Particles3, n: u64)
-
-/// Let time pass: give it `g.dt()`.
-fn Particles3.update(mut p: Particles3, dt: f32)
-
-/// Draw particles as pictures that look at the camera. `look` says what each one looks like: smoke is `Clear`, and fire is `Add`.
-/// Without an image, they are soft dots.
-fn Game.particles_3d(mut g: Game, p: Particles3, look: Look)
 ```
 
 ## 3D: points, turns and places
@@ -2415,6 +2354,67 @@ enum Facing {
 /// Draw many pictures that look at the camera, all in one order to the graphics card. `look` needs an image.
 /// Without `Solid` and `Holes`, the far ones come first. The graphics card turns them.
 fn Game.sprites(mut g: Game, look: Look, how: Facing, spots: [Spot3])
+```
+
+## 3D: particles
+
+```text
+/// What particles in 3D are like. Leave out what is fine as it is. All sizes are in units of the world.
+struct Spray3 {
+    /// New particles in a second.
+    rate: f32 = 50.0
+    /// How long each lives, in seconds: a random time between the two.
+    life: f32 = 1.0
+    life_most: f32 = 1.5
+    /// Where they go, how far to all sides of that, in radians, and how quickly. A `spread` of 3.2 is all directions.
+    way: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }
+    spread: f32 = 0.4
+    speed: f32 = 1.0
+    speed_most: f32 = 2.0
+    /// New ones start in a box of this size around the place.
+    room: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// What pulls them, and how quickly the air slows them down. For things that fall, use `y: -9.8`. Smoke goes up.
+    pull: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    drag: f32 = 0.0
+    /// The size at the start, in the middle of the life and at the end. A particle is up to `differ` larger or smaller than that.
+    size: f32 = 0.2
+    size_middle: f32 = 0.3
+    size_end: f32 = 0.4
+    differ: f32 = 0.3
+    /// How quickly they turn, to both sides, in radians for a second.
+    spin: f32 = 1.0
+    color: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    color_end: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0 }
+    /// They fall on ground at this height, and jump back with this part of their speed.
+    floor: Option<f32> = .None
+    bounce: f32 = 0.3
+    /// The most particles at one time.
+    most: u64 = 10000
+}
+
+/// A source of particles in the world. Change `at`, `speed` and `spray` at any time.
+struct Particles3 {
+    spray: Spray3
+    at: V3
+    /// How the source itself moves. New particles get this speed too.
+    speed: V3
+}
+
+/// Make a source of particles at a place.
+fn Particles3.new(s: Spray3, at: V3) -> Particles3
+
+/// How many there are now.
+fn Particles3.count(p: Particles3) -> u64
+
+/// Add this many at once: an explosion.
+fn Particles3.burst(mut p: Particles3, n: u64)
+
+/// Let time pass: give it `g.dt()`.
+fn Particles3.update(mut p: Particles3, dt: f32)
+
+/// Draw particles as pictures that look at the camera. `look` says what each one looks like: smoke is `Clear`, and fire is `Add`.
+/// Without an image, they are soft dots.
+fn Game.particles_3d(mut g: Game, p: Particles3, look: Look)
 ```
 
 ## 3D: files
@@ -3134,6 +3134,440 @@ fn World3.wheel_floor(w: World3, car: Body3, wheel: i32) -> Option<Body3>
 fn World3.pace(w: World3, car: Body3) -> f32
 ```
 
+## Network play
+
+```text
+/// Who you are, and which game you play. Leave out what is fine as it is.
+struct Lan {
+    /// The name of the game. Only games with the same name find each other.
+    game: str = "b2d"
+    /// Make it higher when your messages change. Then an old game sees the new one, but cannot join it.
+    version: u32 = 1
+    /// The name of the player, at most 32 bytes.
+    name: str = "Player"
+    /// So many seconds without a word from somebody, and the connection is lost.
+    patience: f32 = 8.0
+    /// The most bytes in one safe message, at most 256 MB. When more than four of these wait for one player, that player is too slow, and lost.
+    biggest: u64 = 4194304
+    /// The first of the 8 ports that games use. The first program on a device takes this one.
+    port: u32 = 28700
+    /// Also ask each address of the network when you look for games. That finds games where a firewall or the Wi-Fi stops
+    /// questions to all.
+    knock: bool = true
+}
+
+/// A game that you host: what others see in their list.
+struct Party {
+    /// The name in the list, at most 48 bytes.
+    name: str = "Game"
+    /// Free text, such as the map: at most 120 bytes.
+    about: str = ""
+    /// The most players, you included: 2 to 64.
+    most: u32 = 8
+    /// Whether others can join now.
+    open: bool = true
+    /// Whether players can send to each other. The host passes these messages on.
+    talk: bool = true
+    /// When the host goes, another player becomes the host and the game goes on. Your game must be able to do that: read
+    /// `News.NewHost`. Without it, the game ends for everybody.
+    pass_on: bool = false
+}
+
+/// A game on the network.
+struct Found {
+    name: str
+    about: str
+    players: u32
+    most: u32
+    /// Whether it lets people in.
+    open: bool
+    /// Whether it has your version. If not, you cannot join.
+    fits: bool
+    version: u32
+    /// The seconds that a question and its answer take.
+    ping: f32
+    /// Where it is, such as 192.168.1.20:28700.
+    address: str
+}
+
+/// What you do on the network.
+enum Status {
+    /// Nothing, or you look for games.
+    Alone
+    /// You asked a host, and wait for its answer.
+    Joining
+    /// You play in the game of a host.
+    Guest
+    /// You are the host.
+    Host
+}
+
+/// What happened, from `Net.next`. Players are numbers: 0 to 63. A number is free again when its player leaves.
+enum News {
+    /// You are in the game. `Net.me` is your number. News about each player who is there comes next.
+    Ready
+    /// A player came.
+    Joined { who: u32 }
+    /// A player went, and why.
+    Left { who: u32, why: Why }
+    /// A message is ready to read.
+    Message { from: u32 }
+    /// You could not join, and why.
+    Refused { why: Why }
+    /// The game is over for you, and why.
+    Ended { why: Why }
+    /// The host went, and this player is the host now. It can be you.
+    NewHost { who: u32 }
+}
+
+/// Why somebody is not in the game.
+enum Why {
+    /// The player left.
+    Left
+    /// Nothing came for too long.
+    Lost
+    /// The host sent the player away.
+    Kicked
+    /// The host ended the game.
+    Closed
+    /// All places are taken.
+    Full
+    /// The host lets nobody in now.
+    Shut
+    /// The host has another version of the game.
+    OtherVersion
+    /// There is another game at this address.
+    OtherGame
+    /// Nobody answers at this address.
+    NoAnswer
+    /// The other program sent something that it should not.
+    Broken
+}
+
+/// A bad network, for tests: `Net.pretend`. The numbers are for what this program sends.
+struct BadNet {
+    /// The part of the packets that get lost: 0.2 is one in five.
+    loss: f32 = 0.0
+    /// The part that arrives two times.
+    twice: f32 = 0.0
+    /// The part that arrives with a wrong bit.
+    harm: f32 = 0.0
+    /// How many seconds each packet takes, and at most how many more.
+    delay: f32 = 0.0
+    jitter: f32 = 0.0
+    /// The most bytes in a second, or 0 for no limit.
+    rate: f32 = 0.0
+}
+
+/// What went through the network in the last second.
+struct Traffic { bytes_in: u64, bytes_out: u64, packets_in: u64, packets_out: u64 }
+
+/// Your place on the network. Open it one time, call `update` in each frame, and `close` it at the end.
+linear struct Net { .. }
+
+/// Go to the network. It fails only if the system does not let this program use it.
+fn Net.open(move set: Lan) -> Net fails
+
+/// Leave the network. The others know it at once.
+fn Net.close(move n: Net)
+
+/// Start a game that others can find and join. You are player 0.
+fn Net.host(mut n: Net, move party: Party)
+
+/// Change what others see in their list, how many can join, or whether they can join at all. Only the host can do this.
+fn Net.set_party(mut n: Net, move party: Party)
+
+/// The game that you play in.
+fn Net.party(n: Net) -> view Party
+
+/// Look for games from now on. `games` has the list, and `update` keeps it new.
+fn Net.find(mut n: Net)
+
+/// Look for games no more. The list stays as it is.
+fn Net.stop_finding(mut n: Net)
+
+/// The games on the network, the first one that answered first.
+fn Net.games(n: Net) -> [Found]
+
+/// Ask a game from the list to let you in: 0 is the first of `games`. `News.Ready` or `News.Refused` tells what came of it.
+/// It gives `false` if there is no such game.
+fn Net.join(mut n: Net, i: u64) -> bool
+
+/// Ask the game at an address to let you in, such as `192.168.1.20` or `192.168.1.20:28700`. It gives `false` if this is no address.
+fn Net.join_at(mut n: Net, address: str) -> bool
+
+/// The address of this computer on the network, to tell to others: they can give it to `join_at`. It is empty without a network,
+/// and the host looks again every two seconds.
+fn Net.address(n: Net) -> str
+
+/// Leave the game, or end it if you are the host. The others know it at once.
+fn Net.leave(mut n: Net)
+
+/// Send a player away. Only the host can do this.
+fn Net.kick(mut n: Net, who: u32)
+
+/// What you do now.
+fn Net.status(n: Net) -> Status
+
+/// Whether you are the host.
+fn Net.is_host(n: Net) -> bool
+
+/// Whether you are in a game, as its host or as a guest.
+fn Net.in_game(n: Net) -> bool
+
+/// Your number.
+fn Net.me(n: Net) -> u32
+
+/// The number of the host.
+fn Net.host_player(n: Net) -> u32
+
+/// Whether there is a player with this number. You are one too.
+fn Net.has(n: Net, who: u32) -> bool
+
+/// The numbers of all players, you included.
+fn Net.players(n: Net) -> Vec<u32>
+
+/// How many players there are, you included.
+fn Net.count(n: Net) -> u32
+
+/// The name of a player, or empty text.
+fn Net.name(n: Net, who: u32) -> str
+
+/// Take another name. The others learn it.
+fn Net.set_name(mut n: Net, name: str)
+
+/// How many seconds a packet takes from a player to the host and back. For the host it is 0.
+fn Net.ping(n: Net, who: u32) -> f32
+
+/// The part of the packets that get lost between a player and the host: 0 is none, 1 is all.
+fn Net.loss(n: Net, who: u32) -> f32
+
+/// The bytes and packets of the last second.
+fn Net.traffic(n: Net) -> Traffic
+
+/// The shared time in seconds: it is the same for all players, and starts at 0 when the host starts the game.
+/// It stays the same during a frame.
+fn Net.time(n: Net) -> f64
+
+/// When the message that you read now was sent, in the shared time. For a safe message it is the time of this frame.
+fn Net.sent(n: Net) -> f64
+
+/// Make the network worse, for tests. The variable B2D_NET does the same without a change in the game.
+fn Net.pretend(mut n: Net, b: BadNet)
+
+/// Send a safe message to one player. It arrives, one time, and in the order in which you sent. It can be large:
+/// quick messages do not wait for it.
+fn Net.send(mut n: Net, to: u32, m: Message)
+
+/// Send a safe message to all other players.
+fn Net.send_all(mut n: Net, m: Message)
+
+/// Send a safe message to all other players but one.
+fn Net.send_but(mut n: Net, but: u32, m: Message)
+
+/// Send a quick message to one player. It can get lost, and one that is older than the last one never arrives. Use it for
+/// what you send again and again, such as where a player is. The most is 35,000 bytes, and below 1,100 is best.
+fn Net.quick(mut n: Net, to: u32, m: Message)
+
+/// Send a quick message to all other players.
+fn Net.quick_all(mut n: Net, m: Message)
+
+/// Send a quick message to all other players but one.
+fn Net.quick_but(mut n: Net, but: u32, m: Message)
+
+/// What happened since you asked last, one thing at a time. A message goes into `m`, ready to read.
+/// Ask in each frame until it gives `.None`.
+fn Net.next(mut n: Net, mut m: Message) -> Option<News>
+
+/// Take what came, and send what waits. Call it one time at the start of each frame. It never waits.
+fn Net.update(mut n: Net)
+
+/// Send what waits now. `update` does it too, one frame later: call this at the end of a frame, and the others get your
+/// messages sooner.
+fn Net.flush(mut n: Net)
+```
+
+## Messages
+
+```text
+/// Bytes that you write from the start and read from the start. Keep one and `clear` it, instead of a new one each time.
+///
+/// A read never goes outside the bytes. If there is nothing left, it gives 0 or empty text, and `ok` is false from then on.
+/// So you can read a whole message first and then ask `ok` one time.
+struct Message { .. }
+
+/// An empty message.
+fn Message.new() -> Message
+
+/// A message from bytes, such as those of a file.
+fn Message.of(bytes: [u8]) -> Message
+
+/// Make it empty. It keeps its memory, so this costs nothing.
+fn Message.clear(mut m: Message)
+
+/// Read from the start again.
+fn Message.rewind(mut m: Message)
+
+/// How many bytes it has.
+fn Message.len(m: Message) -> u64
+
+/// How many bytes are left to read.
+fn Message.left(m: Message) -> u64
+
+/// Whether every read so far found what it wanted.
+fn Message.ok(m: Message) -> bool
+
+/// All its bytes, for example to write them into a file.
+fn Message.bytes(m: Message) -> [u8]
+
+/// Write yes or no: 1 byte.
+fn Message.put_bool(mut m: Message, v: bool)
+
+/// Write a whole number from 0 to 255: 1 byte.
+fn Message.put_u8(mut m: Message, v: u8)
+
+/// Write a whole number from 0 to 65535: 2 bytes.
+fn Message.put_u16(mut m: Message, v: u16)
+
+/// Write a whole number from 0: 4 bytes.
+fn Message.put_u32(mut m: Message, v: u32)
+
+/// Write a large whole number from 0: 8 bytes.
+fn Message.put_u64(mut m: Message, v: u64)
+
+/// Write a whole number that can be below 0: 4 bytes.
+fn Message.put_i32(mut m: Message, v: i32)
+
+/// Write a number: 4 bytes.
+fn Message.put_f32(mut m: Message, v: f32)
+
+/// Write a time or another number that needs many digits: 8 bytes.
+fn Message.put_f64(mut m: Message, v: f64)
+
+/// Write a whole number that is mostly small, such as how many things follow: 1 byte below 128, 2 below 16384, at most 10.
+fn Message.put_count(mut m: Message, v: u64)
+
+/// Write a number between two others with 2 bytes: read it with the same two. It is exact to 1/65535 of the way between them.
+fn Message.put_between(mut m: Message, v: f32, lo: f32, hi: f32)
+
+/// Write an angle with 2 bytes. It comes back between minus half a turn and half a turn.
+fn Message.put_angle(mut m: Message, v: f32)
+
+/// Write a point in space: 12 bytes.
+fn Message.put_point(mut m: Message, v: V3)
+
+/// Write a turn in space with 4 bytes. It comes back with an error below a quarter of a degree.
+fn Message.put_turn(mut m: Message, v: Turn)
+
+/// Write text: 1 or 2 bytes more than the text has.
+fn Message.put_text(mut m: Message, v: str)
+
+/// Write bytes as they are. The reader must know how many there are.
+fn Message.put_bytes(mut m: Message, v: [u8])
+
+/// Read what `put_bool` wrote.
+fn Message.bool(mut m: Message) -> bool
+
+/// Read what `put_u8` wrote.
+fn Message.u8(mut m: Message) -> u8
+
+/// Read what `put_u16` wrote.
+fn Message.u16(mut m: Message) -> u16
+
+/// Read what `put_u32` wrote.
+fn Message.u32(mut m: Message) -> u32
+
+/// Read what `put_u64` wrote.
+fn Message.u64(mut m: Message) -> u64
+
+/// Read what `put_i32` wrote.
+fn Message.i32(mut m: Message) -> i32
+
+/// Read what `put_f32` wrote. A number without end, or one that is no number, comes as 0, so you can count with it.
+fn Message.f32(mut m: Message) -> f32
+
+/// Read what `put_f64` wrote. A number without end, or one that is no number, comes as 0.
+fn Message.f64(mut m: Message) -> f64
+
+/// Read what `put_count` wrote.
+fn Message.count(mut m: Message) -> u64
+
+/// Read what `put_count` wrote, if it is below `n`. A larger number makes the message bad and gives 0. Use it for a
+/// place in a list, or for how many things follow.
+fn Message.below(mut m: Message, n: u64) -> u64
+
+/// Read what `put_between` wrote, with the same two numbers.
+fn Message.between(mut m: Message, lo: f32, hi: f32) -> f32
+
+/// Read what `put_angle` wrote.
+fn Message.angle(mut m: Message) -> f32
+
+/// Read what `put_point` wrote.
+fn Message.point(mut m: Message) -> V3
+
+/// Read what `put_turn` wrote. It always has length 1.
+fn Message.turn(mut m: Message) -> Turn
+
+/// Read what `put_text` wrote. Bytes that are no text become a sign for that.
+fn Message.text(mut m: Message) -> str
+
+/// Read `n` bytes as they are. It is empty if there are not so many.
+fn Message.take(mut m: Message, n: u64) -> Vec<u8>
+```
+
+## Smooth movement of others
+
+```text
+/// A thing in 2D that another computer moves. Tell it each state that arrives with `hear`, and ask in each frame with `at`
+/// where to draw it.
+struct Glide {
+    /// A step that is longer than this is a jump: the thing is there at once.
+    leap: f32
+}
+
+/// A thing that has no place yet.
+fn Glide.new() -> Glide
+
+/// A state came: when it was sent, `net.sent()`, what time it is, `net.time()`, and the state.
+fn Glide.hear(mut g: Glide, sent: f64, now: f64, x: f32, y: f32, angle: f32)
+
+/// Where to draw it now: give it `net.time()`. The place has the size 1.
+fn Glide.at(mut g: Glide, now: f64) -> Place
+
+/// How quickly it moves, in units a second: for the animation of a walk.
+fn Glide.speed(g: Glide) -> (f32, f32)
+
+/// How many seconds old the newest state is. It is a large number before the first one.
+fn Glide.age(g: Glide, now: f64) -> f32
+
+/// How many seconds the picture is behind.
+fn Glide.delay(g: Glide) -> f32
+
+/// A thing in 3D that another computer moves: the same as `Glide`, with a point and a turn.
+struct Glide3 {
+    /// A step that is longer than this is a jump: the thing is there at once.
+    leap: f32
+}
+
+/// A thing that has no place yet.
+fn Glide3.new() -> Glide3
+
+/// A state came: when it was sent, `net.sent()`, what time it is, `net.time()`, and the state.
+fn Glide3.hear(mut g: Glide3, sent: f64, now: f64, point: V3, turn: Turn)
+
+/// Where to draw it now: give it `net.time()`. The place has the size 1.
+fn Glide3.at(mut g: Glide3, now: f64) -> Place3
+
+/// How quickly it moves, in units a second: for the animation of a walk.
+fn Glide3.speed(g: Glide3) -> V3
+
+/// How many seconds old the newest state is. It is a large number before the first one.
+fn Glide3.age(g: Glide3, now: f64) -> f32
+
+/// How many seconds the picture is behind.
+fn Glide3.delay(g: Glide3) -> f32
+```
+
 ## Random numbers
 
 ```text
@@ -3180,7 +3614,7 @@ fn Game.load(g: Game, name: str) -> Option<str> fails
 
 ```text
 /// What b2d uses of the system. `main` provides it one time; a function that calls b2d needs it.
-bundle Host = { Gl, Sdl, Shim, Box, Rock }
+bundle Host = { Gl, Sdl, Shim, Box, Rock, Wire }
 
 /// What can go wrong when a game opens a window or loads something.
 enum Error {
@@ -3194,6 +3628,8 @@ enum Error {
     BadFile { path: str }
     /// The model cannot be used, and why.
     BadModel { path: str, why: str }
+    /// The system gives no way to the network: the number of its reason.
+    NoNetwork { number: i32 }
     /// The map cannot be used, and why.
     BadMap { path: str, why: str }
     /// The shader has a mistake: the message of the graphics driver.

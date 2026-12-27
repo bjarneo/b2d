@@ -51,8 +51,7 @@ sh tests/run.sh
 | `src/model.blood` | Models on the graphics card, and figures with bones |
 | `src/strange.blood` | Tests for the reader, with small files of each kind |
 | `src/host.blood` | The system functions that b2d calls |
-| `native/` | C code: the only place that touches raw memory. `android.c` has what only a phone needs. `many.c` has the loops over thousands of things, with a version for AVX2, `light.c` finds the lamps for each part of the picture, `hide.c` finds what is behind solid boxes, and `grains.c` moves particles |
-| `native/` | C code: the only place that touches raw memory. `android.c` has what only a phone needs. `net.c` has the socket and the bad network for tests. `many.c` has the loops over thousands of things, with a version for AVX2 |
+| `native/` | C code: the only place that touches raw memory. `android.c` has what only a phone needs. `net.c` has the socket and the bad network for tests. `many.c` has the loops over thousands of things, with a version for AVX2, `light.c` finds the lamps for each part of the picture, `hide.c` finds what is behind solid boxes, and `grains.c` moves particles |
 | `tools/android.py` | Makes an Android app of a game |
 | `native/solid3.c`, `grid3.c`, `walker3.c`, `car3.c` | Physics in 3D around Box3D: bodies, blocks and ground, walkers, and cars |
 | `vendor/box3d/` | Box3D 0.1, with the changes that `NOTICE` lists |
@@ -101,7 +100,7 @@ To find wrong calls of OpenGL, start a program with `B2D_CHECK=1`. The driver th
 - `python3 tools/check_docs.py` compiles all code in the documentation.
 - An example is one file, plus `kit`. It has no image and no sound files, and it plays itself until somebody presses a key. Only `snow3d` has two files and a model.
 - Measure changes to drawing with `blood run bench.main --release`, changes to 3D with `blood run bench.scene.main --release`, and changes to the physics in 3D with `blood run bench.solid3.main --release`.
-- Measure changes to drawing with `blood run bench.main --release`, and changes to 3D with `blood run bench.scene.main --release`. `blood run bench.models.main --release -- FILE...` measures how long models take to load.
+- `blood run bench.models.main --release -- FILE...` measures how long models take to load.
 - `blood run models.main -- sheet OUT.png 6 FILE...` draws model files on one picture. `fuzz 100 FILE...` damages files at random and loads them.
 
 What you send in gets the [MIT licence](../LICENSE) of b2d.

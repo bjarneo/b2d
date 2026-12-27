@@ -3,16 +3,13 @@
 import os, re
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('text', 'Text'), ('target', 'Canvases, clipping and shaders'),
-         ('input', 'Input'), ('touch', 'Touch screens'), ('sound', 'Sound'), ('physics', 'Physics'), ('ear', 'Sound in 3D'), ('particles', 'Particles'), ('grains', '3D: particles'),
-         ('space', '3D: points, turns and places'), ('scene', '3D: scenes, light and meshes'), ('light', '3D: lamps'), ('effects', '3D: effects'), ('water', '3D: water'), ('shape3', '3D: shapes'), ('coat', '3D: textures'),
-         ('input', 'Input'), ('touch', 'Touch screens'), ('sprite', 'Animation and movement'), ('map', 'Maps of tiles'), ('path', 'Find ways'), ('night', 'Light and dark'), ('action', 'Own keys'), ('widgets', 'Menus'), ('menu', 'Menus: look and place'), ('sound', 'Sound'), ('physics', 'Physics'), ('particles', 'Particles'),
-         ('space', '3D: points, turns and places'), ('scene', '3D: scenes, light and meshes'), ('shape3', '3D: shapes'), ('coat', '3D: textures'),
-         ('ground', '3D: ground'), ('many', '3D: many things'), ('glb', '3D: files'), ('model', '3D: models and figures'),
+         ('input', 'Input'), ('touch', 'Touch screens'), ('action', 'Own keys'), ('widgets', 'Menus'), ('menu', 'Menus: look and place'),
+         ('sprite', 'Animation and movement'), ('map', 'Maps of tiles'), ('path', 'Find ways'), ('night', 'Light and dark'),
+         ('sound', 'Sound'), ('ear', 'Sound in 3D'), ('physics', 'Physics'), ('particles', 'Particles'),
+         ('space', '3D: points, turns and places'), ('scene', '3D: scenes, light and meshes'), ('light', '3D: lamps'), ('effects', '3D: effects'), ('water', '3D: water'),
+         ('shape3', '3D: shapes'), ('coat', '3D: textures'), ('ground', '3D: ground'), ('many', '3D: many things'), ('grains', '3D: particles'),
+         ('draft', '3D: files'), ('tidy', '3D: the order of triangles'), ('model', '3D: models and figures'),
          ('shadow', '3D: shadows'), ('weather', '3D: sky, snow and shaders'), ('trail', '3D: trails'), ('solid3', '3D: physics'), ('walker', '3D: walkers'), ('car', '3D: cars'),
-         ('ground', '3D: ground'), ('many', '3D: many things'), ('draft', '3D: files'), ('tidy', '3D: the order of triangles'), ('model', '3D: models and figures'),
-         ('shadow', '3D: shadows'), ('weather', '3D: sky, snow and shaders'), ('trail', '3D: trails'),
-        
-         ('shadow', '3D: shadows'), ('weather', '3D: sky, snow and shaders'), ('trail', '3D: trails'),
          ('net', 'Network play'), ('message', 'Messages'), ('glide', 'Smooth movement of others'),
          ('random', 'Random numbers'), ('save', 'Saved files'), ('host', 'Files and errors')]
 HIDDEN = re.compile(r'Raw[A-Z]|struct (Moved|Drawn|Event|Record|Pull|Skin|Put3|Walls|View3|Command|Beam3|Eye3|Grain3|Rules3|Stand3|Pose3)\b|extern service')
