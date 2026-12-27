@@ -37,28 +37,37 @@ pub fn Game.random_below(mut g: Game, n: u64) -> u64 { g.dice.below(n) }
 /// True this often: 0.25 is one time in four.
 pub fn Game.chance(mut g: Game, p: f32) -> bool { g.dice.chance(p) }
 
-@overflow(wrap)
-fn grid(x: i32, y: i32, seed: u32) -> f32 {
-    let h = std.i32.cast_unsigned(x) * 374761393 + std.i32.cast_unsigned(y) * 668265263 + seed * 2246822519
-    h = (h ^ (h >> 13)) * 1274126177
-    h = h ^ (h >> 16)
-    (h >> 8).to_f32() / 16777216.0
-}
+const NOISE_OFF: simd<u32, 4> = std.simd.u32x4.from_array([0, 374761393, 668265263, 374761393 + 668265263])
+const NOISE_MUL: simd<u32, 4> = std.simd.u32x4.from_array([1274126177, 1274126177, 1274126177, 1274126177])
+const NOISE_S13: simd<u32, 4> = std.simd.u32x4.from_array([13, 13, 13, 13])
+const NOISE_S16: simd<u32, 4> = std.simd.u32x4.from_array([16, 16, 16, 16])
+const NOISE_S8: simd<u32, 4> = std.simd.u32x4.from_array([8, 8, 8, 8])
+
 /// Smooth noise from 0 to 1, for hills, clouds and shaking: near points give near numbers.
+@inline @overflow(wrap)
 pub fn noise(x: f32, y: f32, seed: u32) -> f32 {
     let x0 = std.f32.floor(x)
     let y0 = std.f32.floor(y)
-    let i = x0.to_i32()
-    let j = y0.to_i32()
+    let i: u32 = 0
+    let j: u32 = 0
+    // Fast IEEE-754 integer extraction avoids Blood's saturating `f32.to_i32` range checks.
+    if std.f32.abs(x0) < 4194304.0 && std.f32.abs(y0) < 4194304.0 {
+        i = std.f32.to_bits(x0 + 12582912.0) - 0x4B400000
+        j = std.f32.to_bits(y0 + 12582912.0) - 0x4B400000
+    } else {
+        i = std.i32.cast_unsigned(x0.to_i32())
+        j = std.i32.cast_unsigned(y0.to_i32())
+    }
     let u = x - x0
     let v = y - y0
     let u = u * u * (3.0 - 2.0 * u)
     let v = v * v * (3.0 - 2.0 * v)
-    let a = grid(i, j, seed)
-    let b = grid(i + 1, j, seed)
-    let c = grid(i, j + 1, seed)
-    let d = grid(i + 1, j + 1, seed)
-    a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v
+    let h0 = i * 374761393 + j * 668265263 + seed * 2246822519
+    let hv = std.simd.u32x4.splat(h0) + NOISE_OFF
+    let hv = (hv ^ (hv >> NOISE_S13)) * NOISE_MUL
+    let arr = ((hv ^ (hv >> NOISE_S16)) >> NOISE_S8).to_array()
+    let (a, b, c, d) = (arr[0].to_f32(), arr[1].to_f32(), arr[2].to_f32(), arr[3].to_f32())
+    (a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v) * (1.0 / 16777216.0)
 }
 
 test "random numbers fill their range evenly" {

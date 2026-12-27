@@ -16,20 +16,23 @@ pub enum Repeat {
 @derive(Copy)
 struct Shot { image: Image, time: f32, x: f32, y: f32, w: f32, h: f32 }
 fn Shot.pin(mut s: Shot, x: f32, y: f32) { s.image = s.image.anchored((x - s.x) / std.f32.max(s.image.w, 1.0), (y - s.y) / std.f32.max(s.image.h, 1.0)) }
+@derive(Copy)
 struct Reel {
-    name: str
     /// The numbers of its pictures, in the order in which they come.
     from: u32
     n: u32
-    repeat: Repeat
     /// It ends after so many rounds. 0 is never.
     rounds: u32
     /// How long one round takes.
     long: f32
+    /// Slice in `Sheet.cues` for this clip alone.
+    cue_from: u16
+    cue_n: u16
+    repeat: Repeat
 }
 /// Something that happens at a picture of a clip.
 @derive(Copy)
-struct Cue { reel: u32, at: u32, bit: u32 }
+struct Cue { reel: u32, at: u32, start: f32, bit: u32 }
 
 /// An image with many pictures, and the clips in it. Many sprites share one sheet.
 pub struct Sheet {
@@ -38,6 +41,7 @@ pub struct Sheet {
     priv order: Vec<u32>
     priv until: Vec<f32>
     priv reels: Vec<Reel>
+    priv reel_names: Vec<str>
     priv cues: Vec<Cue>
     priv cue_names: Vec<str>
     priv boxes: Vec<Slice>
@@ -63,6 +67,8 @@ pub struct Sprite {
     mirror: bool
     /// The clip came to its end, or its last round did.
     done: bool
+    /// Last frame index within the clip, packed into the 2-byte padding after `done` so `Sprite` stays 24 bytes.
+    priv at: u16
     priv shot: u32
     priv round: u32
 }
@@ -75,7 +81,7 @@ pub fn Sheet.new(i: Image, w: f32, h: f32) -> Sheet {
         for k in 0..n { shots.push(Shot { image: i.cell(k, w, h).centered(), time: 0.1, x: 0.0, y: 0.0, w, h }) }
     }
     if shots.len() == 0 { shots.push(Shot { image: i.centered(), time: 0.1, x: 0.0, y: 0.0, w: i.w, h: i.h }) }
-    Sheet { shots: move shots, order: [], until: [], reels: [], cues: [], cue_names: [], boxes: [] }
+    Sheet { shots: move shots, order: [], until: [], reels: [], reel_names: [], cues: [], cue_names: [], boxes: [] }
 }
 /// Place and turn all pictures by another point: (0.5, 1) is the middle of the feet.
 pub fn Sheet.anchored(mut s: Sheet, x: f32, y: f32) { for i in 0..s.shots.len() { s.shots[i].pin(s.shots[i].w * x, s.shots[i].h * y) } }
@@ -109,7 +115,8 @@ fn Sheet.add_reel(mut s: Sheet, name: str, all: [u32], each: Option<f32>, r: Rep
         s.order.push(k.to_u32())
         s.until.push(sum)
     }
-    s.reels.push(Reel { name: name.clone(), from: from.to_u32(), n: whole_round.to_u32(), repeat: r, rounds, long: sum })
+    s.reels.push(Reel { from: from.to_u32(), n: whole_round.to_u32(), rounds, long: sum, cue_from: 0, cue_n: 0, repeat: r })
+    s.reel_names.push(name.clone())
     ClipId { i: (s.reels.len() - 1).to_u32() }
 }
 /// Give one picture of a clip its own time. `at` counts from 0 in the clip.
@@ -121,16 +128,21 @@ pub fn Sheet.set_time(mut s: Sheet, c: ClipId, at: u32, seconds: f32) {
     let more = std.f32.max(seconds, 0.0001) - (s.until[i] - (if at == 0 { 0.0 } else { s.until[i - 1] }))
     for k in i..from + s.reels[r].n.to_u64() { s.until[k] += more }
     s.reels[r].long += more
+    let cf = s.reels[r].cue_from.to_u64()
+    for q in cf..cf + s.reels[r].cue_n.to_u64() {
+        let cat = s.cues[q].at
+        s.cues[q].start = if cat == 0 { 0.0 } else { s.until[from + cat.to_u64() - 1] }
+    }
 }
 /// The clip with this name. Ask one time and keep the answer: this call compares text.
 pub fn Sheet.find(s: Sheet, name: str) -> Option<ClipId> {
-    for i in 0..s.reels.len() { if s.reels[i].name.eq(name) { return .Some(ClipId { i: i.to_u32() }) } }
+    for i in 0..s.reel_names.len() { if s.reel_names[i].eq(name) { return .Some(ClipId { i: i.to_u32() }) } }
     .None
 }
 /// The names of all clips.
 pub fn Sheet.names(s: Sheet) -> Vec<str> {
     let all: Vec<str> = []
-    for r in s.reels { all.push(r.name.clone()) }
+    for name in s.reel_names { all.push(name.clone()) }
     all
 }
 /// How long a clip takes, in seconds.
@@ -140,7 +152,35 @@ pub fn Sheet.length(s: Sheet, c: ClipId) -> f32 { if c.i.to_u64() < s.reels.len(
 /// bit in all clips. A sheet can have 32 names.
 pub fn Sheet.mark(mut s: Sheet, c: ClipId, at: u32, name: str) -> u32 {
     let bit = s.bit_of(name)
-    if c.i.to_u64() < s.reels.len() && bit != 0 && at < s.reels[c.i.to_u64()].n { s.cues.push(Cue { reel: c.i, at, bit }) }
+    let r = c.i.to_u64()
+    if r < s.reels.len() && bit != 0 && at < s.reels[r].n && s.cues.len() < 65535 {
+        let from = s.reels[r].from.to_u64()
+        let start = if at == 0 { 0.0 } else { s.until[from + at.to_u64() - 1] }
+        let cue = Cue { reel: c.i, at, start, bit }
+        // Keep `s.cues` grouped by reel so `Sprite.step` inspects only this clip's cues.
+        let pos = s.cues.len()
+        while pos > 0 && s.cues[pos - 1].reel > c.i { pos -= 1 }
+        s.cues.push(cue)
+        let k = s.cues.len() - 1
+        while k > pos {
+            s.cues[k] = s.cues[k - 1]
+            k -= 1
+        }
+        s.cues[pos] = cue
+        // Recompute per-reel slices.
+        for j in 0..s.reels.len() {
+            s.reels[j].cue_from = 0
+            s.reels[j].cue_n = 0
+        }
+        let idx: u64 = 0
+        while idx < s.cues.len() {
+            let ri = s.cues[idx].reel.to_u64()
+            let start_idx = idx
+            while idx < s.cues.len() && s.cues[idx].reel.to_u64() == ri { idx += 1 }
+            s.reels[ri].cue_from = start_idx.to_u16()
+            s.reels[ri].cue_n = (idx - start_idx).to_u16()
+        }
+    }
     bit
 }
 fn Sheet.bit_of(mut s: Sheet, name: str) -> u32 {
@@ -158,7 +198,7 @@ pub fn Sheet.event(s: Sheet, name: str) -> u32 {
 
 /// A sprite that plays this clip.
 pub fn Sheet.sprite(s: Sheet, c: ClipId) -> Sprite {
-    let p = Sprite { clip: c, time: 0.0, speed: 1.0, mirror: false, done: false, shot: 0, round: 0 }
+    let p = Sprite { clip: c, time: 0.0, speed: 1.0, mirror: false, done: false, at: 0, shot: 0, round: 0 }
     p.start(s, c)
     p
 }
@@ -170,49 +210,98 @@ pub fn Sprite.start(mut p: Sprite, s: Sheet, c: ClipId) {
     p.clip = c
     p.time = 0.0
     p.done = false
+    p.at = 0
     p.round = 0
     if c.i.to_u64() < s.reels.len() { p.shot = s.order[s.reels[c.i.to_u64()].from.to_u64()] }
 }
 /// Go on by `dt` seconds. Returns the bits of the events that came, see `Sheet.mark`. The event of the first picture comes when the clip
 /// has started or starts again.
+@inline
 pub fn Sprite.step(mut p: Sprite, s: Sheet, dt: f32) -> u32 {
     let i = p.clip.i.to_u64()
     if p.done || i >= s.reels.len() || !(p.speed * dt > 0.0) { return 0 }
-    let from = s.reels[i].from.to_u64()
-    let (n, long, repeat, rounds) = (s.reels[i].n.to_u64(), s.reels[i].long, s.reels[i].repeat, s.reels[i].rounds)
+    let r = s.reels[i]
+    let from = r.from.to_u64()
+    let n = r.n.to_u64()
     let was = p.time
-    let first = was == 0.0
     let t = was + p.speed * dt
-    let events: u32 = 0
-    let turned = t >= long
-    if turned {
-        let last_round = repeat is .Once || (rounds > 0 && p.round + 1 >= rounds)
-        if last_round {
-            t = long
-            p.done = true
-        } else {
-            // A very long frame can hold many rounds.
-            let k = std.f32.floor(t / long)
-            t -= k * long
-            if !(t >= 0.0 && t < long) { t = 0.0 }
-            p.round += std.f32.min(k, 1000000.0).to_u32()
-            if rounds > 0 && p.round >= rounds { t = long; p.done = true }
-            if p.round > 4000000 { p.round = 0 }
+    // Fast path: did not wrap around the end of the clip (the common case).
+    if t < r.long {
+        p.time = t
+        let at = p.at.to_u64()
+        if at < n && (at == 0 || s.until[from + at - 1] <= was) {
+            if t < s.until[from + at] {
+                p.shot = s.order[from + at]
+                if was != 0.0 || r.cue_n == 0 { return 0 }
+                let events: u32 = 0
+                let cf = r.cue_from.to_u64()
+                for q in cf..cf + r.cue_n.to_u64() { if s.cues[q].start == 0.0 { events |= s.cues[q].bit } }
+                return events
+            }
+            at += 1
+            while at + 1 < n && s.until[from + at] <= t { at += 1 }
+            p.at = if at < 65535 { at.to_u16() } else { 65535 }
+            p.shot = s.order[from + at]
+            if r.cue_n == 0 { return 0 }
+            let first = was == 0.0
+            let events: u32 = 0
+            let cf = r.cue_from.to_u64()
+            for q in cf..cf + r.cue_n.to_u64() {
+                let start = s.cues[q].start
+                if (start > was && start <= t) || (first && start == 0.0) { events |= s.cues[q].bit }
+            }
+            return events
         }
+        // Fallback when `p.time` was modified externally behind `p.at`.
+        at = 0
+        while at + 1 < n && s.until[from + at] <= t { at += 1 }
+        p.at = if at < 65535 { at.to_u16() } else { 65535 }
+        p.shot = s.order[from + at]
+        if r.cue_n == 0 { return 0 }
+        let first = was == 0.0
+        let events: u32 = 0
+        let cf = r.cue_from.to_u64()
+        for q in cf..cf + r.cue_n.to_u64() {
+            let start = s.cues[q].start
+            if (start > was && start <= t) || (first && start == 0.0) { events |= s.cues[q].bit }
+        }
+        return events
+    }
+    // Wrapped around or reached the end of the clip.
+    p.step_wrap(s, r, was, t)
+}
+/// Cold path for `Sprite.step` when the clip wraps around or finishes.
+fn Sprite.step_wrap(mut p: Sprite, s: Sheet, r: Reel, was: f32, t_in: f32) -> u32 {
+    let t = t_in
+    let from = r.from.to_u64()
+    let n = r.n.to_u64()
+    let long = r.long
+    let first = was == 0.0
+    let last_round = r.repeat is .Once || (r.rounds > 0 && p.round + 1 >= r.rounds)
+    if last_round {
+        t = long
+        p.done = true
+    } else {
+        // A very long frame can hold many rounds.
+        let k = std.f32.floor(t / long)
+        t -= k * long
+        if !(t >= 0.0 && t < long) { t = 0.0 }
+        p.round += std.f32.min(k, 1000000.0).to_u32()
+        if r.rounds > 0 && p.round >= r.rounds { t = long; p.done = true }
+        if p.round > 4000000 { p.round = 0 }
     }
     p.time = t
-    // The place of the picture: most clips have few pictures, so look at one after another.
     let at: u64 = 0
     while at + 1 < n && s.until[from + at] <= t { at += 1 }
+    p.at = if at < 65535 { at.to_u16() } else { 65535 }
     p.shot = s.order[from + at]
-    if s.cues.len() > 0 {
-        for c in s.cues {
-            if c.reel.to_u64() != i { continue }
-            let k = c.at.to_u64()
-            let start = if k == 0 { 0.0 } else { s.until[from + k - 1] }
-            let came = if turned && !p.done { start > was || start <= t } else { start > was && start <= t }
-            if came || (first && start == 0.0) { events |= c.bit }
-        }
+    if r.cue_n == 0 { return 0 }
+    let events: u32 = 0
+    let cf = r.cue_from.to_u64()
+    for q in cf..cf + r.cue_n.to_u64() {
+        let start = s.cues[q].start
+        let came = if !p.done { start > was || start <= t } else { start > was && start <= t }
+        if came || (first && start == 0.0) { events |= s.cues[q].bit }
     }
     events
 }
@@ -304,7 +393,7 @@ fn shot_of(f: std.json.DocNode, i: Image) -> Shot {
 }
 fn sheet_of(bytes: [u8], i: Image, path: str) -> Sheet fails { Error } {
     let d = json_of(bytes, path)?
-    let s = Sheet { shots: [], order: [], until: [], reels: [], cues: [], cue_names: [], boxes: [] }
+    let s = Sheet { shots: [], order: [], until: [], reels: [], reel_names: [], cues: [], cue_names: [], boxes: [] }
     // The pictures are a list, or fields with the names of files.
     if d.root().get("frames") is .Some(all) {
         if all.is_array() {
@@ -476,23 +565,61 @@ pub struct Spring {
 }
 /// A spring at rest at this number.
 pub fn Spring.new(at: f32, quick: f32, calm: f32) -> Spring { Spring { at, goal: at, speed: 0.0, quick, calm } }
+/// Fast `e^x` for `x <= 0`, accurate to ~2e-7 relative error without libm or saturating int-cast overhead.
+@inline @overflow(wrap)
+fn fast_exp_neg(x: f32) -> f32 {
+    if !(x > -86.5) { return if x == x { 0.0 } else { x } }
+    if x >= 0.0 { return 1.0 }
+    let near = x * 1.44269504 + 12582912.0
+    let k = near - 12582912.0
+    let r = x - k * 0.693359375 + k * 0.00021219444
+    let p = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666667 + r * (0.041666668 + r * (0.008333334 + r * 0.001388889)))))
+    let ki = std.f32.to_bits(near) - 0x4B400000
+    std.f32.from_bits((ki + 127) << 23) * p
+}
+
 /// Go on by `dt` seconds. Returns where it is. Every `dt` gives the same way: a slow computer sees no other movement.
+@inline
 pub fn Spring.step(mut s: Spring, dt: f32) -> f32 {
     if !(dt > 0.0) || !(s.quick > 0.0) { return s.at }
-    // This is the exact answer, not a small step. So a long frame does no harm.
-    let w = s.quick * 6.2831855
-    let z = std.f32.max(s.calm, 0.0)
     let x = s.at - s.goal
     let v = s.speed
+    // Exact closed-form solution of x'' + 2*z*w*x' + w^2*x = 0, so a long frame does no harm.
+    let w = s.quick * 6.2831855
+    let z = if s.calm > 0.0 { s.calm } else { 0.0 }
+    let zw = z * w
+    let decay = zw * dt
+    let wdt = w * dt
+    let a2 = wdt * wdt * (1.0 - z * z)
+    // Unified Estrin-evaluated fast path covering under-, critically-, and over-damped springs:
+    // cos(sqrt(a2)) and sinc(sqrt(a2)) depend only on a2 = (w*dt)^2*(1 - z^2), eliminating sqrt, division and trig.
+    if decay <= 0.35 && std.f32.abs(a2) <= 0.6 {
+        let d = -decay
+        let d2 = d * d
+        let d4 = d2 * d2
+        let e = ((1.0 + d) + d2 * (0.5 + d * 0.16666667)) + d4 * ((0.041666668 + d * 0.008333334) + d2 * 0.001388889)
+        let a4 = a2 * a2
+        let c = (1.0 - 0.5 * a2) + a4 * ((0.041666668 - 0.0013888889 * a2) + a4 * 0.000024801587)
+        let u = dt * ((1.0 - 0.16666667 * a2) + a4 * ((0.008333334 - 0.0001984127 * a2) + a4 * 0.000002755732))
+        s.at = s.goal + e * (x * c + (v + zw * x) * u)
+        s.speed = e * (v * c - (w * w * x + zw * v) * u)
+        return s.at
+    }
+    s.step_wide(dt, w, z, x, v)
+}
+/// Cold path for `Spring.step` when `dt` or `quick` is large.
+fn Spring.step_wide(mut s: Spring, dt: f32, w: f32, z: f32, x: f32, v: f32) -> f32 {
     if z < 0.9999 {
-        let e = std.f32.exp(-z * w * dt)
+        let zw = z * w
+        let e = fast_exp_neg(-zw * dt)
         let f = w * std.f32.sqrt(1.0 - z * z)
-        let (c, n) = (std.f32.cos(f * dt), std.f32.sin(f * dt))
-        let b = (v + z * w * x) / f
+        let (n, c) = sin_cos(f * dt)
+        let inv_f = 1.0 / f
+        let b = (v + zw * x) * inv_f
         s.at = s.goal + e * (x * c + b * n)
-        s.speed = e * ((b * f - z * w * x) * c - (x * f + z * w * b) * n)
+        s.speed = e * (v * c - (x * f + zw * b) * n)
     } else if z < 1.0001 {
-        let e = std.f32.exp(-w * dt)
+        let e = fast_exp_neg(-w * dt)
         let b = v + w * x
         s.at = s.goal + e * (x + b * dt)
         s.speed = e * (v - w * b * dt)
@@ -501,7 +628,7 @@ pub fn Spring.step(mut s: Spring, dt: f32) -> f32 {
         let (p, q) = (-w * (z - r), -w * (z + r))
         let a = (v - q * x) / (p - q)
         let b = x - a
-        let (ep, eq_) = (std.f32.exp(p * dt), std.f32.exp(q * dt))
+        let (ep, eq_) = (fast_exp_neg(p * dt), fast_exp_neg(q * dt))
         s.at = s.goal + a * ep + b * eq_
         s.speed = a * p * ep + b * q * eq_
     }
@@ -519,7 +646,7 @@ pub fn toward(at: f32, goal: f32, step: f32) -> f32 {
 /// Go softly from `at` to `goal`: quick when it is far away, slow when it is near. After `half` seconds, half of the way is left. It looks the
 /// same at every number of frames in a second.
 @inline
-pub fn follow(at: f32, goal: f32, half: f32, dt: f32) -> f32 { if half > 0.0 { goal + (at - goal) * std.f32.exp(-0.6931472 * dt / half) } else { goal } }
+pub fn follow(at: f32, goal: f32, half: f32, dt: f32) -> f32 { if half > 0.0 { goal + (at - goal) * fast_exp_neg(-0.6931472 * dt / half) } else { goal } }
 /// The short way from one angle to another, in radians: from -pi to pi.
 pub fn turn_between(from: f32, to: f32) -> f32 {
     let d = (to - from) % 6.2831855
@@ -569,6 +696,12 @@ test "clips play forward, back and once" {
     assert p.step(s, 1.0) == 0
     s.set_time(walk, 1, 0.5)
     assert std.f32.abs(s.length(walk) - 0.8) < 0.0001
+    // Manual time edit backwards after set_time still fires updated cues and picks the right shot.
+    p.play(s, walk)
+    let _ = p.step(s, 0.4)
+    assert p.number() == 1
+    p.time = 0.05
+    assert p.step(s, 0.08) == step && p.number() == 1
 }
 test "a sheet without pictures still has one" {
     let s = Sheet.new(a_picture(8.0, 8.0), 100.0, 0.0)
