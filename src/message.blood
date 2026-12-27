@@ -73,7 +73,7 @@ pub fn Message.put_angle(mut m: Message, v: f32) {
     m.b.push_u16_le((((k - std.f32.floor(k)) * 65536.0 + 0.5).to_u32() & 65535).to_u16())
 }
 /// Write a point in space: 12 bytes.
-pub fn Message.put_point(mut m: Message, v: V3) {
+@inline pub fn Message.put_point(mut m: Message, v: V3) {
     m.put_f32(v.x)
     m.put_f32(v.y)
     m.put_f32(v.z)
@@ -127,20 +127,20 @@ fn Message.go(mut m: Message, n: u64) -> Option<u64> {
 /// Read what `put_i32` wrote.
 @inline pub fn Message.i32(mut m: Message) -> i32 { std.u32.cast_signed(m.u32()) }
 /// Read what `put_f32` wrote. A number without end, or one that is no number, comes as 0, so you can count with it.
+@inline
 pub fn Message.f32(mut m: Message) -> f32 {
-    let v = std.f32.from_bits(m.u32())
-    if std.f32.is_finite(v) { v } else {
-        m.bad = true
-        0.0
-    }
+    let bits = m.u32()
+    if (bits & 0x7F800000) != 0x7F800000 { return std.f32.from_bits(bits) }
+    m.bad = true
+    0.0
 }
 /// Read what `put_f64` wrote. A number without end, or one that is no number, comes as 0.
+@inline
 pub fn Message.f64(mut m: Message) -> f64 {
-    let v = std.f64.from_bits(m.u64())
-    if std.f64.is_finite(v) { v } else {
-        m.bad = true
-        0.0
-    }
+    let bits = m.u64()
+    if (bits & 0x7FF0000000000000) != 0x7FF0000000000000 { return std.f64.from_bits(bits) }
+    m.bad = true
+    0.0
 }
 /// Read what `put_count` wrote.
 pub fn Message.count(mut m: Message) -> u64 {
@@ -172,6 +172,7 @@ pub fn Message.angle(mut m: Message) -> f32 {
     (if k >= 0.5 { k - 1.0 } else { k }) * TAU
 }
 /// Read what `put_point` wrote.
+@inline
 pub fn Message.point(mut m: Message) -> V3 {
     let x = m.f32()
     let y = m.f32()

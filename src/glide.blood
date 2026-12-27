@@ -50,33 +50,37 @@ fn Beat.hear(mut b: Beat, sent: f64, now: f64) -> Option<(u64, bool)> {
     b.add(sent)
     .Some((b.top, pause))
 }
+@inline
 fn Beat.add(mut b: Beat, t: f64) {
-    b.top = (b.top + 1) % STATES
+    b.top = (b.top + 1) & 31
     b.times[b.top] = t
     b.n = std.num.min(b.n + 1, STATES)
 }
 /// Let the time go on. It runs a little quicker or slower when the picture should be nearer or further behind.
+@inline
 fn Beat.go(mut b: Beat, now: f64) -> f64 {
     let dt = std.f64.clamp(now - b.seen, 0.0, 1.0)
-    b.seen = std.f64.max(b.seen, now)
+    if now > b.seen { b.seen = now }
     let off = b.need - b.delay
     b.delay = if std.f64.abs(off) > 0.4 { b.need } else { b.delay + std.f64.clamp(off, -dt * 0.1, dt * 0.1) }
     dt
 }
+@inline
 fn Beat.find(b: Beat) -> Between {
     let t = b.seen - b.delay
     let at = b.top
     if b.n < 2 { return Between { a: at, b: at, k: 0.0, gap: 0.0 } }
     let left = b.n - 1
-    while left > 1 && b.times[(at + STATES - 1) % STATES] > t {
-        at = (at + STATES - 1) % STATES
+    let prev = (at + 31) & 31
+    while left > 1 && b.times[prev] > t {
+        at = prev
+        prev = (at + 31) & 31
         left -= 1
     }
-    let a = (at + STATES - 1) % STATES
-    let gap = b.times[at] - b.times[a]
+    let gap = b.times[at] - b.times[prev]
     // Without a new state it goes on for a tenth of a second, and then it stays.
-    let past = std.f64.clamp(t - b.times[a], 0.0, gap + 0.1)
-    Between { a, b: at, k: if gap > 0.0 { (past / gap).to_f32() } else { 1.0 }, gap: gap.to_f32() }
+    let past = std.f64.clamp(t - b.times[prev], 0.0, gap + 0.1)
+    Between { a: prev, b: at, k: if gap > 0.0 { (past / gap).to_f32() } else { 1.0 }, gap: gap.to_f32() }
 }
 
 /// A thing in 2D that another computer moves. Tell it each state that arrives with `hear`, and ask in each frame with `at`
@@ -99,12 +103,12 @@ pub fn Glide.new() -> Glide { Glide { leap: 1.0e30, beat: NO_BEAT, x: [0.0; 32],
 /// A state came: when it was sent, `net.sent()`, what time it is, `net.time()`, and the state.
 pub fn Glide.hear(mut g: Glide, sent: f64, now: f64, x: f32, y: f32, angle: f32) {
     if !fair(x) || !fair(y) || !fair(angle) { return }
-    let (was_x, was_y, was_angle) = g.raw()
     let top = g.beat.top
     let known = g.beat.n > 0
+    let (was_x, was_y, was_angle) = if known { g.raw() } else { (0.0f32, 0.0f32, 0.0f32) }
     if g.beat.hear(sent, now) is .Some((at, pause)) {
         if pause {
-            let before = (at + STATES - 1) % STATES
+            let before = (at + 31) & 31
             g.x[before] = g.x[top]
             g.y[before] = g.y[top]
             g.angle[before] = g.angle[top]
@@ -112,7 +116,8 @@ pub fn Glide.hear(mut g: Glide, sent: f64, now: f64, x: f32, y: f32, angle: f32)
         g.x[at] = x
         g.y[at] = y
         g.angle[at] = angle
-        if known && std.f32.hypot(x - g.x[top], y - g.y[top]) > g.leap {
+        if !known { return }
+        if std.f32.hypot(x - g.x[top], y - g.y[top]) > g.leap {
             let fresh = Glide.new()
             fresh.leap = g.leap
             fresh.beat = Beat { n: 1, ..g.beat }
@@ -122,26 +127,33 @@ pub fn Glide.hear(mut g: Glide, sent: f64, now: f64, x: f32, y: f32, angle: f32)
             g = fresh
             return
         }
-        if known {
-            // The picture does not jump when the new state is not what it expected.
-            let (x, y, angle) = g.raw()
-            g.off_x += was_x - x
-            g.off_y += was_y - y
-            g.off_angle = short_way(g.off_angle + was_angle - angle)
-        }
+        // The picture does not jump when the new state is not what it expected.
+        let (nx, ny, nangle) = g.raw()
+        g.off_x += was_x - nx
+        g.off_y += was_y - ny
+        if was_angle != nangle { g.off_angle = short_way(g.off_angle + was_angle - nangle) }
     }
 }
+@inline
 fn Glide.raw(g: Glide) -> (f32, f32, f32) {
     let p = g.beat.find()
     let (a, b, k) = (p.a, p.b, p.k)
-    (g.x[a] + (g.x[b] - g.x[a]) * k, g.y[a] + (g.y[b] - g.y[a]) * k, g.angle[a] + short_way(g.angle[b] - g.angle[a]) * k)
+    let ang = if g.angle[a] == g.angle[b] { g.angle[a] } else { g.angle[a] + short_way(g.angle[b] - g.angle[a]) * k }
+    (g.x[a] + (g.x[b] - g.x[a]) * k, g.y[a] + (g.y[b] - g.y[a]) * k, ang)
 }
 /// Where to draw it now: give it `net.time()`. The place has the size 1.
+@inline
 pub fn Glide.at(mut g: Glide, now: f64) -> Place {
-    let k = fade(g.beat.go(now))
-    g.off_x *= k
-    g.off_y *= k
-    g.off_angle *= k
+    let dt = g.beat.go(now)
+    if g.off_x != 0.0 || g.off_y != 0.0 || g.off_angle != 0.0 {
+        let k = fade(dt)
+        g.off_x *= k
+        g.off_y *= k
+        g.off_angle *= k
+        if std.f32.abs(g.off_x) + std.f32.abs(g.off_y) + std.f32.abs(g.off_angle) < 1.0e-6 {
+            g.off_x = 0.0; g.off_y = 0.0; g.off_angle = 0.0
+        }
+    }
     let (x, y, angle) = g.raw()
     Place { x: x + g.off_x, y: y + g.off_y, angle: angle + g.off_angle }
 }
@@ -174,19 +186,20 @@ pub fn Glide3.new() -> Glide3 { Glide3 { leap: 1.0e30, beat: NO_BEAT, point: [NO
 /// A state came: when it was sent, `net.sent()`, what time it is, `net.time()`, and the state.
 pub fn Glide3.hear(mut g: Glide3, sent: f64, now: f64, point: V3, turn: Turn) {
     if !fair(point.x) || !fair(point.y) || !fair(point.z) || !fair(turn.x) || !fair(turn.y) || !fair(turn.z) || !fair(turn.w) { return }
-    let (was, was_turn) = g.raw()
     let top = g.beat.top
     let known = g.beat.n > 0
+    let (was, was_turn) = if known { g.raw() } else { (NO_POINT, NO_TURN) }
     if g.beat.hear(sent, now) is .Some((at, pause)) {
         if pause {
-            let before = (at + STATES - 1) % STATES
+            let before = (at + 31) & 31
             g.point[before] = g.point[top]
             g.turn[before] = g.turn[top]
         }
         g.point[at] = point
         g.turn[at] = turn
         if !known { return }
-        if point.far(g.point[top]) > g.leap {
+        let d = point.sub(g.point[top])
+        if g.leap < 1.0e15 && d.dot(d) > g.leap * g.leap {
             g.beat.n = 1
             g.off = NO_POINT
             g.off_turn = NO_TURN
@@ -195,20 +208,41 @@ pub fn Glide3.hear(mut g: Glide3, sent: f64, now: f64, point: V3, turn: Turn) {
         // The picture does not jump when the new state is not what it expected.
         let (now_at, now_turn) = g.raw()
         g.off = g.off.add(was.sub(now_at))
-        g.off_turn = now_turn.back().then(was_turn).then(g.off_turn)
+        if now_turn.x != was_turn.x || now_turn.y != was_turn.y || now_turn.z != was_turn.z || now_turn.w != was_turn.w {
+            g.off_turn = now_turn.back().then(was_turn).then(g.off_turn)
+        }
     }
 }
+@inline
 fn Glide3.raw(g: Glide3) -> (V3, Turn) {
     let p = g.beat.find()
-    (g.point[p.a].mix(g.point[p.b], p.k), g.turn[p.a].mix(g.turn[p.b], std.f32.min(p.k, 1.0)))
+    let t = if p.k < 1.0 { p.k } else { 1.0 }
+    (g.point[p.a].mix(g.point[p.b], p.k), g.turn[p.a].mix(g.turn[p.b], t))
 }
 /// Where to draw it now: give it `net.time()`. The place has the size 1.
+@inline
 pub fn Glide3.at(mut g: Glide3, now: f64) -> Place3 {
-    let k = fade(g.beat.go(now))
-    g.off = g.off.mul(k)
-    g.off_turn = NO_TURN.mix(g.off_turn, k)
+    let dt = g.beat.go(now)
+    let has_pos = g.off.x != 0.0 || g.off.y != 0.0 || g.off.z != 0.0
+    let has_rot = g.off_turn.x != 0.0 || g.off_turn.y != 0.0 || g.off_turn.z != 0.0
+    if has_pos || has_rot {
+        let k = fade(dt)
+        if has_pos {
+            g.off = g.off.mul(k)
+            if g.off.dot(g.off) < 1.0e-12 { g.off = NO_POINT }
+        }
+        if has_rot {
+            g.off_turn = NO_TURN.mix(g.off_turn, k)
+            let r2 = g.off_turn.x * g.off_turn.x + g.off_turn.y * g.off_turn.y + g.off_turn.z * g.off_turn.z
+            if r2 < 1.0e-12 {
+                g.off_turn = NO_TURN
+                has_rot = false
+            }
+        }
+    }
     let (at, turn) = g.raw()
-    Place3 { at: at.add(g.off), turn: turn.then(g.off_turn).unit() }
+    let out_turn = if has_rot { turn.then(g.off_turn).unit() } else { turn }
+    Place3 { at: at.add(g.off), turn: out_turn }
 }
 /// How quickly it moves, in units a second: for the animation of a walk.
 pub fn Glide3.speed(g: Glide3) -> V3 {
@@ -225,10 +259,12 @@ pub fn Glide3.delay(g: Glide3) -> f32 { g.beat.delay.to_f32() }
 @inline
 fn fair(v: f32) -> bool { std.f32.abs(v) < 1.0e15 }
 /// What is left of a correction after this time: a third after a tenth of a second.
-fn fade(dt: f64) -> f32 { std.f32.exp(dt.to_f32() * -11.0) }
+@inline
+fn fade(dt: f64) -> f32 { fast_exp_neg(dt.to_f32() * -11.0) }
 /// The same turn on the short way: from minus half a turn to half a turn.
+@inline
 fn short_way(a: f32) -> f32 {
-    let k = a / TAU
+    let k = a * (1.0 / TAU)
     (k - std.f32.floor(k + 0.5)) * TAU
 }
 

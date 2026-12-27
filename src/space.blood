@@ -99,6 +99,7 @@ fn Turn.sides(x: V3, y: V3, z: V3) -> Turn {
     Turn { x: (z.x + x.z) / s, y: (z.y + y.z) / s, z: s * 0.25, w: (x.y - y.x) / s }.unit()
 }
 /// First this turn, then another one.
+@inline
 pub fn Turn.then(a: Turn, b: Turn) -> Turn {
     Turn {
         x: b.w * a.x + b.x * a.w + b.y * a.z - b.z * a.y
@@ -110,12 +111,14 @@ pub fn Turn.then(a: Turn, b: Turn) -> Turn {
 /// The turn that takes this one back.
 @inline pub fn Turn.back(a: Turn) -> Turn { Turn { x: -a.x, y: -a.y, z: -a.z, w: a.w } }
 /// Turn a point or a direction.
+@inline
 pub fn Turn.apply(a: Turn, v: V3) -> V3 {
     let q = V3 { x: a.x, y: a.y, z: a.z }
     let t = q.cross(v).mul(2.0)
     v.plus(t, a.w).add(q.cross(t))
 }
 /// The same turn with length 1. Many turns after each other lose a little of it.
+@inline
 pub fn Turn.unit(a: Turn) -> Turn {
     let n = std.f32.sqrt(a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w)
     if !(n > 0.0) { return Turn {} }
@@ -123,7 +126,9 @@ pub fn Turn.unit(a: Turn) -> Turn {
     Turn { x: a.x * k, y: a.y * k, z: a.z * k, w: a.w * k }
 }
 /// A turn between this one (0) and another (1), on the short way.
+@inline
 pub fn Turn.mix(a: Turn, b: Turn, k: f32) -> Turn {
+    if a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w { return a }
     let same = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
     let to = if same < 0.0 { -k } else { k }
     let from = 1.0 - k

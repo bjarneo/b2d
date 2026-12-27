@@ -65,7 +65,16 @@ unsigned long b2d_net_seal(unsigned long k0, unsigned long k1, const unsigned ch
 	uint64_t a = k0 ^ 0x736f6d6570736575ull, b = k1 ^ 0x646f72616e646f6dull, c = k0 ^ 0x6c7967656e657261ull, d = k1 ^ 0x7465646279746573ull, m, last = (uint64_t)n << 56;
 	unsigned long i = 0;
 	for (; i + 8 <= n; i += 8) { memcpy(&m, p + i, 8); d ^= m; ROUND; a ^= m; }
-	for (unsigned k = 0; i < n; i++, k += 8) last |= (uint64_t)p[i] << k;
+	switch (n & 7) {
+	case 7: last |= (uint64_t)p[i + 6] << 48; /* fallthrough */
+	case 6: last |= (uint64_t)p[i + 5] << 40; /* fallthrough */
+	case 5: last |= (uint64_t)p[i + 4] << 32; /* fallthrough */
+	case 4: last |= (uint64_t)p[i + 3] << 24; /* fallthrough */
+	case 3: last |= (uint64_t)p[i + 2] << 16; /* fallthrough */
+	case 2: last |= (uint64_t)p[i + 1] << 8;  /* fallthrough */
+	case 1: last |= (uint64_t)p[i];
+	case 0: break;
+	}
 	d ^= last; ROUND; a ^= last;
 	c ^= 0xff; ROUND; ROUND; ROUND;
 	return a ^ b ^ c ^ d;
@@ -136,13 +145,13 @@ static void send_all(Net *n, const unsigned char *from, unsigned long size, cons
 	while (i < count) {
 		unsigned k = 0;
 		int sent;
-		memset(m, 0, sizeof m);
 		for (; k < BATCH && i + k < count; k++) {
 			const Slip *s = list + i + k;
 			int fits = s->at <= size && s->len <= size - s->at;
 			to[k] = (struct sockaddr_in){ .sin_family = AF_INET, .sin_port = htons((uint16_t)s->port), .sin_addr.s_addr = htonl(s->ip) };
 			v[k] = (struct iovec){ (void *)(from + (fits ? s->at : 0)), fits ? s->len : 0 };
 			m[k].msg_hdr = (struct msghdr){ .msg_name = to + k, .msg_namelen = sizeof to[k], .msg_iov = v + k, .msg_iovlen = 1 };
+			m[k].msg_len = 0;
 		}
 		sent = sendmmsg(n->fd, m, k, 0);
 		if (sent > 0) i += (unsigned)sent;
@@ -214,15 +223,17 @@ unsigned long b2d_net_take(unsigned long net, unsigned char *to, unsigned long s
 	struct sockaddr_in from[BATCH];
 	union { struct cmsghdr h; char room[CMSG_SPACE(sizeof(struct timespec))]; } c[BATCH];
 	unsigned k = 0, out = 0;
-	double now = b2d_net_now(), apart = now - clock_of(CLOCK_REALTIME);
+	double now = b2d_net_now();
 	int got;
 	if (n->is_bad) on_time(n, now);
-	memset(m, 0, sizeof m);
 	for (; k < BATCH && k < count && (k + 1ul) * SLOT <= size; k++) {
 		v[k] = (struct iovec){ to + k * SLOT, SLOT };
 		m[k].msg_hdr = (struct msghdr){ .msg_name = from + k, .msg_namelen = sizeof from[k], .msg_iov = v + k, .msg_iovlen = 1, .msg_control = c + k, .msg_controllen = sizeof c[k] };
+		m[k].msg_len = 0;
 	}
 	do got = recvmmsg(n->fd, m, k, MSG_DONTWAIT, 0); while (got < 0 && errno == EINTR);
+	if (got <= 0) return 0;
+	double apart = now - clock_of(CLOCK_REALTIME);
 	for (int i = 0; i < got; i++) {
 		struct cmsghdr *h = CMSG_FIRSTHDR(&m[i].msg_hdr);
 		double when = now;

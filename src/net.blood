@@ -170,6 +170,10 @@ pub linear struct Net {
     priv secret_too: u64
     /// The connections and the people, by their number. A guest has only the connection to the host.
     priv links: Vec<Link>
+    /// Flat open-addressed `(ip << 32) | port -> link index` lookup table for O(1) receive dispatch.
+    priv link_keys: [u64; 128]
+    priv link_idx: [u8; 128]
+    priv relay_dirty: bool
     priv folk: Vec<Person>
     priv going: Try
     /// This frame: the time of this computer, and the shared time.
@@ -261,7 +265,7 @@ pub fn Net.open(move set: Lan) -> Net needs { Host } fails { Error } {
     let tag = Wire.seal(1, 2, std.bytes.of_str(set.game))
     let now = Wire.now()
     let n = Net {
-        wire, port, set: move set, tag, party: Party {}, status: .Alone, me: 0, host: 0, id: 0, secret: Wire.random(), secret_too: Wire.random(), links: [], folk: [], going: NO_TRY
+        wire, port, set: move set, tag, party: Party {}, status: .Alone, me: 0, host: 0, id: 0, secret: Wire.random(), secret_too: Wire.random(), links: [], link_keys: [0; 128], link_idx: [0; 128], relay_dirty: false, folk: [], going: NO_TRY
         now, time: 0.0, beat: 0.016, shift: -now, shift_to: -now, took: [9.0; 16], says: [0.0; 16], answers: 0, box: Inbox { most: set.biggest * 2 + (1 << 20), ..Inbox.new() }, out: Outbox.new(), bytes: Vec.zeroed_u8(64 * 1280)
         list: Vec.filled<RawSlip>(64, RawSlip { ip: 0, port: 0, at: 0, len: 0, when: 0.0 }), m: Message.new(), sent: 0.0
         finding: false, find_nonce: 0, find_at: 0.0, find_next: 0.0, knock_at: 0, knock_next: 0.0, cards: [], cards_next: 0.0, found: [], near_next: 0.0, answers_left: 0.0
@@ -315,6 +319,8 @@ fn Net.new_game(mut n: Net) needs { Host } {
     n.me = 0
     n.host = 0
     n.links.clear()
+    n.link_keys = [0; 128]
+    n.relay_dirty = false
     n.folk.clear()
     n.heir_until = 0.0
     n.alone_until = 0.0
@@ -602,20 +608,49 @@ pub fn Net.update(mut n: Net) needs { Host } {
     n.tick()
     n.flush()
 }
+/// Rebuild the O(1) `(ip, port) -> link index` table whenever links are added or removed.
+@overflow(wrap)
+fn Net.rebuild_link_map(mut n: Net) {
+    n.link_keys = [0; 128]
+    for i in 0..n.links.len() {
+        if !n.links[i].on { continue }
+        let addr = (n.links[i].ip.to_u64() << 32) | n.links[i].port.to_u64()
+        let slot = std.hash.mix64(addr) & 127
+        while n.link_keys[slot] != 0 { slot = (slot + 1) & 127 }
+        n.link_keys[slot] = addr
+        n.link_idx[slot] = i.to_u8()
+    }
+}
+/// Look up a live connection by `(ip, port)` in O(1), or return `NOWHERE`.
+@inline @overflow(wrap)
+fn Net.find_link(n: Net, ip: u32, port: u32) -> u64 {
+    let addr = (ip.to_u64() << 32) | port.to_u64()
+    if addr == 0 { return NOWHERE }
+    let slot = std.hash.mix64(addr) & 127
+    loop {
+        let k = n.link_keys[slot]
+        if k == 0 { return NOWHERE }
+        if k == addr { return n.link_idx[slot].to_u64() }
+        slot = (slot + 1) & 127
+    }
+}
+
 /// Messages between guests wait at the host until they arrive. When too many wait, the players who sent the most of them have to
 /// wait too. So nobody can fill the memory of the host, and nobody else notices.
 fn Net.hold_floods(mut n: Net) {
-    if n.status != .Host { return }
+    if n.status != .Host || !n.relay_dirty { return }
     let (all, guests) = (0u64, 0u64)
     for i in 0..n.links.len() {
         if !n.links[i].on { continue }
         guests += 1
         all += std.num.min(n.links[i].others, n.links[i].wait.len())
     }
+    let any_gave = false
     for i in 0..n.links.len() {
-        if all < PASS_ON / 2 { n.links[i].gave = 0 }
+        if all < PASS_ON / 2 { n.links[i].gave = 0 } else if n.links[i].gave > 0 { any_gave = true }
         n.links[i].hold = all > PASS_ON && n.links[i].gave * guests > PASS_ON
     }
+    if all == 0 && !any_gave { n.relay_dirty = false }
 }
 /// Send what waits now. `update` does it too, one frame later: call this at the end of a frame, and the others get your
 /// messages sooner.
@@ -685,14 +720,12 @@ fn Net.hear(mut n: Net, s: RawSlip) needs { Host } {
     }
     if first != FRIEND { return }
     let seal = std.bytes.load_u32_le(n.bytes, from + 1).to_u64()
-    for i in 0..n.links.len() {
-        if !n.links[i].on || n.links[i].ip != s.ip || n.links[i].port != s.port { continue }
+    let i = n.find_link(s.ip, s.port)
+    if i < n.links.len() && n.links[i].on {
         // Only the other side can make this number, and one wrong bit makes another one.
         if Wire.seal(n.links[i].key ^ n.links[i].side ^ 1, n.links[i].key_too, n.bytes[from + 5..to]) & 0xFFFFFFFF != seal { return }
-        n.m.clear()
-        n.m.b.push_bytes(n.bytes[from..to])
         let k = n.box.list.len()
-        n.links[i].hear(mut n.m, s.when, s.when + n.shift, i.to_u32(), n.set.biggest, mut n.box)
+        n.links[i].hear(n.bytes[from..to], s.when, s.when + n.shift, i.to_u32(), n.set.biggest, mut n.box)
         if n.status == .Guest {
             n.heir_until = 0.0
             if n.links[i].told { n.hear_clock(i) }
@@ -729,7 +762,10 @@ fn Net.end(mut n: Net, why: Why) needs { Host } {
 /// A player went. The host tells it to the others.
 fn Net.gone(mut n: Net, who: u32, why: Why) {
     let i = who.to_u64()
-    if i < n.links.len() { n.links[i] = Link.new() }
+    if i < n.links.len() {
+        n.links[i] = Link.new()
+        n.rebuild_link_map()
+    }
     if !n.has(who) { return }
     n.folk[i].on = false
     n.box.tell(.Left, who, why)
@@ -758,7 +794,7 @@ fn Net.tell_name(mut n: Net, who: u32) {
     n.m.put_u8(S_NAME)
     n.m.put_u8(who.to_u8())
     n.m.put_text(n.folk[who.to_u64()].name)
-    for i in 0..n.links.len() { if n.links[i].on { n.links[i].pass_on(SYSTEM, n.m.b.view_of()) } }
+    for i in 0..n.links.len() { if n.links[i].on { n.links[i].pass_on(SYSTEM, n.m.b.view_of()); n.relay_dirty = true } }
 }
 fn Net.set_person(mut n: Net, who: u32, move name: str) {
     let i = who.to_u64()
@@ -809,6 +845,7 @@ fn Net.sort_out(mut n: Net, k: u64) needs { Host } {
         if h.safe {
             n.links[i].pass_on(h.from.to_u8(), n.box.bytes.view_range(from, to))
             n.links[h.from.to_u64()].gave += to - from + 2
+            n.relay_dirty = true
         } else { n.links[i].put_quick(h.from.to_u8(), stamp, n.box.bytes.view_range(from, to)) }
     }
 }
@@ -1223,6 +1260,7 @@ fn Net.hear_join(mut n: Net, s: RawSlip, nonce: u64, same: bool, fits: bool) nee
     if i >= MOST_PLAYERS { return }
     while n.links.len() <= i { n.links.push(Link.new()) }
     n.links[i] = Link.start(s.ip, s.port, nonce, Wire.random(), Wire.random(), 0, n.now)
+    n.rebuild_link_map()
     n.welcome(i)
     n.tell_party(i)
     // Who is there, and who came.
@@ -1271,6 +1309,7 @@ fn Net.hear_welcome(mut n: Net, s: RawSlip) needs { Host } {
     n.party = Party {}
     while n.links.len() <= host.to_u64() { n.links.push(Link.new()) }
     n.links[host.to_u64()] = Link.start(s.ip, s.port, nonce, key, key_too, 1, n.now)
+    n.rebuild_link_map()
     n.set_person(me, n.set.name.clone())
     n.shift = time.to_f64() / 1000000.0 + std.f64.clamp(s.when - sent, 0.0, 1.0) * 0.5 - s.when
     n.shift_to = n.shift
@@ -1327,10 +1366,12 @@ fn Net.next_reign(mut n: Net, why: Why) needs { Host } {
     n.box.tell(.NewHost, n.host, .Left)
     if n.host != n.me {
         n.links[n.host.to_u64()] = n.heir_link(n.host, n.me, 1)
+        n.rebuild_link_map()
         n.heir_until = n.now + 3.0
         return
     }
     for i in 0..n.folk.len() { if n.folk[i].on && i != n.me.to_u64() { n.links[i] = n.heir_link(n.me, i.to_u32(), 0) } }
+    n.rebuild_link_map()
     n.status = .Host
     n.shift_to = n.shift
     n.id = Wire.random()

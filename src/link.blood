@@ -240,14 +240,16 @@ fn Link.is_lost(l: Link, p: Chunk, now: f64) -> bool {
 /// Make the packets of this moment. `shared` is the shared time.
 @overflow(wrap)
 fn Link.pack(mut l: Link, now: f64, shared: f64, asks: bool, mut o: Outbox) needs { Host } {
-    let quick_at: u64 = 0
     let quick_len = l.quick.len()
+    let ask = asks && now >= l.ask_next
+    let quiet = now - l.spoke > 0.1
+    let end0 = l.gone + l.wait.len()
+    if quick_len == 0 && l.cut == end0 && l.first == l.next && !l.owe && !ask && !quiet && l.asked == 0 { return }
+    let quick_at: u64 = 0
     let stamp = to_stamp(shared)
     // The next piece that may have to go again.
     let again = l.first
     let left = 96u32
-    let ask = asks && now >= l.ask_next
-    let quiet = now - l.spoke > 0.1
     let first = true
     loop {
         while ahead(l.next, again) > 0 && (l.pieces[(again & 255).to_u64()].there || !l.is_lost(l.pieces[(again & 255).to_u64()], now)) { again += 1 }
@@ -383,15 +385,34 @@ fn Link.put_ack(l: Link, mut to: std.bytes.Bytes) {
     to.set(n_at, (to.len() - n_at - 1).to_u8())
 }
 
+/// Zero-copy cursor over an incoming UDP packet slice.
+@derive(Copy)
+struct Packet { at: u64, bad: bool }
+@inline @overflow(wrap)
+fn Packet.go(mut p: Packet, b: [u8], n: u64) -> Option<u64> {
+    let at = p.at
+    if n <= b.len() - at {
+        p.at = at + n
+        return .Some(at)
+    }
+    p.at = b.len()
+    p.bad = true
+    .None
+}
+@inline fn Packet.u8(mut p: Packet, b: [u8]) -> u8 { if p.go(b, 1) is .Some(at) { b[at] } else { 0 } }
+@inline fn Packet.u16(mut p: Packet, b: [u8]) -> u16 { if p.go(b, 2) is .Some(at) { std.bytes.load_u16_le(b, at) } else { 0 } }
+@inline fn Packet.u64(mut p: Packet, b: [u8]) -> u64 { if p.go(b, 8) is .Some(at) { std.bytes.load_u64_le(b, at) } else { 0 } }
+
 /// Read a packet whose seal is right. Nothing in it can hurt: each number is checked before it is used.
 @overflow(wrap)
-fn Link.hear(mut l: Link, mut m: Message, when: f64, shared: f64, from: u32, biggest: u64, mut to: Inbox) {
+fn Link.hear(mut l: Link, b: [u8], when: f64, shared: f64, from: u32, biggest: u64, mut to: Inbox) {
     l.heard = std.f64.max(l.heard, when)
     l.in_packets += 1
-    l.in_bytes += m.len()
-    let _ = m.go(5)
-    let id = widen(m.u16(), l.got)
-    let stamp = m.u16()
+    l.in_bytes += b.len()
+    let p = Packet { at: 0, bad: false }
+    let _ = p.go(b, 5)
+    let id = widen(p.u16(b), l.got)
+    let stamp = p.u16(b)
     let after = ahead(id, l.got)
     if after > 0 {
         l.stamp = stamp
@@ -406,14 +427,14 @@ fn Link.hear(mut l: Link, mut m: Message, when: f64, shared: f64, from: u32, big
     }
     l.count += 1
     let newest = after > 0
-    while m.left() > 0 {
-        match m.u8() {
-            F_ACK => l.hear_ack(mut m, when, shared)
+    while p.at < b.len() {
+        match p.u8(b) {
+            F_ACK => l.hear_ack(mut p, b, when, shared)
             F_ASK_TIME => {
-                let asked = m.u64()
-                let ping = m.u16()
-                let loss = m.u8()
-                if newest && m.ok() {
+                let asked = p.u64(b)
+                let ping = p.u16(b)
+                let loss = p.u8(b)
+                if newest && !p.bad {
                     l.asked = asked
                     l.asked_at = shared
                     l.ping = ping.to_f32() / 10000.0
@@ -421,63 +442,63 @@ fn Link.hear(mut l: Link, mut m: Message, when: f64, shared: f64, from: u32, big
                 }
             }
             F_SAY_TIME => {
-                let t0 = m.u64()
-                let t1 = m.u64()
-                let t2 = m.u64()
-                let loss = m.u8()
+                let t0 = p.u64(b)
+                let t1 = p.u64(b)
+                let t2 = p.u64(b)
+                let loss = p.u8(b)
                 // 50 bits of microseconds are 35 years.
-                if m.ok() && (t0 | t1 | t2) >> 50 == 0 {
+                if !p.bad && (t0 | t1 | t2) >> 50 == 0 {
                     l.told = true
                     l.told_t = [t0.to_f64() / 1000000.0, t1.to_f64() / 1000000.0, t2.to_f64() / 1000000.0, when]
                     l.loss_there = loss.to_f32() / 255.0
                 }
             }
             F_BYE => {
-                let why = Why.of(m.u8())
-                let after = m.u8()
-                if m.ok() {
+                let why = Why.of(p.u8(b))
+                let after = p.u8(b)
+                if !p.bad {
                     l.bye = .Some(why)
                     l.after = after.to_u32()
                     return
                 }
             }
             F_PIECE => {
-                let piece = widen(m.u16(), l.want)
-                let n = m.u16().to_u64()
-                if m.go(n) is .Some(at) {
+                let piece = widen(p.u16(b), l.want)
+                let n = p.u16(b).to_u64()
+                if p.go(b, n) is .Some(at) {
                     if n == 0 || n > PIECE { l.broken = true }
-                    if !l.broken { l.hear_piece(piece, m.b.view_range(at, at + n), when, from, biggest, mut to) }
+                    if !l.broken { l.hear_piece(piece, b[at..at + n], when, from, biggest, mut to) }
                 }
             }
             F_QUICK => {
-                let route = m.u8()
-                let stamp = m.u16()
-                let n = m.u16().to_u64()
-                if m.go(n) is .Some(at) {
-                    if newest { to.put(from, route, false, from_stamp(stamp, shared), m.b.view_range(at, at + n)) }
+                let route = p.u8(b)
+                let stamp = p.u16(b)
+                let n = p.u16(b).to_u64()
+                if p.go(b, n) is .Some(at) {
+                    if newest { to.put(from, route, false, from_stamp(stamp, shared), b[at..at + n]) }
                 }
             }
             F_PART => {
-                let route = m.u8()
-                let stamp = m.u16()
-                let n = m.u16().to_u64()
-                let id = m.u8()
-                let i = m.u8().to_u64()
-                let many = m.u8().to_u64()
-                if m.go(n) is .Some(at) {
-                    l.hear_part(route, stamp, id, i, many, m.b.view_range(at, at + n), shared, from, mut to)
+                let route = p.u8(b)
+                let stamp = p.u16(b)
+                let n = p.u16(b).to_u64()
+                let id = p.u8(b)
+                let i = p.u8(b).to_u64()
+                let many = p.u8(b).to_u64()
+                if p.go(b, n) is .Some(at) {
+                    l.hear_part(route, stamp, id, i, many, b[at..at + n], shared, from, mut to)
                 }
             }
             F_PINGS => {
-                let n = m.u8().to_u64() * 4
-                if m.go(n) is .Some(at) {
-                    if newest { to.put(from, PINGS, false, 0.0, m.b.view_range(at, at + n)) }
+                let n = p.u8(b).to_u64() * 4
+                if p.go(b, n) is .Some(at) {
+                    if newest { to.put(from, PINGS, false, 0.0, b[at..at + n]) }
                 }
             }
             _ => { l.broken = true }
         }
         // The seal was right, so the other side made this packet, and no accident did.
-        if l.broken || !m.ok() {
+        if l.broken || p.bad {
             l.broken = true
             return
         }
@@ -486,10 +507,10 @@ fn Link.hear(mut l: Link, mut m: Message, when: f64, shared: f64, from: u32, big
 
 /// The other side has these pieces.
 @overflow(wrap)
-fn Link.hear_ack(mut l: Link, mut m: Message, when: f64, shared: f64) {
-    let there_at = when + from_stamp(m.u16(), shared) - shared
-    let want = widen(m.u16(), l.first)
-    let bytes = m.u8().to_u32()
+fn Link.hear_ack(mut l: Link, mut p: Packet, b: [u8], when: f64, shared: f64) {
+    let there_at = when + from_stamp(p.u16(b), shared) - shared
+    let want = widen(p.u16(b), l.first)
+    let bytes = p.u8(b).to_u32()
     if ahead(l.next, want) < 0 || bytes > 32 {
         // It cannot have what never left. An old packet can say less than what is known.
         l.broken = true
@@ -501,7 +522,7 @@ fn Link.hear_ack(mut l: Link, mut m: Message, when: f64, shared: f64) {
         l.first += 1
     }
     for i in 0..bytes {
-        let bits = m.u8()
+        let bits = p.u8(b)
         for k in 0..8u32 {
             let id = want + 1 + i * 8 + k
             if bits & (1 << k.to_u8()) != 0 && ahead(id, l.first) >= 0 && ahead(l.next, id) > 0 { l.arrived(id, when) }
@@ -705,21 +726,19 @@ fn Pair.turn(mut p: Pair, bad: BadNet) needs { Host } {
     p.now += p.dt
     p.a.beat = p.dt
     p.b.beat = p.dt
-    let m = Message.new()
     for side in 0..2u32 {
         let i: u64 = 0
         while i < (if side == 0 { p.to_a.len() } else { p.to_b.len() }) {
             let due = if side == 0 { p.to_a[i].0 } else { p.to_b[i].0 }
             if due > p.now { i += 1; continue }
-            m.clear()
             if side == 0 {
-                m.b.push_bytes(p.to_a[i].1)
+                let pkt = p.to_a[i].1.clone()
                 let _ = try p.to_a.remove(i)
-                p.a.hear(mut m, due, due, 0, 1 << 22, mut p.box_a)
+                p.a.hear(pkt, due, due, 0, 1 << 22, mut p.box_a)
             } else {
-                m.b.push_bytes(p.to_b[i].1)
+                let pkt = p.to_b[i].1.clone()
                 let _ = try p.to_b.remove(i)
-                p.b.hear(mut m, due, due, 0, 1 << 22, mut p.box_b)
+                p.b.hear(pkt, due, due, 0, 1 << 22, mut p.box_b)
             }
         }
         let o = Outbox.new()
@@ -825,7 +844,7 @@ test "a friend who sends rubbish hurts nobody" {
                     m.b.push_u16_le((if r.chance(0.97) { n } else { r.below(65536) }).to_u16())
                     for _ in 0..n { m.b.push_byte(r.below(if r.chance(0.8) { 20 } else { 256 }).to_u8()) }
                 } else { nonsense(mut r, mut m.b) }
-                l.hear(mut m, now, now, 0, 100000, mut box)
+                l.hear(m.bytes(), now, now, 0, 100000, mut box)
                 l.count_loss(now)
                 // It keeps no more than what came, whatever the length said.
                 assert l.msg.len() <= 40 * 200 && l.parts.cap() <= PARTS * PIECE * 2
