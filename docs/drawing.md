@@ -162,7 +162,7 @@ g.text("Press Enter", 20.0, 80.0)
 
 Each frame starts with the font of b2d, in size 16. `text_width`, `text_height` and `line_height` measure text in the current font.
 
-Text stays sharp when you zoom.
+Text stays sharp when you zoom. Repeated text keeps its quads from frame to frame — even when it moves or scrolls across the screen, b2d shifts the cached quads instead of shaping the text again.
 
 ## Move, turn and zoom
 

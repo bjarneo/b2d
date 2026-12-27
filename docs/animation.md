@@ -79,4 +79,4 @@ while g.next() {
 
 ## What it costs
 
-100,000 sprites: 9 ns for one step, and 9 ns to draw one. A spring takes 37 ns. `blood run bench.sprite.main --release` measures it.
+`Sprite` (24 bytes) and `Spring` (20 bytes) are small values you can keep in flat lists of tens of thousands. `Sprite.step` tracks its current frame and skips event scans while a clip stays on the same picture; `Spring.step` evaluates the exact damped harmonic solution directly without frame-rate drift. `blood run bench.sprite.main --release` measures 100,000 sprites and springs on your computer.

@@ -107,4 +107,4 @@ A map of 1000 by 1000 cells with three layers, in a window of 1920 by 1080:
 | Draw it so small that all of it is in the picture | 0.44 ms |
 | Find the walls, and join 495,000 solid cells to 16,000 boxes | 11 ms |
 
-The graphics card keeps the tiles in blocks of 64 by 64 cells. `set_tile` makes one block again, so change as many cells as you want in a frame, but not cells in many blocks. Animated tiles are drawn one by one. `blood run bench.map.main --release` measures it.
+The graphics card keeps the tiles in blocks of 64 by 64 cells. `set_tile` only marks the single block that changed, so change as many cells as you want in a frame, but not cells in many blocks. `find_walls` and `boxes` scan 64 cells at a time using bitmasks. Animated tiles are drawn one by one. `blood run bench.map.main --release` measures it.

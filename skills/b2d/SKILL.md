@@ -135,7 +135,7 @@ B2D_SIZE=640x360 B2D_FILM=600:/dev/stdout SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_D
 
 ## Speed
 
-`g.stats()` has `quads` and `draws` of the last frame, and `work` and `took` in milliseconds. `g.frame_rate(30.0)` limits the frames to save power. `draws` must stay small. `clip`, `shader`, `begin_canvas` and the blend modes `.Multiply`, `.Screen`, `.Replace` and `.Inside` each start a new order, so group what uses them. Always measure with `blood run --release`.
+`g.stats()` has `quads` and `draws` of the last frame, and `work` and `took` in milliseconds. `g.frame_rate(30.0)` limits the frames to save power. `draws` must stay small. `clip`, `shader`, `begin_canvas` and the blend modes `.Multiply`, `.Screen`, `.Replace` and `.Inside` each start a new order, so group what uses them. Always measure with `blood run --release`. For pure-processor benchmarks across every subsystem, run `blood run bench.engine.main --release` or compare two commits with `python3 tools/speed.py OLD NEW engine`.
 
 ## Share
 

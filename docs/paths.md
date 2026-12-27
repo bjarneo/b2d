@@ -114,4 +114,4 @@ A world of 512 by 64 by 512 blocks with hills and trees:
 | A `BlockFlow` for the whole world | 35 ms, or 0.7 ms in each of 51 frames |
 | 1000 figures ask for the next place | 0.044 ms |
 
-`blood run bench.path.main --release` measures it. These are the middle values of 200 ways. For a goal that is very far away, first go to a place between.
+`blood run bench.path.main --release` measures it. These are the middle values of 200 ways. When every open cell of a `Paths` grid has cost `1`, b2d automatically uses Jump Point Search over 64-bit wall bitboards, making open rooms and corridors much faster than weighted terrain. For a goal that is very far away, first go to a place between.

@@ -237,7 +237,7 @@ In milliseconds for one step of 1/60 second, on a Ryzen 5 2600X from 2018:
 | 10,000 long rays over ground | 2.87 | 0.81 |
 | 10,000 long rays over blocks | 16.68 | 4.84 |
 
-The first three and the walkers are the middle one of 240 to 600 steps. The places of 5,000 bodies in one call take 0.03 ms. To change 10,000 blocks takes 0.7 ms.
+The first three and the walkers are the middle one of 240 to 600 steps. Long rays over block worlds march chunk by chunk in front-to-back order, skipping empty and all-solid 4×4×4 sub-cubes in one step, and `w.places` updates thousands of body transforms in a few microseconds.
 
 A game that uses physics in 3D becomes 1.4 MB larger. Other games stay as small as before.
 

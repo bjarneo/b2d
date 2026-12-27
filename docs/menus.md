@@ -129,7 +129,7 @@ g.patch(wood, 20.0, 20.0, 300.0, 90.0)
 
 ## What it costs
 
-500 parts, all in sight with their texts, take 0.06 ms for each frame, and no memory. A part that is at rest keeps its quads, and b2d only copies them. `blood run bench.menu.main --release` measures it.
+500 parts, all in sight with their texts, take 0.06 ms for each frame, and no memory. A part that is at rest keeps its quads — even while scrolling or sliding across the screen, b2d shifts those cached quads instead of building them again. `blood run bench.menu.main --release` measures it.
 
 ## Good to know
 

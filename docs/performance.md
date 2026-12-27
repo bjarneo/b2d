@@ -54,9 +54,10 @@ So:
 ## Cheap things
 
 - A circle costs the same as a box, in each size. It has no triangles.
-- A letter costs the same as an image, if the text is the same as in the last frame. A new text costs about four images for each letter.
+- A letter costs the same as an image when the text appeared in an earlier frame — even when the text scrolls or moves across the screen, because b2d shifts the cached quads instead of re-shaping it.
+- Menu parts at rest (buttons, switches, sliders, choices and cells) keep their quads the same way, so scrolling a menu or drawing repeated labels allocates no memory.
 - The camera, and a turned or scaled image, cost no more than a straight one: the graphics card turns it.
-- An `Image`, a `Font` and a `Body` are small handles. Copy them freely.
+- An `Image`, a `Font`, a `Sound`, a `Body`, a `Sprite` and a `Spring` are small values. Copy them freely.
 
 ## Load before the loop
 
@@ -130,17 +131,40 @@ These things keep a scene quick on a handheld:
 
 b2d compiles a program when a scene uses a combination of looks for the first time. Draw one frame with everything before the game starts, so that this does not stop the game later.
 
+## Other subsystems
+
+- **Pathfinding.** Keep open cells at cost `1` when you do not need weighted terrain: `Paths` then switches to Jump Point Search automatically and skips open corridors 64 cells at a time. When many figures share a goal, use `Flow` or `BlockFlow`, and spread rebuilds across frames with `begin` and `work`.
+- **Maps.** `set_tile` only rebuilds the 64×64 block containing the changed cell, so batch edits inside the same region when possible. `find_walls` and `boxes` scan 64 cells at a time.
+- **2D shadows.** `Night` caches each lamp's shadow map and only recasts when the lamp moves or a wall within its reach changes. Lower `night.detail` to `0.33` on small graphics chips.
+- **3D physics.** Fetch transforms for many bodies in one call with `w.places`, cast batches of lines with `w.rays`, and load block worlds with `w.set_piece`. For `World3.open_wide`, pick fewer cores than the computer has.
+- **Sound.** Call `echo_sound` once when loading a level, never inside the frame loop. Open large music files ahead of time with `prepare_music`.
+- **Multiplayer.** Reuse one `b2d.Message` with `clear()` instead of making a new one per frame. Send frequent position updates with `quick_all` below 1,100 bytes so they stay in a single packet.
+
 ## Compare
 
-These programs measure your own computer. Close other programs first.
+These programs measure your own computer. Close other programs first, and always run with `--release`.
 
-- `blood run bench.main --release` prints the time of each drawing function, without the graphics card.
-- `blood run bench.world.main --release` prints the time of whole frames with 200,000 things.
-- `blood run bench.million.main --release` draws one million things, and prints the time of each frame.
-- `blood run bench.scene.main --release` prints the time of 14 scenes in 3D. A number after `--` runs only that scene.
-- `blood run bench.light.main --release` prints what lamps, surfaces, water and effects cost.
-- `blood run bench.models.main --release` shows what `tidy` does. With files after `--`, it prints how long each model takes to load.
-- `python3 tools/speed.py OLD NEW` builds two versions of b2d and compares these scenes.
+| Command | What it measures |
+|---|---|
+| `blood run bench.main --release` | Individual 2D drawing calls on the processor |
+| `blood run bench.engine.main --release` | Pure processor cost across 2D calls, 3D culling/sorting/occlusion/particles, 2D shadow raycasting, noise, 2D physics, and audio |
+| `blood run bench.world.main --release` | Whole frames with 200,000 moving things, layers, and particles |
+| `blood run bench.million.main --release` | One million moving things in one frame |
+| `blood run bench.scene.main --release` | 14 scenes in 3D (pass a number after `--` for one scene) |
+| `blood run bench.light.main --release` | Cost of 3D lamps, real surfaces, water, and effects |
+| `blood run bench.models.main --release` | `Shape3.tidy`, or model loading times when given files after `--` |
+| `blood run bench.solid3.main --release` | 3D physics: pyramids, falling piles, walkers, ground and block rays, and block edits across core counts |
+| `blood run bench.sprite.main --release` | 100,000 animated sprites, events, and springs |
+| `blood run bench.map.main --release` | 1000×1000 tilemap edits, wall extraction, box merging, and camera pan |
+| `blood run bench.path.main --release` | 2D `Paths`/`Flow` and 3D `Blocks`/`BlockFlow` across 512×512 worlds |
+| `blood run bench.night.main --release` | 100 lamps and 500 shadow-casting boxes, still and moving |
+| `blood run bench.menu.main --release` | 500 menu parts, million-row lists, and per-widget cost and allocations |
+| `B2D_NET=here blood run bench.net.main --release` | 2 to 32 players at 60 fps, message throughput, `Message`, and `Glide3` |
+
+To compare two commits back-to-back on the same machine:
+
+- `python3 tools/speed.py OLD NEW` compares the 3D scenes (`45` or `es` selects OpenGL 4.5 or ES 3.1).
+- `python3 tools/speed.py OLD NEW engine` compares all pure-processor subsystems in `bench.engine.main`.
 
 The graphics card works at the same time as your code. So `work` can be small while the card is still busy. To measure both, draw some hundred frames, call `g.finish()`, and divide the time by the number of frames.
 

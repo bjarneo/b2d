@@ -97,7 +97,7 @@ if g.prepare_music("art/fight.ogg") { g.play_music("art/fight.ogg")? }
 
 ## Echo
 
-`echo_sound` makes a copy of a sound with the echo of a room. It is slow work, so do it once for each sound.
+`echo_sound` makes a copy of a sound with the echo of a room. It runs on the processor using SIMD-parallel comb filters — a few milliseconds for a short sound, so still call it once when loading rather than in the loop.
 
 ```blood
 let step = g.load_sound("art/step.wav")?

@@ -272,6 +272,16 @@ Both must be on the same network. A phone on mobile data is not.
 - **Large networks** with more than 254 addresses, and networks with more than one part: b2d does not ask all of them. Use `join_at` with the address that `n.address()` shows at the host.
 - **A VPN** can take all packets for itself. Turn it off on both sides.
 
+## What it costs
+
+Packets arrive and leave in batches (`recvmmsg`/`sendmmsg`), each incoming packet finds its connection in O(1) via an `(ip, port)` table and is parsed directly in place without copying, and `Glide` / `Glide3` skip decay math once an offset settles. Even a 32-player host at 60 frames a second spends only a fraction of a millisecond per frame on networking, mostly inside the operating system's socket calls.
+
+Measure your own computer with:
+
+```sh
+B2D_NET=here blood run bench.net.main --release
+```
+
 ## What it cannot do
 
 - It is for one network at home or at work, not for the internet.
