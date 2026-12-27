@@ -359,58 +359,197 @@ fn Deck.feed(mut d: Deck, mut piece: Vec<i16>) needs { Host } {
     }
 }
 
+/// Run all 8 comb filters in parallel across two `f32x4` SIMD lanes so the 1-sample feedback
+/// dependency (`low = v * inv_soft + low * soft`) overlaps across all 8 rings simultaneously.
+@inline
+fn comb8_span(
+    mut r0: [f32], mut r1: [f32], mut r2: [f32], mut r3: [f32]
+    mut r4: [f32], mut r5: [f32], mut r6: [f32], mut r7: [f32]
+    x: [f32], has_x: bool, mut w: [f32]
+    lo0_in: simd<f32, 4>, lo1_in: simd<f32, 4>
+    soft4: simd<f32, 4>, inv_soft4: simd<f32, 4>, keep0: simd<f32, 4>, keep1: simd<f32, 4>
+) -> (simd<f32, 4>, simd<f32, 4>) {
+    let lo0 = lo0_in
+    let lo1 = lo1_in
+    let n = w.len()
+    if has_x {
+        for j in 0..n {
+            let v0 = std.simd.f32x4.from_array([r0[j], r1[j], r2[j], r3[j]])
+            let v1 = std.simd.f32x4.from_array([r4[j], r5[j], r6[j], r7[j]])
+            lo0 = v0 * inv_soft4 + lo0 * soft4
+            lo1 = v1 * inv_soft4 + lo1 * soft4
+            let xv = std.simd.f32x4.splat(x[j])
+            let o0 = (xv + lo0 * keep0).to_array()
+            let o1 = (xv + lo1 * keep1).to_array()
+            r0[j] = o0[0]; r1[j] = o0[1]; r2[j] = o0[2]; r3[j] = o0[3]
+            r4[j] = o1[0]; r5[j] = o1[1]; r6[j] = o1[2]; r7[j] = o1[3]
+            let s = (v0 + v1).to_array()
+            w[j] = (s[0] + s[1] + s[2] + s[3]) * 0.065
+        }
+    } else {
+        for j in 0..n {
+            let v0 = std.simd.f32x4.from_array([r0[j], r1[j], r2[j], r3[j]])
+            let v1 = std.simd.f32x4.from_array([r4[j], r5[j], r6[j], r7[j]])
+            lo0 = v0 * inv_soft4 + lo0 * soft4
+            lo1 = v1 * inv_soft4 + lo1 * soft4
+            let o0 = (lo0 * keep0).to_array()
+            let o1 = (lo1 * keep1).to_array()
+            r0[j] = o0[0]; r1[j] = o0[1]; r2[j] = o0[2]; r3[j] = o0[3]
+            r4[j] = o1[0]; r5[j] = o1[1]; r6[j] = o1[2]; r7[j] = o1[3]
+            let s = (v0 + v1).to_array()
+            w[j] = (s[0] + s[1] + s[2] + s[3]) * 0.065
+        }
+    }
+    (lo0, lo1)
+}
+@inline
+fn allpass_span(mut r: [f32], mut w: [f32]) {
+    let n = r.len()
+    for j in 0..n {
+        let v = r[j]
+        let x = w[j]
+        r[j] = x + v * 0.5
+        w[j] = v - x * 0.5
+    }
+}
+
 /// The same sound in a room, with its echo. This is slow work, so do it once for each sound.
 pub fn Game.echo_sound(mut g: Game, s: Sound, room: Room) -> Sound {
     let from = s.at.to_u64()
     let rate = g.audio.sounds[from].rate
     let hz = rate.to_f32()
     let old = g.audio.sounds[from].data.len()
-    let n = old + (hz * std.f32.min(std.f32.max(room.long, 0.05), 10.0)).to_u64() * 2
-    let wet = Vec.filled<f32>(n, 0.0)
+    let long = std.f32.min(std.f32.max(room.long, 0.05), 10.0)
+    let n = old + (hz * long).to_u64() * 2
     let soft = std.f32.min(std.f32.max(room.soft, 0.0), 1.0) * 0.7
-    // Eight rings throw the sound around. They are a little longer on the right, so the echo is wide.
+    let soft4 = std.simd.f32x4.splat(soft)
+    let inv_soft4 = std.simd.f32x4.splat(1.0 - soft)
+    let echo = room.echo
+    let inv_fade = 5.0 / hz
+    let fade_samples = (hz * 0.2).to_u64() + 2
+    let fade_start = if n > fade_samples { n - fade_samples } else { 0 }
+    let out = Vec.filled<i16>(n, 0)
+    // Process each stereo channel in 512-sample L1-resident blocks, fusing 8 SIMD-parallel combs,
+    // 3 allpasses, and output conversion without allocating a full-length intermediate `wet` buffer.
+    let x_blk: [f32; 512] = [0.0; 512]
+    let wet_blk: [f32; 512] = [0.0; 512]
+    let max_m = (hz * (RINGS[7] + 0.0005)).to_u64() + 1
+    let r0 = Vec.filled<f32>(max_m, 0.0)
+    let r1 = Vec.filled<f32>(max_m, 0.0)
+    let r2 = Vec.filled<f32>(max_m, 0.0)
+    let r3 = Vec.filled<f32>(max_m, 0.0)
+    let r4 = Vec.filled<f32>(max_m, 0.0)
+    let r5 = Vec.filled<f32>(max_m, 0.0)
+    let r6 = Vec.filled<f32>(max_m, 0.0)
+    let r7 = Vec.filled<f32>(max_m, 0.0)
+    let ap_rings: Vec<f32> = []
     for side in 0..2u64 {
-        for k in 0..RINGS.len() {
+        let frames = if n > side { (n - side + 1) / 2 } else { 0 }
+        let src_frames = if old > side { (old - side + 1) / 2 } else { 0 }
+        let cm: [u64; 8] = [0; 8]
+        let cp: [u64; 8] = [0; 8]
+        let ck: [f32; 8] = [0.0; 8]
+        for k in 0..8u64 {
             let m = (hz * (RINGS[k] + side.to_f32() * 0.0005)).to_u64() + 1
-            let ring = Vec.filled<f32>(m, 0.0)
-            // After `long` seconds, a thousandth is left.
-            let keep = std.f32.pow(0.001, m.to_f32() / hz / std.f32.max(room.long, 0.05))
-            let (p, low) = (0u64, 0.0f32)
-            let i = side
-            while i < n {
-                let v = ring[p]
-                low = v + (low - v) * soft
-                let x: f32 = if i < old { g.audio.sounds[from].data[i].to_f32() } else { 0.0 }
-                ring[p] = x + low * keep
-                p += 1
-                if p == m { p = 0 }
-                wet[i] += v * 0.065
-                i += 2
-            }
+            cm[k] = m
+            ck[k] = std.f32.pow(0.001, m.to_f32() / hz / std.f32.max(room.long, 0.05))
         }
-        // Three short rings make one soft tail of the many echoes.
-        for k in 0..SPREADS.len() {
+        if side == 1 {
+            for j in 0..cm[0] { r0[j] = 0.0 }
+            for j in 0..cm[1] { r1[j] = 0.0 }
+            for j in 0..cm[2] { r2[j] = 0.0 }
+            for j in 0..cm[3] { r3[j] = 0.0 }
+            for j in 0..cm[4] { r4[j] = 0.0 }
+            for j in 0..cm[5] { r5[j] = 0.0 }
+            for j in 0..cm[6] { r6[j] = 0.0 }
+            for j in 0..cm[7] { r7[j] = 0.0 }
+        }
+        let keep0 = std.simd.f32x4.from_array([ck[0], ck[1], ck[2], ck[3]])
+        let keep1 = std.simd.f32x4.from_array([ck[4], ck[5], ck[6], ck[7]])
+        let lo0 = std.simd.f32x4.splat(0.0)
+        let lo1 = std.simd.f32x4.splat(0.0)
+        let am: [u64; 3] = [0; 3]
+        let ao: [u64; 3] = [0; 3]
+        let ap: [u64; 3] = [0; 3]
+        let total_ap: u64 = 0
+        for k in 0..3u64 {
             let m = (hz * SPREADS[k]).to_u64() + 1
-            let ring = Vec.filled<f32>(m, 0.0)
-            let p: u64 = 0
-            let i = side
-            while i < n {
-                let v = ring[p]
-                let x = wet[i]
-                ring[p] = x + v * 0.5
-                wet[i] = v - x * 0.5
-                p += 1
-                if p == m { p = 0 }
-                i += 2
-            }
+            am[k] = m
+            ao[k] = total_ap
+            total_ap += m
         }
-    }
-    let out: Vec<i16> = Vec.with_capacity(n)
-    for i in 0..n {
-        let x: f32 = if i < old { g.audio.sounds[from].data[i].to_f32() } else { 0.0 }
-        // The last part ends in silence.
-        let end = std.f32.min(1.0, (n - i).to_f32() / hz * 5.0)
-        out.push(std.f32.min(32767.0, std.f32.max(-32768.0, (x + wet[i] * room.echo) * end)).to_i16())
+        if ap_rings.len() < total_ap { ap_rings = Vec.filled<f32>(total_ap, 0.0) } else { for i in 0..total_ap { ap_rings[i] = 0.0 } }
+        let blk: u64 = 0
+        while blk < frames {
+            let len = least(512, frames - blk)
+            let has_x = blk < src_frames
+            if has_x {
+                let copy_n = least(len, src_frames - blk)
+                let base = side + blk * 2
+                for t in 0..copy_n { x_blk[t] = g.audio.sounds[from].data[base + t * 2].to_f32() }
+                for t in copy_n..len { x_blk[t] = 0.0 }
+            }
+            // Eight SIMD-parallel comb filters, split only where any ring wraps.
+            let t: u64 = 0
+            while t < len {
+                let run = len - t
+                for k in 0..8u64 { run = least(run, cm[k] - cp[k]) }
+                let (nl0, nl1) = comb8_span(
+                    mut r0[cp[0]..cp[0] + run], mut r1[cp[1]..cp[1] + run], mut r2[cp[2]..cp[2] + run], mut r3[cp[3]..cp[3] + run]
+                    mut r4[cp[4]..cp[4] + run], mut r5[cp[5]..cp[5] + run], mut r6[cp[6]..cp[6] + run], mut r7[cp[7]..cp[7] + run]
+                    x_blk[t..t + run], has_x, mut wet_blk[t..t + run]
+                    lo0, lo1, soft4, inv_soft4, keep0, keep1
+                )
+                lo0 = nl0
+                lo1 = nl1
+                for k in 0..8u64 {
+                    cp[k] += run
+                    if cp[k] == cm[k] { cp[k] = 0 }
+                }
+                t += run
+            }
+            // Three series allpass filters.
+            for k in 0..3u64 {
+                let off = ao[k]
+                let m = am[k]
+                let p = ap[k]
+                let t: u64 = 0
+                while t < len {
+                    let run = least(len - t, m - p)
+                    allpass_span(mut ap_rings[off + p..off + p + run], mut wet_blk[t..t + run])
+                    p += run
+                    if p == m { p = 0 }
+                    t += run
+                }
+                ap[k] = p
+            }
+            // Mix dry + wet and convert to i16; apply fade-out only in the final 0.2s tail.
+            let base = side + blk * 2
+            let last_i = base + (len - 1) * 2
+            if last_i < fade_start {
+                if has_x {
+                    for t in 0..len {
+                        let v = x_blk[t] + wet_blk[t] * echo
+                        out[base + t * 2] = (if v > 32767.0 { 32767.0 } else if v < -32768.0 { -32768.0 } else { v }).to_i16()
+                    }
+                } else {
+                    for t in 0..len {
+                        let v = wet_blk[t] * echo
+                        out[base + t * 2] = (if v > 32767.0 { 32767.0 } else if v < -32768.0 { -32768.0 } else { v }).to_i16()
+                    }
+                }
+            } else {
+                for t in 0..len {
+                    let idx = base + t * 2
+                    let x = if has_x { x_blk[t] } else { 0.0 }
+                    let r = (n - idx).to_f32() * inv_fade
+                    let end = if r < 1.0 { r } else { 1.0 }
+                    let v = (x + wet_blk[t] * echo) * end
+                    out[idx] = (if v > 32767.0 { 32767.0 } else if v < -32768.0 { -32768.0 } else { v }).to_i16()
+                }
+            }
+            blk += len
+        }
     }
     g.audio.sounds.push(Samples { data: move out, rate, channels: 2 })
     Sound { at: g.audio.sounds.len().to_u32() - 1 }

@@ -17,11 +17,22 @@ pub fn Shape3.tidy(mut s: Shape3) {
 }
 /// 0 and -0 are the same place, but not the same bits.
 @inline fn bits_of(v: f32) -> u64 { std.f32.to_bits(v + 0.0).to_u64() }
-/// A direction in 10 bits for each number, as the graphics card gets it.
-@overflow(wrap) @inline fn way_bits(v: Vertex) -> u64 {
-    (((v.nx * 511.0).to_i32() + 512).to_u32() & 1023).to_u64() | ((((v.ny * 511.0).to_i32() + 512).to_u32() & 1023).to_u64() << 10) | ((((v.nz * 511.0).to_i32() + 512).to_u32() & 1023).to_u64() << 20)
+/// Truncate `x` toward zero as wrapped `u32` without Blood's saturating `f32.to_i32` checks.
+@overflow(wrap) @inline fn trunc_bits(x: f32) -> u32 {
+    if std.f32.abs(x) < 4194304.0 {
+        let t = if x >= 0.0 { std.f32.floor(x) } else { std.f32.ceil(x) }
+        std.f32.to_bits(t + 12582912.0) - 0x4B400000
+    } else {
+        std.i32.cast_unsigned(x.to_i32())
+    }
 }
-@inline fn same_corner(a: Vertex, b: Vertex) -> bool { a.x == b.x && a.y == b.y && a.z == b.z && a.u == b.u && a.v == b.v && a.color == b.color && way_bits(a) == way_bits(b) }
+/// A direction in 10 bits for each number, as the graphics card gets it.
+@overflow(wrap) @inline fn way_bits(v: Vertex) -> u32 {
+    ((trunc_bits(v.nx * 511.0) + 512) & 1023)
+    | (((trunc_bits(v.ny * 511.0) + 512) & 1023) << 10)
+    | (((trunc_bits(v.nz * 511.0) + 512) & 1023) << 20)
+}
+@inline fn same_corner_pos(a: Vertex, b: Vertex) -> bool { a.x == b.x && a.y == b.y && a.z == b.z && a.u == b.u && a.v == b.v && a.color == b.color }
 /// The size of a table for `n` things: a power of two with room.
 fn table_size(n: u64) -> u64 {
     let size: u64 = 16
@@ -30,42 +41,73 @@ fn table_size(n: u64) -> u64 {
 }
 
 /// Join corners that are the same, and drop triangles without a size. `pulls` has the bones of each corner, or nothing.
+@overflow(wrap)
 fn Shape3.weld(mut s: Shape3, mut pulls: Vec<Pull>) {
     let n = s.points.len()
+    if n == 0 { return }
     let bones = pulls.len() == n
-    let size = table_size(n)
-    let table = Vec.filled<u32>(size, NO_PART)
+    // Torn meshes typically have ~1/6 unique corners; start L2-friendly and grow if unique count exceeds 50% load.
+    let est = if n > 8192 { n / 8 } else { n }
+    let size = table_size(est)
+    let mask = size - 1
+    // Each entry packs `(hash_low32 << 32) | kept_index`, filtering collisions in the same cache line and enabling zero-rehash growth.
+    let empty: u64 = 0xFFFFFFFFFFFFFFFF
+    let table = Vec.filled<u64>(size, empty)
     let to = Vec.filled<u32>(n, 0)
+    let kept_way: Vec<u32> = Vec.with_capacity(est)
     let k: u64 = 0
     for i in 0..n {
         let v = s.points[i]
-        let h = mixed(mixed(mixed(bits_of(v.x) | (bits_of(v.y) << 32), bits_of(v.z) | (bits_of(v.u) << 32)), bits_of(v.v) | (v.color.to_u64() << 32)), way_bits(v))
+        let wb = way_bits(v)
+        let h = mixed(mixed(mixed(bits_of(v.x) | (bits_of(v.y) << 32), bits_of(v.z) | (bits_of(v.u) << 32)), bits_of(v.v) | (v.color.to_u64() << 32)), wb.to_u64())
         let p = if bones { pulls[i] } else { Pull { bones: 0, pull: 0 } }
         if bones { h = mixed(h, p.bones.to_u64() | (p.pull.to_u64() << 32)) }
-        let at = h & (size - 1)
+        let tag = h & 0xFFFFFFFF
+        let tag_hi = tag << 32
+        let at = tag & mask
         loop {
-            let there = table[at]
-            if there == NO_PART {
-                table[at] = k.to_u32()
+            let entry = table[at]
+            if entry == empty {
+                table[at] = tag_hi | k
                 to[i] = k.to_u32()
                 s.points[k] = v
+                kept_way.push(wb)
                 if bones { pulls[k] = p }
                 k += 1
+                if k * 2 >= size && size < (1 << 31) {
+                    let old_size = size
+                    size *= 2
+                    mask = size - 1
+                    let grown = Vec.filled<u64>(size, empty)
+                    for u in 0..old_size {
+                        let e = table[u]
+                        if e == empty { continue }
+                        let slot = (e >> 32) & mask
+                        while grown[slot] != empty { slot = (slot + 1) & mask }
+                        grown[slot] = e
+                    }
+                    table = move grown
+                }
                 break
             }
-            let j = there.to_u64()
-            if same_corner(s.points[j], v) && (!bones || (pulls[j].bones == p.bones && pulls[j].pull == p.pull)) {
-                to[i] = there
-                break
+            if (entry >> 32) == tag {
+                let j = entry & 0xFFFFFFFF
+                if kept_way[j] == wb && same_corner_pos(s.points[j], v) && (!bones || (pulls[j].bones == p.bones && pulls[j].pull == p.pull)) {
+                    to[i] = j.to_u32()
+                    break
+                }
             }
-            at = (at + 1) & (size - 1)
+            at = (at + 1) & mask
         }
     }
     s.points.truncate(k)
     if bones { pulls.truncate(k) }
     let put: u64 = 0
-    for i in 0..s.order.len() / 3 {
-        let (a, b, c) = (to[s.order[i * 3].to_u64()], to[s.order[i * 3 + 1].to_u64()], to[s.order[i * 3 + 2].to_u64()])
+    let ord_n = s.order.len()
+    let i3: u64 = 0
+    while i3 + 2 < ord_n {
+        let (a, b, c) = (to[s.order[i3].to_u64()], to[s.order[i3 + 1].to_u64()], to[s.order[i3 + 2].to_u64()])
+        i3 += 3
         if a == b || b == c || a == c { continue }
         s.order[put] = a
         s.order[put + 1] = b
@@ -97,87 +139,137 @@ pub fn Shape3.work(s: Shape3) -> f32 {
 /// Put triangles that share corners after each other, and then the corners in the order of their first use.
 /// This goes around a corner until all of its triangles are there, and then to the corner that the graphics card still keeps.
 /// The result is the new place of each corner, for other lists that name corners.
+/// Per-vertex state paired in one 8-byte struct so `left` and `when` share a single cache line.
+@derive(Copy)
+struct VertState { left: u32, when: u32 }
+
 fn Shape3.sort_triangles(mut s: Shape3, mut pulls: Vec<Pull>) -> Vec<u32> {
     let n = s.points.len()
-    let count = s.order.len() / 3
-    // The triangles of each corner.
+    let ord_n = s.order.len()
+    let count = ord_n / 3
+    // The triangles of each corner: count directly into `state.left`, then prefix-sum `first`.
+    let state = Vec.filled<VertState>(n, VertState { left: 0, when: 0 })
+    for i in s.order { state[i.to_u64()].left += 1 }
     let first = Vec.filled<u32>(n + 1, 0)
-    for i in s.order { first[i.to_u64() + 1] += 1 }
-    for i in 0..n { first[i + 1] += first[i] }
+    let sum: u32 = 0
+    for i in 0..n {
+        sum += state[i].left
+        first[i + 1] = sum
+    }
     let fill = first.clone()
-    let of = Vec.filled<u32>(s.order.len(), 0)
-    for t in 0..count { for k in 0..3u64 {
-        let i = s.order[t * 3 + k].to_u64()
-        of[fill[i].to_u64()] = t.to_u32()
-        fill[i] += 1
-    } }
-    let left = Vec.filled<u32>(n, 0)
-    for i in 0..n { left[i] = first[i + 1] - first[i] }
-    let done = Vec.filled<bool>(count, false)
-    let when = Vec.filled<u32>(n, 0)
+    let of = Vec.filled<u32>(ord_n, 0)
+    let t3: u64 = 0
+    for t in 0..count {
+        let t32 = t.to_u32()
+        let a = s.order[t3].to_u64()
+        let b = s.order[t3 + 1].to_u64()
+        let c = s.order[t3 + 2].to_u64()
+        t3 += 3
+        let fa = fill[a]; of[fa.to_u64()] = t32; fill[a] = fa + 1
+        let fb = fill[b]; of[fb.to_u64()] = t32; fill[b] = fb + 1
+        let fc = fill[c]; of[fc.to_u64()] = t32; fill[c] = fc + 1
+    }
+    let done = Vec.filled<u8>(count, 0)
     let now: u32 = KEPT + 1
-    let last: Vec<u32> = Vec.with_capacity(s.order.len())
-    let to: Vec<u32> = Vec.with_capacity(s.order.len())
+    let last: Vec<u32> = Vec.with_capacity(ord_n / 2 + 16)
+    let to = Vec.filled<u32>(ord_n, 0)
+    let to_len: u64 = 0
     let next: u64 = 0
     let fan: u32 = if n > 0 { 0 } else { NO_PART }
     while fan != NO_PART {
-        let start = to.len()
+        let start = to_len
         let f = fan.to_u64()
-        for q in first[f]..first[f + 1] {
-            let t = of[q.to_u64()].to_u64()
-            if done[t] { continue }
-            done[t] = true
-            for k in 0..3u64 {
-                let i = s.order[t * 3 + k]
-                to.push(i)
-                last.push(i)
-                left[i.to_u64()] -= 1
-                if now - when[i.to_u64()] > KEPT {
-                    when[i.to_u64()] = now
-                    now += 1
-                }
-            }
+        let q0 = first[f].to_u64()
+        let q1 = first[f + 1].to_u64()
+        for q in q0..q1 {
+            let t = of[q].to_u64()
+            if done[t] != 0 { continue }
+            done[t] = 1
+            let base = t * 3
+            let c0 = s.order[base]
+            let c1 = s.order[base + 1]
+            let c2 = s.order[base + 2]
+            to[to_len] = c0
+            to[to_len + 1] = c1
+            to[to_len + 2] = c2
+            to_len += 3
+            let u0 = c0.to_u64()
+            let st0 = state[u0]
+            st0.left -= 1
+            if st0.left > 0 { last.push(c0) }
+            if now - st0.when > KEPT { st0.when = now; now += 1 }
+            state[u0] = st0
+            let u1 = c1.to_u64()
+            let st1 = state[u1]
+            st1.left -= 1
+            if st1.left > 0 { last.push(c1) }
+            if now - st1.when > KEPT { st1.when = now; now += 1 }
+            state[u1] = st1
+            let u2 = c2.to_u64()
+            let st2 = state[u2]
+            st2.left -= 1
+            if st2.left > 0 { last.push(c2) }
+            if now - st2.when > KEPT { st2.when = now; now += 1 }
+            state[u2] = st2
         }
         // The next corner: one of the new ones that stays in the cache until its triangles are done, and the oldest of them.
         fan = NO_PART
         let best: u32 = 0
-        for q in start..to.len() {
-            let i = to[q].to_u64()
-            if left[i] == 0 { continue }
-            let old = now - when[i]
-            let score = if old + 2 * left[i] <= KEPT { old + 1 } else { 1 }
+        for q in start..to_len {
+            let v = to[q]
+            let st = state[v.to_u64()]
+            if st.left == 0 { continue }
+            let old = now - st.when
+            let score = if old + 2 * st.left <= KEPT { old + 1 } else { 1 }
             if score > best {
                 best = score
-                fan = to[q]
+                fan = v
             }
         }
         // A dead end: go back to the last corner with triangles, and then to any other one.
         while fan == NO_PART && last.len() > 0 {
             let i = last[last.len() - 1]
             last.truncate(last.len() - 1)
-            if left[i.to_u64()] > 0 { fan = i }
+            if state[i.to_u64()].left > 0 { fan = i }
         }
         while fan == NO_PART && next < n {
-            if left[next] > 0 { fan = next.to_u32() }
+            if state[next].left > 0 { fan = next.to_u32() }
             next += 1
         }
     }
+    to.truncate(to_len)
     // The corners in the order in which the triangles need them. Those without a triangle go away.
     let place = Vec.filled<u32>(n, NO_PART)
     let points: Vec<Vertex> = Vec.with_capacity(n)
-    let bones: Vec<Pull> = Vec.with_capacity(pulls.len())
-    for q in 0..to.len() {
-        let i = to[q].to_u64()
-        if place[i] == NO_PART {
-            place[i] = points.len().to_u32()
-            points.push(s.points[i])
-            if pulls.len() == n { bones.push(pulls[i]) }
+    let has_bones = pulls.len() == n
+    if has_bones {
+        let bones: Vec<Pull> = Vec.with_capacity(n)
+        for q in 0..to_len {
+            let i = to[q].to_u64()
+            let p = place[i]
+            if p == NO_PART {
+                p = points.len().to_u32()
+                place[i] = p
+                points.push(s.points[i])
+                bones.push(pulls[i])
+            }
+            to[q] = p
         }
-        to[q] = place[i]
+        pulls = move bones
+    } else {
+        for q in 0..to_len {
+            let i = to[q].to_u64()
+            let p = place[i]
+            if p == NO_PART {
+                p = points.len().to_u32()
+                place[i] = p
+                points.push(s.points[i])
+            }
+            to[q] = p
+        }
     }
     s.points = move points
     s.order = move to
-    if pulls.len() == n { pulls = move bones }
     place
 }
 
@@ -192,11 +284,14 @@ fn Shape3.closed(s: Shape3) -> bool {
     // A power of two, so that places such as 0 and 1.25 lie in the middle of a step and not on its edge.
     let k = std.f32.exp2(std.f32.floor(std.f32.log2(100000.0 / std.f32.max(b.half.len(), 1.0e-30))))
     let size = table_size(n)
+    let mask = size - 1
     let table = Vec.filled<u32>(size, NO_PART)
     let at_place = Vec.filled<u32>(n, 0)
+    let cells: Vec<V3> = Vec.with_capacity(n)
     for i in 0..n {
         let v = cell(s.points[i], k)
-        let at = mixed(mixed(bits_of(v.x) | (bits_of(v.y) << 32), bits_of(v.z)), 7) & (size - 1)
+        cells.push(v)
+        let at = mixed(mixed(bits_of(v.x) | (bits_of(v.y) << 32), bits_of(v.z)), 7) & mask
         loop {
             let there = table[at]
             if there == NO_PART {
@@ -204,12 +299,12 @@ fn Shape3.closed(s: Shape3) -> bool {
                 at_place[i] = i.to_u32()
                 break
             }
-            let o = cell(s.points[there.to_u64()], k)
+            let o = cells[there.to_u64()]
             if o.x == v.x && o.y == v.y && o.z == v.z {
                 at_place[i] = there
                 break
             }
-            at = (at + 1) & (size - 1)
+            at = (at + 1) & mask
         }
     }
     // Each side goes one time forward and one time back. Each one is a number without any order, and all of them together give 0.

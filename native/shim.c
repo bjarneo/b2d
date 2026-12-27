@@ -426,8 +426,32 @@ unsigned long b2d_voice(int rate, int channels) {
 }
 
 /* Copy `n` pairs of samples, with another loudness for each side. */
+#ifdef __x86_64__
+__attribute__((target("avx2"))) static void pan_wide(short *restrict to, const short *restrict from, unsigned long n, int l, int r) {
+	const __m256i gain = _mm256_setr_epi32(l, r, l, r, l, r, l, r);
+	unsigned long i = 0;
+	for (; i + 8 <= n; i += 8) {
+		__m256i src = _mm256_loadu_si256((const __m256i *)(from + 2 * i));
+		__m256i lo = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(src));
+		__m256i hi = _mm256_cvtepi16_epi32(_mm256_extracti128_si256(src, 1));
+		lo = _mm256_srai_epi32(_mm256_mullo_epi32(lo, gain), 15);
+		hi = _mm256_srai_epi32(_mm256_mullo_epi32(hi, gain), 15);
+		__m256i packed = _mm256_permute4x64_epi64(_mm256_packs_epi32(lo, hi), 0xD8);
+		_mm256_storeu_si256((__m256i *)(to + 2 * i), packed);
+	}
+	for (; i < n; i++) {
+		to[2 * i] = (short)(from[2 * i] * l >> 15);
+		to[2 * i + 1] = (short)(from[2 * i + 1] * r >> 15);
+	}
+}
+#endif
 void b2d_pan(short *restrict to, const short *restrict from, unsigned long n, float left, float right) {
 	const int l = (int)(left * 32767.0f + 0.5f), r = (int)(right * 32767.0f + 0.5f);
+#ifdef __x86_64__
+	static int wide = -1;
+	if (wide < 0) wide = __builtin_cpu_supports("avx2") != 0;
+	if (wide && n >= 8 && l >= 0 && l <= 32767 && r >= 0 && r <= 32767) { pan_wide(to, from, n, l, r); return; }
+#endif
 	for (unsigned long i = 0; i < n; i++) {
 		to[2 * i] = (short)(from[2 * i] * l >> 15);
 		to[2 * i + 1] = (short)(from[2 * i + 1] * r >> 15);
