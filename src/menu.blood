@@ -283,6 +283,8 @@ struct Menu {
     soft: Option<Image>
     /// The system sends typed text.
     writes: bool
+    /// Something else listens to the keys now.
+    sleeps: bool
     /// Counts the changes of the look, and the number of the part that is being kept.
     looks: u64
     rest: u64
@@ -306,7 +308,7 @@ fn Menu.new() -> Menu {
         focus: 0, focus_tag: 0, focus_z: NO_ZONE, aim_x: 0.0, aim_y: 0.0, side: 0, tab: 0, back: false, x: 0.0, y: 0.0, from_x: 0.0, from_y: 0.0, held_for: 0.0, down: false
         dt: 0.0, time: 0.0, pull: 0, pulls: false, decided: false, last_y: 0.0, thumb: 1.0, go_x: 0, go_y: 0, go_left: 0.0, ring: NO_ZONE, ring_area: 0, ring_to: NO_ZONE, ring_seen: 0
         edit: 0, edit_over: false, edit_enter: false, caret: 0, blink: 0.0, again: 0, again_left: 0.0, load: NO_LOAD, carried: .None, grid: NO_GRID, notices: [], heights: Map.new(), soft: .None
-        writes: false, looks: 0, rest: 0, bar_y: 0.0, load_z: NO_ZONE, tip: ""
+        writes: false, sleeps: false, looks: 0, rest: 0, bar_y: 0.0, load_z: NO_ZONE, tip: ""
     }
 }
 
@@ -402,7 +404,14 @@ fn Menu.show_focus(mut m: Menu, i: u64) {
 fn Menu.keep_focus(mut m: Menu) {
     if m.was.len() <= m.was_first { return }
     let there = m.place_of(m.focus)
-    if there != NOWHERE { if m.was[there].tag == m.focus_tag { return } }
+    if there != NOWHERE && m.was[there].tag == m.focus_tag {
+        // The menu moved, or it has another size now: the line on which the focus moves goes with it.
+        let z = m.was[there].z
+        m.aim_x += z.x - m.focus_z.x
+        m.aim_y += z.y - m.focus_z.y
+        m.focus_z = z
+        return
+    }
     let best = NOWHERE
     let least: f32 = 1.0e30
     for i in m.was_first..m.was.len() {

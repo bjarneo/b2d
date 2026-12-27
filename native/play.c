@@ -27,6 +27,17 @@ void b2d_type_at(SDL_Window *window, int x, int y, int w, int h) {
 	SDL_SetTextInputArea(window, &r, 0);
 }
 
+/* What stands on a key on the keyboard of the player. */
+unsigned long b2d_key_name(unsigned code, char *to, unsigned long cap) { return told(SDL_GetKeyName(SDL_GetKeyFromScancode((SDL_Scancode)code, SDL_KMOD_NONE, false)), to, cap); }
+/* Which signs a gamepad has on its buttons: 0 letters, 1 a cross and a circle, 2 letters in other places. */
+unsigned b2d_pad_kind(unsigned id) {
+	switch (SDL_GetGamepadTypeForID(id)) {
+	case SDL_GAMEPAD_TYPE_PS3: case SDL_GAMEPAD_TYPE_PS4: case SDL_GAMEPAD_TYPE_PS5: return 1;
+	case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return 2;
+	default: return 0;
+	}
+}
+
 /* B2D_KEYS="30:Down 40:Return 50:@640,360 51:click 60:'Ada' 70:pad:A 80:+W 120:-W" plays a game for a test: what happens in which frame.
    A name alone is down for two frames. `+` holds it, and `-` lets it go. `@` moves the mouse, and `touch@` puts a finger there. */
 typedef struct { unsigned kind, code, down, which; float x, y, dx, dy; unsigned char text[32]; } Event; /* as in shim.c */

@@ -1,0 +1,42 @@
+/// What a night costs: 100 lamps and 500 walls in a window of 1920 by 1080, with the time of the graphics card.
+namespace bench.light
+
+const LAMPS: u64 = 100
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "bench", width: 1920, height: 1080, vsync: false })?
+        defer g.close()
+        std.sys.Stdio.write_out("${g.graphics()}\n")?
+        let n = g.make_night(b2d.hex(0x10142A))?
+        let r = b2d.Random.new(4)
+        for _ in 0..500u32 { n.add_box(r.range(0.0, 1900.0), r.range(0.0, 1060.0), r.range(8.0, 60.0), r.range(8.0, 40.0)) }
+        let all: Vec<b2d.Torch> = []
+        for _ in 0..LAMPS { all.push(b2d.Torch { x: r.range(0.0, 1920.0), y: r.range(0.0, 1080.0), reach: r.range(150.0, 350.0), color: b2d.Color { r: r.range(0.5, 1.0), g: r.range(0.5, 1.0), b: r.range(0.5, 1.0) }, size: 6.0, flicker: 0.2 }) }
+        // What the window costs without a night.
+        let base: u64 = 0
+        for (what, on, moves, detail) in [("no night", false, false, 0.5f32), ("all lamps stand", true, false, 0.5), ("all lamps move", true, true, 0.5), ("all lamps stand, detail 0.33", true, false, 0.33), ("all lamps stand, detail 1", true, false, 1.0)] {
+            n.detail = detail
+            let calls: Vec<u64> = []
+            let whole: Vec<u64> = []
+            for f in 0..240u64 {
+                let from = std.perf.now_ns()
+                let _ = g.next()
+                g.clear(b2d.hex(0x808080))
+                if on {
+                    let t = std.perf.now_ns()
+                    for i in 0..LAMPS { n.add(if moves { b2d.Torch { x: all[i].x + (f % 40).to_f32() * 1.5, ..all[i] } } else { all[i] }) }
+                    g.night(mut n)
+                    if f >= 40 { calls.push(std.perf.now_ns() - t) }
+                }
+                // Wait for the graphics card, so that the whole time counts its work.
+                g.finish()
+                if f >= 40 { whole.push(std.perf.now_ns() - from) }
+            }
+            whole.sort()
+            if !on { base = whole[100]; continue }
+            calls.sort()
+            std.sys.Stdio.write_out("$what: ${calls[100] / 1000} us on the processor, ${(whole[100] - std.num.min(base, whole[100])) / 1000} us more for the whole frame with the graphics card\n")?
+        }
+    }
+}

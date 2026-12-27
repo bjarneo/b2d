@@ -9,7 +9,7 @@ rider=$PWD/examples/snow3d/data/rider.glb
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export XDG_DATA_HOME="$out/data"
 blood test b2d
-for t in pictures crowds shaders space sounds world files menus maps; do blood build $t.main --lto thin -o "$out/$t"; done
+for t in pictures crowds shaders space sounds world files menus maps nights; do blood build $t.main --lto thin -o "$out/$t"; done
 games='hello orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d'
 for e in $games; do blood build $e.main --lto thin -o "$out/$e"; done
 cd "$out"
@@ -23,7 +23,7 @@ cp tone.wav art/
 echo "not a sound" > workspace.blood
 B2D_PACK=art:files.b2d ./files
 rm -r art
-./files.b2d & "$plays" ./menus & (mkdir tiled && cd tiled && python3 "$make_maps" maps > /dev/null && ../maps) & ./world & ./pictures & ./crowds & ./shaders & (mkdir es && cd es && B2D_GL=es ../crowds && B2D_GL=es ../shaders 2> log && ! grep -A3 'a short shader' log) & ./sounds &
+./files.b2d & "$plays" ./menus & (mkdir tiled && cd tiled && python3 "$make_maps" maps > /dev/null && ../maps) & ./nights & (mkdir nightes && cd nightes && B2D_GL=es ../nights) & ./world & ./pictures & ./crowds & ./shaders & (mkdir es && cd es && B2D_GL=es ../crowds && B2D_GL=es ../shaders 2> log && ! grep -A3 'a short shader' log) & ./sounds &
 # 3D on both kinds of OpenGL. The driver looks for mistakes in the calls.
 (mkdir space45 && cd space45 && cp "$rider" . && B2D_CHECK=1 B2D_GL=45 ../space 2> log && ! grep 'has a mistake' log) &
 (mkdir spacees && cd spacees && cp "$rider" . && B2D_CHECK=1 B2D_GL=es ../space 2> log && ! grep 'has a mistake' log) &

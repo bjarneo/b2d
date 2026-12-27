@@ -94,6 +94,8 @@ fn Game.any_pad(g: Game, b: PadButton) -> bool {
 
 /// Take in the input of a new frame.
 fn Game.menu_turn(mut g: Game) needs { Host } {
+    let sleeps = g.menu.sleeps
+    if sleeps { g.menu.sleeps = !g.all_let_go() }
     if !g.menu.live && g.menu.was.len() == 0 {
         g.menu.now += 1
         g.menu.was_top = 0
@@ -128,6 +130,7 @@ fn Game.menu_turn(mut g: Game) needs { Host } {
     if g.pressed(.Tab) { d.next = if g.down(.LeftShift) || g.down(.RightShift) { -1 } else { 1 } }
     if g.pressed(.PageDown) { d.page = 1 } else if g.pressed(.PageUp) { d.page = -1 }
     if g.pressed(.End) { d.end = 1 } else if g.pressed(.Home) { d.end = -1 }
+    if sleeps { d = Did { x: d.x, y: d.y, how: d.how, dt: d.dt, thumb: d.thumb, ..NOTHING_DONE } }
     let writes = g.menu.writes
     let heard = g.menu.turn(d)
     if writes && g.menu.edit == 0 {

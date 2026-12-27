@@ -1014,6 +1014,147 @@ fn BlockFlow.next(f: BlockFlow, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32
 fn BlockFlow.far(f: BlockFlow, x: i32, y: i32, z: i32) -> f32
 ```
 
+## Light and dark
+
+```text
+/// A lamp, a fire, or anything else that gives light. Leave out what is fine as it is.
+struct Torch {
+    /// Where it is, in the same units as the drawing.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// Its light ends this far away.
+    reach: f32 = 200.0
+    color: Color = Color { r: 1.0, g: 0.86, b: 0.66, a: 1.0 }
+    /// How bright it is. More than 1 makes the scene brighter than its own colours.
+    power: f32 = 1.0
+    /// How large the flame is. A larger one throws softer shadows.
+    size: f32 = 6.0
+    /// The direction of a lamp that shines only to one side, clockwise in radians from the right.
+    angle: f32 = 0.0
+    /// How wide this light is, in radians. The usual value is all around.
+    wide: f32 = 6.2831855
+    /// How much it flickers, from 0 to 1. A fire has 0.3.
+    flicker: f32 = 0.0
+    /// Whether walls stop it.
+    shadows: bool = true
+}
+
+/// A dark scene: its walls, its lamps, and the colour of the dark. Draw it over the scene with `Game.night`.
+struct Night {
+    /// The light that is everywhere. Black is a cave without lamps, and white is a day.
+    dark: Color
+    /// How far light goes into a box, so that its sides can be seen. A thin wall gets no light behind it.
+    deep: f32
+    /// How much of the light itself is in the air, from 0 to 1.
+    haze: f32
+    /// How large the picture of the light is, against the window. 0.5 is the usual value, and a small chip is quicker with 0.33.
+    detail: f32
+}
+
+/// Make a dark scene. `dark` is the light that is everywhere.
+fn Game.make_night(mut g: Game, dark: Color) -> Night fails
+
+/// Light in this frame.
+fn Night.add(mut n: Night, t: Torch)
+
+/// A thin wall that stays.
+fn Night.add_wall(mut n: Night, x0: f32, y0: f32, x1: f32, y1: f32)
+
+/// A box that stays, and stops the light.
+fn Night.add_box(mut n: Night, x: f32, y: f32, w: f32, h: f32)
+
+/// Many boxes that stay, such as those of `TileMap.boxes`.
+fn Night.add_boxes(mut n: Night, all: [(f32, f32, f32, f32)])
+
+/// Take away all walls that stay.
+fn Night.clear_walls(mut n: Night)
+
+/// A thin wall for this frame only.
+fn Night.wall_now(mut n: Night, x0: f32, y0: f32, x1: f32, y1: f32)
+
+/// A box for this frame only, such as a door that opens. It turns around its middle.
+fn Night.box_now(mut n: Night, x: f32, y: f32, w: f32, h: f32, angle: f32)
+
+/// Put the dark and all lamps of this frame over what was drawn. The transform in use is the camera, so call it before `Game.pop`. Draw what
+/// glows on its own, and what belongs to the screen, after it.
+fn Game.night(mut g: Game, mut n: Night)
+
+/// Give back the memory of a night.
+fn Game.free_night(mut g: Game, move n: Night)
+```
+
+## Own keys
+
+```text
+/// One way to do something: a key, a button of the mouse, its wheel, or a part of a gamepad.
+enum Press {
+    Key(Key), Mouse(Button), WheelUp, WheelDown
+    Pad(PadButton), StickLeft(Side), StickRight(Side), StickUp(Side), StickDown(Side), Trigger(Side)
+}
+
+/// An action of `Actions`. It is small, so copy it freely.
+struct Action { .. }
+
+/// What the player can do, and with what. Make one for each player.
+struct Actions {
+    /// The gamepad of this player, from 0 to 3.
+    pad: u64
+    /// The words on the page of `keys_page`, for other languages.
+    ask_key: str
+    ask_pad: str
+    first_keys: str
+}
+
+/// No actions yet.
+fn Actions.new() -> Actions
+
+/// Add an action, with the keys and buttons that it has at first: at most two keys or mouse buttons, and two parts of a gamepad.
+fn Actions.add(mut a: Actions, name: str, how: [Press]) -> Action
+
+/// Give an action other keys and buttons, as `add` does.
+fn Actions.set(mut a: Actions, act: Action, how: [Press])
+
+/// The name of an action.
+fn Actions.name(a: Actions, act: Action) -> str
+
+/// Use the keys and buttons of the start again.
+fn Actions.reset(mut a: Actions)
+
+/// Whether the player does this now.
+fn Game.does(g: Game, a: Actions, act: Action) -> bool
+
+/// Whether the player began to do this since the last frame.
+fn Game.begins(g: Game, a: Actions, act: Action) -> bool
+
+/// Whether the player stopped doing this since the last frame.
+fn Game.ends(g: Game, a: Actions, act: Action) -> bool
+
+/// How much the player does this, from 0 to 1: a key has only 0 and 1, and a stick or a trigger has all between.
+fn Game.much(g: Game, a: Actions, act: Action) -> f32
+
+/// A direction from four actions. It is never longer than 1, so nobody runs faster from corner to corner.
+fn Game.steer(g: Game, a: Actions, left: Action, right: Action, up: Action, down: Action) -> (f32, f32)
+
+/// The keys of all actions as text, for `Game.save`.
+fn Actions.text(a: Actions) -> str
+
+/// Take over the keys that `text` wrote. Actions that are not in the text, and words that b2d does not know, change nothing.
+fn Actions.read(mut a: Actions, text: str)
+
+/// The name of a key or a button, as the player sees it: a letter of their own keyboard, or the sign on their own gamepad.
+fn Game.press_name(g: Game, p: Press, pad: u64) -> str
+
+/// The name of the key or the button for an action, for a help text: "Space", or "A" for a player with a gamepad.
+fn Game.hint(g: Game, mut a: Actions, act: Action) -> str
+
+/// Draw the key or the button for an action as a small picture with its top left at this place. Returns how wide it is.
+fn Game.draw_hint(mut g: Game, mut a: Actions, act: Action, x: f32, y: f32, height: f32) -> f32
+
+/// A page in a menu where the player changes the keys: a row for each action, and a button to go back to the first ones. Returns true when something
+/// changed, so that the game can save it. While the page waits for a key, Escape stops it.
+fn Game.keys_page(mut g: Game, mut a: Actions) -> bool
+```
+
 ## Menus
 
 ```text

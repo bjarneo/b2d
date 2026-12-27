@@ -64,7 +64,10 @@ fn Game.listen(mut g: Game) needs { Host } {
     g.in.wheel_x = 0.0
     g.in.wheel_y = 0.0
     g.in.text = ""
-    for p in mut g.in.pads { for b in mut p.buttons { b &= 1 } }
+    for p in mut g.in.pads {
+        for b in mut p.buttons { b &= 1 }
+        p.was = p.axes
+    }
     g.glass.turn()
     g.glass.leaves = false
     let e = Event { kind: 0, code: 0, down: 0, which: 0, x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, text: [0; 32] }
@@ -209,8 +212,8 @@ pub fn Game.typed(g: Game) -> str { g.in.text.clone() }
 
 /// A gamepad, with the names of an Xbox controller.
 @derive(Copy)
-struct Pad { id: u32, used: bool, buttons: [u8; 32], axes: [f32; 8] }
-const NO_PAD: Pad = Pad { id: 0, used: false, buttons: [0; 32], axes: [0.0; 8] }
+struct Pad { id: u32, used: bool, buttons: [u8; 32], axes: [f32; 8], was: [f32; 8] }
+const NO_PAD: Pad = Pad { id: 0, used: false, buttons: [0; 32], axes: [0.0; 8], was: [0.0; 8] }
 
 /// The buttons of a gamepad, with the names of an Xbox controller.
 @derive(Copy, Eq)

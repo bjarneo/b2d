@@ -1,0 +1,419 @@
+/// Actions with names, such as "Jump". The player chooses the keys for them.
+namespace b2d
+
+/// One way to do something: a key, a button of the mouse, its wheel, or a part of a gamepad.
+@derive(Copy, Eq)
+pub enum Press {
+    Key(Key), Mouse(Button), WheelUp, WheelDown
+    Pad(PadButton), StickLeft(Side), StickRight(Side), StickUp(Side), StickDown(Side), Trigger(Side)
+}
+/// An action of `Actions`. It is small, so copy it freely.
+@derive(Copy, Eq)
+pub struct Action { priv at: u64 }
+
+/// Two keys or mouse buttons, and then two parts of a gamepad.
+const PLACES: u64 = 4
+struct Deed { name: str, now: [Option<Press>; 4], first: [Option<Press>; 4], names: [str; 4] }
+
+/// What the player can do, and with what. Make one for each player.
+pub struct Actions {
+    /// The gamepad of this player, from 0 to 3.
+    pad: u64
+    /// The words on the page of `keys_page`, for other languages.
+    ask_key: str
+    ask_pad: str
+    first_keys: str
+    priv all: Vec<Deed>
+    priv waits: Option<(u64, u64)>
+    /// How long the page waits already.
+    priv since: f32
+    /// The names are for this kind of gamepad, and 99 is none.
+    priv named: u32
+}
+/// No actions yet.
+pub fn Actions.new() -> Actions { Actions { pad: 0, ask_key: "Press a key", ask_pad: "Press a button", first_keys: "Use the first keys again", all: [], waits: .None, since: 0.0, named: 99 } }
+
+/// All keys, and the words for them. The words also stand in the files of the players, so they never change.
+const KEYS: [(Key, str); 80] = [
+    (.A, "A"), (.B, "B"), (.C, "C"), (.D, "D"), (.E, "E"), (.F, "F"), (.G, "G"), (.H, "H"), (.I, "I"), (.J, "J"), (.K, "K"), (.L, "L"), (.M, "M")
+    (.N, "N"), (.O, "O"), (.P, "P"), (.Q, "Q"), (.R, "R"), (.S, "S"), (.T, "T"), (.U, "U"), (.V, "V"), (.W, "W"), (.X, "X"), (.Y, "Y"), (.Z, "Z")
+    (.N1, "1"), (.N2, "2"), (.N3, "3"), (.N4, "4"), (.N5, "5"), (.N6, "6"), (.N7, "7"), (.N8, "8"), (.N9, "9"), (.N0, "0")
+    (.Minus, "-"), (.Equals, "="), (.LeftBracket, "["), (.RightBracket, "]"), (.Backslash, "Backslash"), (.Semicolon, ";"), (.Quote, "'"), (.Backquote, "`"), (.Comma, "Comma"), (.Period, "."), (.Slash, "/")
+    (.Enter, "Enter"), (.Escape, "Esc"), (.Backspace, "Backspace"), (.Tab, "Tab"), (.Space, "Space")
+    (.F1, "F1"), (.F2, "F2"), (.F3, "F3"), (.F4, "F4"), (.F5, "F5"), (.F6, "F6"), (.F7, "F7"), (.F8, "F8"), (.F9, "F9"), (.F10, "F10"), (.F11, "F11"), (.F12, "F12")
+    (.Insert, "Insert"), (.Home, "Home"), (.PageUp, "Page Up"), (.Delete, "Delete"), (.End, "End"), (.PageDown, "Page Down"), (.Right, "Right"), (.Left, "Left"), (.Down, "Down"), (.Up, "Up")
+    (.LeftCtrl, "Left Ctrl"), (.LeftShift, "Left Shift"), (.LeftAlt, "Left Alt"), (.RightCtrl, "Right Ctrl"), (.RightShift, "Right Shift"), (.RightAlt, "Right Alt")
+]
+/// So many of them have a letter or a sign, which can be another one on the keyboard of the player.
+const SIGNS: u64 = 47
+const MICE: [(Press, str); 7] = [
+    (.Mouse(.Left), "Left Mouse"), (.Mouse(.Right), "Right Mouse"), (.Mouse(.Middle), "Middle Mouse"), (.Mouse(.Back), "Mouse 4"), (.Mouse(.Forward), "Mouse 5"), (.WheelUp, "Wheel Up"), (.WheelDown, "Wheel Down")
+]
+/// The parts of a gamepad: the word in a file, and the names on three kinds of gamepads.
+const PARTS: [(Press, str, str, str, str); 25] = [
+    (.Pad(.A), "Pad A", "A", "Cross", "B"), (.Pad(.B), "Pad B", "B", "Circle", "A"), (.Pad(.X), "Pad X", "X", "Square", "Y"), (.Pad(.Y), "Pad Y", "Y", "Triangle", "X")
+    (.Pad(.Back), "Pad Back", "View", "Share", "-"), (.Pad(.Guide), "Pad Guide", "Guide", "PS", "Home"), (.Pad(.Start), "Pad Start", "Menu", "Options", "+")
+    (.Pad(.LeftStick), "Pad Left Stick", "L3", "L3", "L3"), (.Pad(.RightStick), "Pad Right Stick", "R3", "R3", "R3")
+    (.Pad(.LeftShoulder), "Pad Left Shoulder", "LB", "L1", "L"), (.Pad(.RightShoulder), "Pad Right Shoulder", "RB", "R1", "R")
+    (.Pad(.Up), "Pad Up", "D-pad Up", "D-pad Up", "D-pad Up"), (.Pad(.Down), "Pad Down", "D-pad Down", "D-pad Down", "D-pad Down"), (.Pad(.Left), "Pad Left", "D-pad Left", "D-pad Left", "D-pad Left"), (.Pad(.Right), "Pad Right", "D-pad Right", "D-pad Right", "D-pad Right")
+    (.StickLeft(.Left), "Left Stick Left", "Left Stick Left", "Left Stick Left", "Left Stick Left"), (.StickRight(.Left), "Left Stick Right", "Left Stick Right", "Left Stick Right", "Left Stick Right")
+    (.StickUp(.Left), "Left Stick Up", "Left Stick Up", "Left Stick Up", "Left Stick Up"), (.StickDown(.Left), "Left Stick Down", "Left Stick Down", "Left Stick Down", "Left Stick Down")
+    (.StickLeft(.Right), "Right Stick Left", "Right Stick Left", "Right Stick Left", "Right Stick Left"), (.StickRight(.Right), "Right Stick Right", "Right Stick Right", "Right Stick Right", "Right Stick Right")
+    (.StickUp(.Right), "Right Stick Up", "Right Stick Up", "Right Stick Up", "Right Stick Up"), (.StickDown(.Right), "Right Stick Down", "Right Stick Down", "Right Stick Down", "Right Stick Down")
+    (.Trigger(.Left), "Left Trigger", "LT", "L2", "ZL"), (.Trigger(.Right), "Right Trigger", "RT", "R2", "ZR")
+]
+
+fn Press.on_pad(p: Press) -> bool { match p { .Key(_) => false, .Mouse(_) => false, .WheelUp => false, .WheelDown => false, _ => true } }
+/// The word for a file.
+fn Press.word(p: Press) -> str {
+    if p is .Key(k) { for (key, word) in KEYS { if key == k { return word.clone() } } }
+    for (one, word) in MICE { if one == p { return word.clone() } }
+    for (one, word, a, b, c) in PARTS { if one == p { return word.clone() } }
+    ""
+}
+fn press_of(s: str) -> Option<Press> {
+    for (key, word) in KEYS { if word.eq(s) { return .Some(.Key(key)) } }
+    for (one, word) in MICE { if word.eq(s) { return .Some(one) } }
+    for (one, word, a, b, c) in PARTS { if word.eq(s) { return .Some(one) } }
+    .None
+}
+
+/// Add an action, with the keys and buttons that it has at first: at most two keys or mouse buttons, and two parts of a gamepad.
+pub fn Actions.add(mut a: Actions, name: str, how: [Press]) -> Action {
+    let all: [Option<Press>; 4] = [.None; 4]
+    for p in how {
+        let from: u64 = if p.on_pad() { 2 } else { 0 }
+        if all[from] is .None { all[from] = .Some(p) } else if all[from + 1] is .None { all[from + 1] = .Some(p) }
+    }
+    a.all.push(Deed { name: name.clone(), now: all, first: all, names: ["", "", "", ""] })
+    a.named = 99
+    Action { at: a.all.len() - 1 }
+}
+/// Give an action other keys and buttons, as `add` does.
+pub fn Actions.set(mut a: Actions, act: Action, how: [Press]) {
+    let all: [Option<Press>; 4] = [.None; 4]
+    for p in how {
+        let from: u64 = if p.on_pad() { 2 } else { 0 }
+        if all[from] is .None { all[from] = .Some(p) } else if all[from + 1] is .None { all[from + 1] = .Some(p) }
+    }
+    a.all[act.at].now = all
+    a.named = 99
+}
+/// The name of an action.
+pub fn Actions.name(a: Actions, act: Action) -> str { a.all[act.at].name.clone() }
+/// Use the keys and buttons of the start again.
+pub fn Actions.reset(mut a: Actions) {
+    for i in 0..a.all.len() { a.all[i].now = a.all[i].first }
+    a.waits = .None
+    a.named = 99
+}
+
+/// How far something is pressed, from 0 to 1.
+fn Game.push_of(g: Game, p: Press, pad: u64) -> f32 {
+    let yes = match p {
+        .Key(k) => g.down(k)
+        .Mouse(b) => g.mouse_down(b)
+        .WheelUp => g.in.wheel_y > 0.0
+        .WheelDown => g.in.wheel_y < 0.0
+        .Pad(b) => g.pad_down(pad, b)
+        .Trigger(s) => return g.trigger(pad, s)
+        .StickLeft(s) => return std.f32.max(-g.stick(pad, s).0, 0.0)
+        .StickRight(s) => return std.f32.max(g.stick(pad, s).0, 0.0)
+        .StickUp(s) => return std.f32.max(-g.stick(pad, s).1, 0.0)
+        .StickDown(s) => return std.f32.max(g.stick(pad, s).1, 0.0)
+    }
+    if yes { 1.0 } else { 0.0 }
+}
+/// Half of the way counts as pressed.
+fn is_pushed(x: f32) -> bool { x > 0.5 }
+fn Game.pushed_now(g: Game, p: Press, pad: u64) -> bool {
+    match p {
+        .Key(k) => g.pressed(k)
+        .Mouse(b) => g.mouse_pressed(b)
+        .WheelUp => g.in.wheel_y > 0.0
+        .WheelDown => g.in.wheel_y < 0.0
+        .Pad(b) => g.pad_pressed(pad, b)
+        _ => is_pushed(g.push_of(p, pad)) && !is_pushed(g.push_before(p, pad))
+    }
+}
+fn Game.let_go_now(g: Game, p: Press, pad: u64) -> bool {
+    match p {
+        .Key(k) => g.released(k)
+        .Mouse(b) => g.mouse_released(b)
+        .WheelUp => false
+        .WheelDown => false
+        .Pad(b) => g.pad_released(pad, b)
+        _ => !is_pushed(g.push_of(p, pad)) && is_pushed(g.push_before(p, pad))
+    }
+}
+/// Where a stick or a trigger was in the last frame.
+fn Game.push_before(g: Game, p: Press, pad: u64) -> f32 {
+    if pad >= 4 { return 0.0 }
+    let was = g.in.pads[pad].was
+    let (l, r) = (steady(was[0], was[1]), steady(was[2], was[3]))
+    match p {
+        .Trigger(s) => if s is .Left { was[4] } else { was[5] }
+        .StickLeft(s) => -(if s is .Left { l.0 } else { r.0 })
+        .StickRight(s) => if s is .Left { l.0 } else { r.0 }
+        .StickUp(s) => -(if s is .Left { l.1 } else { r.1 })
+        .StickDown(s) => if s is .Left { l.1 } else { r.1 }
+        _ => 0.0
+    }
+}
+// While the page for keys waits for a key, and until the player lets it go, nobody does anything.
+
+/// Whether the player does this now.
+pub fn Game.does(g: Game, a: Actions, act: Action) -> bool {
+    if g.menu.sleeps { return false }
+    for i in 0..PLACES { if a.all[act.at].now[i] is .Some(p) { if is_pushed(g.push_of(p, a.pad)) { return true } } }
+    false
+}
+/// Whether the player began to do this since the last frame.
+pub fn Game.begins(g: Game, a: Actions, act: Action) -> bool {
+    if g.menu.sleeps { return false }
+    for i in 0..PLACES { if a.all[act.at].now[i] is .Some(p) { if g.pushed_now(p, a.pad) { return true } } }
+    false
+}
+/// Whether the player stopped doing this since the last frame.
+pub fn Game.ends(g: Game, a: Actions, act: Action) -> bool {
+    if g.menu.sleeps { return false }
+    for i in 0..PLACES { if a.all[act.at].now[i] is .Some(p) { if g.let_go_now(p, a.pad) { return !g.does(a, act) } } }
+    false
+}
+/// How much the player does this, from 0 to 1: a key has only 0 and 1, and a stick or a trigger has all between.
+pub fn Game.much(g: Game, a: Actions, act: Action) -> f32 {
+    let most: f32 = 0.0
+    if g.menu.sleeps { return most }
+    for i in 0..PLACES { if a.all[act.at].now[i] is .Some(p) { most = std.f32.max(most, g.push_of(p, a.pad)) } }
+    std.f32.min(most, 1.0)
+}
+/// A direction from four actions. It is never longer than 1, so nobody runs faster from corner to corner.
+pub fn Game.steer(g: Game, a: Actions, left: Action, right: Action, up: Action, down: Action) -> (f32, f32) {
+    let (x, y) = (g.much(a, right) - g.much(a, left), g.much(a, down) - g.much(a, up))
+    let long = std.f32.sqrt(x * x + y * y)
+    if long > 1.0 { (x / long, y / long) } else { (x, y) }
+}
+
+/// The keys of all actions as text, for `Game.save`.
+pub fn Actions.text(a: Actions) -> str {
+    let s = ""
+    for d in a.all {
+        s.push(d.name)
+        for i in 0..PLACES { s.push(if d.now[i] is .Some(p) { ", ${p.word()}" } else { ", none" }) }
+        s.push("\n")
+    }
+    s
+}
+/// Take over the keys that `text` wrote. Actions that are not in the text, and words that b2d does not know, change nothing.
+pub fn Actions.read(mut a: Actions, text: str) {
+    for line in text.split("\n") {
+        let words = line.trim().split(", ")
+        for i in 0..a.all.len() {
+            // A name can have a comma too, so the keys are the last four words.
+            let name = a.all[i].name.clone()
+            if !line.starts_with("$name, ") { continue }
+            let from = name.split(", ").len()
+            if words.len() != from + PLACES { continue }
+            for k in 0..PLACES {
+                let w = words[from + k]
+                if w.eq("none") { a.all[i].now[k] = .None }
+                else if press_of(w) is .Some(p) && p.on_pad() == (k >= 2) { a.all[i].now[k] = .Some(p) }
+            }
+        }
+    }
+    a.named = 99
+}
+
+/// The name of a key or a button, as the player sees it: a letter of their own keyboard, or the sign on their own gamepad.
+pub fn Game.press_name(g: Game, p: Press, pad: u64) -> str needs { Host } { g.name_for(p, g.pad_kind(pad)) }
+/// 0 has the names of an Xbox controller, 1 those of a PlayStation controller, and 2 those of a Nintendo controller.
+fn Game.pad_kind(g: Game, pad: u64) -> u32 needs { Host } { if pad < 4 && g.in.pads[pad].id != 0 && g.in.pads[pad].id != TOUCH_ID { std.num.min(Shim.pad_kind(g.in.pads[pad].id), 2) } else { 0 } }
+fn Game.name_for(g: Game, p: Press, kind: u32) -> str needs { Host } {
+    for (one, word, a, b, c) in PARTS { if one == p { return if kind == 1 { b.clone() } else if kind == 2 { c.clone() } else { a.clone() } } }
+    if p is .Key(k) {
+        for i in 0..SIGNS {
+            if KEYS[i].0 != k { continue }
+            let to: [u8; 32] = [0; 32]
+            let n = Shim.key_name(k.code().to_u32(), mut to)
+            // Only a sign: some keyboards have no name for a key.
+            if n > 0 { return said(to, n) }
+        }
+    }
+    p.word()
+}
+/// Find the names again if the keys or the gamepad changed.
+fn Game.name_all(g: Game, mut a: Actions) needs { Host } {
+    let kind = g.pad_kind(a.pad)
+    if a.named == kind { return }
+    a.named = kind
+    for i in 0..a.all.len() { for k in 0..PLACES { a.all[i].names[k] = if a.all[i].now[k] is .Some(p) { g.name_for(p, kind) } else { "" } } }
+}
+/// Which of the four places fits what the player used last.
+fn Game.hint_at(g: Game, a: Actions, act: Action) -> u64 {
+    let d = a.all[act.at].now
+    let pad = g.in.hand is .Pad || g.in.hand is .Touch
+    for i in 0..PLACES { let k = if pad { (i + 2) % PLACES } else { i }; if d[k] is .Some(_) { return k } }
+    PLACES
+}
+/// The name of the key or the button for an action, for a help text: "Space", or "A" for a player with a gamepad.
+pub fn Game.hint(g: Game, mut a: Actions, act: Action) -> str needs { Host } {
+    g.name_all(mut a)
+    let k = g.hint_at(a, act)
+    if k == PLACES { "" } else { a.all[act.at].names[k].clone() }
+}
+/// Draw the key or the button for an action as a small picture with its top left at this place. Returns how wide it is.
+pub fn Game.draw_hint(mut g: Game, mut a: Actions, act: Action, x: f32, y: f32, height: f32) -> f32 needs { Host } {
+    g.name_all(mut a)
+    let k = g.hint_at(a, act)
+    if k == PLACES || !(height > 0.0) { return 0.0 }
+    let .Some(p) = a.all[act.at].now[k] else { return 0.0 }
+    let (h, r) = (height, height * 0.5)
+    let (color, font, width) = (g.color, g.font, g.width)
+    let solid = unpack(color).a
+    let (light, dark, ink) = (hex(0xEEF0F4).with_alpha(solid), hex(0x9AA1AE).with_alpha(solid), hex(0x20242C).with_alpha(solid))
+    let wide = h
+    let round = p is .Pad(b) && (b == .A || b == .B || b == .X || b == .Y)
+    g.font = Font { size: std.f32.max(h * 0.56, 1.0), ..font }
+    if p is .Mouse(b) {
+        // A small mouse. The button is dark.
+        wide = h * 0.7
+        g.color(dark)
+        g.round_rect(x, y, wide, h, wide * 0.5)
+        g.color(light)
+        g.round_rect(x + h * 0.05, y + h * 0.05, wide - h * 0.1, h * 0.9, wide * 0.45)
+        g.color(ink)
+        if b is .Left { g.round_rect(x + h * 0.1, y + h * 0.1, h * 0.22, h * 0.34, h * 0.1) } else if b is .Right { g.round_rect(x + wide - h * 0.32, y + h * 0.1, h * 0.22, h * 0.34, h * 0.1) } else { g.round_rect(x + wide * 0.5 - h * 0.07, y + h * 0.14, h * 0.14, h * 0.3, h * 0.07) }
+    } else if round {
+        let name = a.all[act.at].names[k]
+        g.color(hex(0x2A2F3A).with_alpha(solid))
+        g.circle(x + r, y + r, r)
+        let i: u64 = if p == Press.Pad(.A) { 0 } else if p == Press.Pad(.B) { 1 } else if p == Press.Pad(.X) { 2 } else { 3 }
+        let colors: [u32; 4] = if a.named == 1 { [0x8FB4F0, 0xF28B82, 0xE79AD0, 0x7FD6B8] } else if a.named == 2 { [0xF2F3F5, 0xF2F3F5, 0xF2F3F5, 0xF2F3F5] } else { [0x7ED67E, 0xF07C74, 0x74A8F5, 0xF5CF5E] }
+        g.color(hex(colors[i]).with_alpha(solid))
+        if a.named == 1 {
+            // These have signs and no letters.
+            g.width = h * 0.09
+            let s = h * 0.22
+            if i == 0 { g.line(x + r - s, y + r - s, x + r + s, y + r + s); g.line(x + r + s, y + r - s, x + r - s, y + r + s) }
+            else if i == 1 { g.circle_line(x + r, y + r, s * 1.15) }
+            else if i == 2 { g.rect_line(x + r - s, y + r - s, s * 2.0, s * 2.0, 0.0) }
+            else { g.lines([x + r, y + r - s * 1.2, x + r + s * 1.15, y + r + s * 0.8, x + r - s * 1.15, y + r + s * 0.8, x + r, y + r - s * 1.2]) }
+        } else { g.text_in(name, x, y + (h - g.line_height()) * 0.5, h, .Center) }
+    } else {
+        let name = a.all[act.at].names[k]
+        wide = std.f32.max(std.f32.floor(g.text_width(name) + h * 0.6), h)
+        let corner = h * (if p.on_pad() { 0.45 } else { 0.22 })
+        g.color(dark)
+        g.round_rect(x, y, wide, h, corner)
+        g.color(light)
+        g.round_rect(x, y, wide, h * 0.88, corner)
+        g.color(ink)
+        g.text_in(name, x, y + (h * 0.88 - g.line_height()) * 0.5, wide, .Center)
+    }
+    g.color = color
+    g.font = font
+    g.width = width
+    wide
+}
+
+/// What the player pressed in this frame, for a place of this kind.
+fn Game.any_press(g: Game, pad: u64, for_pad: bool) -> Option<Press> {
+    if for_pad {
+        for (p, w, a, b, c) in PARTS { if p != Press.Pad(.Guide) && g.pushed_now(p, pad) { return .Some(p) } }
+        return .None
+    }
+    for (k, w) in KEYS { if k != Key.Escape && g.pressed(k) { return .Some(.Key(k)) } }
+    for (p, w) in MICE { if g.pushed_now(p, pad) { return .Some(p) } }
+    .None
+}
+/// Whether anything is down. Until all is let go, the menu does not listen.
+fn Game.all_let_go(g: Game) -> bool {
+    for k in g.in.keys { if k & 1 != 0 { return false } }
+    for b in g.in.buttons { if b & 1 != 0 { return false } }
+    for i in 0..4u64 {
+        for b in g.in.pads[i].buttons { if b & 1 != 0 { return false } }
+        if g.in.pads[i].id != 0 { for s in [Side.Left, Side.Right] { let (x, y) = g.stick(i, s); if is_pushed(std.f32.abs(x)) || is_pushed(std.f32.abs(y)) || is_pushed(g.trigger(i, s)) { return false } } }
+    }
+    true
+}
+/// Put something in a place. If another action has it already, this one gets what was in the place before, so that no action is lost.
+fn Actions.give(mut a: Actions, act: u64, place: u64, p: Press) {
+    let old = a.all[act].now[place]
+    for i in 0..a.all.len() { for k in 0..PLACES { if a.all[i].now[k] == Option<Press>.Some(p) { a.all[i].now[k] = old } } }
+    a.all[act].now[place] = .Some(p)
+    a.named = 99
+}
+/// A page in a menu where the player changes the keys: a row for each action, and a button to go back to the first ones. Returns true when something
+/// changed, so that the game can save it. While the page waits for a key, Escape stops it.
+pub fn Game.keys_page(mut g: Game, mut a: Actions) -> bool needs { Host } {
+    let changed = false
+    if a.waits is .Some(w) {
+        a.since += g.dt
+        let for_pad = w.1 >= 2
+        if g.any_press(a.pad, for_pad) is .Some(p) {
+            a.give(w.0, w.1, p)
+            a.waits = .None
+            changed = true
+        } else if g.pressed(.Escape) || a.since > 8.0 || (for_pad && (g.mouse_pressed(.Left) || !g.has_pad(a.pad))) || (!for_pad && g.any_pad(.B)) { a.waits = .None }
+    }
+    g.name_all(mut a)
+    // Without a gamepad, there is nothing to press for it.
+    let pads = g.has_pad(a.pad) && g.in.pads[a.pad].id != TOUCH_ID
+    for i in 0..a.all.len() {
+        if pads { g.row([0.31, 0.23, 0.23, 0.23]) } else { g.row([0.4, 0.3, 0.3]) }
+        let ink = g.menu.style.ink
+        g.label_as(a.all[i].name, .Left, ink)
+        for k in 0..(if pads { 3u64 } else { 2 }) {
+            let waits = a.waits is .Some(w) && w == (i, k)
+            let words = if waits { if k == 2 { a.ask_pad.clone() } else { a.ask_key.clone() } } else if a.all[i].names[k].len() == 0 { "–" } else { a.all[i].names[k].clone() }
+            if g.button_with(words, Item { on: waits }) && a.waits is .None {
+                a.waits = .Some((i, k))
+                a.since = 0.0
+            }
+        }
+    }
+    g.space(6.0)
+    if g.button(a.first_keys) { a.reset(); changed = true }
+    if a.waits is .Some(_) { g.menu.sleeps = true }
+    changed
+}
+
+// Tests.
+
+test "each key and each button has its own word, and the word gives it back" {
+    let seen: Vec<str> = []
+    for (k, w) in KEYS {
+        assert press_of(w) == Option<Press>.Some(.Key(k)) && Press.Key(k).word().eq(w)
+        for s in seen { assert !s.eq(w) }
+        seen.push(w.clone())
+    }
+    for (p, w) in MICE { assert press_of(w) == Option<Press>.Some(p) && !p.on_pad(); for s in seen { assert !s.eq(w) }; seen.push(w.clone()) }
+    for (p, w, a, b, c) in PARTS { assert press_of(w) == Option<Press>.Some(p) && p.on_pad(); for s in seen { assert !s.eq(w) }; seen.push(w.clone()) }
+    assert press_of("") is .None && press_of("a") is .None
+}
+test "the keys of the player come back from the text" {
+    let a = Actions.new()
+    let jump = a.add("Jump", [.Key(.Space), .Pad(.A), .Key(.W), .Key(.Up)])
+    let odd = a.add("Run, or walk", [.Pad(.B)])
+    assert a.all[jump.at].now[1] == Option<Press>.Some(.Key(.W)) && a.all[jump.at].now[2] == Option<Press>.Some(.Pad(.A)) && a.all[odd.at].now[0] is .None
+    a.set(jump, [.Mouse(.Left), .Key(.Comma)])
+    a.set(odd, [.Key(.Q), .Trigger(.Left), .StickUp(.Right)])
+    let text = a.text()
+    a.reset()
+    assert a.all[jump.at].now[0] == Option<Press>.Some(.Key(.Space))
+    a.read(text)
+    assert a.text().eq(text) && a.all[jump.at].now[2] is .None && a.all[odd.at].now[3] == Option<Press>.Some(.StickUp(.Right))
+    // Text that is broken, and actions of an older game.
+    for s in ["", "\n\n", "Jump", "Jump, ", "Jump, a, b, c, d", "Jump, Pad A, Pad A, Space, Space", "Fly, Space, none, none, none", "Jump, none, none", ", , , , ", "Jump, Space, Q, Pad A, none, none"] { a.read(s) }
+    assert a.text().eq(text)
+}
+test "a key that another action has changes places" {
+    let a = Actions.new()
+    let jump = a.add("Jump", [.Key(.Space)])
+    let shoot = a.add("Shoot", [.Key(.F)])
+    a.give(shoot.at, 0, .Key(.Space))
+    assert a.all[jump.at].now[0] == Option<Press>.Some(.Key(.F)) && a.all[shoot.at].now[0] == Option<Press>.Some(.Key(.Space))
+    // The same key in its other place moves there.
+    a.give(shoot.at, 1, .Key(.Space))
+    assert a.all[shoot.at].now[0] is .None && a.all[shoot.at].now[1] == Option<Press>.Some(.Key(.Space))
+}

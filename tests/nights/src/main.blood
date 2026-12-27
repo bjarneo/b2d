@@ -1,0 +1,73 @@
+/// A dark yard with walls, lamps, a torch in the hand and a door that turns. It compares some pixels with what they must be.
+namespace nights
+
+fn ground(mut g: b2d.Game) needs { b2d.Host } {
+    for y in 0..18u32 { for x in 0..32u32 {
+        let k = b2d.noise(x.to_f32() * 0.7, y.to_f32() * 0.7, 4) * 0.25 + (if (x + y) % 2 == 0 { 0.06 } else { 0.0 })
+        g.color(b2d.Color { r: 0.42 + k, g: 0.46 + k, b: 0.42 + k })
+        g.rect(x.to_f32() * 40.0, y.to_f32() * 40.0, 40.0, 40.0)
+    } }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    let show = std.os.args().len() > 0
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Nights", width: 1280, height: 720, vsync: false })?
+        defer g.close()
+        let n = g.make_night(b2d.hex(0x141A33))?
+        let boxes = [(300.0f32, 120.0f32, 40.0f32, 260.0f32), (300.0, 120.0, 300.0, 40.0), (700.0, 420.0, 260.0, 40.0), (900.0, 200.0, 40.0, 40.0), (980.0, 200.0, 40.0, 40.0), (1060.0, 200.0, 40.0, 40.0), (480.0, 520.0, 24.0, 24.0), (150.0, 560.0, 120.0, 30.0)]
+        n.add_boxes(boxes)
+        n.haze = 0.12
+        let frame: u32 = 0
+        while g.next() {
+            frame += 1
+            let t = 1.3f32
+            ground(mut g)
+            g.color(b2d.hex(0x8A7B6C))
+            for (x, y, w, h) in boxes { g.rect(x, y, w, h) }
+            n.add(b2d.Torch { x: 460.0, y: 280.0, reach: 420.0, color: b2d.hex(0xFFB66B), power: 1.5, size: 12.0, flicker: 0.0 })
+            n.add(b2d.Torch { x: 1000.0, y: 90.0, reach: 460.0, color: b2d.hex(0x7FB4FF), power: 1.4, size: 5.0 })
+            n.add(b2d.Torch { x: 640.0, y: 620.0, reach: 520.0, color: b2d.hex(0xFFF2D0), power: 1.6, size: 4.0, angle: -0.55, wide: 0.7 })
+            n.add(b2d.Torch { x: 220.0, y: 480.0, reach: 230.0, color: b2d.hex(0x7CFFB0), size: 20.0 })
+            n.box_now(560.0, 300.0, 80.0, 12.0, t)
+            g.color(b2d.hex(0x8A7B6C))
+            g.push()
+            g.move_by(600.0, 306.0)
+            g.turn(t)
+            g.rect(-40.0, -6.0, 80.0, 12.0)
+            g.pop()
+            g.night(mut n)
+            if show || frame < 3 { continue }
+            g.screenshot("night.png")?
+            let p = b2d.read_pixels("night.png")?
+            // Where light must be, and where the dark must be: behind a wall, beside the cone, behind the door, and far away.
+            for (x, y, light) in [(420u64, 330u64, true), (1000, 100, true), (740, 560, true), (220, 450, true), (240, 100, false), (640, 670, false), (720, 270, false), (1240, 690, false), (960, 230, true), (870, 300, false), (930, 300, true)] {
+                let i = (y * 1280 + x) * 4
+                let sum = p.bytes[i].to_u32() + p.bytes[i + 1].to_u32() + p.bytes[i + 2].to_u32()
+                if (sum > 150) != light { fail b2d.Error.BadShader { why: "the light at $x, $y is $sum" } }
+            }
+            break
+        }
+        // Without lamps, without walls, on a canvas, in a clip, and with numbers that make no sense.
+        let c = g.make_canvas(200, 100)
+        n.clear_walls()
+        let _ = g.next()
+        g.night(mut n)
+        g.begin_canvas(c)
+        g.clear(b2d.hex(0xFFFFFF))
+        n.add(b2d.Torch { x: 100.0, y: 50.0 })
+        g.night(mut n)
+        g.end_canvas()
+        g.clip(10.0, 10.0, 50.0, 50.0)
+        n.detail = 0.0
+        n.add(b2d.Torch { x: 100.0, y: 50.0, reach: 0.0 })
+        n.add(b2d.Torch { x: 100.0, y: 50.0, reach: 1.0e30 })
+        n.add(b2d.Torch { x: 100.0, y: 50.0, power: 1.0e30, size: -5.0, wide: -3.0, flicker: 9.0 })
+        for i in 0..200u32 { n.add(b2d.Torch { x: i.to_f32() }) }
+        g.night(mut n)
+        g.no_clip()
+        let _ = g.next()
+        g.free_night(move n)
+        std.sys.Stdio.write_out("nights ok\n")?
+    }
+}

@@ -76,6 +76,12 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { b2d.Error, std.sys.Io
         hot_bar[0] = (2, 1)
         hot_bar[1] = (1, 5)
         let said: str = ""
+        let can = b2d.Actions.new()
+        let jump = can.add("Jump", [.Key(.Space), .Key(.W), .Pad(.A)])
+        let shoot = can.add("Shoot", [.Mouse(.Left), .Pad(.X), .Trigger(.Right)])
+        let run = can.add("Run", [.Key(.LeftShift), .Pad(.B)])
+        let _ = can.add("Open the map", [.Key(.M), .Pad(.Y)])
+        let jumps: u32 = 0
         while g.next() {
             evening(mut g)
             if page.eq("title") {
@@ -163,6 +169,24 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { b2d.Error, std.sys.Io
                     if c.from == 0 { bag[c.from_at] = there } else { hot_bar[c.from_at] = there }
                     if c.to is .Some(to) { if to == 0 { bag[c.to_at] = what } else { hot_bar[c.to_at] = what } }
                     said = if c.to is .Some(to) { "carried ${c.from}.${c.from_at} to ${to}.${c.to_at}" } else { "dropped ${c.from}.${c.from_at}" }
+                }
+            } else if page.eq("keys") {
+                g.begin_menu("Keys", b2d.Panel { width: 660.0, align: .Left })
+                if g.keys_page(mut can) { can.read(can.text()) }
+                g.end_menu()
+                if g.begins(can, jump) { jumps += 1 }
+                let line = can.text()
+                let first = line.split("\n")[0].clone()
+                said = "$first, $jumps jumps"
+                if g.menu_back() { said = "$said, back" }
+                // The help at the edge has the pictures of the keys.
+                let x = 40.0f32
+                g.font_size(20.0)
+                for (act, what) in [(jump, "Jump"), (shoot, "Shoot"), (run, "Run")] {
+                    g.color(b2d.hex(0xFFFFFF))
+                    x += g.draw_hint(mut can, act, x, g.height() - 56.0, 32.0) + 10.0
+                    g.text(what, x, g.height() - 50.0)
+                    x += g.text_width(what) + 30.0
                 }
             } else if page.eq("ask") {
                 g.begin_menu("Start again?", b2d.Panel { width: 420.0, dim: 0.4 })

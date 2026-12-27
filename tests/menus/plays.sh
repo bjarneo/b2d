@@ -19,4 +19,10 @@ t "lobby Ada 0 2 70 90 true 2 | join 2" "5:@854,452 9:click" 40 lobby
 t "lobby Ada 0 2 70 90 true 2 | " "5:@854,506 9:click" 40 lobby
 t "title Ada 0 2 70 90 true 2 | continue" "10:Return" 40 title
 t "hud Ada 0 2 70 90 true 2 | map" "5:@1180,40 9:click" 40 hud
+t "keys Ada 0 2 70 90 true 2 | Jump, F, W, Pad A, none, 2 jumps" "10:Return 20:F 30:F 40:W" 50 keys
+t "keys Ada 0 2 70 90 true 2 | Jump, Space, W, Pad A, none, 0 jumps" "10:Return 20:Escape" 40 keys
+t "keys Ada 0 2 70 90 true 2 | Jump, Space, W, Pad A, none, 0 jumps, back" "10:Return 20:Escape 30:Escape" 30 keys
+t "keys Ada 0 2 70 90 true 2 | Jump, Down, W, Pad A, none, 1 jumps" "10:Return 20:Down 30:Down 40:Up" 50 keys
+t "keys Ada 0 2 70 90 true 2 | Jump, Backspace, W, Pad A, none, 0 jumps" "10:Return 20:Backspace" 40 keys
+t "keys Ada 0 2 70 90 true 2 | Jump, Space, W, Pad X, none, 1 jumps" "10:pad:Right 20:pad:Right 30:pad:A 40:pad:X 50:pad:X" 60 keys
 exit $bad
