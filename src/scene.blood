@@ -398,9 +398,12 @@ pub fn Game.ray(g: Game, c: Camera3, x: f32, y: f32) -> Ray {
 }
 
 /// The sun of this scene, and the light that comes from the sky and from the ground. Set it before the first mesh.
+/// Its colours can change later in the scene, and the last ones count for all of it. With `shadows`, its way must stay the same.
 pub fn Game.sun(mut g: Game, s: Sun) {
+    let same = g.stage.sun.way == s.way
     g.stage.sun = s
-    if g.stage.shadows is .Some(how) { g.shadows(how) }
+    // The shadow map lies in the direction of the sun.
+    if g.stage.shadows is .Some(how) { if !same { g.shadows(how) } }
 }
 /// The fog of this scene.
 pub fn Game.fog(mut g: Game, f: Fog) { g.stage.fog = .Some(f) }

@@ -1079,6 +1079,7 @@ fn Game.to_screen(g: Game, c: Camera3, at: V3) -> Option<(f32, f32, f32)>
 fn Game.ray(g: Game, c: Camera3, x: f32, y: f32) -> Ray
 
 /// The sun of this scene, and the light that comes from the sky and from the ground. Set it before the first mesh.
+/// Its colours can change later in the scene, and the last ones count for all of it. With `shadows`, its way must stay the same.
 fn Game.sun(mut g: Game, s: Sun)
 
 /// The fog of this scene.
