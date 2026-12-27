@@ -511,6 +511,188 @@ fn Game.fingers(g: Game) -> Vec<Finger>
 fn Game.safe_area(g: Game) -> (f32, f32, f32, f32)
 ```
 
+## Animation and movement
+
+```text
+/// What a clip does at its end.
+enum Repeat {
+    /// It starts again: walking, a flame.
+    Always
+    /// It stays on its last picture: a jump, an explosion.
+    Once
+    /// Forward, then backward, and so on: breathing.
+    BackAndForth
+}
+
+/// An image with many pictures, and the clips in it. Many sprites share one sheet.
+struct Sheet { .. }
+
+/// A clip of a sheet.
+struct ClipId { .. }
+
+/// One figure that plays the clips of a sheet. It is small, so a game can have many.
+struct Sprite {
+    /// The clip that plays.
+    clip: ClipId
+    /// How far the clip is, in seconds.
+    time: f32
+    /// 1 is the speed of the artist, 2 is twice as quick, 0 stands still.
+    speed: f32
+    /// Look to the other side.
+    mirror: bool
+    /// The clip came to its end, or its last round did.
+    done: bool
+}
+
+/// A sheet from an image with pictures of the same size, row by row. The anchor of each picture is its middle: `anchored` changes it.
+fn Sheet.new(i: Image, w: f32, h: f32) -> Sheet
+
+/// Place and turn all pictures by another point: (0.5, 1) is the middle of the feet.
+fn Sheet.anchored(mut s: Sheet, x: f32, y: f32)
+
+/// How many pictures there are.
+fn Sheet.len(s: Sheet) -> u32
+
+/// One picture of the sheet.
+fn Sheet.picture(s: Sheet, n: u32) -> Image
+
+/// Make a clip of the pictures from `from` up to and with `to`, each one so many seconds. If `to` is lower, it plays backward.
+fn Sheet.add(mut s: Sheet, name: str, from: u32, to: u32, seconds: f32, r: Repeat) -> ClipId
+
+/// Make a clip of these pictures, in this order.
+fn Sheet.add_list(mut s: Sheet, name: str, all: [u32], seconds: f32, r: Repeat) -> ClipId
+
+/// Give one picture of a clip its own time. `at` counts from 0 in the clip.
+fn Sheet.set_time(mut s: Sheet, c: ClipId, at: u32, seconds: f32)
+
+/// The clip with this name. Ask one time and keep the answer: this call compares text.
+fn Sheet.find(s: Sheet, name: str) -> Option<ClipId>
+
+/// The names of all clips.
+fn Sheet.names(s: Sheet) -> Vec<str>
+
+/// How long a clip takes, in seconds.
+fn Sheet.length(s: Sheet, c: ClipId) -> f32
+
+/// Something happens at a picture of a clip: a step, a hit. Returns the bit that `Sprite.step` has when it comes. The same name has the same
+/// bit in all clips. A sheet can have 32 names.
+fn Sheet.mark(mut s: Sheet, c: ClipId, at: u32, name: str) -> u32
+
+/// The bit of an event with this name, or 0 if there is none.
+fn Sheet.event(s: Sheet, name: str) -> u32
+
+/// A sprite that plays this clip.
+fn Sheet.sprite(s: Sheet, c: ClipId) -> Sprite
+
+/// Play a clip. If it plays already, it goes on, so call this in each frame.
+fn Sprite.play(mut p: Sprite, s: Sheet, c: ClipId)
+
+/// Play a clip from its start.
+fn Sprite.start(mut p: Sprite, s: Sheet, c: ClipId)
+
+/// Go on by `dt` seconds. Returns the bits of the events that came, see `Sheet.mark`. The event of the first picture comes when the clip
+/// has started or starts again.
+fn Sprite.step(mut p: Sprite, s: Sheet, dt: f32) -> u32
+
+/// The picture that the sprite shows now, for `Game.place` and `Bunch.add`.
+fn Sprite.picture(p: Sprite, s: Sheet) -> Image
+
+/// The number of that picture in the sheet.
+fn Sprite.number(p: Sprite) -> u32
+
+/// A rectangle that the artist named, for the picture of now: x, y, width and height from the anchor of the sprite.
+fn Sprite.slice(p: Sprite, s: Sheet, name: str) -> Option<(f32, f32, f32, f32)>
+
+/// Draw a sprite. Its anchor goes to the point.
+fn Game.sprite(mut g: Game, s: Sheet, p: Sprite, x: f32, y: f32)
+
+/// Read the file that Aseprite writes for a sheet, and the image that it names. Tags become clips, and slices become named rectangles. A slice
+/// with a pivot sets the anchor. The text that the artist gave to a cel is the name of an event.
+fn Game.load_sheet(mut g: Game, path: str) -> Sheet fails
+
+/// The same with the text of the file and an image that the game has.
+fn read_sheet(text: str, i: Image) -> Option<Sheet>
+
+/// How a movement begins and ends. `at` gives the way from 0 to 1.
+enum Ease {
+    /// The same speed all the time.
+    Line
+    /// It begins slowly.
+    In
+    /// It ends slowly. Good for most things that come into the picture.
+    Out
+    /// It begins and ends slowly.
+    InOut
+    /// It goes a little too far, and comes back.
+    Back
+    /// It jumps like a ball at the end.
+    Bounce
+    /// It swings like rubber at the end.
+    Rubber
+}
+
+/// Where a movement is at the time `t`, from 0 to 1.
+fn Ease.at(e: Ease, t: f32) -> f32
+
+/// A number between `a` and `b`, at `t` from 0 to 1.
+fn between(a: f32, b: f32, t: f32) -> f32
+
+/// A movement from one number to another in a time.
+struct Tween {
+    from: f32
+    to: f32
+    seconds: f32
+    ease: Ease
+    /// How long it goes already.
+    time: f32
+}
+
+/// A movement that starts now.
+fn Tween.new(from: f32, to: f32, seconds: f32, e: Ease) -> Tween
+
+/// Go on by `dt` seconds. Returns where it is.
+fn Tween.step(mut t: Tween, dt: f32) -> f32
+
+/// Where it is.
+fn Tween.now(t: Tween) -> f32
+
+/// Whether it is at its end.
+fn Tween.done(t: Tween) -> bool
+
+/// Go to another number from where it is now.
+fn Tween.turn(mut t: Tween, to: f32)
+
+/// A number that follows its goal like a weight on a spring: a camera, a needle, a button that somebody pressed.
+struct Spring {
+    at: f32
+    goal: f32
+    speed: f32
+    /// How often it would swing in a second. More is quicker.
+    quick: f32
+    /// 1 goes to the goal without swinging. Less swings, and 0 never stops.
+    calm: f32
+}
+
+/// A spring at rest at this number.
+fn Spring.new(at: f32, quick: f32, calm: f32) -> Spring
+
+/// Go on by `dt` seconds. Returns where it is. Every `dt` gives the same way: a slow computer sees no other movement.
+fn Spring.step(mut s: Spring, dt: f32) -> f32
+
+/// Whether it stands at its goal, as near as `near`.
+fn Spring.rests(s: Spring, near: f32) -> bool
+
+/// Go from `at` to `goal`, by at most `step`: `x = b2d.toward(x, 100.0, 40.0 * g.dt())`.
+fn toward(at: f32, goal: f32, step: f32) -> f32
+
+/// Go softly from `at` to `goal`: quick when it is far away, slow when it is near. After `half` seconds, half of the way is left. It looks the
+/// same at every number of frames in a second.
+fn follow(at: f32, goal: f32, half: f32, dt: f32) -> f32
+
+/// The short way from one angle to another, in radians: from -pi to pi.
+fn turn_between(from: f32, to: f32) -> f32
+```
+
 ## Menus
 
 ```text

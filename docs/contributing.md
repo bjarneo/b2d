@@ -24,6 +24,7 @@ sh tests/run.sh
 | `src/target.blood` | Canvases, clipping and the game's shaders |
 | `src/input.blood` | Keys, mouse and gamepads |
 | `src/touch.blood` | Fingers, and the controls on a touch screen |
+| `src/sprite.blood` | Sheets, clips, sprites, and helpers for movement |
 | `src/menu.blood`, `widgets.blood` | Menus: focus, scrolling and places, and the parts that the player sees |
 | `src/sound.blood` | Sounds and music |
 | `src/physics.blood` | Worlds and bodies |
