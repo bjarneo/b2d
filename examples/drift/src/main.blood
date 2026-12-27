@@ -275,6 +275,7 @@ fn Race.draw_land(r: Race, mut g: b2d.Game, white: b2d.Image, skid: b2d.Canvas) 
     g.place(skid.image, b2d.Place { sx: WX / 2048.0, sy: WX / 2048.0 })
 }
 
+const CARS: [str; 6] = ["Red car", "Blue car", "Yellow car", "Green car", "White car", "Purple car"]
 fn draw_car(mut g: b2d.Game, glow: b2d.Image, c: Car) needs { b2d.Host } {
     g.push()
     g.move_by(c.x + 7.0, c.y + 9.0)
@@ -285,6 +286,7 @@ fn draw_car(mut g: b2d.Game, glow: b2d.Image, c: Car) needs { b2d.Host } {
     g.push()
     g.move_by(c.x, c.y)
     g.turn(c.angle)
+    for i in 0..6u64 { if INKS[i] == c.color { g.here(CARS[i], -25.0, -12.5, 50.0, 25.0) } }
     g.color(b2d.hex(0x15151C))
     for y in [-12.0f32, 8.0] {
         g.round_rect(-17.0, y, 10.0, 4.5, 2.0)
@@ -334,6 +336,7 @@ fn Race.draw(r: Race, mut g: b2d.Game, white: b2d.Image, glow: b2d.Image, smoke:
     // A tree is a pile of leaves. The higher ones move away from the middle, so the trees look tall.
     for t in r.trees {
         if std.f32.abs(t.x - r.cam_x) > hw || std.f32.abs(t.y - r.cam_y) > hh { continue }
+        g.here("Tree", t.x - t.r, t.y - t.r, t.r * 2.0, t.r * 2.0)
         let warm = [b2d.hex(0x2F7A45), b2d.hex(0x3F8F3F), b2d.hex(0xD98A2E), b2d.hex(0x2A6B50)][t.kind.to_u64()]
         for k in 0..5u32 {
             let q = k.to_f32()

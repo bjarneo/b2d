@@ -19,6 +19,7 @@ struct Spell { x: f32, y: f32, vx: f32, vy: f32, left: f32 }
 @derive(Copy)
 struct Mote { x: f32, y: f32, vx: f32, vy: f32, age: f32, long: f32, size: f32, color: b2d.Color }
 
+const CRYSTALS: [str; 4] = ["Blue crystal", "Pink crystal", "Green crystal", "Purple crystal"]
 const INKS: [u32; 4] = [0x33D6FF, 0xFF4FA8, 0x6BFF8E, 0xB07CFF]
 
 struct Cave {
@@ -397,6 +398,7 @@ fn Cave.draw_floor(c: Cave, mut g: b2d.Game) needs { b2d.Host } {
 fn Cave.draw_things(c: Cave, mut g: b2d.Game) needs { b2d.Host } {
     let t = c.age
     let open = c.found.to_u64() == c.crystals.len()
+    g.here("Door", c.door_x - 20.0, c.door_y - 20.0, 40.0, 40.0)
     g.color(b2d.hex(0x3A3048))
     g.round_rect(c.door_x - 20.0, c.door_y - 20.0, 40.0, 40.0, 6.0)
     for k in 0..4u32 {
@@ -404,12 +406,14 @@ fn Cave.draw_things(c: Cave, mut g: b2d.Game) needs { b2d.Host } {
         g.rect(c.door_x - 16.0 + k.to_f32() * 2.0, c.door_y - 16.0 + k.to_f32() * 8.0, 32.0 - k.to_f32() * 4.0, 7.0)
     }
     for q in c.torches {
+        g.here("Torch", q.x - 7.0, q.y - 20.0, 14.0, 36.0)
         g.color(b2d.hex(0x5A3A26))
         g.round_rect(q.x - 3.0, q.y - 2.0, 6.0, 18.0, 2.0)
     }
     for q in c.crystals {
         if q.taken { continue }
         let ink = b2d.hex(INKS[q.kind])
+        g.here(CRYSTALS[q.kind % 4], q.x - 18.0, q.y - 32.0, 36.0, 42.0)
         g.color(b2d.hex(0x1A1428).with_alpha(0.4))
         g.ellipse(q.x, q.y + 9.0, 15.0, 5.0)
         for k in 0..3u32 {
@@ -423,6 +427,7 @@ fn Cave.draw_things(c: Cave, mut g: b2d.Game) needs { b2d.Host } {
     }
     for q in c.ghosts {
         let up = q.y + std.f32.sin(t * 3.0 + q.seed) * 4.0
+        g.here("Ghost", q.x - 14.0, up - 20.0, 28.0, 34.0)
         g.color(b2d.hex(0xD9CCFF).with_alpha(0.85))
         g.circle(q.x, up - 6.0, 14.0)
         g.rect(q.x - 14.0, up - 6.0, 28.0, 14.0)
@@ -436,6 +441,7 @@ fn Cave.draw_things(c: Cave, mut g: b2d.Game) needs { b2d.Host } {
     g.color(b2d.hex(0x1A1428).with_alpha(0.5))
     g.ellipse(c.x, c.y + 11.0, 14.0, 6.0)
     let coat = b2d.hex(0x2F9A8C).mix(b2d.hex(0xFF3B4E), c.hurt)
+    g.here("Explorer", x - 14.0, y - 25.0, 28.0, 38.0)
     g.color(coat.mix(b2d.hex(0x000000), 0.4))
     g.polygon([x - 13.0, y + 12.0, x - 8.0, y - 10.0, x + 8.0, y - 10.0, x + 13.0, y + 12.0])
     g.color(coat)

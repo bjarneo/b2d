@@ -83,6 +83,7 @@ These work with every game, without a change to its code. Start the program with
 |---|---|
 | `B2D_SHOT=60:frame.png` | Saves frame 60 as a picture, and stops. |
 | `B2D_FILM=600:film.y4m` | Saves the first 600 frames as a film, and stops. |
+| `B2D_THINGS=1` | Writes into the film what is where. See [below](#what-is-where). |
 | `B2D_SIZE=1920x1080` | Opens the window in this size. |
 | `B2D_KEYS="30:Down 40:Return"` | Plays the game: what happens in which frame. |
 
@@ -106,3 +107,24 @@ B2D_SIZE=1920x1080 B2D_FILM=600:/dev/stdout ./catch | ffmpeg -i - -pix_fmt yuv42
 Add `SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy` to do this without a window.
 
 `g.screenshot("picture.png")` saves a picture while you play.
+
+## What is where
+
+A program that shows your game, such as an editor, sees only pictures. Tell it the names of the things in them:
+
+```blood
+g.push()
+g.move_by(x, y)
+g.here("Pink slime", -80.0, -110.0, 160.0, 120.0)
+g.pop()
+```
+
+`g.here` draws nothing. Without `B2D_THINGS=1` it returns at once. The box moves, turns and grows with the camera and the transform, as a rectangle does. A thing that comes later lies on top. Take a name that the player understands. It has at most 200 bytes.
+
+With `B2D_THINGS=1`, each picture of a film starts with the things in it, after the word `FRAME`:
+
+```text
+FRAME XPink%20slime=410,220,96,88 XTree=40,12,60,130
+```
+
+The numbers are the left side, the top, the width and the height, in pixels of the film. A thing at the edge can lie partly outside. In a name, `%20` stands for a space, as in the address of a web page. The words with `X` are comments in the format Y4M, but many tools take only short lines. So use the setting only for a program that reads them.

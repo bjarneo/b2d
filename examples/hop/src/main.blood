@@ -448,6 +448,7 @@ fn Level.draw(l: Level, mut g: b2d.Game, fox: [b2d.Image; 4], slime: b2d.Image) 
     let gy = l.end
     let fy: f32 = 0.0
     while fy < 250.0 && !l.solid(gy, fy) { fy += T }
+    g.here("Flag", gy + 14.0, fy - 58.0, 24.0, 58.0)
     g.color(b2d.hex(0xE8EEF8))
     g.rect(gy + 14.0, fy - 58.0, 2.0, 58.0)
     for i in 0..11u32 { let k = i.to_f32(); g.color(if i % 4 < 2 { b2d.hex(0xFF3B4E) } else { b2d.hex(0xD8283C) }); g.rect(gy + 16.0 + k * 2.0, std.f32.floor(fy - 57.0 + std.f32.sin(t * 6.0 - k * 0.6) * 1.6), 2.0, 14.0 - k * 0.6) }
@@ -456,6 +457,7 @@ fn Level.draw(l: Level, mut g: b2d.Game, fox: [b2d.Image; 4], slime: b2d.Image) 
         let w = std.f32.max(1.0, std.f32.floor(std.f32.abs(std.f32.cos(t * 4.0 + c.x * 0.03)) * 4.5))
         let y = std.f32.floor(c.y)
         let x = std.f32.floor(c.x)
+        g.here("Coin", x - 5.5, y - 5.0, 11.0, 10.0)
         g.color(b2d.hex(0x9A5A1E))
         g.rect(x - w - 1.0, y - 4.0, w * 2.0 + 2.0, 8.0)
         g.rect(x - w, y - 5.0, w * 2.0, 10.0)
@@ -465,6 +467,7 @@ fn Level.draw(l: Level, mut g: b2d.Game, fox: [b2d.Image; 4], slime: b2d.Image) 
         g.rect(x - w, y - 4.0, std.f32.max(1.0, w * 0.5), 6.0)
     }
     for s in l.springs {
+        g.here("Spring", s.x - 7.0, s.y - 7.0, 14.0, 7.0)
         g.color(b2d.hex(0x5A6690))
         g.rect(s.x - 6.0, s.y - 3.0, 12.0, 3.0)
         g.color(b2d.hex(0xFF3B4E))
@@ -475,11 +478,13 @@ fn Level.draw(l: Level, mut g: b2d.Game, fox: [b2d.Image; 4], slime: b2d.Image) 
     g.color(b2d.hex(0xFFFFFF))
     for s in l.slimes {
         let k = std.f32.sin(t * 7.0 + s.x * 0.1) * 0.08
+        g.here("Slime", s.x - slime.w / 2.0, s.y + 1.0 - slime.h, slime.w, slime.h)
         g.place(slime, b2d.Place { x: std.f32.floor(s.x), y: s.y + 1.0, sx: (if s.v > 0.0 { 1.0 } else { -1.0 }) * (1.0 + k), sy: if s.flat > 0.0 { 0.25 } else { 1.0 - k } })
     }
     if l.safe < 0.0 || (l.safe * 14.0).to_u32() % 2 == 0 {
         let f: u64 = if !l.ground { 3 } else if std.f32.abs(l.vx) < 14.0 { 0 } else { [1u64, 0, 2, 0][(l.ran / 9.0).to_u64() % 4] }
         let side: f32 = if l.left { -1.0 } else { 1.0 }
+        g.here("Fox", l.x - fox[f].w / 2.0, l.y + 1.0 - fox[f].h, fox[f].w, fox[f].h)
         g.place(fox[f], b2d.Place { x: std.f32.floor(l.x), y: std.f32.floor(l.y) + 1.0, sx: side * (1.0 + l.squash * 0.2), sy: 1.0 - l.squash * 0.2 })
     }
     for d in l.dots { g.color(d.color.with_alpha(std.f32.min(1.0, d.left * 4.0))); dot(mut g, d.x, d.y, 2.0, 2.0) }

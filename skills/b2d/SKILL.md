@@ -125,6 +125,8 @@ B2D_SHOT=60:frame.png SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy ./mygame
 
 This saves frame 60 and stops. The time step and the random numbers are the same each time, so two pictures can be compared. To see a later part of the game, press keys: `B2D_KEYS="30:Return 60:+D 120:-D 130:click"` ([all words](../../docs/tools.md)). Or start the game in that part, or let the game play itself as the examples do.
 
+`g.here("Pink slime", x, y, w, h)` names the thing in this box for programs that show the game. Call it where you draw a figure. It draws nothing.
+
 `B2D_FILM` saves every frame, so you can see movement. `B2D_SIZE=640x360` makes it quick. This makes one sheet with every 60th picture of ten seconds:
 
 ```sh

@@ -127,6 +127,7 @@ fn Night.strike(mut n: Night, mut g: b2d.Game, x: f32, y: f32, r: f32, hurt: f32
     met
 }
 
+const FOES: [str; 4] = ["Green slime", "Bat", "Skeleton", "Red giant"]
 fn skin(kind: u32) -> b2d.Color { match kind { 0 => b2d.hex(0x6FCF5B), 1 => b2d.hex(0x9B6BFF), 2 => b2d.hex(0xE9E4D0), _ => b2d.hex(0xE8384A) } }
 
 fn Night.fall(mut n: Night, mut g: b2d.Game, f: Foe) {
@@ -437,6 +438,8 @@ fn draw_foe(mut g: b2d.Game, f: Foe, t: f32, k: f32, look: f32) needs { b2d.Host
     g.ellipse(f.x, f.y + r * 0.45, r * 0.95, r * 0.36)
     let c = dim(skin(f.kind), k).mix(b2d.hex(0xFFFFFF), f.hit * 0.85)
     let dark = dim(skin(f.kind).mix(b2d.hex(0x140A2A), 0.55), k)
+    let half = if f.kind == 1 { 21.0 } else { r }
+    g.here(FOES[f.kind.to_u64() % 4], f.x - half, up - r * 1.1, half * 2.0, r * 2.1)
     let eye = if f.kind == 2 { b2d.hex(0x180C20) } else if f.kind == 3 { b2d.hex(0xFFE14A) } else { b2d.hex(0xFFF6D8) }
     match f.kind {
         0 => {
@@ -483,6 +486,7 @@ fn Night.draw_hero(n: Night, mut g: b2d.Game) needs { b2d.Host } {
     g.color(b2d.hex(0x04100E).with_alpha(0.5))
     g.ellipse(n.x, n.y + 14.0, 15.0, 6.0)
     let c = b2d.hex(0x3B7BFF).mix(b2d.hex(0xFF3B4E), n.hurt)
+    g.here("Wizard", x - 15.0, y - 44.0, 30.0, 60.0)
     g.color(b2d.hex(0x122A66))
     g.polygon([x - 14.0, y + 14.0, x - 9.0, y - 10.0, x + 9.0, y - 10.0, x + 14.0, y + 14.0])
     g.color(c)
@@ -507,6 +511,7 @@ fn Night.draw(n: Night, mut g: b2d.Game, white: b2d.Image, glow: b2d.Image, zoom
         let c = if q.big { b2d.hex(0xFFE14A) } else { b2d.hex(0x4FE3FF) }
         let r: f32 = if q.big { 9.0 } else { 5.5 }
         let y = q.y + std.f32.sin(t * 4.0 + q.x) * 2.0
+        g.here("Gem", q.x - r, y - r * 1.4, r * 2.0, r * 2.8)
         g.color(c.mix(b2d.hex(0x000000), 0.35))
         g.polygon([q.x, y - r * 1.4, q.x + r, y, q.x, y + r * 1.4, q.x - r, y])
         g.color(c.mix(b2d.hex(0xFFFFFF), 0.4))

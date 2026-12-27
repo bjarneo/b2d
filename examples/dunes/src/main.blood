@@ -296,6 +296,7 @@ fn Ride.draw_truck(r: Ride, mut g: b2d.Game, w: b2d.World, glow: b2d.Image, at: 
     g.push()
     g.move_by(p.x, p.y)
     g.turn(p.angle)
+    g.here("Truck", -58.0, -44.0, 116.0, 78.0)
     g.blend(.Add)
     g.color(b2d.hex(0xFFE9A8).with_alpha(0.5))
     g.place(glow, b2d.Place { x: 130.0, y: 6.0, sx: 1.6, sy: 0.5 })
@@ -383,6 +384,7 @@ pub fn main() fails { b2d.Error } {
             for c in r.coins {
                 if !c.live || std.f32.abs(c.x - r.cam_x) > 1100.0 { continue }
                 if c.fuel {
+                    g.here("Fuel", c.x - 15.0, c.y - 19.0, 30.0, 38.0)
                     g.color(b2d.hex(0x35C46A))
                     g.round_rect(c.x - 15.0, c.y - 19.0, 30.0, 38.0, 6.0)
                     g.color(b2d.hex(0xFFFFFF))
@@ -390,6 +392,7 @@ pub fn main() fails { b2d.Error } {
                     g.text("F", c.x - 6.0, c.y - 12.0)
                 } else {
                     let thin = std.f32.abs(std.f32.cos(g.time().to_f32() * 3.0 + c.x * 0.01))
+                    g.here("Coin", c.x - 15.0, c.y - 15.0, 30.0, 30.0)
                     g.color(b2d.hex(0xE09A1E))
                     g.ellipse(c.x, c.y, 3.0 + 12.0 * thin, 15.0)
                     g.color(b2d.hex(0xFFE14A))

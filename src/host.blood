@@ -194,6 +194,8 @@ pub shareable extern service Shim {
     fn film(w: i32, h: i32) -> u32 = "b2d_film"
     fn film_add(from: [u8], w: i32, h: i32) -> i32 = "b2d_film_add"
     fn film_end() = "b2d_film_end"
+    fn tells() -> bool = "b2d_tells"
+    fn thing(name: [u8], x: f32, y: f32, w: f32, h: f32) = "b2d_thing"
     fn pack() -> i32 = "b2d_pack"
     fn stop(code: i32) = "exit"
     fn face(data: [u8]) -> u64 = "b2d_face"

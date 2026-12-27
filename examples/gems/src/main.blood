@@ -37,6 +37,7 @@ struct Board {
     best_chain: u32
 }
 
+const GEMS: [str; 7] = ["Red gem", "Blue gem", "Green gem", "Yellow gem", "Purple gem", "Orange gem", "White gem"]
 const INKS: [u32; 7] = [0xFF3B5C, 0x2FB8FF, 0x4BE07A, 0xFFC93B, 0xB46BFF, 0xFF8A3B, 0xF2F6FF]
 fn ink(k: u32) -> b2d.Color { b2d.hex(INKS[k.to_u64() % 7]) }
 fn new_gem(kind: u32) -> Gem { Gem { kind, star: false, dx: 0.0, dy: 0.0, speed: 0.0, pop: 0.0 } }
@@ -369,6 +370,7 @@ fn Board.draw(b: Board, mut g: b2d.Game, glow: b2d.Image, hint: (u64, u64)) need
         g.color(b2d.hex(0x000000).with_alpha(0.35 * k))
         g.ellipse(2.0, 24.0, 25.0 * k, 9.0 * k)
         g.scale(k, k)
+        g.here(if q.star { "Star" } else { GEMS[q.kind.to_u64() % 7] }, -30.0, -30.0, 60.0, 60.0)
         if q.star { draw_star(mut g, glow, t + x) }
         draw_gem(mut g, q.kind, 30.0, t + x * 0.004)
         // A glint goes over the board from time to time.

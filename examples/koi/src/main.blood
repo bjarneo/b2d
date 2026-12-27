@@ -230,12 +230,18 @@ fn Pond.step(mut p: Pond, mut g: b2d.Game, taken: bool) -> u32 needs { b2d.Host 
 /// How wide the body is at each bone.
 const WIDE: [f32; 12] = [0.52, 0.8, 0.95, 1.0, 0.96, 0.86, 0.72, 0.57, 0.43, 0.31, 0.21, 0.14]
 
+const FISH: [str; 6] = ["White and red koi", "Orange koi", "Yellow koi", "Blue koi", "White and black koi", "Dark koi"]
 fn draw_fish(mut g: b2d.Game, f: Fish, shadow: bool) needs { b2d.Host } {
     let look = LOOKS[f.look.to_u64()]
     let (body, patch, fin) = (b2d.hex(look[0]), b2d.hex(look[1]), b2d.hex(look[2]))
     let night = b2d.hex(0x052028).with_alpha(0.3)
     let (ox, oy): (f32, f32) = if shadow { (f.size * 0.5 + 6.0, f.size * 0.7 + 9.0) } else { (0.0, 0.0) }
     let s = f.size
+    if !shadow {
+        let (x0, y0, x1, y1) = (f.x, f.y, f.x, f.y)
+        for (x, y) in f.bones { x0 = std.f32.min(x0, x); y0 = std.f32.min(y0, y); x1 = std.f32.max(x1, x); y1 = std.f32.max(y1, y) }
+        g.here(FISH[f.look.to_u64() % 6], x0 - s, y0 - s, x1 - x0 + s * 2.0, y1 - y0 + s * 2.0)
+    }
     // Fins at the front, that row.
     let (x2, y2) = f.bones[2]
     let (x4, y4) = f.bones[4]
@@ -349,6 +355,7 @@ fn Pond.draw_top(p: Pond, mut g: b2d.Game) needs { b2d.Host } {
     let t = p.time
     for f in p.food {
         let k = std.f32.min(1.0, f.age * 4.0)
+        g.here("Food", f.x - 7.0, f.y - 7.0, 14.0, 14.0)
         g.color(b2d.hex(0x8A4A1E))
         g.circle(f.x, f.y, 6.5 * k)
         g.color(b2d.hex(0xFFB45A))
@@ -357,6 +364,7 @@ fn Pond.draw_top(p: Pond, mut g: b2d.Game) needs { b2d.Host } {
     for f in p.leaves {
         let (x, y) = (f.x + std.f32.sin(t * 0.5 + f.turn) * 3.0, f.y + std.f32.cos(t * 0.43 + f.turn) * 3.0)
         let a = f.turn + std.f32.sin(t * 0.3 + f.x) * 0.05
+        g.here(if f.bloom > 0 { "Water lily" } else { "Leaf" }, x - f.r, y - f.r, f.r * 2.0, f.r * 2.0)
         g.color(b2d.hex(0x1E6B3F))
         g.pie(x, y + 2.5, f.r, a + 0.25, a + 6.03)
         g.color(b2d.hex(0x46A85A))

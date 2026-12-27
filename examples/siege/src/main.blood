@@ -41,6 +41,7 @@ struct Siege {
     goal: f32
 }
 
+const SLIMES: [str; 4] = ["Green slime", "Pink slime", "Purple slime", "Orange slime"]
 const SKINS: [u32; 4] = [0x7ED957, 0xFF6FA3, 0xB07CFF, 0xFFB03B]
 
 fn block(mut s: Siege, mut w: b2d.World, x: f32, y: f32, bw: f32, bh: f32, stuff: Stuff) needs { b2d.Host } {
@@ -373,6 +374,7 @@ fn draw_block(mut g: b2d.Game, w: b2d.World, b: Block) needs { b2d.Host } {
     g.push()
     g.move_by(p.x, p.y)
     g.turn(p.angle)
+    g.here(match b.stuff { .Wood => "Wood", .Stone => "Stone", .Glass => "Glass" }, -b.w / 2.0, -b.h / 2.0, b.w, b.h)
     let (x, y) = (-b.w / 2.0, -b.h / 2.0)
     match b.stuff {
         .Glass => {
@@ -421,6 +423,7 @@ fn draw_slime(mut g: b2d.Game, w: b2d.World, s: Slime, t: f32) needs { b2d.Host 
     g.move_by(p.x, p.y)
     g.turn(p.angle)
     g.scale(2.0 - k, k)
+    g.here(SLIMES[s.look % 4], -s.r, -s.r, s.r * 2.0, s.r * 2.0)
     g.color(c.mix(b2d.hex(0x1E1426), 0.45))
     g.circle(0.0, 0.0, s.r)
     g.color(c)
@@ -462,6 +465,7 @@ fn Siege.draw(s: Siege, mut g: b2d.Game, w: b2d.World, fire: b2d.Particles) need
     for b in s.balls {
         let p = w.place(b.body)
         let c = ball_color(b.kind)
+        g.here("Cannonball", p.x - 17.0, p.y - 17.0, 34.0, 34.0)
         g.color(c.mix(b2d.hex(0x000000), 0.45))
         g.circle(p.x, p.y, 17.0)
         g.color(c)
@@ -480,6 +484,7 @@ fn Siege.draw(s: Siege, mut g: b2d.Game, w: b2d.World, fire: b2d.Particles) need
     // The cannon.
     g.push()
     g.move_by(GUN_X, GUN_Y)
+    g.here("Cannon", -52.0, -60.0, 130.0, 140.0)
     g.push()
     let back = s.shake * -0.8
     g.turn(s.aim)

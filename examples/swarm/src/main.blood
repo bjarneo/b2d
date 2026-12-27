@@ -40,6 +40,7 @@ struct Field {
 }
 
 const INKS: [u32; 5] = [0x2EE6FF, 0xFF3BD0, 0xFFE14A, 0x5CFF7A, 0xFF7A2E]
+const FOES: [str; 5] = ["Blue diamond", "Pink wheel", "Yellow arrow", "Green box", "Orange box"]
 fn ink(kind: u32) -> b2d.Color { b2d.hex(INKS[kind.to_u64() % 5]) }
 
 fn Field.new() -> Field {
@@ -360,6 +361,8 @@ fn draw_foe(mut g: b2d.Game, o: Foe) needs { b2d.Host } {
         g.pop()
         return
     }
+    let r: f32 = if o.kind == 3 { 24.0 } else { 17.0 }
+    g.here(FOES[o.kind.to_u64() % 5], -r, -r, r * 2.0, r * 2.0)
     g.line_width(3.0)
     g.color(c)
     match o.kind {
@@ -408,6 +411,7 @@ fn Field.draw_life(f: Field, mut g: b2d.Game) needs { b2d.Host } {
     if f.over == 0.0 && (f.safe < 0.0 || (f.safe * 12.0).to_u32() % 2 == 0) {
         g.push()
         g.move_by(f.x, f.y)
+        g.here("Ship", -18.0, -18.0, 36.0, 36.0)
         g.turn(f.aim)
         g.color(b2d.hex(0xFFFFFF))
         g.line_width(3.4)

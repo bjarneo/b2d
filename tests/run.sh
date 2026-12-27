@@ -9,7 +9,7 @@ rider=$PWD/examples/snow3d/data/rider.glb
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export XDG_DATA_HOME="$out/data"
 blood test b2d
-for t in pictures crowds shaders space lights sounds world solid3 files menus maps nights models net; do blood build $t.main --lto thin -o "$out/$t"; done
+for t in pictures crowds shaders space lights sounds world solid3 files things menus maps nights models net; do blood build $t.main --lto thin -o "$out/$t"; done
 games='hello prowl orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d wreck3d floe'
 # Nothing goes to the network: only from program to program on this computer.
 export B2D_NET=here
@@ -25,6 +25,12 @@ ffmpeg -loglevel error -f lavfi -i color=red:size=32x16 -frames:v 1 art/deep/a.p
 cp tone.wav art/
 echo "not a sound" > workspace.blood
 B2D_PACK=art:files.b2d ./files
+# What is where, in a film: only for a program that asks. The line has no change that another tool sees.
+B2D_THINGS=1 B2D_FILM=1:things.y4m ./things
+sed -n '2p;2q' things.y4m > said
+echo 'FRAME XPlain=50,25,100,40 X50%25%20%3D%20%C3%B6=0,0,1,1 XEdge=-10,-10,20,20 XCamera=310,170,20,20 XTurned=95,100,5,20 XMirror=80,100,20,5 XCanvas=20,20,40,40' | cmp - said
+B2D_FILM=1:things.y4m ./things
+test "$(sed -n '2p;2q' things.y4m)" = FRAME
 rm -r art
 ./files.b2d & "$plays" ./menus & (mkdir tiled && cd tiled && python3 "$make_maps" maps > /dev/null && ../maps) & ./nights & (mkdir nightes && cd nightes && B2D_GL=es ../nights) & ./world & ./solid3 & ./pictures & ./crowds & ./shaders & (mkdir es && cd es && B2D_GL=es ../crowds && B2D_GL=es ../shaders 2> log && ! grep -A3 'a short shader' log) & ./sounds &
 # 3D on both kinds of OpenGL. The driver looks for mistakes in the calls.

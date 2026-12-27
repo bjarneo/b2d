@@ -15,6 +15,7 @@ struct Note { at: f32, lane: u32, state: u32 }
 @derive(Copy)
 struct Bit { x: f32, y: f32, vx: f32, vy: f32, age: f32, size: f32, lane: u32 }
 
+const NOTES: [str; 4] = ["Pink note", "Yellow note", "Green note", "Blue note"]
 const INKS: [u32; 4] = [0xFF3B7A, 0xFFC93B, 0x35E0C8, 0x7A7BFF]
 const KEYS: [b2d.Key; 4] = [.D, .F, .J, .K]
 const NAMES: [str; 4] = ["D", "F", "J", "K"]
@@ -215,6 +216,7 @@ fn Show.draw(s: Show, mut g: b2d.Game, white: b2d.Image, glow: b2d.Image, soft: 
     // A sun of bars on the horizon, which moves with the music.
     g.blend(.Add)
     let (cx, cy) = (W / 2.0, 196.0f32)
+    g.here("Sun", cx - 120.0, cy - 120.0, 240.0, 120.0)
     for i in 0..72u32 {
         let a = 3.1416 + (i.to_f32() + 0.5) / 72.0 * 3.1416
         let k = std.f32.abs(i.to_f32() - 35.5) / 35.5
@@ -271,6 +273,7 @@ fn Show.draw(s: Show, mut g: b2d.Game, white: b2d.Image, glow: b2d.Image, soft: 
         let c = b2d.hex(INKS[i.to_u64()])
         let (x, y, _) = spot(i.to_f32() - 1.5, 0.0)
         let down = s.held[i.to_u64()]
+        g.here("Key", x - 62.0, y - 16.0, 124.0, 32.0)
         g.color(b2d.hex(0x0A0618).with_alpha(0.85))
         g.round_rect(x - 62.0, y - 16.0, 124.0, 32.0, 16.0)
         g.color(c.mix(b2d.hex(0xFFFFFF), down * 0.7))
@@ -291,6 +294,7 @@ fn Show.draw(s: Show, mut g: b2d.Game, white: b2d.Image, glow: b2d.Image, soft: 
         let c = if n.state == 2 { b2d.hex(0x4A4460) } else { b2d.hex(INKS[n.lane.to_u64()]) }
         let come = std.f32.min(1.0, (1.6 - far) * 3.0)
         let (w, h) = (60.0 * k, 15.0 * k)
+        g.here(NOTES[n.lane.to_u64() % 4], x - w, y - h, w * 2.0, h * 2.5)
         g.color(c.mix(b2d.hex(0x000000), 0.45).with_alpha(come))
         g.round_rect(x - w, y - h * 0.4, w * 2.0, h * 1.9, h * 0.9)
         g.color(c.with_alpha(come))

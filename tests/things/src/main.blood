@@ -1,0 +1,39 @@
+/// Says what is where. `run.sh` compares the line in the film. The window has half the size of the picture.
+namespace things
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Things", width: 640, height: 360, fit: .Scale { width: 1280.0, height: 720.0 } })?
+        defer g.close()
+        let picture = g.make_canvas(320, 180)
+        let square = g.make_canvas(100, 100)
+        while g.next() {
+            g.here("Plain", 100.0, 50.0, 200.0, 80.0)
+            g.here("50% = ö", 0.0, 0.0, 2.0, 2.0)
+            g.here("Edge", -20.0, -20.0, 40.0, 40.0)
+            g.here("Outside", -500.0, 0.0, 100.0, 100.0)
+            g.here("No number", 0.0 / 0.0, 0.0, 100.0, 100.0)
+            g.here("Too large", 0.0, 0.0, 1.0 / 0.0, 100.0)
+            g.here("", 0.0, 0.0, 100.0, 100.0)
+            g.camera(30.0, 40.0, 2.0, 0.0)
+            g.here("Camera", 20.0, 30.0, 20.0, 20.0)
+            g.reset()
+            g.push()
+            g.move_by(200.0, 200.0)
+            g.turn(1.5707964)
+            g.here("Turned", 0.0, 0.0, 40.0, 10.0)
+            g.pop()
+            g.push()
+            g.move_by(200.0, 200.0)
+            g.scale(-1.0, 1.0)
+            g.here("Mirror", 0.0, 0.0, 40.0, 10.0)
+            g.pop()
+            g.begin_canvas(picture)
+            g.here("Canvas", 10.0, 10.0, 20.0, 20.0)
+            g.end_canvas()
+            g.begin_canvas(square)
+            g.here("Another form", 10.0, 10.0, 20.0, 20.0)
+            g.end_canvas()
+        }
+    }
+}
