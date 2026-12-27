@@ -162,7 +162,7 @@ struct Pile {
 
 /// Something that moves softly from one value to another.
 @derive(Copy)
-struct Glide { id: u64, at: f32, seen: u64 }
+struct Slip { id: u64, at: f32, seen: u64 }
 
 /// What the player did since the last frame.
 @derive(Copy)
@@ -222,7 +222,7 @@ struct Menu {
     piles: Vec<Pile>
     areas: Vec<Area>
     leaves: Vec<Leaf>
-    glides: Vec<Glide>
+    glides: Vec<Slip>
     leaf: u64
     /// How solid the menu is that is drawn now.
     solid: f32
@@ -708,7 +708,7 @@ fn Menu.scroll(mut m: Menu, d: Did) {
 fn Menu.start(mut m: Menu, id: u64, from: f32) {
     if !m.style.motion { return }
     for q in mut m.glides { if q.id == id { return } }
-    m.glides.push(Glide { id, at: from, seen: m.now })
+    m.glides.push(Slip { id, at: from, seen: m.now })
 }
 /// Where a value is on its way to `to`. What did not start is there already.
 @inline

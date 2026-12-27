@@ -449,7 +449,7 @@ pub struct Legs {
 }
 
 /// The blocks and the places to stand. A field of ways has its own copy, so the world can change while it works.
-struct Rock {
+struct Cubes {
     w: u32
     h: u32
     d: u32
@@ -471,7 +471,7 @@ const RUN: u64 = 256
 const RUN_FREE: u32 = 32
 /// The solid blocks of a world, for finding ways. `x` and `z` lie flat, and `y` goes up.
 pub struct Blocks {
-    priv ground: Rock
+    priv ground: Cubes
     priv changed: bool
     priv marks: Vec<Mark>
     priv run: u32
@@ -485,7 +485,7 @@ pub fn Blocks.new(w: u32, h: u32, d: u32, legs: Legs) -> Blocks {
     let n = w.to_u64() * d.to_u64() * words
     let high = std.num.min(std.num.max(legs.high, 1), 16)
     let legs = Legs { high, climb: std.num.min(legs.climb, high), fall: std.num.min(legs.fall, 30), room: legs.room }
-    Blocks { ground: Rock { w, h, d, legs, words, solid: Vec.filled<u64>(n, 0), stand: Vec.filled<u64>(n, 0), first: Vec.filled<u32>(n, 0), runs: [], many: 0 }, changed: true, marks: [], run: 0, queue: Queue.new() }
+    Blocks { ground: Cubes { w, h, d, legs, words, solid: Vec.filled<u64>(n, 0), stand: Vec.filled<u64>(n, 0), first: Vec.filled<u32>(n, 0), runs: [], many: 0 }, changed: true, marks: [], run: 0, queue: Queue.new() }
 }
 /// Ask for each block of the world whether it is solid.
 pub fn Blocks.fill(mut b: Blocks, solid: |u32, u32, u32| -> bool) {
@@ -530,16 +530,16 @@ pub fn Blocks.floor(b: Blocks, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)
 pub fn Blocks.sees(b: Blocks, from: (i32, i32, i32), to: (i32, i32, i32)) -> bool { b.ground.sees(from, to) }
 
 @inline
-fn Rock.is_solid(g: Rock, x: i32, y: i32, z: i32) -> bool { g.has(x, y, z) && g.solid[g.column(x.to_u32(), z.to_u32()) + y.to_u64() / 64] >> (y.to_u64() % 64) & 1 != 0 }
+fn Cubes.is_solid(g: Cubes, x: i32, y: i32, z: i32) -> bool { g.has(x, y, z) && g.solid[g.column(x.to_u32(), z.to_u32()) + y.to_u64() / 64] >> (y.to_u64() % 64) & 1 != 0 }
 @inline
-fn Rock.can_stand(g: Rock, x: i32, y: i32, z: i32) -> bool { g.has(x, y, z) && g.stand[g.column(x.to_u32(), z.to_u32()) + y.to_u64() / 64] >> (y.to_u64() % 64) & 1 != 0 }
+fn Cubes.can_stand(g: Cubes, x: i32, y: i32, z: i32) -> bool { g.has(x, y, z) && g.stand[g.column(x.to_u32(), z.to_u32()) + y.to_u64() / 64] >> (y.to_u64() % 64) & 1 != 0 }
 @inline
-fn Rock.has(g: Rock, x: i32, y: i32, z: i32) -> bool { x >= 0 && y >= 0 && z >= 0 && x < g.w.to_i32() && y < g.h.to_i32() && z < g.d.to_i32() }
+fn Cubes.has(g: Cubes, x: i32, y: i32, z: i32) -> bool { x >= 0 && y >= 0 && z >= 0 && x < g.w.to_i32() && y < g.h.to_i32() && z < g.d.to_i32() }
 @inline
-fn Rock.column(g: Rock, x: u32, z: u32) -> u64 { (z.to_u64() * g.w.to_u64() + x.to_u64()) * g.words }
+fn Cubes.column(g: Cubes, x: u32, z: u32) -> u64 { (z.to_u64() * g.w.to_u64() + x.to_u64()) * g.words }
 /// 64 bits of a column from any height. Over the world and under it there is nothing.
 @inline
-fn Rock.bits(g: Rock, all: Vec<u64>, c: u64, y: i32) -> u64 {
+fn Cubes.bits(g: Cubes, all: Vec<u64>, c: u64, y: i32) -> u64 {
     if g.words == 1 {
         if y >= 0 { return if y >= 64 { 0 } else { all[c] >> y.to_u64() } }
         return if y <= -64 { 0 } else { all[c] << (0 - y).to_u64() }
@@ -553,7 +553,7 @@ fn Rock.bits(g: Rock, all: Vec<u64>, c: u64, y: i32) -> u64 {
     (low >> part) | (high << (64 - part))
 }
 /// Find the places to stand in a column: air for the whole figure, and a solid block under it.
-fn Rock.find_floor(mut g: Rock, c: u64) {
+fn Cubes.find_floor(mut g: Cubes, c: u64) {
     for k in 0..g.words {
         let y = (k * 64).to_i32()
         let s = g.bits(g.solid, c, y - 1) & ~g.solid[c + k]
@@ -563,7 +563,7 @@ fn Rock.find_floor(mut g: Rock, c: u64) {
     }
 }
 /// Give each place a number.
-fn Rock.count(mut g: Rock) {
+fn Cubes.count(mut g: Cubes) {
     let n: u32 = 0
     g.runs.clear()
     for r in 0..(g.stand.len() + RUN - 1) / RUN {
@@ -574,7 +574,7 @@ fn Rock.count(mut g: Rock) {
     g.many = n.to_u64()
 }
 /// Give the places in one run their numbers. Returns the number after the last one.
-fn Rock.count_run(mut g: Rock, r: u64) -> u32 {
+fn Cubes.count_run(mut g: Cubes, r: u64) -> u32 {
     let n = g.runs[r]
     for i in r * RUN..least((r + 1) * RUN, g.stand.len()) {
         g.first[i] = n
@@ -583,13 +583,13 @@ fn Rock.count_run(mut g: Rock, r: u64) -> u32 {
     n
 }
 @inline
-fn Rock.number(g: Rock, c: u64, y: i32) -> u64 {
+fn Cubes.number(g: Cubes, c: u64, y: i32) -> u64 {
     let k = c + y.to_u64() / 64
     g.first[k].to_u64() + (g.stand[k] & ((1 << (y.to_u64() % 64)) - 1)).popcount()
 }
 /// Where a step into the column `to` ends, for a figure that stands in the column `c` at `y`. -1 is no way.
 @inline
-fn Rock.step(g: Rock, c: u64, y: i32, to: u64) -> i32 {
+fn Cubes.step(g: Cubes, c: u64, y: i32, to: u64) -> i32 {
     let (fall, climb, high) = (g.legs.fall.to_i32(), g.legs.climb.to_i32(), g.legs.high.to_i32())
     // The places from as deep as it falls to as high as it climbs.
     let low = y - fall
@@ -607,7 +607,7 @@ fn Rock.step(g: Rock, c: u64, y: i32, to: u64) -> i32 {
     there
 }
 fn climb_cost(from: i32, to: i32) -> u32 { if to > from { (to - from).to_u32() * 8 } else { (from - to).to_u32() * 3 } }
-fn Rock.floor(g: Rock, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)> {
+fn Cubes.floor(g: Cubes, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)> {
     if x < 0 || z < 0 || x >= g.w.to_i32() || z >= g.d.to_i32() { return .None }
     let y = std.num.min(y, g.h.to_i32() - 1)
     while y >= 0 {
@@ -617,7 +617,7 @@ fn Rock.floor(g: Rock, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)> {
     }
     .None
 }
-fn Rock.sees(g: Rock, from: (i32, i32, i32), to: (i32, i32, i32)) -> bool {
+fn Cubes.sees(g: Cubes, from: (i32, i32, i32), to: (i32, i32, i32)) -> bool {
     let (x, y, z) = from
     if y != to.1 || !g.can_stand(x, y, z) || !g.can_stand(to.0, y, to.2) { return false }
     over_way(0, 0, to.0 - x, to.2 - z, g.legs.room, { (a: i32, b: i32) -> bool => g.can_stand(x + a, y, z + b) })
@@ -709,11 +709,11 @@ fn Blocks.reach(mut b: Blocks, c: u64, p: (i32, i32, i32), from: u32, cost: u32,
 
 /// The way to one goal from everywhere in a world of blocks, for any number of figures.
 pub struct BlockFlow {
-    priv ground: Option<Rock>
+    priv ground: Option<Cubes>
     /// For each place: what it costs to the goal, and the next place.
     priv marks: Vec<(u32, u32)>
     // The next field, while it is made.
-    priv next_ground: Option<Rock>
+    priv next_ground: Option<Cubes>
     priv next: Vec<(u32, u32)>
     priv queue: Queue
     priv works: bool
@@ -729,7 +729,7 @@ pub fn BlockFlow.aim(mut f: BlockFlow, mut b: Blocks, goals: [(i32, i32, i32)]) 
 /// change in the meantime: the field sees this only when it begins again.
 pub fn BlockFlow.begin(mut f: BlockFlow, mut b: Blocks, goals: [(i32, i32, i32)]) {
     if b.changed { b.changed = false; b.ground.count() }
-    let o = std.mem.take(mut f.next_ground) ?? Rock { w: 0, h: 0, d: 0, legs: Legs {}, words: 0, solid: [], stand: [], first: [], runs: [], many: 0 }
+    let o = std.mem.take(mut f.next_ground) ?? Cubes { w: 0, h: 0, d: 0, legs: Legs {}, words: 0, solid: [], stand: [], first: [], runs: [], many: 0 }
     o.w = b.ground.w
     o.h = b.ground.h
     o.d = b.ground.d
@@ -769,7 +769,7 @@ pub fn BlockFlow.work(mut f: BlockFlow, places: u64) -> bool {
     } else { f.next_ground = .Some(move g) }
     done
 }
-fn BlockFlow.spread(mut f: BlockFlow, g: Rock, places: u64) -> bool {
+fn BlockFlow.spread(mut f: BlockFlow, g: Cubes, places: u64) -> bool {
     let left = places
     let (fall, climb) = (g.legs.fall.to_i32(), g.legs.climb.to_i32())
     while left > 0 {
@@ -806,7 +806,7 @@ fn BlockFlow.spread(mut f: BlockFlow, g: Rock, places: u64) -> bool {
     false
 }
 @inline
-fn BlockFlow.reach(mut f: BlockFlow, g: Rock, c: u64, p: (i32, i32, i32), to: u32, cost: u32) {
+fn BlockFlow.reach(mut f: BlockFlow, g: Cubes, c: u64, p: (i32, i32, i32), to: u32, cost: u32) {
     let i = g.number(c, p.1)
     if f.next[i].0 <= cost { return }
     f.next[i] = (cost, to)
