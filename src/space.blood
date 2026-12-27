@@ -177,6 +177,16 @@ pub fn Mat4.then(a: Mat4, b: Mat4) -> Mat4 {
     }
     Mat4 { m: to }
 }
+/// The same as `then` for matrices that only move, turn and stretch. It needs less work.
+fn Mat4.join(a: Mat4, b: Mat4) -> Mat4 {
+    let (p, q) = (a.m, b.m)
+    Mat4 { m: [
+        q[0] * p[0] + q[4] * p[1] + q[8] * p[2], q[1] * p[0] + q[5] * p[1] + q[9] * p[2], q[2] * p[0] + q[6] * p[1] + q[10] * p[2], 0.0
+        q[0] * p[4] + q[4] * p[5] + q[8] * p[6], q[1] * p[4] + q[5] * p[5] + q[9] * p[6], q[2] * p[4] + q[6] * p[5] + q[10] * p[6], 0.0
+        q[0] * p[8] + q[4] * p[9] + q[8] * p[10], q[1] * p[8] + q[5] * p[9] + q[9] * p[10], q[2] * p[8] + q[6] * p[9] + q[10] * p[10], 0.0
+        q[0] * p[12] + q[4] * p[13] + q[8] * p[14] + q[12], q[1] * p[12] + q[5] * p[13] + q[9] * p[14] + q[13], q[2] * p[12] + q[6] * p[13] + q[10] * p[14] + q[14], 1.0
+    ] }
+}
 /// Where a point goes.
 pub fn Mat4.point(a: Mat4, v: V3) -> V3 {
     V3 {

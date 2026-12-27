@@ -137,12 +137,14 @@ struct Order {
     far: f32
     /// It is in the picture.
     seen: bool
+    /// Which part of the list of bones it needs.
+    page: u32
 }
 /// The things that you see through.
 const THROUGH: u32 = 24
 /// What one draw shows: copies that lie side by side.
 @derive(Copy)
-struct Bunch { state: u32, image: u32, mesh: u32, first: u32, n: u32, far: f32 }
+struct Bunch { state: u32, image: u32, mesh: u32, page: u32, first: u32, n: u32, far: f32 }
 
 /// A program that is ready.
 @derive(Copy)
@@ -178,6 +180,7 @@ struct Stage {
     turn: u64
     scenes: [u32; 8]
     copies: [u32; 8]
+    bones: [u32; 8]
     meshes: Vec<Held3>
     programs: Vec<Made3>
     depths: Vec<Deep>
@@ -190,6 +193,10 @@ struct Stage {
     lamps: Vec<Lamp>
     orders: Vec<Order>
     records: Vec<Record>
+    /// The bones of all figures, 12 numbers each, and where those of the figure in work are.
+    pulls: Vec<f32>
+    dressed: Vec<Dressed>
+    limbs: Vec<Mat4>
     // The scene in the order for the graphics card.
     sorted: Vec<Record>
     bunches: Vec<Bunch>
@@ -198,6 +205,7 @@ struct Stage {
     now_state: u32
     now_image: u32
     now_mesh: u32
+    now_page: u32
     drawn: u64
     draws: u64
     was_drawn: u64
@@ -206,9 +214,9 @@ struct Stage {
 
 fn Stage.new() -> Stage {
     Stage {
-        ready: false, open: false, deep: false, clean: false, window: 0, own: .None, vao: 0, vao_bones: 0, square: .None, slant: 1.0, turn: 0, scenes: [0; 8], copies: [0; 8], meshes: [], programs: [], depths: []
-        camera: Camera3 {}, to_screen: Mat4.none(), sight: Sight { walls: [0.0; 24] }, sun: Sun {}, fog: .None, lamps: [], orders: [], records: [], sorted: [], bunches: []
-        now_program: 0, now_state: 0, now_image: 0, now_mesh: 0, drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
+        ready: false, open: false, deep: false, clean: false, window: 0, own: .None, vao: 0, vao_bones: 0, square: .None, slant: 1.0, turn: 0, scenes: [0; 8], copies: [0; 8], bones: [0; 8], meshes: [], programs: [], depths: []
+        camera: Camera3 {}, to_screen: Mat4.none(), sight: Sight { walls: [0.0; 24] }, sun: Sun {}, fog: .None, lamps: [], orders: [], records: [], pulls: [], dressed: [], limbs: [], sorted: [], bunches: []
+        now_program: 0, now_state: 0, now_image: 0, now_mesh: 0, now_page: 0, drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
     }
 }
 
@@ -258,6 +266,7 @@ fn Game.start_3d(mut g: Game) needs { Host } {
     for i in 0..TURNS {
         Gl.new_buffers(1, mut g.stage.scenes[i])
         Gl.new_buffers(1, mut g.stage.copies[i])
+        Gl.new_buffers(1, mut g.stage.bones[i])
     }
 }
 
@@ -331,6 +340,7 @@ pub fn Game.begin_3d(mut g: Game, c: Camera3) needs { Host } {
     g.stage.lamps.clear()
     g.stage.orders.clear()
     g.stage.records.clear()
+    g.stage.pulls.clear()
 }
 
 /// The sun and the sky of this scene.
@@ -367,21 +377,20 @@ fn Image.part3(i: Image) -> (u32, u32) {
 /// Draw a mesh at a place, as it looks since `make_mesh`.
 pub fn Game.mesh(mut g: Game, m: Mesh, p: Place3) {
     assert g.stage.open
-    g.stage.put(m.at, p, g.stage.meshes[m.at.to_u64()].look, false)
+    g.stage.put(m.at, p.matrix(), p.tint, g.stage.meshes[m.at.to_u64()].look, false)
 }
 /// Draw a mesh at a place with another look.
 pub fn Game.mesh_as(mut g: Game, m: Mesh, p: Place3, look: Look) {
     assert g.stage.open
-    g.stage.put(m.at, p, look, true)
+    g.stage.put(m.at, p.matrix(), p.tint, look, true)
 }
 
 /// Whether something in this box matters for the scene.
 fn Stage.sees(s: Stage, box: Box3) -> bool { s.sight.has(box) }
 /// Put one copy of a mesh into the scene, unless nobody sees it. With `own`, a simpler mesh for far away gets this look too.
-fn Stage.put(mut s: Stage, m: u32, p: Place3, look: Look, own: bool) {
+fn Stage.put(mut s: Stage, m: u32, to: Mat4, tint: u32, look: Look, own: bool) {
     let mesh = m
     let h = s.meshes[m.to_u64()]
-    let to = p.matrix()
     let box = h.box.moved(to)
     let seen = s.sees(box)
     if !seen { return }
@@ -395,15 +404,15 @@ fn Stage.put(mut s: Stage, m: u32, p: Place3, look: Look, own: bool) {
         }
     }
     let first = s.records.len().to_u32()
-    s.records.push(l.record(to, p.tint))
-    s.wait(mesh, l, first, 1, far, box.reach(), seen)
+    s.records.push(l.record(to, tint))
+    s.wait(mesh, l, first, 1, far, box.reach(), seen, 0)
 }
 /// Let copies wait for `end_3d`. Their middle is `far` away, and none of them reaches farther from it than `reach`.
-fn Stage.wait(mut s: Stage, mesh: u32, look: Look, first: u32, n: u32, far: f32, reach: f32, seen: bool) {
+fn Stage.wait(mut s: Stage, mesh: u32, look: Look, first: u32, n: u32, far: f32, reach: f32, seen: bool, page: u32) {
     let state = look.state()
     let image = match look.image { .Some(i) => i.t.id, .None => 0u32 }
     // Solid things count from their near side.
-    s.orders.push(Order { state, image, mesh, first, n, far: if state & THROUGH == 0 { std.f32.max(far - reach, 0.0) } else { far }, seen })
+    s.orders.push(Order { state, image, mesh, first, n, far: if state & THROUGH == 0 { std.f32.max(far - reach, 0.0) } else { far }, seen, page })
 }
 
 /// Which of two orders comes first when all copies that look the same must lie side by side.
@@ -411,6 +420,7 @@ fn Order.before(a: Order, b: Order) -> Ordering {
     if a.state != b.state { return if a.state < b.state { .Less } else { .Greater } }
     if a.image != b.image { return if a.image < b.image { .Less } else { .Greater } }
     if a.mesh != b.mesh { return if a.mesh < b.mesh { .Less } else { .Greater } }
+    if a.page != b.page { return if a.page < b.page { .Less } else { .Greater } }
     a.far.cmp(b.far)
 }
 /// Bring the scene into the order for the graphics card: solid things from near to far, because near things hide far ones.
@@ -429,12 +439,12 @@ fn Stage.sort(mut s: Stage) {
         let last = s.bunches.len()
         if last > 0 {
             let b = s.bunches[last - 1]
-            if b.state == o.state && b.image == o.image && b.mesh == o.mesh {
+            if b.state == o.state && b.image == o.image && b.mesh == o.mesh && b.page == o.page {
                 s.bunches[last - 1].n += o.n
                 continue
             }
         }
-        s.bunches.push(Bunch { state: o.state, image: o.image, mesh: o.mesh, first, n: o.n, far: o.far })
+        s.bunches.push(Bunch { state: o.state, image: o.image, mesh: o.mesh, page: o.page, first, n: o.n, far: o.far })
         if o.state & THROUGH == 0 { solid = s.bunches.len() }
     }
     // The nearest copy of a bunch is its first one.
@@ -541,6 +551,12 @@ pub fn Game.end_3d(mut g: Game) needs { Host } {
     Gl.buffer_base(UNIFORM, 2, g.stage.scenes[turn])
     Gl.bind_buffer(COPY, g.stage.copies[turn])
     Gl.buffer_records(COPY, g.stage.sorted.len() * RECORD, g.stage.sorted, STREAM_DRAW)
+    if g.stage.pulls.len() > 0 {
+        // The shaders always look at a whole page.
+        while g.stage.pulls.len() % PAGE_SIZE != 0 { g.stage.pulls.push(0.0) }
+        Gl.bind_buffer(UNIFORM, g.stage.bones[turn])
+        Gl.buffer_new(UNIFORM, g.stage.pulls.len() * 4, g.stage.pulls, STREAM_DRAW)
+    }
     if g.target.fbo == 0 && !g.window_is_deep() { g.draw_beside() } else { g.draw_scene() }
 }
 
@@ -604,6 +620,7 @@ fn Game.draw_scene(mut g: Game) needs { Host } {
     g.stage.now_state = 0
     g.stage.now_image = 0
     g.stage.now_mesh = 0xFFFFFFFF
+    g.stage.now_page = 0xFFFFFFFF
     for i in 0..g.stage.bunches.len() { g.draw_bunch(g.stage.bunches[i], scene) }
     let last = g.stage.now_state
     if last & ON_GROUND != 0 { Gl.disable(LIFT) }
@@ -661,6 +678,10 @@ fn Game.draw_bunch(mut g: Game, b: Bunch, scene: u32) needs { Host } {
         Gl.bind_buffer(ELEMENTS, h.order)
         Gl.fields(0, h.points, 0, 12)
         Gl.fields(1, h.points, h.first, if h.bones { 24 } else { 16 })
+    }
+    if h.bones && b.page != g.stage.now_page {
+        g.stage.now_page = b.page
+        Gl.buffer_range(UNIFORM, 3, g.stage.bones[g.stage.turn], b.page.to_u64() * PAGE_SIZE * 4, PAGE_SIZE * 4)
     }
     Gl.fields(2, g.stage.copies[g.stage.turn], b.first.to_u64() * RECORD, RECORD.to_i32())
     Gl.draw_meshes(4, h.n.to_i32(), h.kind, 0, b.n.to_i32())

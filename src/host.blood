@@ -63,6 +63,7 @@ pub shareable extern service Gl {
     fn number_form(i: u32, n: i32, kind: u32, whole: bool, at: u32) = "glVertexAttribFormat"
     fn draw_meshes(mode: u32, n: i32, kind: u32, at: u64, many: i32) = "glDrawElementsInstanced"
     fn buffer_new(kind: u32, n: u64, @ptr data: [f32], usage: u32) = "glBufferData"
+    fn buffer_range(kind: u32, at: u32, b: u32, from: u64, n: u64) = "glBindBufferRange"
     fn buffer_records(kind: u32, n: u64, @ptr data: [Record], usage: u32) = "glBufferData"
     fn new_depths(n: i32, mut id: u32) = "glGenRenderbuffers"
     fn delete_depths(n: i32, @ptr id: [u32]) = "glDeleteRenderbuffers"
@@ -213,6 +214,8 @@ pub enum Error {
     NoFile { path: str }
     /// The file is not in a format that b2d reads.
     BadFile { path: str }
+    /// The model cannot be used, and why.
+    BadModel { path: str, why: str }
     /// The shader has a mistake: the message of the graphics driver.
     BadShader { why: str }
 }

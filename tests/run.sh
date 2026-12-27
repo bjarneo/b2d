@@ -3,6 +3,7 @@
 set -e
 cd "$(dirname "$0")/.."
 export SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy
+rider=$PWD/examples/snow3d/data/rider.glb
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export XDG_DATA_HOME="$out/data"
 blood test b2d
@@ -21,8 +22,8 @@ B2D_PACK=art:files.b2d ./files
 rm -r art
 ./files.b2d & ./world & ./pictures & ./crowds & ./shaders & (mkdir es && cd es && B2D_GL=es ../crowds && B2D_GL=es ../shaders 2> log && ! grep -A3 'a short shader' log) & ./sounds &
 # 3D on both kinds of OpenGL. The driver looks for mistakes in the calls.
-(mkdir space45 && cd space45 && B2D_CHECK=1 B2D_GL=45 ../space 2> log && ! grep 'has a mistake' log) &
-(mkdir spacees && cd spacees && B2D_CHECK=1 B2D_GL=es ../space 2> log && ! grep 'has a mistake' log) &
+(mkdir space45 && cd space45 && cp "$rider" . && B2D_CHECK=1 B2D_GL=45 ../space 2> log && ! grep 'has a mistake' log) &
+(mkdir spacees && cd spacees && cp "$rider" . && B2D_CHECK=1 B2D_GL=es ../space 2> log && ! grep 'has a mistake' log) &
 for e in $games; do B2D_SHOT=60:$e.png ./$e & done
 for job in $(jobs -p); do wait "$job"; done
 if [ -n "$1" ]; then cp ./*.png "$1"; fi

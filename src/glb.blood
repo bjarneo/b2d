@@ -1,0 +1,638 @@
+/// The reader of `.glb` files, which Blender writes. A file can be broken, so each number is checked before it is used.
+namespace b2d
+
+/// Why a file is not a model.
+@derive(Show)
+enum Flaw { Because { why: str } }
+
+// What the text of a file can say. The names are those of the format.
+@derive(std.Json)
+struct GltfFile {
+    scene: Option<u64>
+    scenes: Option<Vec<GltfScene>>
+    nodes: Option<Vec<GltfNode>>
+    meshes: Option<Vec<GltfMesh>>
+    materials: Option<Vec<GltfMaterial>>
+    textures: Option<Vec<GltfTexture>>
+    images: Option<Vec<GltfImage>>
+    samplers: Option<Vec<GltfSampler>>
+    skins: Option<Vec<GltfSkin>>
+    animations: Option<Vec<GltfAnimation>>
+    accessors: Option<Vec<GltfAccessor>>
+    bufferViews: Option<Vec<GltfView>>
+    extensionsRequired: Option<Vec<str>>
+}
+@derive(std.Json)
+struct GltfScene { nodes: Option<Vec<u64>> }
+@derive(std.Json)
+struct GltfNode { name: Option<str>, children: Option<Vec<u64>>, mesh: Option<u64>, skin: Option<u64>, matrix: Option<Vec<f32>>, translation: Option<Vec<f32>>, rotation: Option<Vec<f32>>, scale: Option<Vec<f32>> }
+@derive(std.Json)
+struct GltfMesh { primitives: Vec<GltfPart> }
+@derive(std.Json)
+struct GltfPart { attributes: GltfFields, indices: Option<u64>, material: Option<u64>, mode: Option<u64> }
+@derive(std.Json)
+struct GltfFields { POSITION: Option<u64>, NORMAL: Option<u64>, TEXCOORD_0: Option<u64>, COLOR_0: Option<u64>, JOINTS_0: Option<u64>, WEIGHTS_0: Option<u64> }
+@derive(std.Json)
+struct GltfMaterial { name: Option<str>, pbrMetallicRoughness: Option<GltfPaint>, emissiveFactor: Option<Vec<f32>>, alphaMode: Option<str>, extensions: Option<GltfMore> }
+@derive(std.Json)
+struct GltfPaint { baseColorFactor: Option<Vec<f32>>, baseColorTexture: Option<GltfSlot> }
+@derive(std.Json)
+struct GltfSlot { index: u64, texCoord: Option<u64> }
+@derive(std.Json)
+struct GltfMore { KHR_materials_unlit: Option<GltfNothing> }
+@derive(std.Json)
+struct GltfNothing { x: Option<u64> }
+@derive(std.Json)
+struct GltfTexture { source: Option<u64>, sampler: Option<u64> }
+@derive(std.Json)
+struct GltfImage { bufferView: Option<u64> }
+@derive(std.Json)
+struct GltfSampler { magFilter: Option<u64>, wrapS: Option<u64> }
+@derive(std.Json)
+struct GltfSkin { joints: Vec<u64>, inverseBindMatrices: Option<u64> }
+@derive(std.Json)
+struct GltfAnimation { name: Option<str>, channels: Vec<GltfChannel>, samplers: Vec<GltfCurve> }
+@derive(std.Json)
+struct GltfChannel { sampler: u64, target: GltfAim }
+@derive(std.Json)
+struct GltfAim { node: Option<u64>, path: str }
+@derive(std.Json)
+struct GltfCurve { input: u64, output: u64, interpolation: Option<str> }
+@derive(std.Json)
+struct GltfAccessor { bufferView: Option<u64>, byteOffset: Option<u64>, componentType: u64, count: u64, @std.Json(rename: "type") form: str, normalized: Option<bool>, sparse: Option<GltfNothing> }
+@derive(std.Json)
+struct GltfView { buffer: u64, byteOffset: Option<u64>, byteLength: u64, byteStride: Option<u64> }
+
+/// A file with its text and its numbers. The numbers start at `from`.
+struct Glb { all: GltfFile, bytes: Vec<u8>, from: u64, size: u64 }
+
+/// No file for a small game needs more than this. The limits keep a broken file from asking for all of the memory.
+const MOST_CORNERS: u64 = 4000000
+const MOST_NODES: u64 = 4096
+
+fn read_glb(move bytes: Vec<u8>) -> Glb fails { Flaw } {
+    let n = bytes.len()
+    if n < 20 || std.bytes.load_u32_le(bytes, 0) != 0x46546C67 { fail .Because { why: "it is not a .glb file" } }
+    if std.bytes.load_u32_le(bytes, 4) != 2 { fail .Because { why: "it is not version 2 of the format" } }
+    let text = std.bytes.load_u32_le(bytes, 12).to_u64()
+    if std.bytes.load_u32_le(bytes, 16) != 0x4E4F534A || 20 + text > n { fail .Because { why: "its text is cut" } }
+    let all = try { std.json.decode_bytes<GltfFile>(bytes[20..20 + text])? } catch { e => fail .Because { why: "its text is broken: ${e.format()}" } }
+    if all.extensionsRequired is .Some(need) { for name in need { if !name.eq("KHR_materials_unlit") && !name.eq("KHR_texture_transform") { fail .Because { why: "it needs ${name}, which b2d does not read" } } } }
+    // The numbers are optional.
+    let (from, size) = (0u64, 0u64)
+    let next = 20 + (text + 3) / 4 * 4
+    if next + 8 <= n {
+        from = next + 8
+        size = std.bytes.load_u32_le(bytes, next).to_u64()
+        if std.bytes.load_u32_le(bytes, next + 4) != 0x004E4942 || from + size > n { fail .Because { why: "its numbers are cut" } }
+    }
+    Glb { all: move all, bytes: move bytes, from, size }
+}
+
+/// Where the numbers of an accessor lie.
+@derive(Copy)
+struct Lying { from: u64, step: u64, n: u64, parts: u64, kind: u64, whole: bool }
+
+/// The bytes that a view covers: where they start, and how many there are.
+fn Glb.view(g: Glb, i: u64) -> (u64, u64, u64) fails { Flaw } {
+    let .Some(views) = g.all.bufferViews else { fail .Because { why: "it has no buffer views" } }
+    if i >= views.len() { fail .Because { why: "there is no buffer view ${i}" } }
+    let (from, n, step) = (views[i].byteOffset ?? 0, views[i].byteLength, views[i].byteStride ?? 0)
+    if views[i].buffer != 0 || from > g.size || n > g.size || from + n > g.size || step > 255 { fail .Because { why: "buffer view ${i} is outside of the file" } }
+    (g.from + from, n, step)
+}
+fn Glb.find(g: Glb, i: u64, parts: [u64]) -> Lying fails { Flaw } {
+    let .Some(list) = g.all.accessors else { fail .Because { why: "it has no accessors" } }
+    if i >= list.len() { fail .Because { why: "there is no accessor ${i}" } }
+    let kind = list[i].componentType
+    let count = list[i].count
+    let has: u64 = if list[i].form.eq("SCALAR") { 1 } else if list[i].form.eq("VEC2") { 2 } else if list[i].form.eq("VEC3") { 3 } else if list[i].form.eq("VEC4") { 4 } else if list[i].form.eq("MAT4") { 16 } else { 0 }
+    let fits = false
+    for p in parts { if p == has { fits = true } }
+    let one: u64 = if kind == 5120 || kind == 5121 { 1 } else if kind == 5122 || kind == 5123 { 2 } else if kind == 5125 || kind == 5126 { 4 } else { 0 }
+    if !fits || one == 0 { fail .Because { why: "accessor ${i} has the wrong type" } }
+    if list[i].sparse.is_some() { fail .Because { why: "accessor ${i} is sparse, which b2d does not read" } }
+    let .Some(v) = list[i].bufferView else { fail .Because { why: "accessor ${i} has no numbers" } }
+    let (from, size, stride) = g.view(v)?
+    let first = list[i].byteOffset ?? 0
+    let wide = one * has
+    let step = if stride == 0 { wide } else { stride }
+    if count > MOST_CORNERS || first > size || step < wide || (count > 0 && first + (count - 1) * step + wide > size) { fail .Because { why: "accessor ${i} is larger than its buffer view" } }
+    Lying { from: from + first, step, n: count, parts: has, kind, whole: list[i].normalized ?? false }
+}
+/// All numbers of an accessor, one after another. Colours and weights in small whole numbers become 0 to 1.
+fn Glb.numbers(g: Glb, i: u64, parts: [u64], small: bool) -> (Vec<f32>, u64) fails { Flaw } {
+    let l = g.find(i, parts)?
+    let to: Vec<f32> = Vec.with_capacity(l.n * l.parts)
+    let scale = small || l.whole
+    for k in 0..l.n { for p in 0..l.parts {
+        let at = l.from + k * l.step
+        let v = match l.kind {
+            5126 => std.f32.from_bits(std.bytes.load_u32_le(g.bytes, at + p * 4))
+            5121 => g.bytes[at + p].to_f32() * (if scale { 1.0 / 255.0 } else { 1.0 })
+            5123 => g.short(at + p * 2).to_f32() * (if scale { 1.0 / 65535.0 } else { 1.0 })
+            5120 => signed(g.bytes[at + p].to_u32(), 256) * (if scale { 1.0 / 127.0 } else { 1.0 })
+            5122 => signed(g.short(at + p * 2), 65536) * (if scale { 1.0 / 32767.0 } else { 1.0 })
+            _ => std.bytes.load_u32_le(g.bytes, at + p * 4).to_f32()
+        }
+        // This is also false for a number that is not a number.
+        if !(std.f32.abs(v) < 1.0e18) { fail .Because { why: "accessor ${i} has a number without an end" } }
+        to.push(v)
+    } }
+    (to, l.parts)
+}
+fn Glb.short(g: Glb, at: u64) -> u32 { g.bytes[at].to_u32() | (g.bytes[at + 1].to_u32() << 8) }
+fn signed(v: u32, all: u32) -> f32 { if v >= all / 2 { v.to_f32() - all.to_f32() } else { v.to_f32() } }
+/// All whole numbers of an accessor. Each of them must be less than `limit`.
+fn Glb.counts(g: Glb, i: u64, parts: u64, limit: u64) -> Vec<u32> fails { Flaw } {
+    let l = g.find(i, [parts])?
+    let to: Vec<u32> = Vec.with_capacity(l.n * l.parts)
+    for k in 0..l.n { for p in 0..l.parts {
+        let at = l.from + k * l.step
+        let v = match l.kind {
+            5121 => g.bytes[at + p].to_u32()
+            5123 => g.short(at + p * 2)
+            5125 => std.bytes.load_u32_le(g.bytes, at + p * 4)
+            _ => fail .Because { why: "accessor ${i} must have whole numbers" }
+        }
+        if v.to_u64() >= limit { fail .Because { why: "accessor ${i} has the number ${v}, and only ${limit} are there" } }
+        to.push(v)
+    } }
+    to
+}
+
+/// Where a part of a model is against the part that holds it.
+@derive(Copy)
+struct Limb { at: V3, turn: Turn, size: V3 }
+/// A part of a model, such as a bone. The parts lie so that everything a part holds comes directly after it.
+@derive(Copy)
+struct Joint3 {
+    /// The part that holds it, or `NO_PART`.
+    up: u32
+    /// How many parts belong to it, with itself.
+    all: u32
+    rest: Limb
+}
+const NO_PART: u32 = 0xFFFFFFFF
+/// A bone that pulls at a mesh: its part, and the matrix from the mesh to the bone at rest.
+@derive(Copy)
+struct Bone { joint: u32, back: Mat4 }
+@derive(Copy)
+struct Skin3 { first: u32, n: u32 }
+/// Triangles that look the same.
+struct Piece3 { shape: Shape3, pulls: Vec<Pull>, joint: u32, skin: u32, image: u32, cover: Cover, glow: f32 }
+struct Picture3 { p: Pixels, how: Coat }
+/// How one part moves in a clip: `n` moments from `first` on.
+@derive(Copy)
+struct Track { joint: u32, kind: u32, steps: bool, first: u32, n: u32 }
+struct Motion3 { name: str, length: f32, tracks: Vec<Track> }
+/// A model before it goes to the graphics card.
+struct Draft {
+    joints: Vec<Joint3>
+    names: Vec<str>
+    bones: Vec<Bone>
+    skins: Vec<Skin3>
+    pieces: Vec<Piece3>
+    pictures: Vec<Picture3>
+    motions: Vec<Motion3>
+    times: Vec<f32>
+    values: Vec<[f32; 4]>
+}
+
+fn vec3_of(v: Option<Vec<f32>>, other: V3) -> V3 fails { Flaw } {
+    let .Some(k) = v else { return other }
+    if k.len() != 3 { fail .Because { why: "a place needs 3 numbers" } }
+    for x in k { if !(std.f32.abs(x) < 1.0e18) { fail .Because { why: "a place has a number without an end" } } }
+    v3(k[0], k[1], k[2])
+}
+/// Colours are light in the file, and what you see in b2d.
+fn seen_light(x: f32) -> f32 { if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else if x <= 0.0031308 { x * 12.92 } else { std.f32.pow(x, 1.0 / 2.4) * 1.055 - 0.055 } }
+
+fn GltfNode.limb(n: GltfNode) -> Limb fails { Flaw } {
+    if n.matrix is .Some(m) {
+        if m.len() != 16 { fail .Because { why: "a matrix needs 16 numbers" } }
+        for x in m { if !(std.f32.abs(x) < 1.0e18) { fail .Because { why: "a matrix has a number without an end" } } }
+        let (x, y, z) = (v3(m[0], m[1], m[2]), v3(m[4], m[5], m[6]), v3(m[8], m[9], m[10]))
+        let size = v3(x.len(), y.len(), z.len())
+        if x.cross(y).dot(z) < 0.0 { size.x = -size.x }
+        let turn = if size.x == 0.0 || size.y == 0.0 || size.z == 0.0 { Turn {} } else { Turn.sides(x.mul(1.0 / size.x), y.mul(1.0 / size.y), z.mul(1.0 / size.z)).unit() }
+        return Limb { at: v3(m[12], m[13], m[14]), turn, size }
+    }
+    let turn = Turn {}
+    if n.rotation is .Some(r) {
+        if r.len() != 4 { fail .Because { why: "a turn needs 4 numbers" } }
+        for x in r { if !(std.f32.abs(x) < 1.0e6) { fail .Because { why: "a turn has a number without an end" } } }
+        turn = Turn { x: r[0], y: r[1], z: r[2], w: r[3] }.unit()
+    }
+    Limb { at: vec3_of(n.translation, V3 {})?, turn, size: vec3_of(n.scale, v3(1.0, 1.0, 1.0))? }
+}
+
+/// Another colour for a material of a file, such as the jacket of one rider.
+pub struct Dye {
+    /// The name of the material, as Blender shows it.
+    name: str
+    color: Color
+}
+
+/// Read a model. Without bones and clips, all parts of the file are joined, and there is only one part.
+fn read_draft(move bytes: Vec<u8>, dyes: [Dye]) -> Draft fails { Flaw } {
+    let g = read_glb(move bytes)?
+    let d = Draft { joints: [], names: [], bones: [], skins: [], pieces: [], pictures: [], motions: [], times: [], values: [] }
+    let none: Vec<GltfNode> = []
+    let nodes = g.all.nodes ?? none
+    if nodes.len() > MOST_NODES { fail .Because { why: "it has more than ${MOST_NODES} nodes" } }
+    // The nodes in the order of a walk: each one comes directly before those that it holds.
+    let place = Vec.filled<u32>(nodes.len(), NO_PART)
+    let from: Vec<u64> = []
+    let wait: Vec<(u64, u32)> = []
+    let roots: Vec<u64> = []
+    if g.all.scenes is .Some(scenes) {
+        let k = g.all.scene ?? 0
+        if k >= scenes.len() { fail .Because { why: "there is no scene ${k}" } }
+        if scenes[k].nodes is .Some(list) { for r in list { roots.push(r) } }
+    } else {
+        let held = Vec.filled<bool>(nodes.len(), false)
+        for n in nodes { if n.children is .Some(list) { for c in list { if c < held.len() { held[c] = true } } } }
+        for i in 0..nodes.len() { if !held[i] { roots.push(i) } }
+    }
+    for i in 0..roots.len() { wait.push((roots[roots.len() - 1 - i], NO_PART)) }
+    while wait.len() > 0 {
+        let (i, up) = wait[wait.len() - 1]
+        wait.truncate(wait.len() - 1)
+        if i >= nodes.len() { fail .Because { why: "there is no node ${i}" } }
+        if place[i] != NO_PART { fail .Because { why: "two nodes hold node ${i}" } }
+        let me = d.joints.len().to_u32()
+        place[i] = me
+        from.push(i)
+        d.joints.push(Joint3 { up, all: 1, rest: nodes[i].limb()? })
+        d.names.push(match nodes[i].name { .Some(s) => s.clone(), .None => "" })
+        if nodes[i].children is .Some(list) { for k in 0..list.len() { wait.push((list[list.len() - 1 - k], me)) } }
+        if wait.len() > MOST_NODES * 2 { fail .Because { why: "it has too many nodes" } }
+    }
+    for k in 0..d.joints.len() {
+        let i = d.joints.len() - 1 - k
+        let up = d.joints[i].up
+        if up != NO_PART { d.joints[up.to_u64()].all += d.joints[i].all }
+    }
+    g.read_skins(place, mut d)?
+    g.read_motions(place, mut d)?
+    let globals = d.at_rest()
+    let still = d.skins.len() == 0 && d.motions.len() == 0
+    let known: Vec<(u64, bool, u32)> = []
+    for j in 0..from.len() {
+        let .Some(m) = nodes[from[j]].mesh else { continue }
+        let none: Vec<GltfMesh> = []
+        let meshes = g.all.meshes ?? none
+        if m >= meshes.len() { fail .Because { why: "there is no mesh ${m}" } }
+        let skin = match nodes[from[j]].skin {
+            .Some(s) => { if s >= d.skins.len() { fail .Because { why: "there is no skin ${s}" } }; s.to_u32() }
+            .None => NO_PART
+        }
+        for p in meshes[m].primitives { g.read_piece(p, if skin != NO_PART { 0 } else { j.to_u32() }, skin, if still { .Some(globals[j]) } else { .None }, dyes, mut known, mut d)? }
+    }
+    if still {
+        d.joints = [Joint3 { up: NO_PART, all: 1, rest: Limb { at: V3 {}, turn: Turn {}, size: v3(1.0, 1.0, 1.0) } }]
+        d.names = [""]
+    }
+    d
+}
+
+/// The matrix of a part against the part that holds it.
+@inline fn Limb.matrix(l: Limb) -> Mat4 { Place3 { at: l.at, turn: l.turn, stretch: l.size }.matrix() }
+/// The matrices of all parts at rest.
+fn Draft.at_rest(d: Draft) -> Vec<Mat4> {
+    let to: Vec<Mat4> = Vec.with_capacity(d.joints.len())
+    for j in d.joints { to.push(if j.up == NO_PART { j.rest.matrix() } else { j.rest.matrix().then(to[j.up.to_u64()]) }) }
+    to
+}
+
+fn Glb.read_skins(g: Glb, place: Vec<u32>, mut d: Draft) fails { Flaw } {
+    let .Some(skins) = g.all.skins else { return }
+    for s in skins {
+        let n = s.joints.len()
+        // The numbers of the bones are 8 bits wide.
+        if n == 0 || n > 256 { fail .Because { why: "a skeleton has ${n} bones, and b2d can use 1 to 256" } }
+        let back: Vec<f32> = []
+        if s.inverseBindMatrices is .Some(i) {
+            let (all, _) = g.numbers(i, [16], false)?
+            if all.len() < n * 16 { fail .Because { why: "a skeleton has too few matrices" } }
+            back = all
+        }
+        d.skins.push(Skin3 { first: d.bones.len().to_u32(), n: n.to_u32() })
+        for k in 0..n {
+            let i = s.joints[k]
+            if i >= place.len() || place[i] == NO_PART { fail .Because { why: "a bone is not in the scene" } }
+            let m = Mat4.none()
+            if back.len() > 0 { for q in 0..16u64 { m.m[q] = back[k * 16 + q] } }
+            d.bones.push(Bone { joint: place[i], back: m })
+        }
+    }
+}
+
+fn Glb.read_motions(g: Glb, place: Vec<u32>, mut d: Draft) fails { Flaw } {
+    let .Some(all) = g.all.animations else { return }
+    for a in all {
+        let tracks: Vec<Track> = []
+        let length = 0.0f32
+        for c in a.channels {
+            let kind: u32 = if c.target.path.eq("translation") { 0 } else if c.target.path.eq("rotation") { 1 } else if c.target.path.eq("scale") { 2 } else { 3 }
+            let .Some(node) = c.target.node else { continue }
+            if kind == 3 { continue }
+            if node >= place.len() || c.sampler >= a.samplers.len() { fail .Because { why: "a clip moves a node that is not there" } }
+            if place[node] == NO_PART { continue }
+            let how = match a.samplers[c.sampler].interpolation { .Some(s) => s.clone(), .None => "LINEAR" }
+            let (times, _) = g.numbers(a.samplers[c.sampler].input, [1], false)?
+            let (values, parts) = g.numbers(a.samplers[c.sampler].output, [if kind == 1 { 4 } else { 3 }], false)?
+            // A curve has three values for each moment. b2d takes the one in the middle.
+            let (each, skip) = if how.eq("CUBICSPLINE") { (3u64, 1u64) } else { (1u64, 0u64) }
+            if times.len() == 0 || values.len() < times.len() * parts * each { fail .Because { why: "a clip has too few values" } }
+            for i in 1..times.len() { if times[i] < times[i - 1] { fail .Because { why: "the time in a clip goes back" } } }
+            // A part that does not move needs only one moment.
+            let moves = false
+            for i in 0..times.len() { for p in 0..parts { if std.f32.abs(values[(i * each + skip) * parts + p] - values[skip * parts + p]) > 0.00001 { moves = true } } }
+            let n = if moves { times.len() } else { 1 }
+            tracks.push(Track { joint: place[node], kind, steps: how.eq("STEP"), first: d.times.len().to_u32(), n: n.to_u32() })
+            length = std.f32.max(length, times[times.len() - 1])
+            for i in 0..n {
+                let v: [f32; 4] = [0.0; 4]
+                for p in 0..parts { v[p] = values[(i * each + skip) * parts + p] }
+                if kind == 1 {
+                    let q = Turn { x: v[0], y: v[1], z: v[2], w: v[3] }.unit()
+                    v = [q.x, q.y, q.z, q.w]
+                }
+                d.times.push(times[i])
+                d.values.push(v)
+            }
+        }
+        tracks.sort_by { x, y => x.joint.cmp(y.joint) }
+        d.motions.push(Motion3 { name: match a.name { .Some(s) => s.clone(), .None => "" }, length, tracks: move tracks })
+    }
+}
+
+/// Read triangles of one material, and add them to those that look the same.
+fn Glb.read_piece(g: Glb, p: GltfPart, joint: u32, skin: u32, baked: Option<Mat4>, dyes: [Dye], mut known: Vec<(u64, bool, u32)>, mut d: Draft) fails { Flaw } {
+    // Points and lines are not for b2d.
+    if (p.mode ?? 4) != 4 { return }
+    let .Some(at) = p.attributes.POSITION else { return }
+    let (places, _) = g.numbers(at, [3], false)?
+    let n = places.len() / 3
+    let normals: Vec<f32> = []
+    let uvs: Vec<f32> = []
+    let colors: Vec<f32> = []
+    let parts: u64 = 4
+    if p.attributes.NORMAL is .Some(i) { let (v, _) = g.numbers(i, [3], false)?; normals = v }
+    if p.attributes.TEXCOORD_0 is .Some(i) { let (v, _) = g.numbers(i, [2], true)?; uvs = v }
+    if p.attributes.COLOR_0 is .Some(i) { let (v, k) = g.numbers(i, [3, 4], true)?; colors = v; parts = k }
+    if (normals.len() > 0 && normals.len() != n * 3) || (uvs.len() > 0 && uvs.len() != n * 2) || (colors.len() > 0 && colors.len() != n * parts) { fail .Because { why: "a mesh has lists of different lengths" } }
+    // The material. Its colour goes to the corners, so that materials without an image need only one draw.
+    let color = [1.0f32, 1.0, 1.0, 1.0]
+    let (image, cover, glow) = (NO_PART, Cover.Solid, 0.0f32)
+    if p.material is .Some(i) {
+        let none: Vec<GltfMaterial> = []
+        let all = g.all.materials ?? none
+        if i >= all.len() { fail .Because { why: "there is no material ${i}" } }
+        if all[i].alphaMode is .Some(mode) { cover = if mode.eq("BLEND") { .Clear } else if mode.eq("MASK") { .Holes } else { .Solid } }
+        if all[i].pbrMetallicRoughness is .Some(paint) {
+            if paint.baseColorFactor is .Some(c) {
+                if c.len() != 4 { fail .Because { why: "a colour needs 4 numbers" } }
+                for k in 0..4u64 { color[k] = if k < 3 { seen_light(c[k]) } else { std.f32.min(std.f32.max(c[k], 0.0), 1.0) } }
+            }
+            if paint.baseColorTexture is .Some(slot) {
+                if (slot.texCoord ?? 0) != 0 { fail .Because { why: "an image uses the second list of uv, and b2d reads only the first one" } }
+                image = g.read_picture(slot.index, cover is .Holes, mut known, mut d)?
+            }
+        }
+        if all[i].name is .Some(name) { for dye in dyes { if dye.name.eq(name) { color = [dye.color.r, dye.color.g, dye.color.b, dye.color.a] } } }
+        if all[i].emissiveFactor is .Some(e) {
+            if e.len() != 3 { fail .Because { why: "a colour needs 3 numbers" } }
+            let most = std.f32.max(e[0], std.f32.max(e[1], e[2]))
+            if most > 0.0 {
+                glow = std.f32.min(seen_light(most), 1.0)
+                if image == NO_PART { for k in 0..3u64 { color[k] = std.f32.max(color[k] * (1.0 - glow), seen_light(e[k])) } }
+            }
+        }
+        if all[i].extensions is .Some(more) { if more.KHR_materials_unlit.is_some() { glow = 1.0 } }
+        if color[3] >= 1.0 && image == NO_PART { cover = .Solid }
+    }
+    let order: Vec<u32> = []
+    if p.indices is .Some(i) { order = g.counts(i, 1, n)? } else { for i in 0..n { order.push(i.to_u32()) } }
+    // Which bones pull at which corner.
+    let pulls: Vec<Pull> = []
+    if skin != NO_PART {
+        let (.Some(j), .Some(w)) = (p.attributes.JOINTS_0, p.attributes.WEIGHTS_0) else { fail .Because { why: "a mesh with a skeleton does not say which bones pull at it" } }
+        let which = g.counts(j, 4, d.skins[skin.to_u64()].n.to_u64())?
+        let (much, _) = g.numbers(w, [4], true)?
+        if which.len() != n * 4 || much.len() != n * 4 { fail .Because { why: "a mesh has lists of different lengths" } }
+        for i in 0..n { pulls.push(pull_of([which[i * 4], which[i * 4 + 1], which[i * 4 + 2], which[i * 4 + 3]], [much[i * 4], much[i * 4 + 1], much[i * 4 + 2], much[i * 4 + 3]])) }
+    }
+    // The list that these triangles go to.
+    let joint = if baked.is_some() { 0 } else { joint }
+    let to = d.pieces.len()
+    for i in 0..d.pieces.len() { if d.pieces[i].joint == joint && d.pieces[i].skin == skin && d.pieces[i].image == image && d.pieces[i].cover == cover && std.f32.abs(d.pieces[i].glow - glow) < 0.004 { to = i } }
+    if to == d.pieces.len() { d.pieces.push(Piece3 { shape: Shape3 {}, pulls: [], joint, skin, image, cover, glow }) }
+    let first = d.pieces[to].shape.points.len()
+    if first + n > MOST_CORNERS { fail .Because { why: "it has more than ${MOST_CORNERS} corners" } }
+    let m = baked ?? Mat4.none()
+    let (x, y, z) = (v3(m.m[0], m.m[1], m.m[2]), v3(m.m[4], m.m[5], m.m[6]), v3(m.m[8], m.m[9], m.m[10]))
+    // A matrix that mirrors turns the triangles around.
+    let mirror = if x.cross(y).dot(z) < 0.0 { -1.0f32 } else { 1.0f32 }
+    let (nx, ny, nz) = (y.cross(z).mul(mirror), z.cross(x).mul(mirror), x.cross(y).mul(mirror))
+    for i in 0..n {
+        let k = i * 3
+        let normal = if normals.len() > 0 { nx.mul(normals[k]).plus(ny, normals[k + 1]).plus(nz, normals[k + 2]).unit() } else { V3 {} }
+        let c = color
+        if colors.len() > 0 { for q in 0..parts { c[q] *= if q < 3 { seen_light(colors[i * parts + q]) } else { colors[i * parts + q] } } }
+        let (u, v) = if uvs.len() > 0 { (uvs[i * 2], uvs[i * 2 + 1]) } else { (0.0f32, 0.0f32) }
+        d.pieces[to].shape.points.push(corner(m.point(v3(places[k], places[k + 1], places[k + 2])), normal, u, v, pack(Color { r: c[0], g: c[1], b: c[2], a: c[3] })))
+        if skin != NO_PART { d.pieces[to].pulls.push(pulls[i]) }
+    }
+    for i in 0..order.len() / 3 {
+        let (a, b, c) = (first.to_u32() + order[i * 3], first.to_u32() + order[i * 3 + 1], first.to_u32() + order[i * 3 + 2])
+        if mirror < 0.0 { d.pieces[to].shape.face(a, c, b) } else { d.pieces[to].shape.face(a, b, c) }
+    }
+    if normals.len() == 0 { d.pieces[to].shape.smooth() }
+}
+/// The four strongest pulls in 8 bits each. Together they are 255.
+fn pull_of(which: [u32; 4], much: [f32; 4]) -> Pull {
+    let all = 0.0f32
+    for w in much { all += std.f32.max(w, 0.0) }
+    if !(all > 0.0) { return Pull { bones: which[0], pull: 255 } }
+    let (bones, pull, sum, most) = (0u32, [0u32; 4], 0u32, 0u64)
+    for i in 0..4u64 {
+        // A bone that does not pull can have any number in the file.
+        pull[i] = (std.f32.max(much[i], 0.0) / all * 255.0).to_u32()
+        sum += pull[i]
+        if pull[i] > 0 { bones |= (which[i] & 255) << (i.to_u32() * 8) }
+        if much[i] > much[most] { most = i }
+    }
+    pull[most] += 255 - sum
+    bones = (bones & ~(255u32 << (most.to_u32() * 8))) | ((which[most] & 255) << (most.to_u32() * 8))
+    Pull { bones, pull: pull[0] | (pull[1] << 8) | (pull[2] << 16) | (pull[3] << 24) }
+}
+/// Read an image of the file. Two materials with the same image share it.
+fn Glb.read_picture(g: Glb, i: u64, holes: bool, mut known: Vec<(u64, bool, u32)>, mut d: Draft) -> u32 fails { Flaw } {
+    for k in known {
+        let (at, h, to) = k
+        if at == i && h == holes { return to }
+    }
+    let none: Vec<GltfTexture> = []
+    let textures = g.all.textures ?? none
+    if i >= textures.len() { fail .Because { why: "there is no texture ${i}" } }
+    let none: Vec<GltfImage> = []
+    let images = g.all.images ?? none
+    let .Some(k) = textures[i].source else { fail .Because { why: "texture ${i} has no image" } }
+    if k >= images.len() { fail .Because { why: "there is no image ${k}" } }
+    let .Some(v) = images[k].bufferView else { fail .Because { why: "image ${k} is not inside the file" } }
+    let (from, n, _) = g.view(v)?
+    let p = try { image.decode(g.bytes[from..from + n], image.Caps {})? } catch { _ => fail .Because { why: "image ${k} is broken, or not in a format that b2d reads" } }
+    if p.w == 0 || p.h == 0 || p.w > 8192 || p.h > 8192 { fail .Because { why: "image ${k} is too large" } }
+    let how = Coat { holes }
+    if textures[i].sampler is .Some(s) {
+        let none: Vec<GltfSampler> = []
+        let samplers = g.all.samplers ?? none
+        if s >= samplers.len() { fail .Because { why: "there is no sampler ${s}" } }
+        how.sharp = samplers[s].magFilter == .Some(9728)
+        how.repeat = samplers[s].wrapS != .Some(33071)
+    }
+    let to = d.pictures.len().to_u32()
+    d.pictures.push(Picture3 { p: Pixels { w: p.w, h: p.h, bytes: move p.pixels }, how })
+    known.push((i, holes, to))
+    to
+}
+
+/// Read all triangles of a `.glb` file as one shape, at rest. A game can add it to another shape, or let a ray hit it.
+pub fn load_shape(path: str) -> Shape3 needs { Host } fails { Error } {
+    load_draft(path, [])?.shape()
+}
+fn load_draft(path: str, dyes: [Dye]) -> Draft needs { Host } fails { Error } {
+    let bytes = read_file(path)?
+    try { read_draft(move bytes, dyes)? } catch { Flaw.Because { why } => fail .BadModel { path: path.clone(), why } }
+}
+fn Draft.shape(d: Draft) -> Shape3 {
+    let globals = d.at_rest()
+    let to = Shape3 {}
+    for p in d.pieces {
+        let first = to.points.len().to_u32()
+        for i in 0..p.shape.points.len() {
+            let v = p.shape.points[i]
+            let m = globals[p.joint.to_u64()]
+            if p.skin != NO_PART {
+                // The strongest bone is enough at rest.
+                let (most, which) = (0u32, 0u32)
+                for k in 0..4u32 { let w = (p.pulls[i].pull >> (k * 8)) & 255; if w > most { most = w; which = (p.pulls[i].bones >> (k * 8)) & 255 } }
+                let b = d.bones[(d.skins[p.skin.to_u64()].first + which).to_u64()]
+                m = b.back.then(globals[b.joint.to_u64()])
+            }
+            to.points.push(corner(m.point(v.at()), m.arrow(v.normal()).unit(), v.u, v.v, v.color))
+        }
+        for i in p.shape.order { to.order.push(first + i) }
+    }
+    to
+}
+
+// A small file for the tests: a flag of 4 corners on 2 bones, and a clip that turns the second bone.
+fn small_glb(text: str) -> Vec<u8> {
+    let b: Vec<u8> = []
+    // 0: the places of 4 corners.
+    for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 2.0, 0.0] { b.push_u32_le(std.f32.to_bits(v)) }
+    // 48: the triangles, in 16 bits.
+    for i in [0u32, 1, 2, 0, 2, 3] { b.push((i & 255).to_u8()); b.push(0) }
+    // 60: the bones of the corners, and 76: how much they pull.
+    for v in [0u8, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0] { b.push(v) }
+    for v in [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 1.5, 0.0, 0.0] { b.push_u32_le(std.f32.to_bits(v)) }
+    // 140: the matrices from the mesh to the bones. The second bone is 1 higher.
+    for y in [0.0f32, -1.0] { for v in [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, y, 0.0, 1.0] { b.push_u32_le(std.f32.to_bits(v)) } }
+    // 268: the moments of the clip, and 280: a quarter of a turn around z, and back.
+    for v in [0.0f32, 1.0, 2.0] { b.push_u32_le(std.f32.to_bits(v)) }
+    let k = std.f32.sqrt(0.5)
+    for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, k, k, 0.0, 0.0, 0.0, 1.0] { b.push_u32_le(std.f32.to_bits(v)) }
+    assert b.len() == 328
+    let t: Vec<u8> = []
+    t.push_str(text)
+    while t.len() % 4 != 0 { t.push(32) }
+    let to: Vec<u8> = []
+    for v in [0x46546C67u32, 2, (28 + t.len() + b.len()).to_u32(), t.len().to_u32(), 0x4E4F534A] { to.push_u32_le(v) }
+    for v in t { to.push(v) }
+    to.push_u32_le(b.len().to_u32())
+    to.push_u32_le(0x004E4942)
+    for v in b { to.push(v) }
+    to
+}
+fn small_text() -> str {
+    let s = "{'asset':{'version':'2.0'},'scene':0,'scenes':[{'nodes':[2,0]}],
+'nodes':[{'name':'root','children':[1],'translation':[0,0,0]},{'name':'tip','translation':[0,1,0]},{'name':'flag','mesh':0,'skin':0}],
+'meshes':[{'primitives':[{'attributes':{'POSITION':0,'JOINTS_0':2,'WEIGHTS_0':3},'indices':1,'material':0}]}],
+'materials':[{'name':'cloth','pbrMetallicRoughness':{'baseColorFactor':[1,0,0,1]}}],
+'skins':[{'joints':[0,1],'inverseBindMatrices':4}],
+'animations':[{'name':'wave','channels':[{'sampler':0,'target':{'node':1,'path':'rotation'}}],'samplers':[{'input':5,'output':6}]}],
+'accessors':[{'bufferView':0,'componentType':5126,'count':4,'type':'VEC3'},{'bufferView':1,'componentType':5123,'count':6,'type':'SCALAR'},
+{'bufferView':2,'componentType':5121,'count':4,'type':'VEC4'},{'bufferView':2,'byteOffset':16,'componentType':5126,'count':4,'type':'VEC4'},
+{'bufferView':3,'componentType':5126,'count':2,'type':'MAT4'},{'bufferView':4,'componentType':5126,'count':3,'type':'SCALAR'},{'bufferView':4,'byteOffset':12,'componentType':5126,'count':3,'type':'VEC4'}],
+'bufferViews':[{'buffer':0,'byteLength':48},{'buffer':0,'byteOffset':48,'byteLength':12},{'buffer':0,'byteOffset':60,'byteLength':80},{'buffer':0,'byteOffset':140,'byteLength':128},{'buffer':0,'byteOffset':268,'byteLength':60}],
+'buffers':[{'byteLength':328}]}"
+    s.replace("'", "\"")
+}
+fn why_not(move b: Vec<u8>) -> str { try { let _ = read_draft(move b, [])?; "" } catch { Flaw.Because { why } => why } }
+
+test "a model with a skeleton" {
+    let d = read_draft(small_glb(small_text()), [])?
+    // The nodes in the order of a walk: the flag, the root, and the tip directly after the root.
+    assert d.joints.len() == 3 && d.names[1].eq("root") && d.names[2].eq("tip")
+    assert d.joints[2].up == 1 && d.joints[1].all == 2 && d.joints[0].up == NO_PART
+    assert d.bones.len() == 2 && d.bones[1].joint == 2 && d.bones[1].back.m[13] == -1.0
+    assert d.pieces.len() == 1 && d.pieces[0].shape.order.len() == 6 && d.pieces[0].pulls.len() == 4
+    assert d.pieces[0].shape.points[0].color == hex(0xFF0000).bits() && near3(d.pieces[0].shape.points[2].normal(), v3(0.0, 0.0, 1.0))
+    // The first corner hangs on one bone, and the last one on both: 0.5 of 2, and 1.5 of 2.
+    assert d.pieces[0].pulls[0].pull == 255 && d.pieces[0].pulls[2].bones == 0x100 && d.pieces[0].pulls[3].pull == 63 | (192 << 8)
+    assert d.motions.len() == 1 && d.motions[0].length == 2.0 && d.motions[0].tracks[0].joint == 2 && d.motions[0].tracks[0].n == 3
+    let blue = read_draft(small_glb(small_text()), [Dye { name: "wood", color: hex(0x00FF00) }, Dye { name: "cloth", color: hex(0x0000FF) }])?
+    assert blue.pieces[0].shape.points[0].color == hex(0x0000FF).bits()
+    let s = d.shape()
+    assert near3(s.points[2].at(), v3(1.0, 2.0, 0.0)) && near3(s.bounds().half, v3(0.5, 1.0, 0.0))
+}
+test "broken models" {
+    let text = small_text()
+    assert why_not([1, 2, 3]).eq("it is not a .glb file")
+    // Each of these changes makes the file wrong in one place.
+    for (from, to, why) in [
+        ("5123", "5122", "whole numbers"), ("\"count\":6", "\"count\":7", "larger than its buffer view"), ("\"count\":4,\"type\":\"VEC3\"", "\"count\":3,\"type\":\"VEC3\"", "only 3 are there")
+        ("\"children\":[1]", "\"children\":[0]", "two nodes hold node"), ("\"children\":[1]", "\"children\":[9]", "there is no node 9"), ("\"nodes\":[2,0]", "\"nodes\":[2]", "a bone is not in the scene")
+        ("\"byteOffset\":268", "\"byteOffset\":18446744073709551615", "outside of the file"), ("\"byteOffset\":140", "\"byteOffset\":240", "outside of the file")
+        ("\"skin\":0", "\"skin\":4", "there is no skin 4"), ("\"material\":0", "\"material\":1", "there is no material 1"), ("\"mesh\":0", "\"mesh\":2", "there is no mesh 2")
+        ("\"joints\":[0,1]", "\"joints\":[0]", "only 1 are there"), ("\"JOINTS_0\":2,", "", "does not say which bones"), ("\"input\":5", "\"input\":0", "wrong type"), ("\"scene\":0", "\"scene\":3", "there is no scene 3")
+        ("\"count\":2,", "\"count\":1,", "too few matrices"), ("\"asset\"", "\"extensionsRequired\":[\"KHR_draco_mesh_compression\"],\"asset\"", "KHR_draco_mesh_compression"), ("[1,0,0,1]", "[1,0,0]", "a colour needs 4"), ("\"scenes\"", "scenes", "its text is broken")
+        ("\"translation\":[0,1,0]", "\"translation\":[0,1e30,0]", "without an end")
+    ] {
+        assert text.contains(from)
+        let is = why_not(small_glb(text.replace(from, to)))
+        assert is.contains(why)
+    }
+    // A place that is not a number.
+    let b = small_glb(text)
+    b.put_u32_le(b.len() - 328, 0x7FC00000)
+    assert why_not(move b).contains("without an end")
+}
+test "cut and damaged models never crash" {
+    let good = small_glb(small_text())
+    for n in 0..good.len() {
+        let cut: Vec<u8> = Vec.with_capacity(n)
+        for i in 0..n { cut.push(good[i]) }
+        let _ = why_not(move cut)
+    }
+    let r = Random.new(5)
+    let broken: u32 = 0
+    for _ in 0..3000u32 {
+        let b = good.clone()
+        for _ in 0..1 + r.below(3) { b[r.below(good.len())] = r.below(256).to_u8() }
+        if why_not(move b).len() > 0 { broken += 1 }
+    }
+    // Numbers in the text that become other numbers.
+    let text = small_text().replace("\n", "")
+    for _ in 0..3000u32 {
+        let t: Vec<u8> = []
+        t.push_str(text)
+        for _ in 0..1 + r.below(3) { let i = r.below(t.len()); if t[i] >= 48 && t[i] <= 57 { t[i] = (48 + r.below(10)).to_u8() } }
+        if why_not(small_glb(std.text.from_utf8_lossy(t))).len() > 0 { broken += 1 }
+    }
+    assert broken > 1000 && broken < 6000
+}

@@ -250,6 +250,50 @@ fn many() needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
     say("many: ok")
 }
 
+/// A figure from Blender: the graphics card moves its corners, and the picture must agree with the bones that the game sees.
+fn figure() needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let g = b2d.open(b2d.Setup { title: "Space", width: 640, height: 360, background: b2d.hex(BACK), depth: true })?
+    defer g.close()
+    while g.next() && g.time() < 0.3 {}
+    let m = g.load_model("rider.glb", b2d.Look { glow: 1.0 })?
+    let bad = try { let _ = g.make_model("nothing", [1, 2, 3], b2d.Look {})?; "" } catch { b2d.Error.BadModel { why, .. } => why, _ => "" }
+    assert bad.eq("it is not a .glb file")
+    let (.Some(cheer), .Some(grab), .Some(left), .Some(right)) = (m.clip("cheer"), m.clip("grab"), m.bone("hand.L"), m.bone("hand.R")) else {
+        assert false
+        return
+    }
+    let s = m.stance()
+    for frame in 0..12u32 {
+        let _ = g.next()
+        g.begin_3d(straight())
+        // More figures than one page of bones can hold.
+        for i in 0..24u32 {
+            s.play(m, if i % 2 == 0 { cheer } else { grab }, frame.to_f32() * 0.1, 1.0)
+            g.figure(m, s, b2d.Place3 { at: b2d.v3((i % 8).to_f32() * 2.0 - 7.0, (i / 8).to_f32() * 3.0 - 4.5, 0.0), size: 1.2 })
+        }
+        g.end_3d()
+        if frame % 5 != 1 { continue }
+        let p = look(mut g, "figure")?
+        for i in 0..24u32 {
+            s.play(m, if i % 2 == 0 { cheer } else { grab }, frame.to_f32() * 0.1, 1.0)
+            let at = b2d.Place3 { at: b2d.v3((i % 8).to_f32() * 2.0 - 7.0, (i / 8).to_f32() * 3.0 - 4.5, 0.0), size: 1.2 }
+            // The middle of a glove is 7 cm from the wrist. The clip `cheer` holds both hands up.
+            if i % 2 == 1 { continue }
+            for hand in [left, right] {
+                let h = s.hold(m, hand, at)
+                let c = h.turn.apply(b2d.v3(if hand == left { 0.03 } else { -0.03 }, -0.055, 0.015)).mul(1.2).add(h.at)
+                let k = 36.0 * 10.0 / (10.0 - c.z)
+                p.check(320.0 + c.x * k, 180.0 - c.y * k, b2d.hex(0x262833), "figure ${i}: a glove in frame ${frame}")
+            }
+        }
+    }
+    let _ = g.next()
+    // One draw for each page of bones.
+    let n = g.stats()
+    assert n.draws_3d == 2
+    say("figure: ok")
+}
+
 pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
     provide { b2d.Host } {
         window("deep", b2d.Setup { width: 640, height: 360, depth: true })?
@@ -263,6 +307,7 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
         beside("plain", b2d.Setup {})?
         changes()?
         many()?
+        figure()?
     }
     say("space ok")
 }

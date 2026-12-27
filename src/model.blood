@@ -1,0 +1,397 @@
+/// Models from `.glb` files: figures with bones that move, and things with parts.
+namespace b2d
+
+/// A model on the graphics card. `g.model` draws it at rest, and `g.figure` draws it in a stance.
+pub struct Model {
+    priv joints: Vec<Joint3>
+    priv names: Vec<str>
+    priv bones: Vec<Bone>
+    priv skins: Vec<Skin3>
+    priv parts: Vec<ModelPart>
+    priv motions: Vec<Motion3>
+    priv times: Vec<f32>
+    priv values: Vec<[f32; 4]>
+    /// The matrices of all parts at rest.
+    priv rest: Vec<Mat4>
+    /// No corner is farther than this from the bone that pulls most at it.
+    priv thick: f32
+}
+@derive(Copy)
+struct ModelPart { mesh: Mesh, joint: u32, skin: u32 }
+
+/// A movement of a model, such as a walk. It is small, so copy it freely.
+@derive(Copy)
+pub struct Clip {
+    priv at: u32
+    /// How long it is, in seconds.
+    length: f32
+}
+
+/// How a figure stands in one moment. Make it once for each figure with `stance`, and change it in each frame.
+pub struct Stance { priv limbs: Vec<Limb> }
+
+/// Load a `.glb` file, for example from Blender. `look` is for all of it: its colour goes over the colours of the file.
+/// An image, holes and glow come from the file.
+pub fn Game.load_model(mut g: Game, path: str, look: Look) -> Model needs { Host } fails { Error } { g.load_dyed(path, look, [])? }
+/// The same as `load_model`, with other colours for materials: `[b2d.Dye { name: "jacket", color: b2d.hex(0x2060E0) }]`.
+pub fn Game.load_dyed(mut g: Game, path: str, look: Look, dyes: [Dye]) -> Model needs { Host } fails { Error } {
+    let d = load_draft(path, dyes)?
+    g.finish_model(move d, look)
+}
+/// Make a model from the bytes of a `.glb` file. The name is for the message when the file is broken.
+pub fn Game.make_model(mut g: Game, name: str, move bytes: Vec<u8>, look: Look) -> Model needs { Host } fails { Error } {
+    let d = try { read_draft(move bytes, [])? } catch { Flaw.Because { why } => fail .BadModel { path: name.clone(), why } }
+    g.finish_model(move d, look)
+}
+fn Game.finish_model(mut g: Game, move d: Draft, look: Look) -> Model needs { Host } {
+    let rest = d.at_rest()
+    let images: Vec<Image> = []
+    for p in d.pictures { images.push(g.make_texture(p.p.w, p.p.h, p.p.bytes.clone(), p.how)) }
+    let parts: Vec<ModelPart> = []
+    let thick = 0.0f32
+    for p in d.pieces {
+        let l = look
+        if p.image != NO_PART { l.image = .Some(images[p.image.to_u64()]) }
+        if !(p.cover is .Solid) { l.cover = p.cover }
+        l.glow = std.f32.max(l.glow, p.glow)
+        parts.push(ModelPart { mesh: g.keep_mesh(p.shape, p.pulls, l), joint: p.joint, skin: p.skin })
+        if p.skin != NO_PART { thick = std.f32.max(thick, d.thickness(p, rest)) }
+    }
+    let Draft { joints, names, bones, skins, motions, times, values, .. } = move d
+    Model { joints, names, bones, skins, parts: move parts, motions, times, values, rest: move rest, thick }
+}
+/// How far a corner can be from its strongest bone.
+fn Draft.thickness(d: Draft, p: Piece3, rest: Vec<Mat4>) -> f32 {
+    let most = 0.0f32
+    let first = d.skins[p.skin.to_u64()].first
+    for i in 0..p.shape.points.len() {
+        let (much, which) = (0u32, 0u32)
+        for k in 0..4u32 {
+            let w = (p.pulls[i].pull >> (k * 8)) & 255
+            if w > much {
+                much = w
+                which = (p.pulls[i].bones >> (k * 8)) & 255
+            }
+        }
+        let b = d.bones[(first + which).to_u64()]
+        // The corner in the space of the bone, in the size of the model.
+        let m = b.back.then(rest[b.joint.to_u64()])
+        most = std.f32.max(most, m.point(p.shape.points[i].at()).far(rest[b.joint.to_u64()].at()))
+    }
+    most
+}
+
+/// The clip with this name, as Blender shows it.
+pub fn Model.clip(m: Model, name: str) -> Option<Clip> {
+    for i in 0..m.motions.len() { if m.motions[i].name.eq(name) { return .Some(Clip { at: i.to_u32(), length: m.motions[i].length }) } }
+    .None
+}
+/// The names of all clips.
+pub fn Model.clips(m: Model) -> Vec<str> {
+    let to: Vec<str> = []
+    for c in m.motions { to.push(c.name.clone()) }
+    to
+}
+/// The number of the bone or the part with this name.
+pub fn Model.bone(m: Model, name: str) -> Option<u32> {
+    for i in 0..m.names.len() { if m.names[i].eq(name) { return .Some(i.to_u32()) } }
+    .None
+}
+/// The names of all bones and parts. Their places in the list are their numbers.
+pub fn Model.bones(m: Model) -> Vec<str> { m.names.clone() }
+/// The model as it is in the file, ready to move.
+pub fn Model.stance(m: Model) -> Stance {
+    let to: Vec<Limb> = Vec.with_capacity(m.joints.len())
+    for j in m.joints { to.push(j.rest) }
+    Stance { limbs: move to }
+}
+
+@inline fn Limb.mix(a: Limb, b: Limb, k: f32) -> Limb { Limb { at: a.at.mix(b.at, k), turn: a.turn.mix(b.turn, k), size: a.size.mix(b.size, k) } }
+/// Go back to how the model is in the file.
+pub fn Stance.rest(mut s: Stance, m: Model) { for i in 0..m.joints.len() { s.limbs[i] = m.joints[i].rest } }
+/// Go to another stance: 0 is no change, and 1 is the other one.
+pub fn Stance.mix(mut s: Stance, other: Stance, k: f32) {
+    assert s.limbs.len() == other.limbs.len()
+    for i in 0..s.limbs.len() { s.limbs[i] = s.limbs[i].mix(other.limbs[i], k) }
+}
+/// Go to a moment of a clip. `k` says how far: 1 is only the clip, and 0.5 is half way between the stance before and the clip.
+/// A clip starts again at its end. For a clip that runs one time, use `std.f32.min(time, clip.length)`.
+pub fn Stance.play(mut s: Stance, m: Model, c: Clip, time: f32, k: f32) { s.play_on(m, 0, c, time, k) }
+/// The same as `play`, but only for one bone and everything that hangs on it, such as an arm that waves while the figure walks.
+pub fn Stance.play_on(mut s: Stance, m: Model, bone: u32, c: Clip, time: f32, k: f32) {
+    if k <= 0.0 { return }
+    let first = bone.to_u64()
+    // Without a bone, it is for the whole model, also when the file has more than one root.
+    let end = if bone == 0 { m.joints.len() } else { first + m.joints[first].all.to_u64() }
+    let t = if time > c.length || time < 0.0 { if c.length > 0.0 { time - std.f32.floor(time / c.length) * c.length } else { 0.0 } } else { time }
+    let at: u64 = 0
+    let motion = c.at.to_u64()
+    let n = m.motions[motion].tracks.len()
+    while at < n && m.motions[motion].tracks[at].joint < bone { at += 1 }
+    for i in first..end {
+        // What a clip does not say is as in the file.
+        let to = m.joints[i].rest
+        while at < n && m.motions[motion].tracks[at].joint.to_u64() == i {
+            let track = m.motions[motion].tracks[at]
+            let v = m.value(track, t)
+            if track.kind == 0 { to.at = v3(v[0], v[1], v[2]) } else if track.kind == 1 { to.turn = Turn { x: v[0], y: v[1], z: v[2], w: v[3] } } else { to.size = v3(v[0], v[1], v[2]) }
+            at += 1
+        }
+        s.limbs[i] = if k >= 1.0 { to } else { s.limbs[i].mix(to, k) }
+    }
+}
+/// The value of a track at a moment.
+fn Model.value(m: Model, t: Track, time: f32) -> [f32; 4] {
+    let first = t.first.to_u64()
+    if t.n == 1 { return m.values[first] }
+    let last = first + t.n.to_u64() - 1
+    let (start, end) = (m.times[first], m.times[last])
+    if time <= start { return m.values[first] }
+    if time >= end { return m.values[last] }
+    // Most clips have a moment for each picture, so the first guess is right or one beside.
+    let i = first + ((time - start) / (end - start) * (t.n - 1).to_f32()).to_u64()
+    if i >= last { i = last - 1 }
+    while i > first && m.times[i] > time { i -= 1 }
+    while i + 1 < last && m.times[i + 1] <= time { i += 1 }
+    let (a, b) = (m.values[i], m.values[i + 1])
+    if t.steps { return a }
+    let long = m.times[i + 1] - m.times[i]
+    let k = if long > 0.0 { (time - m.times[i]) / long } else { 1.0 }
+    if t.kind == 1 {
+        let q = Turn { x: a[0], y: a[1], z: a[2], w: a[3] }.mix(Turn { x: b[0], y: b[1], z: b[2], w: b[3] }, k)
+        return [q.x, q.y, q.z, q.w]
+    }
+    [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, 0.0]
+}
+
+/// How the part that holds this one is turned against the model.
+fn Stance.held(s: Stance, m: Model, bone: u32) -> Turn {
+    let to = Turn {}
+    let up = m.joints[bone.to_u64()].up
+    while up != NO_PART {
+        to = to.then(s.limbs[up.to_u64()].turn)
+        up = m.joints[up.to_u64()].up
+    }
+    to
+}
+/// Turn a bone by hand, on top of what the clip does. The turn is in the directions of the model: x is its left side, y is up and z is its front.
+/// Everything that hangs on the bone follows.
+pub fn Stance.turn(mut s: Stance, m: Model, bone: u32, t: Turn) {
+    let held = s.held(m, bone)
+    let i = bone.to_u64()
+    s.limbs[i].turn = s.limbs[i].turn.then(held).then(t).then(held.back()).unit()
+}
+/// Turn a bone around its own directions: in files from Blender, y goes along the bone.
+pub fn Stance.twist(mut s: Stance, bone: u32, t: Turn) {
+    let i = bone.to_u64()
+    s.limbs[i].turn = t.then(s.limbs[i].turn).unit()
+}
+/// Move a bone by hand, in the directions of the model.
+pub fn Stance.move_by(mut s: Stance, m: Model, bone: u32, by: V3) {
+    let i = bone.to_u64()
+    s.limbs[i].at = s.limbs[i].at.add(s.held(m, bone).back().apply(by))
+}
+/// Make a bone and everything that hangs on it larger or smaller.
+pub fn Stance.scale(mut s: Stance, bone: u32, k: f32) { s.limbs[bone.to_u64()].size = s.limbs[bone.to_u64()].size.mul(k) }
+/// The matrix from a part to the model.
+fn Stance.matrix(s: Stance, m: Model, bone: u32) -> Mat4 {
+    let to = s.limbs[bone.to_u64()].matrix()
+    let up = m.joints[bone.to_u64()].up
+    while up != NO_PART {
+        to = to.join(s.limbs[up.to_u64()].matrix())
+        up = m.joints[up.to_u64()].up
+    }
+    to
+}
+/// Where a bone starts, in the space of the model.
+pub fn Stance.bone_at(s: Stance, m: Model, bone: u32) -> V3 { s.matrix(m, bone).at() }
+/// Bring the end of a leg or an arm to a point in the space of the model, such as a hand to a board. `bone` is the foot or the hand.
+/// The two bones above it turn for that, and the knee or the elbow goes to the side of `knee`.
+pub fn Stance.reach(mut s: Stance, m: Model, bone: u32, to: V3, knee: V3) {
+    let low = m.joints[bone.to_u64()].up
+    if low == NO_PART || m.joints[low.to_u64()].up == NO_PART { return }
+    let high = m.joints[low.to_u64()].up
+    let (a, b, c) = (s.bone_at(m, high), s.bone_at(m, low), s.bone_at(m, bone))
+    let (long, short) = (a.far(b), b.far(c))
+    let way = to.sub(a)
+    if long < 0.00001 || short < 0.00001 || way.len() < 0.00001 { return }
+    // A leg cannot become longer than it is, and it cannot fold into itself.
+    let far = std.f32.max(std.f32.min(way.len(), (long + short) * 0.9999), std.f32.abs(long - short) * 1.0001 + 0.00001)
+    let u = way.unit()
+    let side = knee.plus(u, -knee.dot(u))
+    if side.len() < 0.00001 { side = b.sub(a).plus(u, -b.sub(a).dot(u)) }
+    if side.len() < 0.00001 { side = u.cross(if std.f32.abs(u.y) < 0.9 { UP } else { v3(1.0, 0.0, 0.0) }) }
+    let along = (long * long - short * short + far * far) / (2.0 * far)
+    let bent = a.plus(u, along).plus(side.unit(), std.f32.sqrt(std.f32.max(long * long - along * along, 0.0)))
+    s.turn(m, high, Turn.between(b.sub(a).unit(), bent.sub(a).unit()))
+    let end = s.bone_at(m, bone)
+    let now = s.bone_at(m, low)
+    s.turn(m, low, Turn.between(end.sub(now).unit(), a.plus(u, far).sub(now).unit()))
+}
+/// Where something goes that a figure at `p` holds with a bone, such as a board at a foot. When the model is at rest, the thing looks in the same direction as the model.
+pub fn Stance.hold(s: Stance, m: Model, bone: u32, p: Place3) -> Place3 {
+    let i = bone.to_u64()
+    let rest = m.joints[i].rest.turn
+    let up = m.joints[i].up
+    while up != NO_PART {
+        rest = rest.then(m.joints[up.to_u64()].rest.turn)
+        up = m.joints[up.to_u64()].up
+    }
+    let now = s.limbs[i].turn.then(s.held(m, bone))
+    Place3 { at: p.matrix().point(s.bone_at(m, bone)), turn: rest.back().then(now).then(p.turn).unit(), ..p }
+}
+
+/// How many bones the shaders can see at the same time, and the size of that in numbers.
+const PAGE: u64 = 341
+const PAGE_SIZE: u64 = 4096
+
+/// Draw a model as it is in the file.
+pub fn Game.model(mut g: Game, m: Model, p: Place3) {
+    assert g.stage.open
+    g.stage.limbs.clear()
+    g.stage.limbs.append_copy(m.rest)
+    g.stage.show(m, p)
+}
+/// Draw a model in a stance.
+pub fn Game.figure(mut g: Game, m: Model, s: Stance, p: Place3) {
+    assert g.stage.open && s.limbs.len() == m.joints.len()
+    g.stage.limbs.clear()
+    for i in 0..m.joints.len() {
+        let up = m.joints[i].up
+        let l = s.limbs[i].matrix()
+        let to = if up == NO_PART { l } else { l.join(g.stage.limbs[up.to_u64()]) }
+        g.stage.limbs.push(to)
+    }
+    g.stage.show(m, p)
+}
+/// Put all parts of a model into the scene. Their matrices are in `limbs`.
+fn Stage.show(mut s: Stage, m: Model, p: Place3) {
+    let to = p.matrix()
+    if m.skins.len() > 0 { s.dress(m, to) }
+    for part in m.parts {
+        let look = s.meshes[part.mesh.at.to_u64()].look
+        if part.skin == NO_PART { s.put(part.mesh.at, s.limbs[part.joint.to_u64()].join(to), p.tint, look, false) } else { s.put_skinned(part, look, to, p.tint) }
+    }
+}
+/// Get many copies of a model ready that do not move, such as houses or trees.
+pub fn Game.copies_of(g: Game, m: Model, places: [Place3]) -> Copies {
+    let parts: Vec<(Mesh, Mat4)> = []
+    for p in m.parts { if p.skin == NO_PART { parts.push((p.mesh, m.rest[p.joint.to_u64()])) } }
+    g.copies_from(parts, places)
+}
+/// Tell b2d what to show when a model is far away: a model with the same parts and fewer triangles, or nothing.
+pub fn Game.far_model(mut g: Game, m: Model, other: Option<Model>, from: f32, end: f32) {
+    for i in 0..m.parts.len() {
+        let mesh: Option<Mesh> = .None
+        if other is .Some(o) { if i < o.parts.len() { mesh = .Some(o.parts[i].mesh) } }
+        g.far(m.parts[i].mesh, Far { mesh, from, end })
+    }
+}
+
+/// Where the bones of one skeleton of a figure are: the first one, and the page. A figure that nobody sees has none.
+@derive(Copy)
+struct Dressed { base: u32, page: u32, far: f32, reach: f32, seen: bool }
+/// Bring the bones of a figure to the list for the graphics card.
+fn Stage.dress(mut s: Stage, m: Model, to: Mat4) {
+    s.dressed.clear()
+    let size = v3(to.m[0], to.m[1], to.m[2]).len()
+    for k in m.skins {
+        let first = k.first.to_u64()
+        let end = first + k.n.to_u64()
+        let (low, high) = (v3(1.0e30, 1.0e30, 1.0e30), v3(-1.0e30, -1.0e30, -1.0e30))
+        for i in first..end {
+            let p = to.point(s.limbs[m.bones[i].joint.to_u64()].at())
+            low = v3(std.f32.min(low.x, p.x), std.f32.min(low.y, p.y), std.f32.min(low.z, p.z))
+            high = v3(std.f32.max(high.x, p.x), std.f32.max(high.y, p.y), std.f32.max(high.z, p.z))
+        }
+        let box = Box3.of(low, high)
+        box.half = box.half.add(v3(1.0, 1.0, 1.0).mul(m.thick * size))
+        let seen = s.sees(box)
+        let d = Dressed { base: 0, page: 0, far: box.middle.far(s.camera.eye), reach: box.reach(), seen }
+        if seen {
+            // A skeleton lies on one page.
+            if s.pulls.len() % PAGE_SIZE + k.n.to_u64() * 12 > PAGE * 12 { while s.pulls.len() % PAGE_SIZE != 0 { s.pulls.push(0.0) } }
+            d.base = (s.pulls.len() % PAGE_SIZE / 12).to_u32()
+            d.page = (s.pulls.len() / PAGE_SIZE).to_u32()
+            for i in first..end {
+                let b = m.bones[i].back.join(s.limbs[m.bones[i].joint.to_u64()]).m
+                for r in 0..3u64 { for c in 0..4u64 { s.pulls.push(b[c * 4 + r]) } }
+            }
+        }
+        s.dressed.push(d)
+    }
+}
+/// Put a part with a skeleton into the scene.
+fn Stage.put_skinned(mut s: Stage, p: ModelPart, look: Look, to: Mat4, tint: u32) {
+    let d = s.dressed[p.skin.to_u64()]
+    if !d.seen { return }
+    let first = s.records.len().to_u32()
+    s.records.push(Record { part0: d.base, part1: 0, ..look.record(to, tint) })
+    s.wait(p.mesh.at, look, first, 1, d.far, d.reach, d.seen, d.page)
+}
+
+test "a figure moves" {
+    let d = read_draft(small_glb(small_text()), [])?
+    let rest = d.at_rest()
+    let thick = d.thickness(d.pieces[0], rest)
+    // The corners at the bottom are at most 1 from the root, and those at the top are 1.414 from the tip.
+    assert close(thick, std.f32.sqrt(2.0))
+    let Draft { joints, names, bones, skins, motions, times, values, .. } = move d
+    let m = Model { joints, names, bones, skins, parts: [], motions, times, values, rest, thick }
+    let .Some(wave) = m.clip("wave") else {
+        assert false
+        return
+    }
+    let .Some(tip) = m.bone("tip") else {
+        assert false
+        return
+    }
+    assert m.clip("walk") is .None && m.bone("nose") is .None && wave.length == 2.0 && m.clips().len() == 1 && m.bones().len() == 3
+    let s = m.stance()
+    let end = v3(0.0, 1.0, 0.0)
+    // The point 1 above the tip goes to the left side when the tip turns by 90 degrees.
+    s.play(m, wave, 1.0, 1.0)
+    assert near3(s.matrix(m, tip).point(end), v3(-1.0, 1.0, 0.0))
+    // Half of the time, and half of the weight: both are 45 degrees.
+    let k = std.f32.sqrt(0.5)
+    s.play(m, wave, 0.5, 1.0)
+    assert near3(s.matrix(m, tip).point(end), v3(-k, 1.0 + k, 0.0))
+    s.rest(m)
+    s.play(m, wave, 1.0, 0.5)
+    assert near3(s.matrix(m, tip).point(end), v3(-k, 1.0 + k, 0.0))
+    // It starts again after its end, and the end itself is the end.
+    s.play(m, wave, 7.0, 1.0)
+    assert near3(s.matrix(m, tip).point(end), v3(-1.0, 1.0, 0.0))
+    s.play(m, wave, 2.0, 1.0)
+    assert near3(s.matrix(m, tip).point(end), v3(0.0, 2.0, 0.0))
+    // By hand: the root leans to the front, and then the tip leans back by the same angle.
+    let .Some(root) = m.bone("root") else { return }
+    s.turn(m, root, Turn.angles(0.0, 0.5, 0.0))
+    assert s.bone_at(m, tip).z > 0.4
+    s.turn(m, tip, Turn.angles(0.0, -0.5, 0.0))
+    assert near3(s.matrix(m, tip).arrow(end), end)
+    s.move_by(m, tip, v3(0.0, 0.0, 1.0))
+    assert close(s.bone_at(m, tip).z, std.f32.sin(0.5) + 1.0)
+    // Something in the hand looks as the model does.
+    s.rest(m)
+    let p = s.hold(m, tip, Place3 { at: v3(5.0, 0.0, 0.0), turn: Turn.angles(1.0, 0.0, 0.0), size: 2.0 })
+    assert near3(p.at, v3(5.0, 2.0, 0.0)) && near3(p.turn.apply(UP), UP) && p.size == 2.0
+}
+test "a hand reaches a point" {
+    let joints: Vec<Joint3> = []
+    for y in [3.0f32, 1.0, 1.0, 0.8] {
+        let n = joints.len().to_u32()
+        joints.push(Joint3 { up: if n == 0 { NO_PART } else { n - 1 }, all: 4 - n, rest: Limb { at: v3(0.0, y, 0.0), turn: Turn.angles(0.3, 0.2, 0.1), size: v3(1.0, 1.0, 1.0) } })
+    }
+    let m = Model { joints: move joints, names: ["body", "arm", "low", "hand"], bones: [], skins: [], parts: [], motions: [], times: [], values: [], rest: [], thick: 0.0 }
+    let s = m.stance()
+    let shoulder = s.bone_at(m, 1)
+    for way in [v3(1.0, 0.0, 0.0), v3(0.3, -1.0, 0.4), v3(0.0, 0.5, -0.7), v3(-0.4, 0.2, 0.1)] {
+        let to = shoulder.plus(way.unit(), 1.3)
+        s.reach(m, 3, to, v3(0.0, -1.0, 0.2))
+        assert s.bone_at(m, 3).far(to) < 0.002 && close(s.bone_at(m, 2).far(shoulder), 1.0)
+    }
+    // Too far away: the arm is straight and points there.
+    s.reach(m, 3, shoulder.add(v3(9.0, 0.0, 0.0)), UP)
+    assert s.bone_at(m, 3).far(shoulder.add(v3(1.8, 0.0, 0.0))) < 0.05
+}
