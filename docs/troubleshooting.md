@@ -8,6 +8,7 @@
 | `OldDriver` | Update the graphics driver. b2d needs OpenGL 4.5 or OpenGL ES 3.1. |
 | `NoFile` | Check the name and the folder. Large and small letters are different. |
 | `BadFile` | Save the file in another format, such as PNG or Ogg. |
+| `BadModel` | The message has the reason, such as a file that is missing next to a `.gltf` file. For `KHR_draco_mesh_compression`, export the model without compression. See [Models from files](models.md). |
 | `BadShader` | The message tells the line and the mistake. |
 | `service_wiring`, from the compiler | Add `needs { b2d.Host }` to the function. |
 | `linear_not_consumed`, from the compiler | Write `defer g.close()` after `open`. Do the same for a `World`. |
