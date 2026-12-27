@@ -92,7 +92,8 @@ fn Audio.new() -> Audio {
     }
 }
 
-fn Audio.close(move a: Audio) needs { Host } {
+/// The thread of the speakers reads the sounds of the loops. So the sounds stay with the caller until all loops have ended.
+fn Audio.close(mut a: Audio) needs { Host } {
     for v in a.voices { Sdl.close_audio(v.at) }
     for l in a.loops { if l.voice != 0 { Shim.loop_end(l.voice) } }
     a.deck.close()

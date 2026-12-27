@@ -215,7 +215,14 @@ fn open_window(set: Setup, flags: u64, version: i32) -> (u64, u64) needs { Host 
     if window == 0 {
         // Some systems look for the driver when the window opens.
         if version == 45 { return (0, 0) }
-        fail .NoWindow { why: sdl_error() }
+        let why = sdl_error()
+        // A few devices have no window with smooth edges. A game with rough edges is better than none.
+        if smooth {
+            let rough = set.clone()
+            rough.samples = 1
+            return open_window(rough, flags, version)?
+        }
+        fail .NoWindow { why }
     }
     let context = Sdl.create_context(window)
     if context != 0 {
@@ -303,9 +310,10 @@ fn build_program(vertex: str, pixel: str) -> u32 needs { Host } fails { Error } 
 
 /// Close the window and give everything back.
 pub fn Game.close(move g: Game) needs { Host } {
-    let Game { context, window, type, audio, .. } = move g
+    // Before the rest goes, because another thread still reads the sounds.
+    g.audio.close()
+    let Game { context, window, type, .. } = move g
     Shim.film_end()
-    audio.close()
     for f in type.faces { Shim.face_done(f.at) }
     Shim.forget()
     let _ = Sdl.destroy_context(context)
