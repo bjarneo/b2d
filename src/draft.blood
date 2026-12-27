@@ -516,6 +516,7 @@ fn picture_end(b: [u8]) -> u64 {
     if end > 2 && b[end - 2] == 0xFF && b[end - 1] == 0xD9 { end } else { n }
 }
 fn Glb.read_image(g: Glb, k: u64) -> Raw3 fails { Flaw } {
+    if g.bare { return Raw3 { p: Pixels { w: 0, h: 0, bytes: [] }, full: true, cut: false } }
     let (file, from, n) = (0u64, 0u64, 0u64)
     if g.images[k] != NO_PART {
         file = g.images[k].to_u64()
@@ -1059,12 +1060,13 @@ fn Draft.join_parts(mut d: Draft) {
 }
 
 /// Read all triangles of a model file as one shape, at rest. A game can add it to another shape, or let a ray hit it.
-pub fn load_shape(path: str) -> Shape3 needs { Host } fails { Error } { load_draft(path, Reading {})?.shape() }
-/// Read a file, and the files next to it that it needs.
-fn load_draft(path: str, how: Reading) -> Draft needs { Host } fails { Error } {
+pub fn load_shape(path: str) -> Shape3 needs { Host } fails { Error } { load_draft(path, Reading { still: true }, true)?.shape() }
+/// Read a file, and the files next to it that it needs. A `bare` one is without its images.
+fn load_draft(path: str, how: Reading, bare: bool) -> Draft needs { Host } fails { Error } {
     let bytes = read_file(path)?
     let g = try { open_glb(move bytes)? } catch { Flaw.Because { why } => fail .BadModel { path: path.clone(), why } }
     let folder = try { let i = path.rfind("/")?; path[0..i + 1].clone() } catch { _ => "" }
+    g.bare = bare
     let need = g.needs(how.look.fine)
     for i in 0..g.names.len() {
         if !need[i] { continue }
@@ -1077,7 +1079,7 @@ fn load_draft(path: str, how: Reading) -> Draft needs { Host } fails { Error } {
 fn Glb.needs(g: Glb, fine: bool) -> Vec<bool> {
     let to = Vec.filled<bool>(g.names.len(), false)
     for b in g.buffers { if b != NO_PART { to[b.to_u64()] = true } }
-    for m in g.materials { for s in m.slots(fine) { if (try g.image_of(s)) is .Ok(k) { if g.images[k] != NO_PART { to[g.images[k].to_u64()] = true } } } }
+    if !g.bare { for m in g.materials { for s in m.slots(fine) { if (try g.image_of(s)) is .Ok(k) { if g.images[k] != NO_PART { to[g.images[k].to_u64()] = true } } } } }
     for i in 0..to.len() { if g.names[i].is_empty() { to[i] = false } }
     to
 }

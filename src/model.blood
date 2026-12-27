@@ -61,7 +61,7 @@ pub fn Game.load_dyed(mut g: Game, path: str, look: Look, dyes: [Dye]) -> Model 
 }
 /// Load a model file in the way that `Reading` tells: with parts that you can turn, as one still thing, or another scene of the file.
 pub fn Game.read_model(mut g: Game, path: str, how: Reading) -> Model needs { Host } fails { Error } {
-    let d = load_draft(path, how)?
+    let d = load_draft(path, how, false)?
     g.finish_model(move d, how.look)
 }
 /// Make a model from the bytes of a `.glb` file. The name is for the message when the file is broken.

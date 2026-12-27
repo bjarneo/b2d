@@ -79,7 +79,7 @@ fn Shape3.weld(mut s: Shape3, mut pulls: Vec<Pull>) {
 const KEPT: u32 = 16
 
 /// How many corners the graphics card works out for each triangle, when it keeps the last ones. 3 is the worst, and 0.5 the best.
-fn Shape3.work(s: Shape3) -> f32 {
+pub fn Shape3.work(s: Shape3) -> f32 {
     if s.order.len() == 0 { return 0.0 }
     let when = Vec.filled<u32>(s.points.len(), 0)
     let now: u32 = KEPT + 1
@@ -212,28 +212,20 @@ fn Shape3.closed(s: Shape3) -> bool {
             at = (at + 1) & (size - 1)
         }
     }
-    // Each side goes one time forward and one time back. The table counts the difference.
-    let size = table_size(count * 3)
-    let sides = Vec.filled<u64>(size, 0xFFFFFFFFFFFFFFFF)
-    let sum = Vec.filled<i32>(size, 0)
+    // Each side goes one time forward and one time back. Each one is a number without any order, and all of them together give 0.
+    let sum: u64 = 0
+    for t in 0..count {
+        let (a, b, c) = (at_place[s.order[t * 3].to_u64()], at_place[s.order[t * 3 + 1].to_u64()], at_place[s.order[t * 3 + 2].to_u64()])
+        if a != b && b != c && a != c { sum = with_side(with_side(with_side(sum, a, b), b, c), c, a) }
+    }
+    if sum != 0 { return false }
     // The part that a corner belongs to: go up until a corner is its own part.
     let part: Vec<u32> = Vec.with_capacity(n)
     for i in 0..n { part.push(i.to_u32()) }
     for t in 0..count {
-        let c = [at_place[s.order[t * 3].to_u64()], at_place[s.order[t * 3 + 1].to_u64()], at_place[s.order[t * 3 + 2].to_u64()]]
-        if c[0] == c[1] || c[1] == c[2] || c[0] == c[2] { continue }
-        for k in 0..3u64 {
-            let (a, b) = (c[k], c[(k + 1) % 3])
-            let key = std.num.min(a, b).to_u64() | (std.num.max(a, b).to_u64() << 32)
-            let at = mixed(key, 11) & (size - 1)
-            while sides[at] != key && sides[at] != 0xFFFFFFFFFFFFFFFF { at = (at + 1) & (size - 1) }
-            sides[at] = key
-            sum[at] += if a < b { 1 } else { -1 }
-            let (p, q) = (top(mut part, a), top(mut part, b))
-            if p != q { part[p.to_u64()] = q }
-        }
+        let p = top(mut part, at_place[s.order[t * 3].to_u64()])
+        for k in 1..3u64 { let q = top(mut part, at_place[s.order[t * 3 + k].to_u64()]); if q != p { part[q.to_u64()] = p } }
     }
-    for v in sum { if v != 0 { return false } }
     // The size of what each part holds. It is less than 0 when its fronts look inside.
     let holds = Vec.filled<f32>(n, 0.0)
     for t in 0..count {
@@ -242,6 +234,14 @@ fn Shape3.closed(s: Shape3) -> bool {
     }
     for v in holds { if v < 0.0 { return false } }
     true
+}
+/// Add a side to a sum. The same side the other way around takes it away again.
+@overflow(wrap) @inline fn with_side(sum: u64, a: u32, b: u32) -> u64 {
+    let k = (std.num.min(a, b).to_u64() | (std.num.max(a, b).to_u64() << 32)) + 0x9E3779B97F4A7C15
+    k = (k ^ (k >> 30)) * 0xBF58476D1CE4E5B9
+    k = (k ^ (k >> 27)) * 0x94D049BB133111EB
+    k = k ^ (k >> 31)
+    if a < b { sum + k } else { sum - k }
 }
 /// The place of a corner in steps that are too small to see.
 @inline fn cell(v: Vertex, k: f32) -> V3 { v3(std.f32.round(v.x * k), std.f32.round(v.y * k), std.f32.round(v.z * k)) }

@@ -122,6 +122,8 @@ struct Glb {
     full: Vec<u32>
     /// How many bytes b2d worked out for it.
     made: u64
+    /// Only the triangles count, so its images stay unread.
+    bare: bool
 }
 const NO_PART: u32 = 0xFFFFFFFF
 
@@ -165,7 +167,7 @@ fn open_glb(move bytes: Vec<u8>) -> Glb fails { Flaw } {
     if all.extensionsRequired is .Some(need) { for name in need { if !understood(name) { fail .Because { why: "it needs ${name}, which b2d does not read${other_way(name)}" } } } }
     let (no_nodes, no_meshes, no_materials): (Vec<GltfNode>, Vec<GltfMesh>, Vec<GltfMaterial>) = ([], [], [])
     let (nodes, meshes, materials) = (std.mem.take(mut all.nodes) ?? no_nodes, std.mem.take(mut all.meshes) ?? no_meshes, std.mem.take(mut all.materials) ?? no_materials)
-    let g = Glb { all: move all, nodes: move nodes, meshes: move meshes, materials: move materials, files: [], names: [], buffers: [], images: [], from, size, full_views: [], full: [], made: 0 }
+    let g = Glb { all: move all, nodes: move nodes, meshes: move meshes, materials: move materials, files: [], names: [], buffers: [], images: [], from, size, full_views: [], full: [], made: 0, bare: false }
     g.files.push(move bytes)
     g.names.push("")
     let none: Vec<GltfBuffer> = []
