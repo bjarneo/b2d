@@ -43,8 +43,12 @@ g.stop_loop(rain)
 ## Sounds in 3D
 
 ```blood
-g.listen_at(camera)
-g.play_at(step, foot, 25.0, b2d.Play {})
+let engine = g.play_loop(drops, b2d.Play {})
+let (car, speed) = (b2d.v3(12.0, 0.5, -30.0), 20.0f32)
+
+// In each frame:
+g.listen_at(b2d.Camera3 { eye: b2d.v3(0.0, 2.0, 8.0) })
+g.play_at(jump, b2d.v3(3.0, 0.0, 0.0), 25.0, b2d.Play {})
 g.place_loop(engine, car, 80.0, b2d.Play { pitch: 0.8 + speed * 0.01 })
 ```
 
