@@ -1716,6 +1716,440 @@ fn Trail.clear(mut t: Trail)
 fn Game.trail(mut g: Game, mut t: Trail)
 ```
 
+## 3D: physics
+
+```text
+/// A body in a world with 3D physics. It is small, so copy it freely. After `remove` it is nothing, and no longer moves.
+struct Body3 { .. }
+
+/// What a body in 3D is made of. Leave out what is fine as it is.
+struct Solid3 {
+    motion: Motion = Motion.Free
+    turn: Turn = Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    /// How heavy it is for its size, in kilograms for each cubic metre. Wood has 500, water 1000, iron 7800.
+    density: f32 = 500.0
+    /// Its mass in kilograms, when the size must not decide it. 0 takes the density.
+    mass: f32 = 0.0
+    /// How well it holds on to others: ice has 0.03, wood 0.6, rubber 1.
+    friction: f32 = 0.6
+    /// How much it bounces: 0 is not at all, 1 is for ever.
+    bounce: f32 = 0.0
+    /// How quickly something round stops rolling, 0 to 1.
+    roll: f32 = 0.02
+    /// How quickly it loses speed, and how quickly it stops turning.
+    drag: f32 = 0.0
+    spin_drag: f32 = 0.05
+    /// How much gravity it feels.
+    gravity: f32 = 1.0
+    /// It never turns.
+    upright: bool = false
+    /// It does not stop others, but you hear who touches it: coins, doors and fields that hurt.
+    sensor: bool = false
+    /// It is quick, and must not pass through other bodies that move. Nothing passes through ground and walls, also without this.
+    bullet: bool = false
+    /// Its group, 0 to 31, and a bit for each group that it hits. Two bodies hit each other when both want to.
+    group: u32 = 0
+    hits: u32 = 0xFFFFFFFF
+    /// Its surface moves with this speed and takes along what lies on it, as a belt does.
+    belt: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+/// A simple form. The middle of it is the place of the body.
+enum Form3 {
+    /// A box with a width, a height and a depth.
+    Box { size: V3 }
+    Ball { r: f32 }
+    /// A stick with round ends that stands. The height is all of it, with the ends.
+    Capsule { r: f32, height: f32 }
+    /// A round thing that stands, with a radius below and above. With 0 above it is a cone. It has 16 sides.
+    Cylinder { bottom: f32, top: f32, height: f32 }
+}
+
+/// One part of a body that has many: a form, and where it is in the body.
+struct Part3 {
+    form: Form3
+    at: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    turn: Turn = Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+}
+
+/// Two bodies that began to touch.
+struct Touch3 {
+    a: Body3
+    b: Body3
+    /// Where, and the direction from `a` to `b`.
+    at: V3
+    normal: V3
+    /// How quickly they came together, in metres a second.
+    speed: f32
+}
+
+/// What a ray or a form on its way meets first.
+struct Seen3 {
+    body: Body3
+    /// Which triangle it is, on ground and meshes.
+    part: u32
+    /// The place, and the direction away from the surface.
+    at: V3
+    normal: V3
+    /// How far it is from the start. A form has gone this far when it stops.
+    far: f32
+}
+
+/// Whether a line of `rays` meets nothing.
+fn Seen3.none(s: Seen3) -> bool
+
+/// A line from a point to a point, for `rays`.
+struct Line3 { from: V3, to: V3 }
+
+/// Who counts for a ray, a sweep or a look around. Leave out what is fine as it is.
+struct Seek3 {
+    /// A bit for each group that counts.
+    hits: u32 = 0xFFFFFFFF
+    /// This one does not count: whoever shoots does not hit themselves.
+    skip: Body3 = Body3 { at: 0xFFFFFFFF, serial: 0 }
+    /// Whether sensors count.
+    sensors: bool = false
+}
+
+linear struct World3 { .. }
+
+/// No body at all, for a place in your game that has none yet.
+const NOBODY3: Body3 = Body3 { at: 0xFFFFFFFF, serial: 0 }
+
+/// Make a world with this gravity. On the earth it is `b2d.v3(0.0, -9.81, 0.0)`; many games feel better with more.
+fn World3.open(gravity: V3) -> World3
+
+/// The same for worlds with much in them: several cores work on it. The result is the same with each number of cores.
+fn World3.open_wide(gravity: V3, cores: i32) -> World3
+
+/// Give the world and its bodies back.
+fn World3.close(move w: World3)
+
+/// Change the gravity of the world. It does not wake bodies that sleep.
+fn World3.set_gravity(mut w: World3, gravity: V3)
+
+/// Add a body with a form, and with its middle at a point.
+fn World3.add(mut w: World3, at: V3, form: Form3, s: Solid3) -> Body3
+
+/// Add a box. `size` is its width, height and depth.
+fn World3.add_box(mut w: World3, at: V3, size: V3, s: Solid3) -> Body3
+
+/// Add a ball.
+fn World3.add_ball(mut w: World3, at: V3, r: f32, s: Solid3) -> Body3
+
+/// Add a stick with round ends that stands. The height is all of it.
+fn World3.add_capsule(mut w: World3, at: V3, r: f32, height: f32, s: Solid3) -> Body3
+
+/// Add a round thing that stands, such as a barrel.
+fn World3.add_cylinder(mut w: World3, at: V3, r: f32, height: f32, s: Solid3) -> Body3
+
+/// Add one body from many parts. Its place is the point (0, 0, 0) of the parts.
+fn World3.add_parts(mut w: World3, at: V3, parts: [Part3], s: Solid3) -> Body3
+
+/// Add a form without dents around these points: a skin that is pulled tight. It keeps 48 corners at most.
+/// Points that lie on one line or in one plane give no body: `has` says no.
+fn World3.add_hull(mut w: World3, at: V3, points: [V3], s: Solid3) -> Body3
+
+/// Add the triangles of a shape, as they are, at a place: buildings, rocks and rooms. Only their front holds things.
+/// The body stays where it is, or it is `.Driven`. It cannot be `.Free`: take `add_hull` or `add_parts` for that.
+fn World3.add_mesh(mut w: World3, p: Place3, shape: Shape3, s: Solid3) -> Body3
+
+/// Add ground. It holds things exactly where `make_ground` shows it, with its holes.
+fn World3.add_ground(mut w: World3, h: Heights, s: Solid3) -> Body3
+
+/// The ground has new heights: `n` by `m` points from the point (i, j). What lies there falls, or goes up with it.
+fn World3.change_ground(mut w: World3, ground: Body3, h: Heights, i: i32, j: i32, n: i32, m: i32)
+
+/// The points of a shape, for `add_hull`.
+fn Shape3.corners(s: Shape3) -> Vec<V3>
+
+/// Add a world of blocks: cubes with sides of `size` metres that a player can dig and build. It is empty at first.
+/// The block (0, 0, 0) has its lowest corner at `at`. It keeps the blocks in pieces of 16 by 16 by 16.
+fn World3.add_blocks(mut w: World3, at: V3, size: f32, s: Solid3) -> Body3
+
+/// Set one block or take it away. What stood on it falls. It says whether something changed.
+fn World3.set_block(mut w: World3, blocks: Body3, x: i32, y: i32, z: i32, on: bool) -> bool
+
+/// Whether there is a block.
+fn World3.has_block(w: World3, blocks: Body3, x: i32, y: i32, z: i32) -> bool
+
+/// Set a whole piece at once. The piece (px, py, pz) begins at the block (px * 16, py * 16, pz * 16). `cells` has 4096 bytes: the block
+/// (x, y, z) of the piece is number `(y * 16 + z) * 16 + x`, and everything but 0 is a block.
+fn World3.set_piece(mut w: World3, blocks: Body3, px: i32, py: i32, pz: i32, cells: [u8]) -> bool
+
+/// In which cell of the blocks a point lies.
+fn World3.cell(w: World3, blocks: Body3, point: V3) -> (i32, i32, i32)
+
+/// The block that a ray met: the one to dig away.
+fn World3.block_of(w: World3, s: Seen3) -> (i32, i32, i32)
+
+/// The free cell in front of the block that a ray met: the one to build in.
+fn World3.block_before(w: World3, s: Seen3) -> (i32, i32, i32)
+
+/// Whether a body is still in the world.
+fn World3.has(w: World3, b: Body3) -> bool
+
+/// Take a body out of the world, with everything that holds it.
+fn World3.remove(mut w: World3, b: Body3)
+
+/// Let time pass: give it `game.dt()`. The world goes on in steps of 1/60 second. Then ask what happened with `touches`.
+fn World3.step(mut w: World3, dt: f32)
+
+/// Go on by exactly one step of 1/60 second, for a server, a replay or a test. `place` then gives the place after this step.
+fn World3.tick(mut w: World3)
+
+/// Who began to touch whom in the last `step`. You can change the world in a loop over it.
+fn World3.touches(w: World3) -> Vec<Touch3>
+
+/// Who no longer touches whom since the last `step`: two bodies in turn. A body that you remove is not here.
+fn World3.parted(w: World3) -> Vec<Body3>
+
+/// All bodies that a body touches now. For a sensor they are all that are in it.
+fn World3.touching(w: World3, b: Body3) -> Vec<Body3>
+
+/// Where to draw a body, which is between two steps. Give it to `g.mesh`.
+fn World3.place(w: World3, b: Body3) -> Place3
+
+/// The places of many bodies at once: `to[i]` gets the place of `bodies[i]`, and keeps its size, its stretch and its colour.
+/// A body that is gone leaves its place as it was. Then draw all of them with `g.meshes`.
+fn World3.places(w: World3, bodies: [Body3], mut to: [Place3])
+
+/// Where a body is, between two steps. For a walker it is the point between the feet.
+fn World3.at(w: World3, b: Body3) -> V3
+
+/// How a body is turned.
+fn World3.turn(w: World3, b: Body3) -> Turn
+
+/// Put a body somewhere else at once.
+fn World3.move_to(mut w: World3, b: Body3, at: V3, turn: Turn)
+
+/// Send a `.Driven` body to a place, where it arrives after so many seconds. It takes along what stands on it: lifts and doors.
+fn World3.glide_to(mut w: World3, b: Body3, at: V3, turn: Turn, seconds: f32)
+
+/// The speed of a body in metres a second.
+fn World3.speed(w: World3, b: Body3) -> V3
+
+/// Set the speed of a body.
+fn World3.set_speed(mut w: World3, b: Body3, v: V3)
+
+/// How a body turns: around this direction, and its length is how quickly, in radians a second.
+fn World3.spin(w: World3, b: Body3) -> V3
+
+/// Set how a body turns.
+fn World3.set_spin(mut w: World3, b: Body3, spin: V3)
+
+/// Hit a body: its speed changes at once by this much. Heavy and light bodies change the same.
+fn World3.kick(mut w: World3, b: Body3, v: V3)
+
+/// The same at a point of the body, so that it also turns: what a bullet does.
+fn World3.kick_at(mut w: World3, b: Body3, point: V3, v: V3)
+
+/// Push a body for the next step: call it before each step, as wind and rockets do. It is measured as gravity is,
+/// so `0, 9.81, 0` lifts what a gravity of `0, -9.81, 0` pulls.
+fn World3.push(mut w: World3, b: Body3, a: V3)
+
+/// Twist a body for the next step, around this direction.
+fn World3.twist(mut w: World3, b: Body3, torque: V3)
+
+/// The mass of a body in kilograms. Ground has none.
+fn World3.mass(w: World3, b: Body3) -> f32
+
+/// Whether a body lies still and costs no time. It wakes when something touches it.
+fn World3.sleeps(w: World3, b: Body3) -> bool
+
+/// Wake a body.
+fn World3.wake(mut w: World3, b: Body3)
+
+/// How many bodies are awake.
+fn World3.awake(w: World3) -> u32
+
+/// Give a body another group, and other groups that it hits.
+fn World3.set_group(mut w: World3, b: Body3, group: u32, hits: u32)
+
+/// What a line from one point to another meets first.
+fn World3.ray(w: World3, from: V3, to: V3, s: Seek3) -> Option<Seen3>
+
+/// Many rays at once, on all cores of the world: `to[i]` is what `lines[i]` meets first. `none` says that it meets nothing.
+fn World3.rays(w: World3, lines: [Line3], s: Seek3, mut to: [Seen3])
+
+/// What a form meets first on its way from one point to another. A camera and a grenade are balls, and somebody who walks is a capsule.
+fn World3.sweep(w: World3, form: Form3, from: V3, to: V3, s: Seek3) -> Option<Seen3>
+
+/// All bodies that touch a ball.
+fn World3.near(w: World3, at: V3, r: f32, s: Seek3) -> Vec<Body3>
+
+/// All bodies that touch a form at a place. A cylinder counts as the box around it here.
+fn World3.inside(w: World3, at: V3, form: Form3, s: Seek3) -> Vec<Body3>
+
+/// The body at a point.
+fn World3.find(w: World3, at: V3) -> Option<Body3>
+
+/// An explosion: everything in a ball flies away from its middle. `speed` is what something of 50 kilograms gets in the middle;
+/// heavy things get less. Walls do not stop it: ask with `near` and `ray` when they must.
+fn World3.blast(mut w: World3, at: V3, r: f32, speed: f32, s: Seek3)
+
+/// How two bodies hold on to each other. Points and directions are those of the world at the moment of `join`.
+enum Hold3 {
+    /// They become one.
+    Weld { at: V3 }
+    /// They turn around a point: a shoulder. `axis` is the way of the arm. It leaves this way by up to `cone` radians, and turns
+    /// around itself by up to `twist` radians. Negative numbers have no limit. `stiff` is how hard it is to move, in newton metres.
+    Ball { at: V3, axis: V3, cone: f32, twist: f32, stiff: f32 }
+    /// They turn around a line, from `low` to `high` radians: a door or a knee. With `low` = `high` there is no limit.
+    Hinge { at: V3, axis: V3, low: f32, high: f32, stiff: f32 }
+    /// They slide along a line, from `low` to `high` metres.
+    Slide { at: V3, axis: V3, low: f32, high: f32, stiff: f32 }
+    /// Their middles never get further apart than now.
+    Rope
+    /// Their middles keep the distance of now.
+    Rod
+    /// The same, but it gives: swings in a second.
+    Spring { hertz: f32 }
+}
+
+/// A joint between two bodies. It is small, so copy it freely.
+struct Link3 { .. }
+
+/// No joint at all, for a place in your game that has none yet.
+const NO_LINK3: Link3 = Link3 { id: 0 }
+
+/// Join two bodies. The joint goes when one of them is removed. Joined bodies pass through each other,
+/// but not on ropes, rods and springs.
+fn World3.join(mut w: World3, a: Body3, b: Body3, how: Hold3) -> Link3
+
+/// Whether a joint is still there.
+fn World3.joined(w: World3, l: Link3) -> bool
+
+/// Break a joint.
+fn World3.unjoin(mut w: World3, l: Link3)
+
+/// Give a hinge or a slide a motor: how quickly it goes, in radians or metres a second, and how strong it is, in newton metres
+/// or newton. With the speed 0 it is a brake, and with the strength 0 there is no motor.
+fn World3.motor(mut w: World3, l: Link3, speed: f32, strength: f32)
+
+/// How far a hinge is turned, in radians, or how far a slide is out, in metres.
+fn World3.bend(w: World3, l: Link3) -> f32
+
+/// How hard a joint is pulled now, in newton. Break it with `unjoin` when that is too much.
+fn World3.strain(w: World3, l: Link3) -> f32
+```
+
+## 3D: walkers
+
+```text
+/// Somebody who walks. Leave out what is fine as it is: this is a grown person.
+struct Walker {
+    radius: f32 = 0.35
+    height: f32 = 1.8
+    /// The highest step that it takes without a jump.
+    step: f32 = 0.45
+    /// The steepest slope on which it stands, in radians. On a steeper one it slides down.
+    slope: f32 = 0.87
+    /// In kilograms. It decides who moves when the walker and a body meet.
+    mass: f32 = 80.0
+    /// How quickly it gets the speed that it wants on the ground, and in the air, in metres a second for each second.
+    grip: f32 = 60.0
+    air: f32 = 12.0
+    /// How hard it pushes things out of its way, in newton.
+    strength: f32 = 600.0
+    /// How much gravity it feels.
+    gravity: f32 = 1.0
+    /// Its group, 0 to 31, and a bit for each group that stops it.
+    group: u32 = 0
+    hits: u32 = 0xFFFFFFFF
+}
+
+/// All that a walker needs to go on from a moment, for a game that goes back in time: see `walker_state`.
+struct WalkerState { .. }
+
+/// Add a walker with its feet at a point. It is a body, so `place`, `speed`, `kick`, `move_to`, `remove` and rays work with it.
+/// Its place is the point between its feet.
+fn World3.add_walker(mut w: World3, at: V3, how: Walker) -> Body3
+
+/// The speed that a walker wants, until you give another one. On the ground, y does not count.
+fn World3.walk(mut w: World3, b: Body3, speed: V3)
+
+/// Jump so high, in metres. It works on the ground, and up to 0.1 second after its end. It says whether the walker jumps.
+fn World3.jump(mut w: World3, b: Body3, height: f32) -> bool
+
+/// Whether a walker stands on something.
+fn World3.stands(w: World3, b: Body3) -> bool
+
+/// What a walker stands on: the body, the point and the direction away from the ground.
+fn World3.floor(w: World3, b: Body3) -> Option<Seen3>
+
+/// Let a walker fly or swim: then it feels no gravity, and the speed of `walk` goes up and down too. `grip` is how quickly it gets it.
+fn World3.fly(mut w: World3, b: Body3, on: bool)
+
+/// Turn a walker. It has no effect on where it goes. A floor that turns takes it along.
+fn World3.face(mut w: World3, b: Body3, turn: Turn)
+
+/// Give a walker another height, such as when it ducks. When there is no room above it, it stays as it is, and the answer is no.
+fn World3.resize(mut w: World3, b: Body3, height: f32) -> bool
+
+/// Where a walker is and how it moves, to go back to this moment later. A game over a network does it for its own player.
+fn World3.walker_state(w: World3, b: Body3) -> Option<WalkerState>
+
+/// Bring a walker back to a moment.
+fn World3.set_walker_state(mut w: World3, b: Body3, s: WalkerState)
+
+/// One step of 1/60 second for this walker alone, while the rest of the world stands still.
+fn World3.tick_walker(mut w: World3, b: Body3)
+```
+
+## 3D: cars
+
+```text
+/// A wheel of a car. The front of a car is where z goes. Leave out what is fine as it is.
+struct Wheel3 {
+    /// Where the middle of the wheel is when its spring is in all the way, seen from the body.
+    at: V3
+    radius: f32 = 0.35
+    /// How far the spring lets the wheel go down from there.
+    travel: f32 = 0.3
+    /// How stiff the spring is, in swings a second, and how quickly it comes to rest: 1 does not swing at all.
+    hertz: f32 = 2.0
+    damping: f32 = 0.6
+    /// How well the tyre holds on to the ground, and how much of that it has to the side. With little of it the car drifts.
+    grip: f32 = 1.4
+    side: f32 = 1.0
+    /// How far it steers to the side, in radians. A negative number steers the other way, for wheels at the back.
+    steer: f32 = 0.0
+    /// How hard the motor drives this wheel, in metres a second for each second of the whole car, and the speed where it ends.
+    motor: f32 = 0.0
+    fast: f32 = 40.0
+    /// How hard the brake and the hand brake stop this wheel, measured as the motor is.
+    brake: f32 = 3.0
+    hand: f32 = 0.0
+}
+
+/// What the driver does. Leave out what is not pressed.
+struct Drive {
+    /// 1 is all the gas, and -1 goes back.
+    gas: f32 = 0.0
+    /// 1 steers to the left, and -1 to the right.
+    steer: f32 = 0.0
+    /// 0 to 1.
+    brake: f32 = 0.0
+    hand: f32 = 0.0
+}
+
+/// Put a wheel on a `.Free` body, which becomes a car. It can have 16. The answer is the number of the wheel, or -1.
+fn World3.add_wheel(mut w: World3, car: Body3, wheel: Wheel3) -> i32
+
+/// What the driver of a car does, until you give something else.
+fn World3.drive(mut w: World3, car: Body3, d: Drive)
+
+/// Where to draw a wheel, with its spring, its steering and its rolling. The axle of the wheel goes along x.
+fn World3.wheel(w: World3, car: Body3, wheel: i32) -> Place3
+
+/// What a wheel stands on, or nothing when it is in the air.
+fn World3.wheel_floor(w: World3, car: Body3, wheel: i32) -> Option<Body3>
+
+/// How quickly a car goes ahead, in metres a second. It is negative when it goes back.
+fn World3.pace(w: World3, car: Body3) -> f32
+```
+
 ## Random numbers
 
 ```text
@@ -1762,7 +2196,7 @@ fn Game.load(g: Game, name: str) -> Option<str> fails
 
 ```text
 /// What b2d uses of the system. `main` provides it one time; a function that calls b2d needs it.
-bundle Host = { Gl, Sdl, Shim, Box }
+bundle Host = { Gl, Sdl, Shim, Box, Rock }
 
 /// What can go wrong when a game opens a window or loads something.
 enum Error {

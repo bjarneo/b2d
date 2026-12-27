@@ -38,6 +38,8 @@ static inline int coarse_bit(int x, int y, int z) { return (y >> 2) << 4 | (z >>
 b3Triangle b2d_grid_triangle(const b3HeightFieldData *h, int index);
 bool b2d_grid_neighbor(const b3HeightFieldData *h, int index, int edge, b3Vec3 *normal);
 bool b2d_grid_convex(const b3HeightFieldData *h, int index, int corner);
+/* Blocks only: does this direction leave the corner of a triangle without going into a block or along one? */
+bool b2d_grid_cone(const b3HeightFieldData *h, int index, int corner, b3Vec3 way, float slack);
 int b2d_grid_fan(const b3HeightFieldData *h, int corner, int to[6]);
 b3CastOutput b2d_grid_ray(const b3HeightFieldData *h, const b3RayCastInput *in);
 b3CastOutput b2d_grid_cast(const b3HeightFieldData *h, const b3ShapeCastInput *in);

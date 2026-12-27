@@ -100,6 +100,26 @@ fn blocks() needs { b2d.Host } {
     } else { assert false }
 }
 
+/// Things slide over the lines between blocks as over one plain floor.
+fn seams() needs { b2d.Host } {
+    let w = b2d.World3.open(EARTH)
+    defer w.close()
+    let smooth = b2d.Solid3 { friction: 0.0, roll: 0.0 }
+    let land = w.add_blocks(b2d.v3(-40.0, -1.0, -40.0), 1.0, b2d.Solid3 { motion: .Fixed, friction: 0.0 })
+    for x in 0..80i32 { for z in 0..80i32 { let _ = w.set_block(land, x, 0, z, true) } }
+    let all: Vec<b2d.Body3> = []
+    for i in 0..24u32 {
+        let at = b2d.v3(-32.0, 0.0, -34.0 + i.to_f32() * 2.0)
+        let b = match i % 3 { 0 => w.add_box(at.add(b2d.v3(0.0, 0.3, 0.0)), b2d.v3(0.8, 0.6, 1.2), smooth), 1 => w.add_ball(at.add(b2d.v3(0.0, 0.4, 0.0)), 0.4, smooth), _ => w.add_capsule(at.add(b2d.v3(0.0, 0.7, 0.0)), 0.3, 1.4, b2d.Solid3 { friction: 0.0, upright: true }) }
+        w.set_speed(b, b2d.v3(10.0, 0.0, i.to_f32() * 0.09))
+        all.push(b)
+    }
+    for _ in 0..330u32 {
+        w.tick()
+        for i in 0..all.len() { assert near(w.at(all[i]).y, [0.3f32, 0.4, 0.7][i % 3], 0.02) && w.speed(all[i]).x > 9.0 }
+    }
+}
+
 /// Many walkers on all kinds of ground at once. Nobody shakes while standing, falls through or gets lost.
 fn walkers() needs { b2d.Host } {
     let h = hills()
@@ -238,6 +258,7 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
         quick()
         std.sys.Stdio.write_out("quick bodies ok\n")?
         blocks()
+        seams()
         std.sys.Stdio.write_out("blocks ok\n")?
         walkers()
         std.sys.Stdio.write_out("walkers ok\n")?

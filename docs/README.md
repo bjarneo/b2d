@@ -11,8 +11,9 @@ Start with [Get started](getting-started.md). After that, read the pages in any 
 5. [Sound](sound.md): sounds and music.
 6. [Physics](physics.md): things that fall, hit and join.
 7. [3D](3d.md): scenes, ground, models, light and shadows.
-8. [More tools](tools.md): particles, random numbers, saved files, pictures and films.
-9. [Examples](../examples/README.md): ten games, and what each one shows.
+8. [Physics in 3D](physics-3d.md): bodies, people who walk, worlds of blocks, and cars.
+9. [More tools](tools.md): particles, random numbers, saved files, pictures and films.
+10. [Examples](../examples/README.md): ten games, and what each one shows.
 
 ## Finish
 

@@ -6,10 +6,10 @@ PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('text', 'Text'), ('
          ('input', 'Input'), ('touch', 'Touch screens'), ('sound', 'Sound'), ('physics', 'Physics'), ('ear', 'Sound in 3D'), ('particles', 'Particles'), ('grains', '3D: particles'),
          ('space', '3D: points, turns and places'), ('scene', '3D: scenes, light and meshes'), ('light', '3D: lamps'), ('effects', '3D: effects'), ('water', '3D: water'), ('shape3', '3D: shapes'), ('coat', '3D: textures'),
          ('ground', '3D: ground'), ('many', '3D: many things'), ('glb', '3D: files'), ('model', '3D: models and figures'),
-         ('shadow', '3D: shadows'), ('weather', '3D: sky, snow and shaders'), ('trail', '3D: trails'),
+         ('shadow', '3D: shadows'), ('weather', '3D: sky, snow and shaders'), ('trail', '3D: trails'), ('solid3', '3D: physics'), ('walker', '3D: walkers'), ('car', '3D: cars'),
         
          ('random', 'Random numbers'), ('save', 'Saved files'), ('host', 'Files and errors')]
-HIDDEN = re.compile(r'Raw[A-Z]|struct (Moved|Drawn|Event|Record|Pull|Skin|Put3|Walls|View3|Command|Beam3|Eye3|Grain3|Rules3)\b|extern service')
+HIDDEN = re.compile(r'Raw[A-Z]|struct (Moved|Drawn|Event|Record|Pull|Skin|Put3|Walls|View3|Command|Beam3|Eye3|Grain3|Rules3|Stand3|Pose3)\b|extern service')
 out = ['# Function reference', '', 'Every public name in b2d. `tools/api.py` writes this page from the source.', '',
        'A function that starts with `Game.` is called on the game: `Game.circle` is `g.circle(x, y, r)`.',
        'You do not write `mut` before `g`. Put `?` after a call that `fails`.', '']

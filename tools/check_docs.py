@@ -26,6 +26,12 @@ WORLD = '''    let w = b2d.World.open(0.0, 900.0)
 SPACE = '''    let x: f32 = 0.0
     let y: f32 = 0.0
 '''
+SOLID = '''    let w = b2d.World3.open(b2d.v3(0.0, -9.81, 0.0))
+    defer w.close()
+    let a = w.add_box(b2d.v3(0.0, 0.0, 0.0), b2d.v3(1.0, 1.0, 1.0), b2d.Solid3 {})
+    let b = w.add_box(b2d.v3(2.0, 0.0, 0.0), b2d.v3(1.0, 1.0, 1.0), b2d.Solid3 {})
+    let hero = w.add_walker(b2d.v3(5.0, 0.0, 0.0), b2d.Walker {})
+'''
 bad, parts, whole = 0, [], []
 files = ['README.md', 'examples/README.md', 'skills/b2d/SKILL.md', *sorted(glob.glob('docs/*.md'))]
 for f in files:
@@ -50,7 +56,7 @@ calls = ''
 for i, (f, c, is_fn) in enumerate(parts):
     if is_fn: code += f'// {f}\n{c}\n'; continue
     space = f == 'docs/3d.md'
-    first = SPACE if space else START + (WORLD if 'physics' in f and 'World.open(' not in c else '')
+    first = SPACE if space else START + (SOLID if 'physics-3d' in f and 'World3.open(' not in c else WORLD if f == 'docs/physics.md' and 'World.open(' not in c else '')
     used = 'x, y' if space else 'ship, sheet, jump, drops, x, y, player_x, player_y, score, name.len(), colors.len()'
     code += f'// {f}\nfn part_{i}(mut g: b2d.Game) needs {{ b2d.Host }} fails {{ b2d.Error }} {{\n{first}{c}    let _ = ({used})\n}}\n\n'
     calls += f'        part_{i}(mut g)?\n'

@@ -434,18 +434,19 @@ bool b2d_grid_convex(const b3HeightFieldData *h, int index, int corner) {
 	}
 	return ground_convex((const Ground *)h, id);
 }
-int b2d_grid_fan(const b3HeightFieldData *h, int corner, int to[6]) {
-	if (h->grid == GRID_BLOCKS) {
-		/* Only a corner of one block alone gets here. It may belong to the piece beside this one: then there is no triangle. */
-		int p[3] = { corner % 17, corner / 289, corner / 17 % 17 }, c[3], n = 0;
-		if (around((const Blocks *)h, p, c) != 1 || c[0] < 0 || c[1] < 0 || c[2] < 0 || c[0] > 15 || c[1] > 15 || c[2] > 15) return 0;
-		for (int side = 0; side < 6; side++) for (int half = 0; half < 2; half++) for (int k = 0; k < 3; k++) {
-			int q[3];
-			corner_at(c, side, half, k, q);
-			if (q[0] == p[0] && q[1] == p[1] && q[2] == p[2] && n < 6) to[n++] = block_index(c[0], c[1], c[2], side, half);
-		}
-		return n;
+bool b2d_grid_cone(const b3HeightFieldData *h, int index, int corner, b3Vec3 way, float slack) {
+	const Blocks *b = (const Blocks *)h;
+	int c[3] = { index >> 4 & 15, index >> 12 & 15, index >> 8 & 15 }, p[3];
+	corner_at(c, index >> 1 & 7, index & 1, corner, p);
+	for (int k = 0; k < 8; k++) {
+		int x = k & 1, y = k >> 1 & 1, z = k >> 2;
+		if (block_at(b, p[0] - x, p[1] - y, p[2] - z) && ((x ? -way.x : way.x) > slack || (y ? -way.y : way.y) > slack || (z ? -way.z : way.z) > slack)) return false;
 	}
+	return true;
+}
+int b2d_grid_fan(const b3HeightFieldData *h, int corner, int to[6]) {
+	/* Blocks answer in b2d_grid_cone. */
+	if (h->grid == GRID_BLOCKS) return 0;
 	return ground_fan((const Ground *)h, corner, to);
 }
 b3CastOutput b2d_grid_ray(const b3HeightFieldData *h, const b3RayCastInput *in) { return h->grid == GRID_BLOCKS ? block_ray((const Blocks *)h, in) : ground_ray((const Ground *)h, in); }

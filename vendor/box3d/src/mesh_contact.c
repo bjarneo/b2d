@@ -13,6 +13,9 @@
 #include <stdio.h>
 #include <string.h>
 
+// Changed for b2d: see b3IsInVertexCone.
+#include "../../../native/grid3.h"
+
 #define B3_FORCE_GHOST_COLLISIONS 0
 #define B3_MAX_POINTS_PER_TRIANGLE 32
 
@@ -682,6 +685,13 @@ static bool b3IsInVertexCone( const b3Shape* shape, int triangleIndex, int verte
 	}
 
 	B3_ASSERT( shape->type == b3_heightShape );
+
+	// Changed for b2d: at a corner of blocks more than six triangles can meet, and some belong to another piece.
+	if ( shape->heightField->grid == GRID_BLOCKS )
+	{
+		return b2d_grid_cone( shape->heightField, triangleIndex, vertexIndex, meshNormal, tolerance );
+	}
+
 	float toleranceSquared = tolerance * tolerance;
 
 	b3Triangle triangle = b3GetHeightFieldTriangle( shape->heightField, triangleIndex );

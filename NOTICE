@@ -1,4 +1,4 @@
-b2d contains one library and one font that other people made.
+b2d contains two libraries and one font that other people made.
 
 Box2D 3.2.0, vendor/box2d
 -------------------------
@@ -8,6 +8,37 @@ of the compiler in place of inline assembly.
 MIT License
 
 Copyright (c) 2022 Erin Catto
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Box3D 0.1.0, vendor/box3d
+-------------------------
+https://box2d.org. Six files are changed, each at a comment with "Changed for b2d":
+src/simd.c and src/solver.c use functions of the compiler in place of inline assembly.
+src/solver.c also stops speeds that are too high or no numbers. src/height_field.c,
+src/mesh_contact.c and include/box3d/types.h let grids of blocks and ground be shapes.
+include/box3d/base.h keeps the compiler from joining two calculations into one, so that x86-64 and ARM give
+the same numbers.
+
+MIT License
+
+Copyright (c) 2026 Erin Catto
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
