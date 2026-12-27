@@ -131,6 +131,7 @@ pub linear struct Game {
     priv most: f32
     /// What 3D needs. It is empty until the first scene.
     priv stage: Stage
+    priv menu: Menu
 }
 
 const STILL: Mat = Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: 0.0, y: 0.0, scale: 1.0, angle: 0.0, even: true }
@@ -183,7 +184,7 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let g = Game {
         s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], clouds: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), glass: Glass.new(), set: move set
         window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, clipped: false, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
-        work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), frames: 0, shot: move shot, shot_frame, film, film_w, film_h, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
+        work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), frames: 0, shot: move shot, shot_frame, film, film_w, film_h, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
     g.glass.phone = Shim.phone()
     g.glass.used = g.glass.phone
@@ -388,6 +389,7 @@ fn Game.wipe_bars(mut g: Game) needs { Host } {
 /// Show the frame and start the next one. Returns `false` when the player closes the window, or after `quit`.
 pub fn Game.next(mut g: Game) -> bool needs { Host } {
     if g.started {
+        g.menu_over()
         g.s.submit()
         g.wipe_bars()
         if g.has_glass() {
@@ -448,6 +450,7 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
         g.fps_time = 0.0
     }
     g.begin()
+    g.menu_turn()
     g.open
 }
 

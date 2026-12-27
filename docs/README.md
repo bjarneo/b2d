@@ -8,11 +8,12 @@ Start with [Get started](getting-started.md). After that, read the pages in any 
 2. [The game loop](game-loop.md): the window, time and settings.
 3. [Drawing](drawing.md): shapes, images, text, canvases and shaders.
 4. [Input](input.md): keys, the mouse, gamepads and fingers.
-5. [Sound](sound.md): sounds and music.
-6. [Physics](physics.md): things that fall, hit and join.
-7. [3D](3d.md): scenes, ground, models, light and shadows.
-8. [More tools](tools.md): particles, random numbers, saved files, pictures and films.
-9. [Examples](../examples/README.md): ten games, and what each one shows.
+5. [Menus](menus.md): buttons, settings, lists and bags.
+6. [Sound](sound.md): sounds and music.
+7. [Physics](physics.md): things that fall, hit and join.
+8. [3D](3d.md): scenes, ground, models, light and shadows.
+9. [More tools](tools.md): particles, random numbers, saved files, pictures and films.
+10. [Examples](../examples/README.md): ten games, and what each one shows.
 
 ## Finish
 

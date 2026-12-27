@@ -1,0 +1,188 @@
+/// Every part of a menu on some pages. B2D_KEYS plays it, and the last lines say what the player did.
+namespace menus
+
+/// A small picture of a thing, drawn by code.
+fn thing(mut g: b2d.Game, kind: u32) -> b2d.Image needs { b2d.Host } {
+    let c = g.make_canvas(64, 64)
+    g.begin_canvas(c)
+    g.clear(b2d.hex(0x000000).with_alpha(0.0))
+    match kind {
+        0 => {
+            // A potion.
+            g.color(b2d.hex(0xE9E2D0)); g.round_rect(26.0, 6.0, 12.0, 18.0, 3.0)
+            g.color(b2d.hex(0x9C6B3F)); g.round_rect(24.0, 4.0, 16.0, 8.0, 3.0)
+            g.color(b2d.hex(0xD9E8EE).with_alpha(0.55)); g.circle(32.0, 40.0, 20.0)
+            g.color(b2d.hex(0xE8505B)); g.pie(32.0, 40.0, 16.5, 0.0, 3.1416)
+            g.color(b2d.hex(0xFFFFFF).with_alpha(0.7)); g.ellipse(25.0, 32.0, 3.0, 6.0)
+        }
+        1 => {
+            // A sword.
+            g.move_by(32.0, 32.0); g.turn(0.785)
+            g.color(b2d.hex(0xC8D3E0)); g.polygon([-4.0, 10.0, -4.0, -24.0, 0.0, -30.0, 0.0, 10.0])
+            g.color(b2d.hex(0x94A3B8)); g.polygon([0.0, 10.0, 0.0, -30.0, 4.0, -24.0, 4.0, 10.0])
+            g.color(b2d.hex(0xD9A441)); g.round_rect(-12.0, 9.0, 24.0, 5.0, 2.0)
+            g.color(b2d.hex(0x6B4A2F)); g.round_rect(-3.0, 14.0, 6.0, 13.0, 2.0)
+            g.color(b2d.hex(0xD9A441)); g.circle(0.0, 28.0, 4.0)
+        }
+        2 => {
+            // Wood.
+            g.color(b2d.hex(0x8A5A34)); g.round_rect(6.0, 20.0, 44.0, 26.0, 6.0)
+            g.color(b2d.hex(0x6E4526)); for i in 0..3u32 { g.rect(10.0, 26.0 + i.to_f32() * 6.0, 32.0, 2.0) }
+            g.color(b2d.hex(0xD8A66C)); g.ellipse(49.0, 33.0, 9.0, 13.0)
+            g.color(b2d.hex(0xA87443)); g.line_width(2.0); g.ellipse_line(49.0, 33.0, 6.0, 9.0); g.ellipse(49.0, 33.0, 2.0, 3.0)
+        }
+        _ => {
+            // A gem.
+            g.color(b2d.hex(0x4CC9B0)); g.polygon([14.0, 26.0, 24.0, 12.0, 40.0, 12.0, 50.0, 26.0, 32.0, 54.0])
+            g.color(b2d.hex(0x8FF0DC)); g.polygon([24.0, 12.0, 40.0, 12.0, 32.0, 26.0])
+            g.color(b2d.hex(0x2E9C88)); g.polygon([50.0, 26.0, 32.0, 54.0, 32.0, 26.0])
+        }
+    }
+    g.end_canvas()
+    c.image
+}
+
+/// A quiet evening behind the menus.
+fn evening(mut g: b2d.Game) needs { b2d.Host } {
+    let (w, h) = (g.width(), g.height())
+    for i in 0..48u32 {
+        let k = i.to_f32() / 47.0
+        g.color(b2d.hex(0x1B2347).mix(b2d.hex(0xE58A5B), k * k))
+        g.rect(0.0, h * i.to_f32() / 48.0, w, h / 48.0 + 1.0)
+    }
+    for l in 0..4u32 {
+        g.color(b2d.hex(0x4A3A5C).mix(b2d.hex(0x141426), l.to_f32() / 3.0))
+        for i in 0..81u32 {
+            let x = i.to_f32() * w / 80.0
+            let y = h * (0.52 + l.to_f32() * 0.11) - b2d.noise(i.to_f32() * 0.11 + l.to_f32() * 31.0, 0.0, l + 3) * h * 0.2
+            g.rect(x, y, w / 80.0 + 1.0, h - y)
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    let args = std.os.args()
+    let page: str = if args.len() > 0 { args[0].clone() } else { "title" }
+    let long: u64 = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 0 } else { 0 }
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Menus" })?
+        defer g.close()
+        let things = [thing(mut g, 0), thing(mut g, 1), thing(mut g, 2), thing(mut g, 3)]
+        let (music, sound, shake, quality, name, tab) = (0.7f32, 0.9f32, true, 2u64, "Ada", 0u64)
+        let (fov, chosen, server) = (90.0f32, 1u64, 2u64)
+        let bag: Vec<(u32, u32)> = []
+        for i in 0..24u32 { bag.push(if i % 5 < 3 && i < 17 { (1 + (i * 7) % 4, 1 + (i * 13) % 40) } else { (0, 0) }) }
+        let hot_bar: Vec<(u32, u32)> = Vec.filled<(u32, u32)>(8, (0, 0))
+        hot_bar[0] = (2, 1)
+        hot_bar[1] = (1, 5)
+        let said: str = ""
+        while g.next() {
+            evening(mut g)
+            if page.eq("title") {
+                g.color(b2d.hex(0xFFF4E0))
+                g.font_size(74.0)
+                g.text_in("Evening Hills", 0.0, 120.0, g.width(), .Center)
+                g.begin_menu("", b2d.Panel { y: 0.78, width: 300.0, card: false })
+                if g.button_with("Continue", b2d.Item { main: true }) { said = "continue" }
+                if g.button("New game") { page = "ask" }
+                if g.button("Settings") { page = "settings" }
+                if g.button("Join a game") { page = "lobby" }
+                if g.button("Quit") { said = "quit"; g.quit() }
+                g.end_menu()
+            } else if page.eq("settings") {
+                g.begin_menu("Settings", b2d.Panel { width: 560.0, dim: 0.35 })
+                let _ = g.tabs(["Sound", "Picture", "Game"], mut tab)
+                g.space(6.0)
+                match tab {
+                    0 => {
+                        let _ = g.slider("Music", mut music, b2d.Range {})
+                        let _ = g.slider("Sounds", mut sound, b2d.Range {})
+                        let _ = g.toggle("Shake the gamepad", mut shake)
+                    }
+                    1 => {
+                        let _ = g.choice("Quality", ["Low", "Middle", "High", "As good as it gets"], mut quality)
+                        let _ = g.slider("Field of view", mut fov, b2d.Range { from: 60.0, to: 120.0, step: 1.0, unit: "°" })
+                    }
+                    _ => {
+                        if g.field("Name", mut name, 24) { g.note("Hello, $name") }
+                        g.label("Other players see this name. You can change it at any time, also in the middle of a game.")
+                    }
+                }
+                g.divider()
+                g.row([1.0, 1.0])
+                if g.button("Back") { page = "title" }
+                if g.button_with("Keep", b2d.Item { main: true }) { g.note("The settings are saved") ; page = "title" }
+                g.end_menu()
+                if g.menu_back() { page = "title" }
+            } else if page.eq("lobby") {
+                g.begin_menu("Join a game", b2d.Panel { width: 760.0, height: 520.0, align: .Left, dim: 0.35 })
+                g.row([1.5, 1.0])
+                g.begin_column()
+                g.begin_list(330.0)
+                let n = if long > 0 { long } else { 14 }
+                let (from, end) = g.rows(n, 42.0)
+                for i in from..end {
+                    if g.button_with("${["Harbour", "North wind", "Old mill", "Blue lagoon"][i % 4]} ${i + 1}", b2d.Item { on: i == server, align: .Left, note: "${(i * 7) % 16}/16   ${20 + (i * 37) % 90} ms" }) { server = i }
+                }
+                g.end_list()
+                g.end_column()
+                g.begin_column()
+                g.heading("Server ${server + 1}")
+                g.label("Four teams, one island. The last one that stands wins the round.")
+                g.space(4.0)
+                g.bar("Players", (server * 7 % 16).to_f32() / 16.0, b2d.hex(0x7CC8A4))
+                g.bar("Time", 0.4, b2d.hex(0x7AA7E8))
+                g.picture(things[3], 90.0)
+                if g.button_with("Join", b2d.Item { main: true }) { said = "join ${server}" }
+                if g.button_with("Full", b2d.Item { off: true }) { assert false }
+                g.end_column()
+                g.end_menu()
+                if g.menu_back() { page = "title" }
+            } else if page.eq("bag") {
+                g.begin_menu("Bag", b2d.Panel { width: 500.0, align: .Left })
+                g.begin_cells(0, 6, 66.0)
+                for i in 0..bag.len() {
+                    let (kind, n) = bag[i]
+                    let c = g.cell(b2d.Slot {
+                        picture: if kind == 0 { .None } else { .Some(things[(kind - 1).to_u64()]) }, count: n, on: i == chosen
+                        bar: if kind == 2 { 0.7 } else { -1.0 }, ground: if kind == 4 { b2d.hex(0x4CC9B0).with_alpha(0.16) } else { b2d.hex(0x000000).with_alpha(0.0) }
+                    })
+                    if c.pressed { chosen = i }
+                    if c.second { said = "use $i" }
+                    if c.hot && kind != 0 { g.tip(["Potion: gives back half of your life", "Sword", "Wood", "Gem: rare"][(kind - 1).to_u64()]) }
+                }
+                g.end_cells()
+                g.heading("In the hand")
+                g.begin_cells(1, 8, 48.0)
+                for i in 0..hot_bar.len() { let (kind, n) = hot_bar[i]; let _ = g.cell(b2d.Slot { picture: if kind == 0 { .None } else { .Some(things[(kind - 1).to_u64()]) }, count: n }) }
+                g.end_cells()
+                g.end_menu()
+                if g.carried() is .Some(c) {
+                    let what = if c.from == 0 { bag[c.from_at] } else { hot_bar[c.from_at] }
+                    let there: (u32, u32) = if c.to is .Some(to) { if to == 0 { bag[c.to_at] } else { hot_bar[c.to_at] } } else { (0, 0) }
+                    if c.from == 0 { bag[c.from_at] = there } else { hot_bar[c.from_at] = there }
+                    if c.to is .Some(to) { if to == 0 { bag[c.to_at] = what } else { hot_bar[c.to_at] = what } }
+                    said = if c.to is .Some(to) { "carried ${c.from}.${c.from_at} to ${to}.${c.to_at}" } else { "dropped ${c.from}.${c.from_at}" }
+                }
+            } else if page.eq("ask") {
+                g.begin_menu("Start again?", b2d.Panel { width: 420.0, dim: 0.4 })
+                g.label_as("The old game will be lost.", .Center, b2d.hex(0xB9BCCB))
+                g.space(8.0)
+                g.row([1.0, 1.0])
+                if g.button("No") { page = "title" }
+                if g.button_with("Start", b2d.Item { main: true }) { said = "start"; page = "title" }
+                g.end_menu()
+                if g.menu_back() { page = "title" }
+            } else {
+                // Beside a game that goes on: no keys, and it stands at the side.
+                g.begin_menu("", b2d.Panel { x: 0.0, y: 0.0, width: 250.0, aside: true })
+                g.bar("Life", 0.8, b2d.hex(0xE8505B))
+                g.bar("Air", 0.35, b2d.hex(0x7AA7E8))
+                g.end_menu()
+                g.at(g.width() - 180.0, 20.0, 160.0, 44.0)
+                if g.button("Map") { said = "map" }
+            }
+        }
+        std.sys.Stdio.write_out("$page $name ${tab} ${quality} ${(music * 100.0).to_u32()} ${fov.to_u32()} ${shake} ${server} | $said\n")?
+    }
+}

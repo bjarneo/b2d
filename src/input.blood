@@ -48,8 +48,10 @@ struct Input {
     wheel_y: f32
     text: str
     pads: [Pad; 4]
+    /// What the player used last.
+    hand: Hand
 }
-fn Input.new() -> Input { Input { keys: [0; 512], buttons: [0; 8], x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, wheel_x: 0.0, wheel_y: 0.0, text: "", pads: [NO_PAD; 4] } }
+fn Input.new() -> Input { Input { keys: [0; 512], buttons: [0; 8], x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, wheel_x: 0.0, wheel_y: 0.0, text: "", pads: [NO_PAD; 4], hand: .Mouse } }
 
 fn change(was: u8, down: bool) -> u8 { if down { (was & 4) | 3 } else { (was & 2) | 4 } }
 
@@ -66,23 +68,27 @@ fn Game.listen(mut g: Game) needs { Host } {
     g.glass.turn()
     g.glass.leaves = false
     let e = Event { kind: 0, code: 0, down: 0, which: 0, x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, text: [0; 32] }
-    while Shim.poll(mut e) {
+    Shim.act_frame()
+    while Shim.act(mut e, g.pw, g.ph) || Shim.poll(mut e) {
         let i = e.code.to_u64()
         match e.kind {
             1 => g.open = false
             2 => {
+                g.in.hand = .Keys
                 if i < 512 { g.in.keys[i] = change(g.in.keys[i], e.down != 0) }
                 if !g.glass.phone { g.leave_glass() }
             }
-            3 => { if i < 8 { g.in.buttons[i] = change(g.in.buttons[i], e.down != 0) } }
+            3 => { g.in.hand = .Mouse; if i < 8 { g.in.buttons[i] = change(g.in.buttons[i], e.down != 0) } }
             4 => {
                 g.in.x = e.x
                 g.in.y = e.y
+                if e.dx != 0.0 || e.dy != 0.0 { g.in.hand = .Mouse }
                 if !g.glass.phone { g.leave_glass() }
                 g.in.dx += e.dx
                 g.in.dy += e.dy
             }
             5 => {
+                g.in.hand = .Mouse
                 g.in.wheel_x += e.x
                 g.in.wheel_y += e.y
             }
@@ -90,6 +96,7 @@ fn Game.listen(mut g: Game) needs { Host } {
             // Without the keyboard, no key stays down.
             7 => { if e.down == 0 { for k in mut g.in.keys { if k & 1 != 0 { k = 4 } } } }
             8 => {
+                g.in.hand = .Pad
                 g.leave_glass()
                 let p = g.in.wake(e.which, g.glass.phone)
                 if p < 4 && i < 32 { g.in.pads[p].buttons[i] = change(g.in.pads[p].buttons[i], e.down != 0) }
@@ -97,6 +104,7 @@ fn Game.listen(mut g: Game) needs { Host } {
             9 => {
                 // A stick at rest trembles a little.
                 let p = if std.f32.abs(e.x) > 0.35 {
+                    g.in.hand = .Pad
                     g.leave_glass()
                     g.in.wake(e.which, g.glass.phone)
                 } else { g.in.pad(e.which) }
@@ -115,6 +123,7 @@ fn Game.listen(mut g: Game) needs { Host } {
             }
             12 => g.in.text = "${g.in.text}${said(e.text, i)}"
             13 => {
+                g.in.hand = .Touch
                 g.glass.used = true
                 g.glass.change(e.which, e.code, e.x * g.pw.to_f32(), e.y * g.ph.to_f32(), g.has_glass())
             }

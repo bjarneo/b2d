@@ -1,0 +1,1127 @@
+/// Menus: a title page, settings, a lobby, an inventory. The game asks for each button in each frame, and the answer
+/// tells if the player pressed it. The parts that you see are in widgets.blood. This file knows where they are and who has the focus.
+namespace b2d
+
+/// What the player used last.
+@derive(Copy, Eq)
+pub enum Hand { Mouse, Keys, Pad, Touch }
+
+/// An image with nine parts, for a frame in each size: the corners stay as they are, and the rest is stretched.
+@derive(Copy)
+pub struct Patch {
+    image: Image
+    /// The width of its border, in pixels of the image.
+    edge: f32
+    /// How large the border is on the screen, against the image. In a menu, 1 grows with the menu.
+    size: f32 = 1.0
+    tint: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
+}
+
+/// How all menus look. Leave out what is fine as it is. Sizes are in the unit of menus, see `menu_unit`.
+@derive(Copy)
+pub struct Style {
+    /// The font of all text, and another one for titles. Their sizes do not count here.
+    font: Option<Font> = .None
+    title_font: Option<Font> = .None
+    /// Everything is this much larger. Give it to the player as a setting.
+    size: f32 = 1.0
+    /// The height of text, and of titles.
+    text: f32 = 17.0
+    title: f32 = 28.0
+    /// The height of a button, the space between two, and the space around all of them.
+    row: f32 = 46.0
+    gap: f32 = 8.0
+    pad: f32 = 26.0
+    /// How round corners are.
+    round: f32 = 11.0
+    /// Text, and text that is less important.
+    ink: Color = Color { r: 0.95, g: 0.945, b: 0.92 }
+    soft: Color = Color { r: 0.66, g: 0.68, b: 0.75 }
+    /// The colour that shows what is chosen, and the text on it.
+    accent: Color = Color { r: 0.965, g: 0.745, b: 0.42 }
+    on_accent: Color = Color { r: 0.10, g: 0.09, b: 0.12 }
+    /// The card behind a menu. A button on it, and one under the mouse. What is cut into it, such as a list.
+    card: Color = Color { r: 0.085, g: 0.098, b: 0.15, a: 0.95 }
+    button: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.065 }
+    button_hot: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.15 }
+    well: Color = Color { r: 0.0, g: 0.0, b: 0.02, a: 0.30 }
+    /// How dark the shadow of a card is.
+    shadow: f32 = 0.45
+    /// Images in place of the colours above.
+    card_image: Option<Patch> = .None
+    button_image: Option<Patch> = .None
+    button_hot_image: Option<Patch> = .None
+    cell_image: Option<Patch> = .None
+    /// Things move softly. Without it they are there at once.
+    motion: bool = true
+}
+
+/// The sounds of all menus.
+@derive(Copy)
+pub struct MenuSounds {
+    /// The focus goes to another button.
+    step: Option<Sound> = .None
+    press: Option<Sound> = .None
+    /// A switch, a slider or a choice changes.
+    change: Option<Sound> = .None
+    back: Option<Sound> = .None
+    volume: f32 = 1.0
+}
+
+/// Where a menu stands. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Panel {
+    /// Its place in the picture: 0 is left or at the top, 0.5 is the middle, 1 is right or at the bottom.
+    x: f32 = 0.5
+    y: f32 = 0.5
+    /// Its size in the unit of menus. It is never wider than the screen. Without a height, it is as high as its content.
+    /// What does not fit on the screen scrolls.
+    width: f32 = 400.0
+    height: f32 = 0.0
+    /// The space to the sides of the screen.
+    margin: f32 = 24.0
+    /// How dark the picture behind it gets, from 0 to 1.
+    dim: f32 = 0.0
+    /// Draw a card behind it.
+    card: bool = true
+    /// Where its title stands.
+    align: Align = Align.Center
+    /// It is a part of the game's picture, and the game goes on: the mouse and fingers reach it, but keys and gamepads do not.
+    aside: bool = false
+}
+
+/// A rectangle in pixels.
+@derive(Copy)
+struct Zone { x: f32, y: f32, w: f32, h: f32 }
+const NO_ZONE: Zone = Zone { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+@inline
+fn Zone.has(z: Zone, x: f32, y: f32) -> bool { x >= z.x && y >= z.y && x < z.x + z.w && y < z.y + z.h }
+fn Zone.both(a: Zone, b: Zone) -> Zone {
+    let x = std.f32.max(a.x, b.x)
+    let y = std.f32.max(a.y, b.y)
+    Zone { x, y, w: std.f32.max(std.f32.min(a.x + a.w, b.x + b.w) - x, 0.0), h: std.f32.max(std.f32.min(a.y + a.h, b.y + b.h) - y, 0.0) }
+}
+/// How far apart two rectangles are, for the one that is nearest.
+fn Zone.apart(a: Zone, b: Zone) -> f32 { std.f32.abs(a.x + a.w * 0.5 - b.x - b.w * 0.5) + std.f32.abs(a.y + a.h * 0.5 - b.y - b.h * 0.5) * 1.5 + std.f32.abs(a.w - b.w) * 0.1 }
+
+/// What the player can do with a part of a menu.
+const SIDEWAYS: u32 = 1
+const WRITES: u32 = 2
+const CARRIES: u32 = 4
+const IS_FULL: u32 = 8
+const IS_MAIN: u32 = 16
+const PULLS: u32 = 32
+const IS_BAR: u32 = 64
+
+/// A part of a menu that the player can use, where it was in a frame. `tag` finds it again when the menu changes.
+@derive(Copy)
+struct Knob { id: u64, tag: u64, kind: u32, area: u32, z: Zone }
+
+/// A part of the picture that cuts off its content, and can scroll. The first one is the whole picture.
+@derive(Copy)
+struct Area {
+    id: u64
+    seen: u64
+    /// How far it scrolled, and where it scrolls to. How high its content is.
+    now: f32
+    goal: f32
+    all: f32
+    speed: f32
+    /// The part of the screen that shows it, and the one without the parts around it.
+    z: Zone
+    own: Zone
+}
+fn Area.most(a: Area) -> f32 { std.f32.max(a.all - a.own.h, 0.0) }
+
+/// What stays of a menu from one frame to the next.
+@derive(Copy)
+struct Leaf { id: u64, seen: u64, age: f32, height: f32, z: Zone, focus: u64, focus_tag: u64, focus_z: Zone }
+
+/// Where the next part of a menu goes: parts stand under each other, or side by side in a row.
+@derive(Copy)
+struct Pile {
+    area: u32
+    /// The place of its content on the screen, with scrolling. Numbers of parts count from here.
+    from_x: f32
+    from_y: f32
+    x: f32
+    y: f32
+    w: f32
+    gap: f32
+    /// The lowest point so far.
+    low: f32
+    /// A row: how many parts are left, their weights, and where the next one starts.
+    left: u32
+    parts: [f32; 8]
+    many: u32
+    row_x: f32
+    row_h: f32
+    /// The height of each part, in a list of equal rows.
+    each: f32
+}
+
+/// Something that moves softly from one value to another.
+@derive(Copy)
+struct Glide { id: u64, at: f32, seen: u64 }
+
+/// What the player did since the last frame.
+@derive(Copy)
+struct Did {
+    x: f32, y: f32, down: bool, went: bool, came: bool, second: bool, wheel: f32
+    go_x: i32, go_y: i32, enter: bool, back: bool, tab: i32, page: i32, end: i32, next: i32
+    how: Hand, dt: f32, thumb: f32
+}
+const NOTHING_DONE: Did = Did {
+    x: -1000000.0, y: -1000000.0, down: false, went: false, came: false, second: false, wheel: 0.0
+    go_x: 0, go_y: 0, enter: false, back: false, tab: 0, page: 0, end: 0, next: 0, how: .Mouse, dt: 0.016666668, thumb: 1.0
+}
+
+/// A thing that the player carries from one cell to another.
+@derive(Copy)
+struct Load { on: bool, tag: u64, by_hand: bool, picture: Option<Image>, count: u32, tint: u32, half: bool }
+
+/// The player carried a thing from one cell to another, or out of the menu.
+@derive(Copy, Eq)
+pub struct Carried {
+    /// The number of the grid and of the cell that it comes from.
+    from: u32
+    from_at: u64
+    /// Where it goes to. This is `.None` if the player dropped it beside all menus.
+    to: Option<u32>
+    to_at: u64
+    /// The player took it with the second button: half of a pile, if the game wants that.
+    half: bool
+}
+
+/// A short message.
+struct Notice { text: str, left: f32, age: f32, color: Color }
+
+const HEARD_STEP: u32 = 1
+const HEARD_PRESS: u32 = 2
+const HEARD_CHANGE: u32 = 4
+const HEARD_BACK: u32 = 8
+
+struct Menu {
+    style: Style
+    sounds: MenuSounds
+    /// Something was drawn in this frame, and in the last one.
+    live: bool
+    ready: bool
+    now: u64
+    /// Pixels for one unit of menus, and the part of the window for menus.
+    k: f32
+    room: Zone
+    /// The parts of this frame, and those that the player saw last.
+    knobs: Vec<Knob>
+    was: Vec<Knob>
+    /// Where the parts of the menu start that has the keys, and its number.
+    first: u64
+    was_first: u64
+    top: u64
+    was_top: u64
+    piles: Vec<Pile>
+    areas: Vec<Area>
+    leaves: Vec<Leaf>
+    glides: Vec<Glide>
+    leaf: u64
+    /// How solid the menu is that is drawn now.
+    solid: f32
+    next_z: Option<Zone>
+    loose: u64
+    how: Hand
+    hot: u64
+    held: u64
+    /// The part that was pressed in this frame.
+    hit: u64
+    hit_by_keys: bool
+    second: u64
+    focus: u64
+    focus_tag: u64
+    focus_z: Zone
+    aim_x: f32
+    aim_y: f32
+    side: i32
+    tab: i32
+    back: bool
+    /// The pointer, and where and when it went down.
+    x: f32
+    y: f32
+    from_x: f32
+    from_y: f32
+    held_for: f32
+    down: bool
+    dt: f32
+    time: f32
+    /// A finger moves this area, or decides now what it does.
+    pull: u32
+    pulls: bool
+    decided: bool
+    last_y: f32
+    thumb: f32
+    /// A direction that stays down: it acts again after a while.
+    go_x: i32
+    go_y: i32
+    go_left: f32
+    /// Where the focus is drawn.
+    ring: Zone
+    ring_area: u32
+    ring_to: Zone
+    ring_seen: u64
+    /// The text field that the player writes in.
+    edit: u64
+    edit_over: bool
+    edit_enter: bool
+    caret: u64
+    blink: f32
+    again: u64
+    again_left: f32
+    load: Load
+    carried: Option<Carried>
+    grid: Grid
+    notices: Vec<Notice>
+    heights: Map<u64, f32>
+    soft: Option<Image>
+    /// The system sends typed text.
+    writes: bool
+    /// Counts the changes of the look, and the number of the part that is being kept.
+    looks: u64
+    rest: u64
+    bar_y: f32
+    /// The last cell under the hand, and the text beside it.
+    load_z: Zone
+    tip: str
+}
+
+/// The grid of cells that is drawn now.
+@derive(Copy)
+struct Grid { on: bool, bag: u32, at: u64, columns: u64, size: f32, x: f32, y: f32, gap: f32 }
+
+const NO_LOAD: Load = Load { on: false, tag: 0, by_hand: false, picture: .None, count: 0, tint: 0, half: false }
+const NO_GRID: Grid = Grid { on: false, bag: 0, at: 0, columns: 1, size: 0.0, x: 0.0, y: 0.0, gap: 0.0 }
+
+fn Menu.new() -> Menu {
+    Menu {
+        style: Style {}, sounds: MenuSounds {}, live: false, ready: false, now: 1, k: 1.0, room: NO_ZONE, knobs: [], was: [], first: 0, was_first: 0, top: 0, was_top: 0
+        piles: [], areas: [], leaves: [], glides: [], leaf: NOWHERE, solid: 1.0, next_z: .None, loose: 0, how: .Mouse, hot: 0, held: 0, hit: 0, hit_by_keys: false, second: 0
+        focus: 0, focus_tag: 0, focus_z: NO_ZONE, aim_x: 0.0, aim_y: 0.0, side: 0, tab: 0, back: false, x: 0.0, y: 0.0, from_x: 0.0, from_y: 0.0, held_for: 0.0, down: false
+        dt: 0.0, time: 0.0, pull: 0, pulls: false, decided: false, last_y: 0.0, thumb: 1.0, go_x: 0, go_y: 0, go_left: 0.0, ring: NO_ZONE, ring_area: 0, ring_to: NO_ZONE, ring_seen: 0
+        edit: 0, edit_over: false, edit_enter: false, caret: 0, blink: 0.0, again: 0, again_left: 0.0, load: NO_LOAD, carried: .None, grid: NO_GRID, notices: [], heights: Map.new(), soft: .None
+        writes: false, looks: 0, rest: 0, bar_y: 0.0, load_z: NO_ZONE, tip: ""
+    }
+}
+
+// What the player does.
+
+/// Whether a part of the last frame can be used at a point. The menu that has the keys covers all that came before it.
+fn Menu.reaches(m: Menu, i: u64, x: f32, y: f32) -> bool {
+    let k = m.was[i]
+    k.z.has(x, y) && m.areas[k.area.to_u64()].z.has(x, y)
+}
+/// The part under a point: the last one that was drawn there, or none.
+fn Menu.under(m: Menu, x: f32, y: f32) -> u64 {
+    let i = m.was.len()
+    while i > m.was_first {
+        i -= 1
+        if m.reaches(i, x, y) { return i }
+    }
+    NOWHERE
+}
+fn Menu.place_of(m: Menu, id: u64) -> u64 {
+    if id == 0 { return NOWHERE }
+    for i in m.was_first..m.was.len() { if m.was[i].id == id { return i } }
+    NOWHERE
+}
+
+/// The next part in a direction from the one that has the focus, or none.
+fn Menu.toward(m: Menu, from: Knob, dx: i32, dy: i32) -> u64 {
+    let near = m.best(from.z, from, dx, dy, true)
+    if near != NOWHERE { return near }
+    let near = m.best(from.z, from, dx, dy, false)
+    if near != NOWHERE || dy == 0 { return near }
+    // At the end, start again on the other side.
+    let far = Zone { y: from.z.y - dy.to_f32() * 65536.0, ..from.z }
+    let near = m.best(far, from, dx, dy, true)
+    if near != NOWHERE && m.areas[from.area.to_u64()].most() > 0.0 { return near }
+    m.best(far, from, dx, dy, false)
+}
+fn Menu.best(m: Menu, z: Zone, from: Knob, dx: i32, dy: i32, same: bool) -> u64 {
+    let best = NOWHERE
+    let least: f32 = 1.0e30
+    for i in m.was_first..m.was.len() {
+        let k = m.was[i]
+        if k.id == from.id || k.kind & IS_BAR != 0 || (same && k.area != from.area) { continue }
+        if !same && k.area != from.area {
+            // Of another list, only what the player sees.
+            let seen = k.z.both(m.areas[k.area.to_u64()].z)
+            if seen.h < k.z.h * 0.5 || seen.w < k.z.w * 0.5 { continue }
+        }
+        let (gap, across, off) = if dy != 0 {
+            let middle = k.z.y + k.z.h * 0.5
+            let ahead = if dy > 0 { middle > z.y + z.h } else { middle < z.y }
+            if !ahead { continue }
+            (if dy > 0 { k.z.y - z.y - z.h } else { z.y - k.z.y - k.z.h }, std.f32.max(std.f32.max(k.z.x - z.x - z.w, z.x - k.z.x - k.z.w), 0.0), aside(m.aim_x, k.z.x, k.z.w))
+        } else {
+            let middle = k.z.x + k.z.w * 0.5
+            let ahead = if dx > 0 { middle > z.x + z.w } else { middle < z.x }
+            if !ahead { continue }
+            (if dx > 0 { k.z.x - z.x - z.w } else { z.x - k.z.x - k.z.w }, std.f32.max(std.f32.max(k.z.y - z.y - z.h, z.y - k.z.y - k.z.h), 0.0), aside(m.aim_y, k.z.y, k.z.h))
+        }
+        let score = std.f32.max(gap, 0.0) + across * 4.0 + off * 0.3
+        if score < least {
+            least = score
+            best = i
+        }
+    }
+    best
+}
+/// How far a point is from a stretch, and a little for the way to its middle.
+fn aside(at: f32, from: f32, size: f32) -> f32 { std.f32.max(std.f32.max(from - at, at - from - size), 0.0) * 4.0 + std.f32.abs(from + size * 0.5 - at) * 0.1 }
+
+/// Give a part the focus.
+fn Menu.take(mut m: Menu, i: u64) {
+    let k = m.was[i]
+    m.focus = k.id
+    m.focus_tag = k.tag
+    m.focus_z = k.z
+}
+/// Scroll so far that the part with the focus is in sight.
+fn Menu.show_focus(mut m: Menu, i: u64) {
+    let k = m.was[i]
+    let a = m.areas[k.area.to_u64()]
+    if a.most() <= 0.0 { return }
+    let room = std.f32.min(a.own.h * 0.2, k.z.h * 0.6)
+    // The part is drawn at `now`, and the area is on its way to `goal`.
+    let y = k.z.y - (a.goal - a.now)
+    if y - room < a.own.y { a.goal -= a.own.y - y + room } else if y + k.z.h + room > a.own.y + a.own.h { a.goal += y + k.z.h + room - a.own.y - a.own.h }
+    a.goal = std.f32.min(std.f32.max(a.goal, 0.0), a.most())
+    m.areas[k.area.to_u64()] = a
+}
+
+/// The focus stays on the same thing when the menu around it changes: the same place and text, else the same text nearby, else the same
+/// place, else the nearest.
+fn Menu.keep_focus(mut m: Menu) {
+    if m.was.len() <= m.was_first { return }
+    let there = m.place_of(m.focus)
+    if there != NOWHERE { if m.was[there].tag == m.focus_tag { return } }
+    let best = NOWHERE
+    let least: f32 = 1.0e30
+    for i in m.was_first..m.was.len() {
+        let k = m.was[i]
+        if k.kind & IS_BAR != 0 { continue }
+        let far = if m.focus == 0 { if k.kind & IS_MAIN != 0 { -1.0 } else { 0.0 } } else { k.z.apart(m.focus_z) + (if k.tag == m.focus_tag { 0.0 } else if i == there { 100000.0 } else { 200000.0 }) }
+        if far < least {
+            least = far
+            best = i
+        }
+    }
+    if best == NOWHERE { return }
+    let fresh = m.focus == 0
+    m.take(best)
+    if fresh {
+        m.aim_x = m.focus_z.x + m.focus_z.w * 0.5
+        m.aim_y = m.focus_z.y + m.focus_z.h * 0.5
+    }
+}
+
+/// Take in what the player did, with the parts of the last frame: those are what the player saw. Returns what there is to hear.
+fn Menu.turn(mut m: Menu, d: Did) -> u32 {
+    let heard: u32 = 0
+    m.now += 1
+    m.dt = d.dt
+    m.time += d.dt
+    m.hit = 0
+    m.second = 0
+    m.side = 0
+    m.tab = 0
+    m.carried = .None
+    m.back = d.back
+    let live = m.live
+    m.live = false
+    m.ready = false
+    let old = std.mem.take(mut m.was)
+    m.was = std.mem.replace(mut m.knobs, move old)
+    m.knobs.clear()
+    m.was_first = m.first
+    m.first = 0
+    let top = m.top
+    m.top = 0
+    m.x = d.x
+    m.y = d.y
+    m.how = d.how
+    if !live {
+        m.was_top = 0
+        m.hot = 0
+        m.held = 0
+        m.edit = 0
+        m.load = NO_LOAD
+        m.glides.clear()
+        m.down = d.down
+        return 0
+    }
+    // Another menu has the keys now. Each one remembers its own focus.
+    if top != m.was_top {
+        m.keep_in_leaf(m.was_top)
+        m.focus = 0
+        m.load = NO_LOAD
+        for l in m.leaves { if l.id == top {
+            m.focus = l.focus
+            m.focus_tag = l.focus_tag
+            m.focus_z = l.focus_z
+        } }
+        m.edit = 0
+        m.held = 0
+        m.was_top = top
+    }
+    m.keep_focus()
+    heard |= m.point(d)
+    if top != 0 { heard |= m.steer(d) }
+    if m.back && top != 0 { heard |= HEARD_BACK }
+    m.scroll(d)
+    m.glides.retain({ (q) -> bool => q.seen + 2 > m.now })
+    heard
+}
+fn Menu.keep_in_leaf(mut m: Menu, id: u64) {
+    for i in 0..m.leaves.len() { if m.leaves[i].id == id {
+        m.leaves[i].focus = m.focus
+        m.leaves[i].focus_tag = m.focus_tag
+        m.leaves[i].focus_z = m.focus_z
+    } }
+}
+
+/// The mouse and fingers.
+fn Menu.point(mut m: Menu, d: Did) -> u32 {
+    let heard: u32 = 0
+    let touch = d.how is .Touch
+    let there = (d.how is .Mouse) || (touch && (d.down || d.went || d.came))
+    let i = if there { m.under(d.x, d.y) } else { NOWHERE }
+    let hot = if i == NOWHERE { 0 } else { m.was[i].id }
+    m.thumb = d.thumb
+    if d.went {
+        m.held = hot
+        m.held_for = 0.0
+        m.from_x = d.x
+        m.from_y = d.y
+        m.last_y = d.y
+        m.decided = false
+        m.pulls = false
+        m.pull = 0
+        if m.edit != 0 && hot != m.edit { m.edit_over = true }
+        if i != NOWHERE { if m.was[i].kind & IS_BAR == 0 { m.take(i) } }
+        // The innermost list under the finger that can move.
+        if touch { for a in 1..m.areas.len() { if m.areas[a].seen + 1 >= m.now && m.areas[a].most() > 0.0 && m.areas[a].z.has(d.x, d.y) { m.pull = a.to_u32() } } }
+        if m.pull != 0 { m.areas[m.pull.to_u64()].speed = 0.0 }
+    }
+    let far = std.f32.hypot(d.x - m.from_x, d.y - m.from_y)
+    if d.down && !m.decided && (far > 8.0 * m.k || far > 10.0 * d.thumb) {
+        m.decided = true
+        let at = m.place_of(m.held)
+        let kind = if at == NOWHERE { 0 } else { m.was[at].kind }
+        if kind & CARRIES != 0 && kind & IS_FULL != 0 && !m.load.on {
+            m.load = Load { on: true, tag: m.was[at].tag, by_hand: true, half: false, ..NO_LOAD }
+        } else if m.pull != 0 && !(kind & PULLS != 0 && std.f32.abs(d.x - m.from_x) > std.f32.abs(d.y - m.from_y)) {
+            // It moves the list, so it presses nothing.
+            m.pulls = true
+            m.held = 0
+        }
+    }
+    if m.pulls {
+        let by = d.y - m.last_y
+        let a = m.pull.to_u64()
+        m.areas[a].goal = std.f32.min(std.f32.max(m.areas[a].goal - by, 0.0), m.areas[a].most())
+        m.areas[a].now = m.areas[a].goal
+        if d.down { if d.dt > 0.0 { m.areas[a].speed += (-by / d.dt - m.areas[a].speed) * 0.4 } } else { m.pulls = false }
+    }
+    m.last_y = d.y
+    if d.down { m.held_for += d.dt }
+    // A finger that rests on a cell is the second button.
+    if touch && d.down && !m.decided && m.held != 0 && m.held_for > 0.45 && m.held_for - d.dt <= 0.45 {
+        let at = m.place_of(m.held)
+        if at != NOWHERE { if m.was[at].kind & CARRIES != 0 {
+            m.second = m.held
+            m.held = 0
+        } }
+    }
+    if d.second && !touch && i != NOWHERE { if m.was[i].kind & CARRIES != 0 {
+        m.second = hot
+        m.take(i)
+    } }
+    if d.came {
+        if m.load.on && m.load.by_hand {
+            m.drop(i, !m.over_menu(d.x, d.y))
+            heard |= HEARD_PRESS
+        } else if m.held != 0 && m.held == hot {
+            m.hit = m.held
+            m.hit_by_keys = false
+            heard |= HEARD_PRESS
+        }
+        m.held = 0
+        m.pulls = false
+    }
+    if !d.down && !d.came { m.held = 0 }
+    m.down = d.down
+    // While a button is held, nothing else looks as if it could be pressed.
+    let shown = if m.held != 0 && !m.load.on && hot != m.held { 0 } else if m.pulls { 0 } else { hot }
+    if shown != m.hot {
+        if m.hot != 0 { m.start(m.hot, 1.0) }
+        if shown != 0 {
+            m.start(shown, 0.0)
+            if !touch && i != NOWHERE { if m.was[i].kind & IS_BAR == 0 { heard |= HEARD_STEP } }
+        }
+    }
+    m.hot = shown
+    heard
+}
+/// Whether a point is on a menu.
+fn Menu.over_menu(m: Menu, x: f32, y: f32) -> bool {
+    for l in m.leaves { if l.seen + 1 >= m.now && l.z.has(x, y) { return true } }
+    m.under(x, y) != NOWHERE
+}
+/// Put down what the player carries: on the part `i`, or beside all menus.
+fn Menu.drop(mut m: Menu, i: u64, out: bool) {
+    let from = m.load.tag
+    let (bag, at) = ((from >> 32).to_u32(), from & 0xFFFFFFFF)
+    if i != NOWHERE && m.was[i].kind & CARRIES != 0 {
+        let to = m.was[i].tag
+        if to != from { m.carried = .Some(Carried { from: bag, from_at: at, to: .Some((to >> 32).to_u32()), to_at: to & 0xFFFFFFFF, half: m.load.half }) }
+    } else if out { m.carried = .Some(Carried { from: bag, from_at: at, to: .None, to_at: 0, half: m.load.half }) }
+    m.load = NO_LOAD
+}
+
+/// Keys and gamepads.
+fn Menu.steer(mut m: Menu, d: Did) -> u32 {
+    let heard: u32 = 0
+    if m.edit != 0 {
+        // Keys write text now.
+        if d.enter || d.back || d.next != 0 {
+            m.edit_over = true
+            m.edit_enter = d.enter
+        }
+        m.back = false
+        if d.next == 0 { return 0 }
+    }
+    m.tab = d.tab
+    if m.load.on && !m.load.by_hand && d.back {
+        m.load = NO_LOAD
+        m.back = false
+    }
+    let at = m.place_of(m.focus)
+    if at == NOWHERE { return 0 }
+    // A direction that stays down acts again.
+    let (x, y) = (d.go_x, if d.go_x != 0 { 0 } else { d.go_y })
+    let go = false
+    if x != m.go_x || y != m.go_y {
+        go = x != 0 || y != 0
+        m.go_left = 0.36
+    } else if x != 0 || y != 0 {
+        m.go_left -= d.dt
+        if m.go_left <= 0.0 {
+            go = true
+            m.go_left = 0.085
+        }
+    }
+    m.go_x = x
+    m.go_y = y
+    if d.enter {
+        m.hit = m.focus
+        m.hit_by_keys = true
+        m.start(m.focus ^ 1, 1.0)
+        heard |= HEARD_PRESS
+        // A cell: the thing goes with the focus until the next press.
+        if m.was[at].kind & CARRIES != 0 {
+            m.hit = 0
+            if m.load.on { m.drop(at, false) } else if m.was[at].kind & IS_FULL != 0 { m.load = Load { on: true, tag: m.was[at].tag, by_hand: false, ..NO_LOAD } }
+        }
+    }
+    if d.second && m.was[at].kind & CARRIES != 0 && !(d.how is .Mouse) { m.second = m.focus }
+    if go && x != 0 && m.was[at].kind & SIDEWAYS != 0 {
+        m.side = x
+        return heard
+    }
+    let to = NOWHERE
+    if go {
+        to = m.toward(m.was[at], x, y)
+        if to != NOWHERE {
+            let z = m.was[to].z
+            if x != 0 { m.aim_x = z.x + z.w * 0.5 } else { m.aim_y = z.y + z.h * 0.5 }
+        }
+    } else if d.next != 0 {
+        // Tab: the next one, in the order of the menu.
+        let n = m.was.len() - m.was_first
+        to = at
+        for _ in 0..n {
+            to = m.was_first + (to - m.was_first + (if d.next > 0 { 1 } else { n - 1 })) % n
+            if m.was[to].kind & IS_BAR == 0 { break }
+        }
+    } else if d.page != 0 || d.end != 0 {
+        // The list moves, and then the focus is on what stands at the same place.
+        let a = m.was[at].area.to_u64()
+        let most = m.areas[a].most()
+        if most > 0.0 {
+            let was = m.areas[a].now
+            let goal = if d.end < 0 { 0.0 } else if d.end > 0 { most } else { was + d.page.to_f32() * m.areas[a].own.h * 0.85 }
+            goal = std.f32.min(std.f32.max(goal, 0.0), most)
+            if d.end != 0 || goal == 0.0 || goal == most { m.focus_z.y = if d.end < 0 || (d.end == 0 && d.page < 0) { m.areas[a].own.y } else { m.areas[a].own.y + m.areas[a].own.h } }
+            m.areas[a].goal = goal
+            m.areas[a].now = goal
+            m.focus = 1
+            m.focus_tag = NOWHERE
+            heard |= HEARD_STEP
+        }
+    }
+    if to != NOWHERE && m.was[to].id != m.focus {
+        m.take(to)
+        m.show_focus(to)
+        heard |= HEARD_STEP
+    }
+    heard
+}
+
+/// Move the lists.
+fn Menu.scroll(mut m: Menu, d: Did) {
+    if d.wheel != 0.0 {
+        let best: u64 = 0
+        for a in 1..m.areas.len() { if m.areas[a].seen + 1 >= m.now && m.areas[a].most() > 0.0 && m.areas[a].z.has(d.x, d.y) { best = a } }
+        if best != 0 { m.areas[best].goal -= d.wheel * 92.0 * m.k }
+    }
+    let k = if m.style.motion { 1.0 - std.f32.exp(-20.0 * d.dt) } else { 1.0 }
+    for a in mut m.areas {
+        if a.seen + 1 < m.now { continue }
+        if a.speed != 0.0 && !m.pulls {
+            // A list that a finger pushed runs out.
+            a.goal += a.speed * d.dt
+            a.now = a.goal
+            a.speed *= std.f32.exp(-3.6 * d.dt)
+            if std.f32.abs(a.speed) < 12.0 { a.speed = 0.0 }
+        }
+        let most = a.most()
+        if a.goal < 0.0 || a.goal > most {
+            a.goal = std.f32.min(std.f32.max(a.goal, 0.0), most)
+            a.speed = 0.0
+            if a.now > most { a.now = most }
+        }
+        a.now += (a.goal - a.now) * k
+        if std.f32.abs(a.goal - a.now) < 0.5 { a.now = a.goal }
+    }
+}
+
+/// Let a value start here on its way.
+fn Menu.start(mut m: Menu, id: u64, from: f32) {
+    if !m.style.motion { return }
+    for q in mut m.glides { if q.id == id { return } }
+    m.glides.push(Glide { id, at: from, seen: m.now })
+}
+/// Where a value is on its way to `to`. What did not start is there already.
+@inline
+fn Menu.glide(mut m: Menu, id: u64, to: f32, quick: f32) -> f32 { if m.glides.len() == 0 { to } else { m.glide_on(id, to, quick) } }
+fn Menu.glide_on(mut m: Menu, id: u64, to: f32, quick: f32) -> f32 {
+    for i in 0..m.glides.len() {
+        if m.glides[i].id != id { continue }
+        let q = m.glides[i]
+        q.at += (to - q.at) * (1.0 - std.f32.exp(-quick * m.dt))
+        if std.f32.abs(q.at - to) < 0.004 {
+            let _ = m.glides.swap_remove(i) ?? q
+            return to
+        }
+        q.seen = m.now
+        m.glides[i] = q
+        return q.at
+    }
+    to
+}
+/// Whether a colour or a place of this part changes now.
+@inline
+fn Menu.moves(m: Menu, id: u64) -> bool {
+    for i in 0..m.glides.len() { if (m.glides[i].id ^ id) & 0xEFFFFFFFFFFFFFFE == 0 { return true } }
+    false
+}
+
+// Where the parts stand.
+
+/// The first part of a frame. What is not in a menu stands in the whole picture.
+fn Menu.prepare(mut m: Menu) {
+    m.ready = true
+    m.live = true
+    m.piles.clear()
+    m.solid = 1.0
+    m.loose = 0
+    m.next_z = .None
+    m.leaf = NOWHERE
+    if m.areas.len() == 0 { m.areas.push(Area { id: 1, seen: 0, now: 0.0, goal: 0.0, all: 0.0, speed: 0.0, z: NO_ZONE, own: NO_ZONE }) }
+    m.areas[0].seen = m.now
+    m.areas[0].z = Zone { x: -100000.0, y: -100000.0, w: 1000000.0, h: 1000000.0 }
+    m.areas[0].own = m.areas[0].z
+    let r = m.room
+    m.piles.push(pile_at(0, r.x, r.y, r.w, m.gap()))
+}
+fn pile_at(area: u32, x: f32, y: f32, w: f32, gap: f32) -> Pile {
+    Pile { area, from_x: x, from_y: y, x, y, w, gap, low: y, left: 0, parts: [0.0; 8], many: 0, row_x: 0.0, row_h: 0.0, each: 0.0 }
+}
+@inline fn Menu.px(m: Menu, units: f32) -> f32 { std.f32.floor(units * m.k + 0.5) }
+fn Menu.gap(m: Menu) -> f32 { m.px(m.style.gap) }
+
+/// The area with this number, or a new one.
+fn Menu.area(mut m: Menu, id: u64) -> u64 {
+    let old: u64 = 0
+    for i in 1..m.areas.len() {
+        if m.areas[i].id == id { return i }
+        if m.areas[i].seen + 600 < m.now { old = i }
+    }
+    let new = Area { id, seen: 0, now: 0.0, goal: 0.0, all: 0.0, speed: 0.0, z: NO_ZONE, own: NO_ZONE }
+    if old == 0 {
+        m.areas.push(new)
+        return m.areas.len() - 1
+    }
+    m.areas[old] = new
+    old
+}
+/// The place in `leaves` of the menu with this number.
+fn Menu.leaf_of(mut m: Menu, id: u64) -> u64 {
+    let old = NOWHERE
+    for i in 0..m.leaves.len() {
+        if m.leaves[i].id == id { return i }
+        if m.leaves[i].seen + 36000 < m.now { old = i }
+    }
+    let new = Leaf { id, seen: 0, age: 0.0, height: 0.0, z: NO_ZONE, focus: 0, focus_tag: 0, focus_z: NO_ZONE }
+    if old == NOWHERE {
+        m.leaves.push(new)
+        return m.leaves.len() - 1
+    }
+    m.leaves[old] = new
+    old
+}
+
+/// Room for the next part, this high in pixels.
+@inline
+fn Menu.put(mut m: Menu, h: f32) -> Zone {
+    let p = m.piles.len() - 1
+    if m.next_z is .Some(z) {
+        m.next_z = .None
+        return z
+    }
+    if m.piles[p].left != 0 {
+        let z = m.put_beside(p)
+        m.end_beside(p, h)
+        return Zone { h, ..z }
+    }
+    let tall = if m.piles[p].each > 0.0 { m.piles[p].each } else { h }
+    let y = m.piles[p].y
+    m.piles[p].y = y + tall + m.piles[p].gap
+    Zone { x: m.piles[p].x, y, w: m.piles[p].w, h: tall }
+}
+/// The next place in a row, without a height yet.
+fn Menu.put_beside(mut m: Menu, p: u64) -> Zone {
+    let i = m.piles[p].many - m.piles[p].left
+    let all: f32 = 0.0
+    for k in 0..m.piles[p].many { all += m.piles[p].parts[k.to_u64()] }
+    let free = m.piles[p].w - m.piles[p].gap * (m.piles[p].many - 1).to_f32()
+    let x = m.piles[p].row_x
+    // The last one takes the rest, so that the right side is even.
+    let w = if m.piles[p].left == 1 { m.piles[p].x + m.piles[p].w - x } else { std.f32.floor(free * m.piles[p].parts[i.to_u64()] / all) }
+    m.piles[p].row_x = x + w + m.piles[p].gap
+    Zone { x, y: m.piles[p].y, w: std.f32.max(w, 1.0), h: 0.0 }
+}
+fn Menu.end_beside(mut m: Menu, p: u64, h: f32) {
+    m.piles[p].row_h = std.f32.max(m.piles[p].row_h, h)
+    m.piles[p].left -= 1
+    if m.piles[p].left == 0 { m.end_row(p) }
+}
+fn Menu.end_row(mut m: Menu, p: u64) {
+    m.piles[p].y += (if m.piles[p].each > 0.0 { m.piles[p].each } else { m.piles[p].row_h }) + m.piles[p].gap
+    m.piles[p].left = 0
+}
+/// How far down the content of a pile goes, without the last gap.
+fn Pile.end(p: Pile) -> f32 { std.f32.max(p.low, std.f32.max(if p.left != 0 { p.y + p.row_h } else { p.y - p.gap }, p.from_y)) }
+
+/// The number of a part: where it stands in its menu. So two buttons with the same text are two buttons, also in a list that scrolls.
+@inline
+fn Menu.number(mut m: Menu, z: Zone, tag: u64) -> u64 {
+    let p = m.piles.len() - 1
+    if p == 0 {
+        m.loose += 1
+        return std.hash.mix64(tag ^ (m.loose << 40)) | 2
+    }
+    let x = std.f32.to_bits(z.x - m.piles[p].from_x).to_u64()
+    let y = std.f32.to_bits(z.y - m.piles[p].from_y).to_u64()
+    (std.hash.mix64(m.areas[m.piles[p].area.to_u64()].id ^ (x << 32) ^ y) & 0xFFFFFFFFFFFFFFFE) | 2
+}
+
+/// What a part has to know of itself.
+@derive(Copy)
+struct Part {
+    id: u64
+    z: Zone
+    /// Someone sees it.
+    seen: bool
+    /// The mouse is over it, it is held down, it was pressed in this frame.
+    hot: bool
+    held: bool
+    hit: bool
+    /// It has the focus of the keys, and the player uses keys.
+    focus: bool
+}
+
+/// Add a part that the player can use, in this place.
+@inline
+fn Menu.knob(mut m: Menu, z: Zone, tag: u64, kind: u32, off: bool) -> Part {
+    let p = m.piles.len() - 1
+    let area = m.piles[p].area
+    let id = m.number(z, tag)
+    let a = m.areas[area.to_u64()].z
+    let seen = z.y + z.h > a.y && z.y < a.y + a.h && m.solid > 0.0
+    if off { return Part { id, z, seen, hot: false, held: false, hit: false, focus: false } }
+    m.knobs.push(Knob { id, tag, kind, area, z })
+    let focus = id == m.focus && !(m.how is .Mouse | .Touch) && m.top != 0
+    if focus {
+        m.ring_to = Zone { x: z.x - m.piles[p].from_x, y: z.y - m.piles[p].from_y, ..z }
+        if m.ring_area != area || m.ring_seen + 1 < m.now || !m.style.motion { m.ring = m.ring_to }
+        m.ring_area = area
+        m.ring_seen = m.now
+    }
+    Part { id, z, seen, hot: id == m.hot, held: id == m.held, hit: id == m.hit, focus }
+}
+
+// For tests: a menu without a window.
+fn a_menu() -> Menu {
+    let m = Menu.new()
+    m.room = Zone { x: 0.0, y: 0.0, w: 1280.0, h: 720.0 }
+    m.style.motion = false
+    m
+}
+/// Two rows of three, and a wide button under them. Returns their numbers.
+fn a_page(mut m: Menu) -> [u64; 7] {
+    m.prepare()
+    m.top = 77
+    m.first = 0
+    m.piles.push(pile_at(0, 100.0, 100.0, 300.0, 10.0))
+    let ids: [u64; 7] = [0; 7]
+    for i in 0..6u64 {
+        let z = Zone { x: 100.0 + (i % 3).to_f32() * 100.0, y: 100.0 + (i / 3).to_f32() * 50.0, w: 90.0, h: 40.0 }
+        ids[i] = m.knob(z, i + 1, 0, false).id
+    }
+    ids[6] = m.knob(Zone { x: 100.0, y: 200.0, w: 300.0, h: 40.0 }, 7, 0, false).id
+    let _ = try m.piles.pop()
+    ids
+}
+const BY_KEYS: Did = Did { how: .Keys, ..NOTHING_DONE }
+
+test "the focus goes in the right direction" {
+    let m = a_menu()
+    let ids = a_page(mut m)
+    let _ = m.turn(BY_KEYS)
+    // The first part has the focus from the start.
+    assert m.focus == ids[0]
+    let ways: [(i32, i32, u64); 9] = [(1, 0, 1), (1, 0, 2), (1, 0, 2), (0, 1, 5), (0, 1, 6), (0, -1, 5), (-1, 0, 4), (0, 1, 6), (0, -1, 4)]
+    for (x, y, want) in ways {
+        let _ = a_page(mut m)
+        let _ = m.turn(BY_KEYS)
+        let _ = a_page(mut m)
+        let _ = m.turn(Did { go_x: x, go_y: y, ..BY_KEYS })
+        assert m.focus == ids[want]
+    }
+    // From the last one, down goes to the top again, and it stays in its column.
+    for (y, want) in [(1i32, 6u64), (1, 1), (-1, 6)] {
+        let _ = a_page(mut m)
+        let _ = m.turn(BY_KEYS)
+        let _ = a_page(mut m)
+        let _ = m.turn(Did { go_y: y, ..BY_KEYS })
+        assert m.focus == ids[want]
+    }
+}
+test "a direction that stays down acts again after a while" {
+    let m = a_menu()
+    let ids = a_page(mut m)
+    let _ = m.turn(BY_KEYS)
+    let steps: u32 = 0
+    let was = m.focus
+    for _ in 0..60u32 {
+        let _ = a_page(mut m)
+        let _ = m.turn(Did { go_x: 1, ..BY_KEYS })
+        if m.focus != was { steps += 1 }
+        was = m.focus
+    }
+    assert steps == 2 && m.focus == ids[2]
+}
+test "a click is a press and a release on the same part" {
+    let m = a_menu()
+    let ids = a_page(mut m)
+    let on = Did { x: 120.0, y: 120.0, ..NOTHING_DONE }
+    let _ = m.turn(on)
+    assert m.hot == ids[0] && m.hit == 0
+    let _ = a_page(mut m)
+    let _ = m.turn(Did { went: true, down: true, ..on })
+    assert m.held == ids[0] && m.hit == 0 && m.focus == ids[0]
+    let _ = a_page(mut m)
+    let _ = m.turn(Did { came: true, ..on })
+    assert m.hit == ids[0]
+    // Away from it: nothing happens.
+    let _ = a_page(mut m)
+    let _ = m.turn(Did { went: true, down: true, ..on })
+    let _ = a_page(mut m)
+    let _ = m.turn(Did { came: true, x: 220.0, y: 120.0, ..NOTHING_DONE })
+    assert m.hit == 0
+    // A tap that is shorter than a frame.
+    let _ = a_page(mut m)
+    let _ = m.turn(Did { went: true, came: true, how: .Touch, ..on })
+    assert m.hit == ids[0]
+    // The frame after it has no press, and a finger that left is nowhere.
+    let _ = a_page(mut m)
+    let _ = m.turn(Did { how: .Touch, ..on })
+    assert m.hit == 0 && m.hot == 0
+}
+test "a menu with the keys covers what is under it" {
+    let m = a_menu()
+    let _ = a_page(mut m)
+    m.first = m.knobs.len()
+    m.top = 78
+    let over = m.knob(Zone { x: 0.0, y: 0.0, w: 50.0, h: 50.0 }, 50, 0, false)
+    let _ = m.turn(Did { x: 120.0, y: 120.0, ..NOTHING_DONE })
+    assert m.hot == 0 && m.focus == over.id
+}
+test "the focus stays when a button above it comes" {
+    let m = a_menu()
+    for more in [false, true] {
+        m.prepare()
+        m.top = 77
+        m.piles.push(pile_at(0, 0.0, 0.0, 300.0, 10.0))
+        if more { let z = m.put(40.0); let _ = m.knob(z, 9, 0, false) }
+        for i in 0..4u64 { let z = m.put(40.0); let _ = m.knob(z, 100 + i, 0, false) }
+        let _ = m.turn(BY_KEYS)
+        if !more { m.take(2) }
+    }
+    assert m.focus_tag == 102 && m.focus_z.y == 150.0
+}
+test "rows share the width, and their end is even" {
+    let m = a_menu()
+    m.prepare()
+    m.piles.push(pile_at(0, 10.0, 0.0, 301.0, 10.0))
+    let p = m.piles.len() - 1
+    m.piles[p].left = 3
+    m.piles[p].many = 3
+    m.piles[p].parts = [1.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    m.piles[p].row_x = 10.0
+    let a = m.put(20.0)
+    let b = m.put(30.0)
+    let c = m.put(20.0)
+    assert a.x == 10.0 && a.w == 70.0 && b.x == 90.0 && b.w == 70.0 && c.x == 170.0 && c.x + c.w == 311.0
+    let d = m.put(20.0)
+    assert d.y == 40.0 && d.w == 301.0 && m.piles[p].end() == 60.0
+}
+/// A list of 50 rows of 40 pixels in a window of 200.
+fn a_list(mut m: Menu) {
+    m.prepare()
+    m.top = 77
+    let a = m.area(500)
+    m.areas[a].seen = m.now
+    m.areas[a].z = Zone { x: 0.0, y: 100.0, w: 300.0, h: 200.0 }
+    m.areas[a].own = m.areas[a].z
+    m.areas[a].all = 2000.0
+    m.piles.push(pile_at(a.to_u32(), 0.0, 100.0 - m.areas[a].now, 300.0, 0.0))
+    for i in 0..50u64 { let z = m.put(40.0); let _ = m.knob(z, i, 0, false) }
+}
+test "a list follows the focus, the wheel and a finger" {
+    let m = a_menu()
+    a_list(mut m)
+    let _ = m.turn(BY_KEYS)
+    for i in 1..20u64 {
+        a_list(mut m)
+        let _ = m.turn(BY_KEYS)
+        a_list(mut m)
+        let _ = m.turn(Did { go_y: 1, ..BY_KEYS })
+        assert m.focus_tag == i
+    }
+    a_list(mut m)
+    let y = 100.0 + 19.0 * 40.0 - m.areas[1].now
+    assert y >= 100.0 && y + 40.0 <= 300.0
+    // The end, a page up, and the start.
+    let _ = m.turn(Did { end: 1, ..BY_KEYS })
+    a_list(mut m)
+    let _ = m.turn(BY_KEYS)
+    assert m.areas[1].now == 1800.0 && m.focus_tag == 49
+    a_list(mut m)
+    let _ = m.turn(Did { page: -1, ..BY_KEYS })
+    a_list(mut m)
+    let _ = m.turn(BY_KEYS)
+    assert m.areas[1].now == 1630.0 && m.focus_tag >= 44 && m.focus_tag <= 46
+    a_list(mut m)
+    let _ = m.turn(Did { end: -1, ..BY_KEYS })
+    a_list(mut m)
+    let _ = m.turn(BY_KEYS)
+    assert m.areas[1].now == 0.0 && m.focus_tag == 0
+    a_list(mut m)
+    let on = Did { x: 50.0, y: 250.0, ..NOTHING_DONE }
+    let _ = m.turn(Did { wheel: -1.0, ..on })
+    assert m.areas[1].now == 92.0
+    // A finger pulls it up, and no button is pressed.
+    let finger = Did { how: .Touch, down: true, ..on }
+    a_list(mut m)
+    let _ = m.turn(Did { went: true, ..finger })
+    assert m.held != 0
+    a_list(mut m)
+    let _ = m.turn(Did { y: 230.0, ..finger })
+    assert m.held == 0 && m.areas[1].now == 112.0
+    a_list(mut m)
+    let _ = m.turn(Did { y: 200.0, ..finger })
+    a_list(mut m)
+    let _ = m.turn(Did { y: 200.0, down: false, came: true, ..finger })
+    assert m.hit == 0 && m.areas[1].now > 142.0
+    for _ in 0..300u32 { a_list(mut m); let _ = m.turn(Did { how: .Touch, ..NOTHING_DONE }) }
+    assert m.areas[1].speed == 0.0 && m.areas[1].now < 1800.0
+}
+/// Two cells: the first one has a thing.
+fn two_cells(mut m: Menu) {
+    m.prepare()
+    m.top = 77
+    m.piles.push(pile_at(0, 0.0, 0.0, 300.0, 0.0))
+    let _ = m.knob(Zone { x: 0.0, y: 0.0, w: 50.0, h: 50.0 }, 3 << 32, CARRIES | IS_FULL, false)
+    let _ = m.knob(Zone { x: 60.0, y: 0.0, w: 50.0, h: 50.0 }, (4 << 32) | 7, CARRIES, false)
+}
+test "a thing goes from cell to cell with the mouse and with keys" {
+    let m = a_menu()
+    let want: Option<Carried> = .Some(Carried { from: 3, from_at: 0, to: .Some(4), to_at: 7, half: false })
+    two_cells(mut m)
+    let on = Did { x: 20.0, y: 20.0, ..NOTHING_DONE }
+    let _ = m.turn(Did { went: true, down: true, ..on })
+    two_cells(mut m)
+    let _ = m.turn(Did { down: true, x: 80.0, ..on })
+    assert m.load.on
+    two_cells(mut m)
+    let _ = m.turn(Did { came: true, x: 80.0, ..on })
+    assert m.carried == want && !m.load.on && m.hit == 0
+    // Beside everything it falls out of the bag.
+    two_cells(mut m)
+    let _ = m.turn(Did { went: true, down: true, ..on })
+    two_cells(mut m)
+    let _ = m.turn(Did { down: true, x: 800.0, ..on })
+    two_cells(mut m)
+    let _ = m.turn(Did { came: true, x: 800.0, ..on })
+    assert m.carried == .Some(Carried { from: 3, from_at: 0, to: .None, to_at: 0, half: false })
+    // Keys: take it, go to the right, put it down.
+    two_cells(mut m)
+    let _ = m.turn(BY_KEYS)
+    two_cells(mut m)
+    let _ = m.turn(Did { enter: true, ..BY_KEYS })
+    assert m.load.on && m.hit == 0
+    two_cells(mut m)
+    let _ = m.turn(Did { go_x: 1, ..BY_KEYS })
+    two_cells(mut m)
+    let _ = m.turn(Did { enter: true, ..BY_KEYS })
+    assert m.carried == want
+    // Back puts it down where it was, and does not close the menu.
+    two_cells(mut m)
+    m.focus = 0
+    let _ = m.turn(BY_KEYS)
+    two_cells(mut m)
+    let _ = m.turn(Did { enter: true, ..BY_KEYS })
+    two_cells(mut m)
+    let _ = m.turn(Did { back: true, ..BY_KEYS })
+    assert !m.load.on && !m.back && m.carried is .None
+}
+test "a menu without parts and a list without height do no harm" {
+    let m = a_menu()
+    for _ in 0..3u32 {
+        m.prepare()
+        m.top = 5
+        let _ = m.turn(Did { go_y: 1, enter: true, back: true, page: 1, end: 1, next: 1, wheel: 3.0, went: true, down: true, x: 5.0, y: 5.0, ..BY_KEYS })
+    }
+    assert m.back && m.focus == 0
+}

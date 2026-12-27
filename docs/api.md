@@ -511,6 +511,281 @@ fn Game.fingers(g: Game) -> Vec<Finger>
 fn Game.safe_area(g: Game) -> (f32, f32, f32, f32)
 ```
 
+## Menus
+
+```text
+/// How a button looks. Leave out what is fine as it is.
+struct Item {
+    /// The most important button of a menu. It has the accent colour, and the focus when the menu opens.
+    main: bool = false
+    /// The player cannot use it now.
+    off: bool = false
+    /// It is the chosen one, such as a row of a list.
+    on: bool = false
+    /// An image at its left side.
+    picture: Option<Image> = .None
+    align: Align = Align.Center
+    /// Text at its right side: a price, a number of players, a key.
+    note: str = ""
+    /// Its height in the unit of menus. 0 is the height of all buttons.
+    height: f32 = 0.0
+}
+
+/// The numbers that a slider can have.
+struct Range {
+    from: f32 = 0.0
+    to: f32 = 1.0
+    /// The way from one number to the next. 0 allows all numbers.
+    step: f32 = 0.0
+    /// What stands behind the number. A slider from 0 to 1 without a unit shows percent.
+    unit: str = ""
+}
+
+/// What a cell of a grid shows. Leave out what is fine as it is.
+struct Slot {
+    picture: Option<Image> = .None
+    tint: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
+    /// How many there are. 0 and 1 show no number.
+    count: u32 = 0
+    /// A small bar at the bottom, from 0 to 1. Less than 0 is no bar.
+    bar: f32 = -1.0
+    /// It is the chosen one.
+    on: bool = false
+    /// Nothing can be put here.
+    off: bool = false
+    /// The colour of its ground, such as for rare things. Clear is the usual one.
+    ground: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+}
+
+/// What the player did with a cell.
+struct Cell {
+    /// A click or a tap.
+    pressed: bool
+    /// The second mouse button, X, or a finger that rests on it.
+    second: bool
+    /// The mouse is over it, or it has the focus. Use it to show what the thing is.
+    hot: bool
+}
+
+/// How the menus look from now on.
+fn Game.menu_style(mut g: Game, s: Style)
+
+/// The sounds of the menus from now on.
+fn Game.menu_sounds(mut g: Game, s: MenuSounds)
+
+/// What the player used last: the mouse, keys, a gamepad or a finger.
+fn Game.hand(g: Game) -> Hand
+
+/// One unit of menus in the units of the game: 1/720 of the height of the picture, and more on a small screen, so that people can read it
+/// and a thumb finds the buttons.
+fn Game.menu_unit(g: Game) -> f32
+
+/// Whether the player wants to leave this menu: Escape, B, or the Back button of a phone. In a text field, and while the player carries
+/// something, it only ends that.
+fn Game.menu_back(g: Game) -> bool
+
+/// Whether a menu has the keys now, or the mouse or the finger is on one. The game should not walk or shoot then.
+fn Game.in_menu(g: Game) -> bool
+
+/// Draw an image with nine parts in a rectangle. The colour in use tints it.
+fn Game.patch(mut g: Game, p: Patch, x: f32, y: f32, w: f32, h: f32)
+
+/// Start a menu. Its parts stand under each other until `end_menu`. The title is its name too: a menu with another title is another menu, with its
+/// own focus. It can be empty.
+fn Game.begin_menu(mut g: Game, title: str, p: Panel)
+
+/// The menu is complete.
+fn Game.end_menu(mut g: Game)
+
+/// The next parts stand side by side. Each number is the weight of one part: `[1.0, 2.0]` gives the second one two thirds.
+fn Game.row(mut g: Game, parts: [f32])
+
+/// Start a column inside of a row: the next parts stand under each other in it, until `end_column`.
+fn Game.begin_column(mut g: Game)
+
+/// The column is complete.
+fn Game.end_column(mut g: Game)
+
+/// The next part stands in this rectangle of the picture, also outside of a menu: a button beside the map, a bar over the head of a foe.
+fn Game.at(mut g: Game, x: f32, y: f32, w: f32, h: f32)
+
+/// An empty place for the game's own drawing: x, y, width and height in the units of the game. `height` is in the unit of menus.
+fn Game.blank(mut g: Game, height: f32) -> (f32, f32, f32, f32)
+
+/// More space before the next part.
+fn Game.space(mut g: Game, height: f32)
+
+/// A thin line between two groups of parts.
+fn Game.divider(mut g: Game)
+
+/// A small title over a group of parts.
+fn Game.heading(mut g: Game, text: str)
+
+/// Text in as many lines as it needs.
+fn Game.label(mut g: Game, text: str)
+
+/// The same with its own place and colour.
+fn Game.label_as(mut g: Game, text: str, align: Align, c: Color)
+
+/// An image in the middle of the menu, this high.
+fn Game.picture(mut g: Game, i: Image, height: f32)
+
+/// A button. Returns true when the player pressed it.
+fn Game.button(mut g: Game, label: str) -> bool
+
+/// A button with more on it, such as the main button of a menu or a row of a list.
+fn Game.button_with(mut g: Game, label: str, i: Item) -> bool
+
+/// A switch. Returns true when the player changed it.
+fn Game.toggle(mut g: Game, label: str, mut on: bool) -> bool
+
+/// A slider for a number. Returns true in each frame in which the player changes it.
+fn Game.slider(mut g: Game, label: str, mut v: f32, r: Range) -> bool
+
+/// One of several words. Returns true when the player took another one.
+fn Game.choice(mut g: Game, label: str, all: [str], mut at: u64) -> bool
+
+/// The pages of a menu, side by side. Q and E or the shoulder buttons of a gamepad go from page to page. Returns true when another one opens.
+fn Game.tabs(mut g: Game, all: [str], mut at: u64) -> bool
+
+/// A bar for life, time or a download. `v` goes from 0 to 1.
+fn Game.bar(mut g: Game, label: str, v: f32, c: Color)
+
+/// A field for text, such as a name or an address, with at most `most` characters. A press on it starts writing. Returns true when the player
+/// is done with Enter.
+fn Game.field(mut g: Game, label: str, mut s: str, most: u64) -> bool
+
+/// Start a list that scrolls, this high. 0 takes the rest of a menu with a fixed height.
+fn Game.begin_list(mut g: Game, height: f32)
+
+/// The rows of a long list, `height` each. Draw only those from the first number up to the second one: the others are not in sight. A list
+/// with 100,000 rows then costs no more than a short one.
+fn Game.rows(mut g: Game, n: u64, height: f32) -> (u64, u64)
+
+/// The list is complete.
+fn Game.end_list(mut g: Game)
+
+/// Start a grid of cells, such as a bag. `bag` is its number, which `carried` tells. `size` is one cell in the unit of menus. 0 columns are as many as fit.
+fn Game.begin_cells(mut g: Game, bag: u32, columns: u64, size: f32)
+
+/// The next cell of the grid. The player can carry its thing to another cell: ask `carried` where it went.
+fn Game.cell(mut g: Game, s: Slot) -> Cell
+
+/// The grid is complete.
+fn Game.end_cells(mut g: Game)
+
+/// What the player carried from one cell to another in this frame. The game moves the thing in its own list.
+fn Game.carried(g: Game) -> Option<Carried>
+
+/// Show a short message at the top of the picture. It goes away after some seconds.
+fn Game.note(mut g: Game, text: str)
+
+/// The same with its own time and colour.
+fn Game.note_as(mut g: Game, text: str, seconds: f32, c: Color)
+
+/// Text beside the mouse or beside the part that has the focus, for this frame: what a thing is.
+fn Game.tip(mut g: Game, text: str)
+```
+
+## Menus: look and place
+
+```text
+/// What the player used last.
+enum Hand { Mouse, Keys, Pad, Touch }
+
+/// An image with nine parts, for a frame in each size: the corners stay as they are, and the rest is stretched.
+struct Patch {
+    image: Image
+    /// The width of its border, in pixels of the image.
+    edge: f32
+    /// How large the border is on the screen, against the image. In a menu, 1 grows with the menu.
+    size: f32 = 1.0
+    tint: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
+}
+
+/// How all menus look. Leave out what is fine as it is. Sizes are in the unit of menus, see `menu_unit`.
+struct Style {
+    /// The font of all text, and another one for titles. Their sizes do not count here.
+    font: Option<Font> = .None
+    title_font: Option<Font> = .None
+    /// Everything is this much larger. Give it to the player as a setting.
+    size: f32 = 1.0
+    /// The height of text, and of titles.
+    text: f32 = 17.0
+    title: f32 = 28.0
+    /// The height of a button, the space between two, and the space around all of them.
+    row: f32 = 46.0
+    gap: f32 = 8.0
+    pad: f32 = 26.0
+    /// How round corners are.
+    round: f32 = 11.0
+    /// Text, and text that is less important.
+    ink: Color = Color { r: 0.95, g: 0.945, b: 0.92 }
+    soft: Color = Color { r: 0.66, g: 0.68, b: 0.75 }
+    /// The colour that shows what is chosen, and the text on it.
+    accent: Color = Color { r: 0.965, g: 0.745, b: 0.42 }
+    on_accent: Color = Color { r: 0.10, g: 0.09, b: 0.12 }
+    /// The card behind a menu. A button on it, and one under the mouse. What is cut into it, such as a list.
+    card: Color = Color { r: 0.085, g: 0.098, b: 0.15, a: 0.95 }
+    button: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.065 }
+    button_hot: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.15 }
+    well: Color = Color { r: 0.0, g: 0.0, b: 0.02, a: 0.30 }
+    /// How dark the shadow of a card is.
+    shadow: f32 = 0.45
+    /// Images in place of the colours above.
+    card_image: Option<Patch> = .None
+    button_image: Option<Patch> = .None
+    button_hot_image: Option<Patch> = .None
+    cell_image: Option<Patch> = .None
+    /// Things move softly. Without it they are there at once.
+    motion: bool = true
+}
+
+/// The sounds of all menus.
+struct MenuSounds {
+    /// The focus goes to another button.
+    step: Option<Sound> = .None
+    press: Option<Sound> = .None
+    /// A switch, a slider or a choice changes.
+    change: Option<Sound> = .None
+    back: Option<Sound> = .None
+    volume: f32 = 1.0
+}
+
+/// Where a menu stands. Leave out what is fine as it is.
+struct Panel {
+    /// Its place in the picture: 0 is left or at the top, 0.5 is the middle, 1 is right or at the bottom.
+    x: f32 = 0.5
+    y: f32 = 0.5
+    /// Its size in the unit of menus. It is never wider than the screen. Without a height, it is as high as its content.
+    /// What does not fit on the screen scrolls.
+    width: f32 = 400.0
+    height: f32 = 0.0
+    /// The space to the sides of the screen.
+    margin: f32 = 24.0
+    /// How dark the picture behind it gets, from 0 to 1.
+    dim: f32 = 0.0
+    /// Draw a card behind it.
+    card: bool = true
+    /// Where its title stands.
+    align: Align = Align.Center
+    /// It is a part of the game's picture, and the game goes on: the mouse and fingers reach it, but keys and gamepads do not.
+    aside: bool = false
+}
+
+/// The player carried a thing from one cell to another, or out of the menu.
+struct Carried {
+    /// The number of the grid and of the cell that it comes from.
+    from: u32
+    from_at: u64
+    /// Where it goes to. This is `.None` if the player dropped it beside all menus.
+    to: Option<u32>
+    to_at: u64
+    /// The player took it with the second button: half of a pile, if the game wants that.
+    half: bool
+}
+```
+
 ## Sound
 
 ```text

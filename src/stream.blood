@@ -138,7 +138,7 @@ fn Stream.put_all(mut s: Stream, all: Vec<One>) needs { Host } {
     while at < all.len() {
         if s.few >= FEW { s.spill() }
         let n = least(FEW - s.few, all.len() - at)
-        for i in 0..n { s.ones[s.few + i] = all[at + i] }
+        let _ = std.slice.copy_from(mut s.ones[s.few..s.few + n], all[at..at + n])
         s.few += n
         at += n
     }

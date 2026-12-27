@@ -1,0 +1,105 @@
+/// What a menu costs for each frame: 500 parts, all in sight, and long lists.
+namespace bench.menu
+
+/// A menu of 500 parts of all kinds.
+fn many(mut g: b2d.Game, names: Vec<str>, mut values: Vec<f32>, mut on: Vec<bool>, mut picks: Vec<u64>, things: b2d.Image) needs { b2d.Host } {
+    g.begin_menu("Many", b2d.Panel { width: 1240.0, height: 712.0, margin: 2.0 })
+    for r in 0..40u64 {
+        g.row([1.0, 1.0, 1.0, 1.0, 1.0])
+        for c in 0..5u64 {
+            let i = r * 5 + c
+            match c {
+                0 => { let _ = g.button(names[i]) }
+                1 => { let _ = g.toggle(names[i], mut on[i]) }
+                2 => { let _ = g.slider(names[i], mut values[i], b2d.Range {}) }
+                3 => { let _ = g.button_with(names[i], b2d.Item { note: "4/16", align: .Left }) }
+                _ => { let _ = g.choice(names[i], ["Low", "High"], mut picks[i]) }
+            }
+        }
+    }
+    g.begin_cells(0, 60, 19.0)
+    for i in 0..300u64 { let _ = g.cell(b2d.Slot { picture: .Some(things), count: (i % 30).to_u32() }) }
+    g.end_cells()
+    g.end_menu()
+}
+
+/// 500 parts of one kind.
+fn same(mut g: b2d.Game, k: u64, names: Vec<str>, mut values: Vec<f32>, mut on: Vec<bool>, mut picks: Vec<u64>, things: b2d.Image) needs { b2d.Host } {
+    g.begin_menu("Same", b2d.Panel { width: 1240.0, height: 712.0, margin: 2.0 })
+    if k < 5 {
+        for r in 0..50u64 {
+            g.row([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+            for c in 0..8u64 {
+                let i = (r * 8 + c) % 200
+                match k {
+                    0 => { let _ = g.button(names[i]) }
+                    1 => { let _ = g.toggle(names[i], mut on[i]) }
+                    2 => { let _ = g.slider(names[i], mut values[i], b2d.Range {}) }
+                    3 => { let _ = g.choice(names[i], ["Low", "High"], mut picks[i]) }
+                    _ => { let _ = g.button("") }
+                }
+            }
+        }
+    } else {
+        g.begin_cells(0, 50, 22.0)
+        for i in 0..400u64 { let _ = g.cell(b2d.Slot { picture: if k == 5 { .None } else { .Some(things) }, count: if k == 7 { (i % 30).to_u32() + 2 } else { 0 } }) }
+        g.end_cells()
+    }
+    g.end_menu()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "bench", width: 1920, height: 1080, vsync: false })?
+        defer g.close()
+        std.sys.Stdio.write_out("${g.graphics()}\n")?
+        let names: Vec<str> = []
+        let values: Vec<f32> = []
+        let on: Vec<bool> = []
+        let picks: Vec<u64> = Vec.filled<u64>(200, 0)
+        for i in 0..200u32 { names.push("Part number $i"); values.push(0.5); on.push(i % 2 == 0) }
+        let things = g.make_image(16, 16, Vec.filled<u8>(1024, 200))
+        // All parts are in sight at this size.
+        g.menu_style(b2d.Style { row: 12.0, text: 8.0, title: 14.0, gap: 1.0, pad: 4.0 })
+        let kinds = ["button", "switch", "slider", "choice", "button without text", "empty cell", "cell with a picture", "cell with a picture and a number"]
+        for k in 0..11u64 {
+            let least: u64 = 1000000000
+            let (kept, n, f) = (0u64, 0u64, 0u64)
+            let all: Vec<u64> = Vec.with_capacity(300)
+            let start = std.perf.now_ns()
+            // The first half second is for the menu to open, and for the texts that b2d keeps.
+            while n < 300 {
+                let _ = g.next()
+                let h = std.perf.heap_allocs()
+                let t = std.perf.now_ns()
+                match k {
+                    0 => many(mut g, names, mut values, mut on, mut picks, things)
+                    1 => {
+                        if f % 4 == 0 { values[f % 200] = (f % 100).to_f32() * 0.01 }
+                        many(mut g, names, mut values, mut on, mut picks, things)
+                    }
+                    2 => {
+                        g.begin_menu("List", b2d.Panel { width: 600.0, height: 700.0 })
+                        g.begin_list(0.0)
+                        let (from, end) = g.rows(1000000, 12.0)
+                        for i in from..end { let _ = g.button(names[i % 200]) }
+                        g.end_list()
+                        g.end_menu()
+                    }
+                    _ => same(mut g, k - 3, names, mut values, mut on, mut picks, things)
+                }
+                let t = std.perf.now_ns() - t
+                f += 1
+                if std.perf.now_ns() - start < 500000000 { continue }
+                n += 1
+                if t < least { least = t }
+                all.push(t)
+                kept += std.perf.heap_allocs() - h
+            }
+            all.sort()
+            let q = g.stats()
+            let what = if k < 3 { ["500 parts", "500 parts, values change", "a list with a million rows"][k].clone() } else { "${kinds[k - 3]}: ${least / 400} ns each. 400 of them" }
+            std.sys.Stdio.write_out("$what: ${least / 1000} us at best, ${all[n / 2] / 1000} us in the middle, ${kept.to_f64() / n.to_f64()} allocations, ${q.quads} quads in ${q.draws} draws\n")?
+        }
+    }
+}

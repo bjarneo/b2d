@@ -203,8 +203,8 @@ fn Glass.holds(q: Glass, b: PadButton) -> bool {
     false
 }
 
-/// Whether the controls are on the screen now.
-fn Game.has_glass(g: Game) -> bool { g.glass.pad is .Some(_) && g.glass.used }
+/// Whether the controls are on the screen now. A menu that has the keys takes their place: every finger is free then.
+fn Game.has_glass(g: Game) -> bool { g.glass.pad is .Some(_) && g.glass.used && g.menu.top == 0 }
 
 /// The player took a real gamepad, or a key or the mouse of a computer: the controls go away until the next touch.
 /// A gamepad that only is there does not count. Some phones have a part that says that it is one.

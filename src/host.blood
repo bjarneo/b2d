@@ -198,6 +198,10 @@ pub shareable extern service Shim {
     fn hold(v: u64, on: i32) = "b2d_hold"
     fn pan(@ptr mut to: [i16], @ptr from: [i16], n: u64, left: f32, right: f32) = "b2d_pan"
     fn poll(mut e: Event) -> bool = "b2d_poll"
+    fn clipboard(mut to: [u8]) -> u64 = "b2d_clipboard"
+    fn type_at(window: u64, x: i32, y: i32, w: i32, h: i32) = "b2d_type_at"
+    fn act_frame() = "b2d_act_frame"
+    fn act(mut e: Event, w: i32, h: i32) -> bool = "b2d_act"
 }
 
 /// Box2D, in `native/physics.c`.
