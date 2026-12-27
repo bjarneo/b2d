@@ -71,6 +71,8 @@ pub struct Stream {
     /// The ring: its address, the part in use, and the quads in it that were not drawn yet.
     ring: u64
     buffer: u32
+    /// How OpenGL reads the quads.
+    vao: u32
     part: u64
     span: u64
     first: u64
@@ -114,7 +116,7 @@ pub struct Stream {
 fn Stream.new(es: bool) -> Stream {
     Stream {
         es
-        ones: Vec.filled<One>(FEW, ZERO), few: 0, ring: 0, buffer: 0, part: 0, span: 0, first: 0, head: 0, limit: 0, fences: [0; 4]
+        ones: Vec.filled<One>(FEW, ZERO), few: 0, ring: 0, buffer: 0, vao: 0, part: 0, span: 0, first: 0, head: 0, limit: 0, fences: [0; 4]
         slots: [Texture { id: 0, w: 1.0, h: 1.0 }; 16], n_slots: 0, sizes: 0, size_now: [0.0; 64], size_new: false, size_bufs: [], size_at: 0, groups: 0, known: [0; 64], known_slot: [0; 64], tex: 0, slot: 0
         blend: 0x10303, program: 0, keeping: false, kept: [], parts: [], drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
     }

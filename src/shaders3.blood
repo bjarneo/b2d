@@ -1,0 +1,306 @@
+/// The program that draws meshes. b2d makes a short one for each kind of mesh that a scene has: a small graphics chip needs that.
+namespace b2d
+
+/// The start of each shader. The same text works with both kinds of OpenGL, because `highp` means nothing to a PC.
+const HEAD3_45: str = "#version 450 core
+"
+const HEAD3_ES: str = "#version 310 es
+precision highp float;
+precision highp int;
+precision mediump sampler2D;
+precision mediump sampler2DShadow;
+"
+
+/// What a program can have. The game asks for the first ones with `Look`, and the scene for the others.
+const WITH_BONES: u32 = 1
+const WITH_IMAGE: u32 = 2
+const WITH_HOLES: u32 = 4
+const WITH_ADD: u32 = 8
+const WITH_CLEAR: u32 = 16
+const WITH_FINE: u32 = 32
+const WITH_GLITTER: u32 = 64
+const WITH_BACK: u32 = 128
+/// This one changes the depth, and not the program: a mark that lies on the ground.
+const ON_GROUND: u32 = 256
+const WITH_FOG: u32 = 1024
+const WITH_MIST: u32 = 2048
+const WITH_LAMPS: u32 = 4096
+const WITH_MAP: u32 = 8192
+const WITH_SOFT_MAP: u32 = 16384
+/// Only the depth, for the shadow map.
+const ONLY_DEPTH: u32 = 32768
+
+/// The names of these bits in the text of the shaders.
+const NAMES3: [(u32, str); 14] = [
+    (1, "BONES"), (2, "IMAGE"), (4, "HOLES"), (8, "ADD"), (16, "CLEAR"), (32, "FINE"), (64, "GLITTER"), (128, "BACK")
+    (1024, "FOG"), (2048, "MIST"), (4096, "LAMPS"), (8192, "MAP"), (16384, "SOFT_MAP"), (32768, "ONLY_DEPTH")
+]
+
+/// The numbers of a scene. They are the same for everything in it, so nothing has to change between two draws.
+const SCENE3: str = "layout(std140, binding = 2) uniform Scene {
+    highp mat4 to_screen;
+    highp vec4 eye;         // The camera, and the seconds.
+    highp vec4 sun_way;     // To the sun, and how far its light goes around things.
+    highp vec4 sun_light;
+    highp vec4 sky_light;
+    highp vec4 ground_light;
+    highp vec4 rim_light;
+    highp vec4 fog_color;
+    highp vec4 fog;         // Where it starts, 1 / its length, and how thick it gets.
+    highp vec4 mist;        // Where it ends above, 1 / its height, 1 / how deep it is.
+    highp vec4 right;       // The sides of the camera.
+    highp vec4 top;
+    highp vec4 lamp_at[4];  // The place, and 1 / its reach, squared.
+    highp vec4 lamp_light[4];
+    highp mat4 to_map;      // From the world to the shadow map.
+    highp vec4 map;         // How dark, 1 / the size of the map, and a small step away from the surface.
+};
+"
+
+/// Light that both shaders can work out.
+const LIGHT3: str = "
+#ifdef LAMPS
+vec3 b2d_lamps(vec3 at, vec3 n) {
+    vec3 all = vec3(0.0);
+    for (int i = 0; i < 4; i++) {
+        vec3 to = lamp_at[i].xyz - at;
+        float near = dot(to, to), k = max(1.0 - near * lamp_at[i].w, 0.0);
+        all += lamp_light[i].rgb * (k * k * max(dot(n, to) * inversesqrt(max(near, 1e-6)) * 0.8 + 0.2, 0.0));
+    }
+    return all;
+}
+#endif
+// The light of the sky and of the ground, and that of the sun.
+void b2d_light(vec3 at, vec3 n, vec4 look, out vec3 shade, out vec3 sunny) {
+    shade = mix(ground_light.rgb, sky_light.rgb, n.y * 0.5 + 0.5);
+#ifdef LAMPS
+    shade += b2d_lamps(at, n);
+#endif
+    shade = mix(shade, vec3(1.0), look.x);
+    float k = clamp((dot(n, sun_way.xyz) + sun_way.w) / (1.0 + sun_way.w), 0.0, 1.0);
+    sunny = sun_light.rgb * (k * (1.0 - look.x));
+}
+vec3 b2d_rim(vec3 n, vec3 to_eye, vec4 look) {
+    float k = 1.0 - max(dot(n, to_eye), 0.0);
+    return rim_light.rgb * (k * k * k * look.y);
+}
+"
+
+const VERTEX3: str = "
+layout(location = 0) in vec3 v_at;
+layout(location = 1) in vec4 v_normal;
+layout(location = 2) in vec2 v_uv;
+layout(location = 3) in vec4 v_color;
+#ifdef BONES
+layout(location = 4) in uvec4 v_bones;
+layout(location = 5) in vec4 v_pull;
+layout(std140, binding = 3) uniform Bones { highp vec4 bone[1023]; };
+layout(location = 11) in uvec2 i_part;
+#else
+// The part of a texture that the image is.
+layout(location = 11) in vec4 i_part;
+#endif
+// The matrix of this copy, row by row. Then its colour, and how it looks: glow, rim, gloss and glitter.
+layout(location = 6) in vec4 i_x;
+layout(location = 7) in vec4 i_y;
+layout(location = 8) in vec4 i_z;
+layout(location = 9) in vec4 i_color;
+layout(location = 10) in vec4 i_look;
+#ifndef ONLY_DEPTH
+out highp vec2 uv;
+out mediump vec4 tone;
+#ifdef MAP
+out highp vec3 on_map;
+#ifndef FINE
+out mediump vec3 sunny;
+#endif
+#endif
+#ifdef PLACES
+out highp vec3 at;
+out mediump vec3 normal;
+flat out mediump vec4 look_of;
+#endif
+#ifdef MIST
+out mediump float in_mist;
+#endif
+#elif defined(HOLES)
+out highp vec2 uv;
+#endif
+void main() {
+    vec4 p = vec4(v_at, 1.0);
+    vec3 n = v_normal.xyz;
+#ifdef BONES
+    uvec4 b = (v_bones + i_part.x) * 3u;
+    vec4 x = bone[b.x] * v_pull.x + bone[b.y] * v_pull.y + bone[b.z] * v_pull.z + bone[b.w] * v_pull.w;
+    vec4 y = bone[b.x + 1u] * v_pull.x + bone[b.y + 1u] * v_pull.y + bone[b.z + 1u] * v_pull.z + bone[b.w + 1u] * v_pull.w;
+    vec4 z = bone[b.x + 2u] * v_pull.x + bone[b.y + 2u] * v_pull.y + bone[b.z + 2u] * v_pull.z + bone[b.w + 2u] * v_pull.w;
+    p.xyz = vec3(dot(x, p), dot(y, p), dot(z, p));
+    n = vec3(dot(x.xyz, n), dot(y.xyz, n), dot(z.xyz, n));
+#endif
+    vec3 place = vec3(dot(i_x, p), dot(i_y, p), dot(i_z, p));
+    // A stretched surface leans the other way.
+    n /= max(i_x.xyz * i_x.xyz + i_y.xyz * i_y.xyz + i_z.xyz * i_z.xyz, vec3(1e-12));
+    n = normalize(vec3(dot(i_x.xyz, n), dot(i_y.xyz, n), dot(i_z.xyz, n)));
+#ifdef BEND
+    place = bend(place);
+#endif
+#if !defined(ONLY_DEPTH) || defined(HOLES)
+#ifdef BONES
+    uv = v_uv;
+#else
+    uv = i_part.xy + v_uv * (i_part.zw - i_part.xy);
+#endif
+#endif
+#ifndef ONLY_DEPTH
+    vec3 to_eye = normalize(eye.xyz - place);
+#ifdef BACK
+    if (dot(n, to_eye) < 0.0) n = -n;
+#endif
+    vec4 c = v_color * i_color;
+#ifdef FINE
+    tone = c;
+#else
+    vec3 shade, sun;
+    b2d_light(place, n, i_look, shade, sun);
+    vec3 rim = b2d_rim(n, to_eye, i_look);
+#ifdef MAP
+    tone = vec4((shade * c.rgb + rim) * c.a, c.a);
+    sunny = sun * c.rgb * c.a;
+#else
+    tone = vec4(((shade + sun) * c.rgb + rim) * c.a, c.a);
+#endif
+#endif
+#ifdef MAP
+    on_map = (to_map * vec4(place + n * map.z, 1.0)).xyz;
+#endif
+#ifdef PLACES
+    at = place;
+    normal = n;
+    look_of = i_look;
+#endif
+#ifdef MIST
+    in_mist = (mist.x - place.y) * mist.y;
+#endif
+#endif
+    gl_Position = to_screen * vec4(place, 1.0);
+}
+"
+
+const PIXEL3: str = "
+#ifdef ONLY_DEPTH
+#ifdef HOLES
+layout(binding = 17) uniform sampler2D b2d_image;
+in highp vec2 uv;
+void main() { if (texture(b2d_image, uv).a < 0.5) discard; }
+#else
+void main() {}
+#endif
+#else
+in highp vec2 uv;
+in mediump vec4 tone;
+#ifdef MAP
+in highp vec3 on_map;
+#ifndef FINE
+in mediump vec3 sunny;
+#endif
+layout(binding = 18) uniform highp sampler2DShadow b2d_map;
+// How much of the sun gets here.
+mediump float b2d_sun() {
+    vec2 from_middle = abs(on_map.xy - 0.5);
+    float edge = clamp((max(from_middle.x, from_middle.y) - 0.42) * 12.5, 0.0, 1.0);
+#ifdef SOFT_MAP
+    // Four soft looks beside each other make an edge of two pixels of the map, without a pattern.
+    vec2 d = vec2(map.y * 0.75, -map.y * 0.75);
+    float k = texture(b2d_map, on_map + vec3(d.xx, 0.0)) + texture(b2d_map, on_map + vec3(d.yy, 0.0)) + texture(b2d_map, on_map + vec3(d.xy, 0.0)) + texture(b2d_map, on_map + vec3(d.yx, 0.0));
+    k *= 0.25;
+#else
+    float k = texture(b2d_map, on_map);
+#endif
+    return 1.0 - (1.0 - k) * (1.0 - edge) * map.x;
+}
+#endif
+#ifdef PLACES
+in highp vec3 at;
+in mediump vec3 normal;
+flat in mediump vec4 look_of;
+#endif
+#ifdef MIST
+in mediump float in_mist;
+#endif
+#ifdef IMAGE
+layout(binding = 17) uniform sampler2D b2d_image;
+#endif
+layout(location = 0) out mediump vec4 result;
+#ifdef GLITTER
+layout(binding = 19) uniform mediump sampler2D b2d_grain;
+// Grains of snow that throw the sun back. Each grain has its own direction, so another one shines when the camera moves.
+mediump float b2d_glitter(highp float far, vec3 to_eye) {
+    // The grains keep their size in the picture: far away, one of them stands for many.
+    highp float k = exp2(floor(log2(max(far, 1.0) * 0.35)));
+    mediump vec3 g = texture(b2d_grain, at.xz * (0.45 / k)).rgb * 2.0 - 1.0;
+    mediump float s = max(dot(g, normalize(sun_way.xyz + to_eye)), 0.0);
+    s *= s; s *= s; s *= s;
+    return min(s * s * 6.0, 1.0) * clamp(1.3 - far * 0.008, 0.0, 1.0);
+}
+#endif
+#ifdef OWN
+vec4 b2d_own(vec4 c);
+#endif
+void main() {
+    mediump vec4 c = vec4(1.0);
+#ifdef IMAGE
+    c = texture(b2d_image, uv);
+#ifdef HOLES
+    if (c.a * tone.a < 0.5) discard;
+    c.rgb /= c.a;
+#endif
+#endif
+#if defined(FINE) || defined(GLITTER)
+    vec3 to_eye = normalize(eye.xyz - at);
+#endif
+    mediump float sun_here = 1.0;
+#ifdef MAP
+    sun_here = b2d_sun();
+#endif
+#ifdef FINE
+    vec3 n = normalize(normal), shade, sun;
+    b2d_light(at, n, look_of, shade, sun);
+    // The light that a smooth surface throws back.
+    float gloss = max(dot(n, normalize(sun_way.xyz + to_eye)), 0.0);
+    gloss *= gloss; gloss *= gloss; gloss *= gloss; gloss *= gloss; gloss *= gloss;
+    vec3 more = b2d_rim(n, to_eye, look_of) + sun_light.rgb * (gloss * look_of.z * sun_here * step(0.0, dot(n, sun_way.xyz)));
+    c = vec4(c.rgb * tone.rgb * (shade + sun * sun_here) + more * c.a, c.a) * vec4(vec3(tone.a), tone.a);
+#elif defined(MAP)
+    c = vec4(c.rgb * (tone.rgb + sunny * sun_here), c.a * tone.a);
+#else
+    c *= tone;
+#endif
+    highp float far = 1.0 / gl_FragCoord.w;
+#ifdef GLITTER
+    c.rgb += sun_light.rgb * (b2d_glitter(far, to_eye) * look_of.w * sun_here);
+#endif
+#ifdef OWN
+    c = b2d_own(c);
+#endif
+#ifdef FOG
+    mediump float f = clamp((far - fog.x) * fog.y, 0.0, 1.0);
+    f = f * f * (3.0 - 2.0 * f) * fog.z;
+#ifdef MIST
+    f = 1.0 - (1.0 - f) * (1.0 - clamp(in_mist, 0.0, 1.0) * clamp(far * mist.z, 0.0, 1.0));
+#endif
+#ifdef ADD
+    c.rgb *= 1.0 - f;
+#else
+    c.rgb = mix(c.rgb, fog_color.rgb * c.a, f);
+#endif
+#endif
+#ifdef ADD
+    result = vec4(c.rgb, 0.0);
+#elif defined(CLEAR)
+    result = c;
+#else
+    result = vec4(c.rgb, 1.0);
+#endif
+}
+#endif
+"

@@ -20,6 +20,10 @@ pub struct Setup {
     vsync: bool = true
     resizable: bool = true
     fullscreen: bool = false
+    /// Give the window a depth buffer. A game that draws 3D on the window is quicker with it. A 2D game does not need it.
+    depth: bool = false
+    /// Smooth the edges of meshes on the window: 4 is good, and 0 is off. It works only with `depth`.
+    samples: i32 = 0
 }
 
 /// How the picture fits the window.
@@ -125,6 +129,8 @@ pub linear struct Game {
     priv work: f64
     priv took: f64
     priv most: f32
+    /// What 3D needs. It is empty until the first scene.
+    priv stage: Stage
 }
 
 const STILL: Mat = Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: 0.0, y: 0.0, scale: 1.0, angle: 0.0, even: true }
@@ -177,7 +183,7 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let g = Game {
         s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], clouds: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), glass: Glass.new(), set: move set
         window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, clipped: false, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
-        work: 0.0, took: 0.0, most: 0.0, frames: 0, shot: move shot, shot_frame, film, film_w, film_h, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
+        work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), frames: 0, shot: move shot, shot_frame, film, film_w, film_h, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
     g.glass.phone = Shim.phone()
     g.glass.used = g.glass.phone
@@ -191,14 +197,19 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
 /// then there is no window either: a window belongs to one kind of OpenGL.
 fn open_window(set: Setup, flags: u64, version: i32) -> (u64, u64) needs { Host } fails { Error } {
     let _ = Sdl.attribute(0x5, 1)
-    let _ = Sdl.attribute(0x6, 0)
+    let _ = Sdl.attribute(0x6, if set.depth { 24 } else { 0 })
+    let smooth = set.depth && set.samples > 1
+    let _ = Sdl.attribute(0xD, if smooth { 1 } else { 0 })
+    let _ = Sdl.attribute(0xE, if smooth { set.samples } else { 0 })
     let _ = Sdl.attribute(0x7, 0)
     let _ = Sdl.attribute(0x11, version / 10)
     let _ = Sdl.attribute(0x12, version % 10)
     // The core profile, or OpenGL ES.
     let _ = Sdl.attribute(0x14, if version == 31 { 4 } else { 1 })
     // b2d checks what it asks of OpenGL, so the driver does not have to.
-    let _ = Sdl.attribute(0x19, 1)
+    let check = Shim.check()
+    let _ = Sdl.attribute(0x13, if check { 1 } else { 0 })
+    let _ = Sdl.attribute(0x19, if check { 0 } else { 1 })
     let window = Shim.window(std.bytes.of_str(set.title), set.width, set.height, flags)
     if window == 0 {
         // Some systems look for the driver when the window opens.
@@ -211,7 +222,10 @@ fn open_window(set: Setup, flags: u64, version: i32) -> (u64, u64) needs { Host 
         let minor: i32 = 0
         Gl.get_integer(0x821B, mut major)
         Gl.get_integer(0x821C, mut minor)
-        if major * 10 + minor >= version { return (window, context) }
+        if major * 10 + minor >= version {
+            if check { Shim.check_start() }
+            return (window, context)
+        }
         let _ = Sdl.destroy_context(context)
     }
     Sdl.destroy_window(window)
@@ -224,9 +238,8 @@ fn Stream.start(mut s: Stream) needs { Host } {
     Gl.blend_func(1, 0x0303)
     Gl.pixel_store(0x0CF5, 1)
     Gl.pixel_store(0x0D05, 1)
-    let vao: u32 = 0
-    Gl.new_vaos(1, mut vao)
-    Gl.bind_vao(vao)
+    Gl.new_vaos(1, mut s.vao)
+    Gl.bind_vao(s.vao)
     s.make(PART_FIRST)
     Gl.new_buffers(1, mut s.groups)
     Gl.buffer_base(UNIFORM, 1, s.groups)
@@ -259,15 +272,17 @@ fn Stream.start(mut s: Stream) needs { Host } {
 
 /// Compile the program with this end of its pixel shader.
 fn make_program(end: str, es: bool) -> u32 needs { Host } fails { Error } {
-    let log: [u8; 2048] = [0; 2048]
-    let n: i32 = 0
     let head = if es { HEAD_ES } else { HEAD_45 }
     let from = if es { FROM_FIELDS } else { FROM_LIST }
-    let first = "${head}${BATCH}${from}${VERTEX}"
-    let v = Shim.shader(0x8B31, std.bytes.of_str(first), mut log, mut n)
+    build_program("${head}${BATCH}${from}${VERTEX}", "${head}${PIXEL_HEAD}${end}")?
+}
+/// Compile a program from the text of its two shaders.
+fn build_program(vertex: str, pixel: str) -> u32 needs { Host } fails { Error } {
+    let log: [u8; 2048] = [0; 2048]
+    let n: i32 = 0
+    let v = Shim.shader(0x8B31, std.bytes.of_str(vertex), mut log, mut n)
     if v == 0 { fail .BadShader { why: said(log, n.to_u64()) } }
-    let source = "${head}${PIXEL_HEAD}${end}"
-    let f = Shim.shader(0x8B30, std.bytes.of_str(source), mut log, mut n)
+    let f = Shim.shader(0x8B30, std.bytes.of_str(pixel), mut log, mut n)
     if f == 0 {
         Gl.delete_shader(v)
         fail .BadShader { why: said(log, n.to_u64()) }
@@ -333,7 +348,7 @@ fn Game.begin(mut g: Game) needs { Host } {
     g.no_shader()
     let c = g.set.background
     Gl.clear_color(c.r * c.a, c.g * c.a, c.b * c.a, c.a)
-    Gl.clear(0x4000)
+    Gl.clear(g.stage.wipe())
     g.m = g.base
     g.stack.clear()
     g.type.next_frame()
@@ -404,7 +419,11 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
         g.s.was_draws = g.s.draws
         g.s.drawn = 0
         g.s.draws = 0
-        assert g.target.fbo == 0
+        g.stage.was_drawn = g.stage.drawn
+        g.stage.was_draws = g.stage.draws
+        g.stage.drawn = 0
+        g.stage.draws = 0
+        assert g.target.fbo == 0 && !g.stage.open
         let _ = Sdl.swap(g.window)
         if g.s.es { Shim.crates_frame() }
         g.frames += 1
@@ -463,9 +482,12 @@ pub struct Stats {
     work: f32
     /// The milliseconds from the picture before it to this one.
     took: f32
+    /// The triangles of all scenes in 3D, and their orders to the graphics card. `quads` and `draws` do not count them.
+    triangles: u64
+    draws_3d: u64
 }
 /// What the last frame cost.
-pub fn Game.stats(g: Game) -> Stats { Stats { quads: g.s.was_drawn, draws: g.s.was_draws, work: g.work.to_f32(), took: g.took.to_f32() } }
+pub fn Game.stats(g: Game) -> Stats { Stats { quads: g.s.was_drawn, draws: g.s.was_draws, work: g.work.to_f32(), took: g.took.to_f32(), triangles: g.stage.was_drawn, draws_3d: g.stage.was_draws } }
 
 /// Show at most this many frames in a second, to save power. 0 follows the display.
 pub fn Game.frame_rate(mut g: Game, most: f32) { g.most = if most < 1.0 { 0.0 } else { std.f32.min(most, 900.0) } }

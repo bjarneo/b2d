@@ -1,0 +1,257 @@
+/// Ground from a grid of heights: hills, slopes and fields.
+namespace b2d
+
+/// A grid of heights. The game writes into it, asks it for heights, and `make_ground` shows it.
+pub struct Heights {
+    /// How many points it has in the direction of x, and in the direction of z.
+    w: u32
+    d: u32
+    /// How far it is from one point to the next.
+    cell: f32
+    /// Where its first point is.
+    x: f32
+    z: f32
+    /// The height of each point, row by row: the point (i, j) is number `j * w + i`.
+    at: Vec<f32>
+    /// The colour of each point, from `Color.bits`.
+    colors: Vec<u32>
+}
+
+/// Flat ground with `w` by `d` points, and with its middle at (0, 0).
+pub fn Heights.new(w: u32, d: u32, cell: f32) -> Heights {
+    assert w > 1 && d > 1 && cell > 0.0
+    let n = w.to_u64() * d.to_u64()
+    Heights { w, d, cell, x: (w - 1).to_f32() * cell * -0.5, z: (d - 1).to_f32() * cell * -0.5, at: Vec.filled<f32>(n, 0.0), colors: Vec.filled<u32>(n, WHITE) }
+}
+/// Give each point its height: `heights.fill { x, z => b2d.noise(x * 0.1, z * 0.1, 7) * 5.0 }`.
+pub fn Heights.fill(mut h: Heights, f: (f32, f32) -> f32) {
+    for j in 0..h.d { for i in 0..h.w { h.at[(j * h.w + i).to_u64()] = f(h.x + i.to_f32() * h.cell, h.z + j.to_f32() * h.cell) } }
+}
+/// Give each point its colour. The function gets the point and the direction that stands on the ground.
+pub fn Heights.paint(mut h: Heights, f: (V3, V3) -> Color) {
+    for j in 0..h.d { for i in 0..h.w { h.colors[(j * h.w + i).to_u64()] = pack(f(h.point(i, j), h.lean(i, j))) } }
+}
+/// The point (i, j) of the grid.
+pub fn Heights.point(h: Heights, i: u32, j: u32) -> V3 { V3 { x: h.x + i.to_f32() * h.cell, y: h.at[(j * h.w + i).to_u64()], z: h.z + j.to_f32() * h.cell } }
+/// The direction that stands on the ground at the point (i, j) of the grid.
+pub fn Heights.lean(h: Heights, i: u32, j: u32) -> V3 {
+    let (l, r) = (if i > 0 { i - 1 } else { 0 }, std.num.min(i + 1, h.w - 1))
+    let (b, f) = (if j > 0 { j - 1 } else { 0 }, std.num.min(j + 1, h.d - 1))
+    let row = j * h.w
+    let dx = (h.at[(row + r).to_u64()] - h.at[(row + l).to_u64()]) / ((r - l).to_f32() * h.cell)
+    let dz = (h.at[(f * h.w + i).to_u64()] - h.at[(b * h.w + i).to_u64()]) / ((f - b).to_f32() * h.cell)
+    v3(-dx, 1.0, -dz).unit()
+}
+/// The cell under a place, and where in the cell it is, from 0 to 1. A place outside belongs to the edge.
+fn Heights.find(h: Heights, x: f32, z: f32) -> (u32, u32, f32, f32) {
+    let u = std.f32.min(std.f32.max((x - h.x) / h.cell, 0.0), (h.w - 1).to_f32())
+    let v = std.f32.min(std.f32.max((z - h.z) / h.cell, 0.0), (h.d - 1).to_f32())
+    let (i, j) = (std.num.min(u.to_u32(), h.w - 2), std.num.min(v.to_u32(), h.d - 2))
+    (i, j, u - i.to_f32(), v - j.to_f32())
+}
+/// The height of the ground at a place. It is the height that you see: a thing at this height stands on the ground.
+pub fn Heights.height(h: Heights, x: f32, z: f32) -> f32 {
+    let (i, j, u, v) = h.find(x, z)
+    let k = (j * h.w + i).to_u64()
+    let (a, d, b, c) = (h.at[k], h.at[k + 1], h.at[k + h.w.to_u64()], h.at[k + h.w.to_u64() + 1])
+    if v >= u { a + (b - a) * v + (c - b) * u } else { a + (d - a) * u + (c - d) * v }
+}
+/// The direction that stands on the ground at a place. It changes softly from place to place.
+pub fn Heights.normal(h: Heights, x: f32, z: f32) -> V3 {
+    let (i, j, u, v) = h.find(x, z)
+    h.lean(i, j).mix(h.lean(i + 1, j), u).mix(h.lean(i, j + 1).mix(h.lean(i + 1, j + 1), u), v).unit()
+}
+/// Whether a place lies over the grid.
+pub fn Heights.has(h: Heights, x: f32, z: f32) -> bool { x >= h.x && z >= h.z && x <= h.x + (h.w - 1).to_f32() * h.cell && z <= h.z + (h.d - 1).to_f32() * h.cell }
+
+/// Where a ray hits the ground first, up to `far` away.
+pub fn Heights.hit(h: Heights, r: Ray, far: f32) -> Option<Hit> {
+    let long = r.way.len()
+    if long == 0.0 { return .None }
+    let ray = Ray { from: r.from, way: r.way.mul(1.0 / long) }
+    // Count in cells, and go from one cell to the next one that the ray crosses.
+    let (px, pz) = ((ray.from.x - h.x) / h.cell, (ray.from.z - h.z) / h.cell)
+    let (dx, dz) = (ray.way.x / h.cell, ray.way.z / h.cell)
+    let (wide, deep) = ((h.w - 1).to_f32(), (h.d - 1).to_f32())
+    let (near, end) = Ray { from: v3(px, 0.0, pz), way: v3(dx, 0.0, dz) }.through(Box3 { middle: v3(wide * 0.5, 0.0, deep * 0.5), half: v3(wide * 0.5, 1.0, deep * 0.5) })
+    let last = std.f32.min(end, far)
+    let t = near
+    let i = std.f32.min(std.f32.max(std.f32.floor(px + dx * t), 0.0), wide - 1.0)
+    let j = std.f32.min(std.f32.max(std.f32.floor(pz + dz * t), 0.0), deep - 1.0)
+    while t <= last && i >= 0.0 && j >= 0.0 && i < wide && j < deep {
+        // Where the ray leaves this cell.
+        let tx = if dx > 0.0 { (i + 1.0 - px) / dx } else if dx < 0.0 { (i - px) / dx } else { 1.0e30 }
+        let tz = if dz > 0.0 { (j + 1.0 - pz) / dz } else if dz < 0.0 { (j - pz) / dz } else { 1.0e30 }
+        let out = std.f32.min(tx, tz)
+        let (a, b) = (i.to_u32(), j.to_u32())
+        let (p, q, s, e) = (h.point(a, b), h.point(a, b + 1), h.point(a + 1, b + 1), h.point(a + 1, b))
+        let (y0, y1) = (ray.from.y + ray.way.y * t, ray.from.y + ray.way.y * std.f32.min(out, last))
+        if std.f32.min(y0, y1) <= std.f32.max(std.f32.max(p.y, q.y), std.f32.max(s.y, e.y)) + 0.001 {
+            let k = ray.triangle(p, q, s)
+            let m = ray.triangle(p, s, e)
+            let first = if k >= 0.0 && (m < 0.0 || k <= m) { k } else { m }
+            if first >= 0.0 {
+                if first > far { return .None }
+                let n = if first == k { q.sub(p).cross(s.sub(p)) } else { s.sub(p).cross(e.sub(p)) }
+                return .Some(Hit { at: ray.from.plus(ray.way, first), normal: n.unit(), far: first })
+            }
+        }
+        if tx <= tz { i += if dx > 0.0 { 1.0 } else { -1.0 } } else { j += if dz > 0.0 { 1.0 } else { -1.0 } }
+        // A ray straight down never leaves its cell.
+        if out >= 1.0e30 { break }
+        t = std.f32.max(out, t)
+    }
+    .None
+}
+
+/// A part of the ground as a shape: `n` by `m` cells from the point (i, j). With a `step` of 2, it takes only every second point.
+/// `tile` is how much ground the image covers. `skirt` lets a wall hang down from the edges, so that no gap shows beside a part with another step.
+pub fn Heights.shape(h: Heights, i: u32, j: u32, n: u32, m: u32, step: u32, tile: f32, skirt: f32) -> Shape3 {
+    let s = Shape3 {}
+    let (last_i, last_j) = (std.num.min(i + n, h.w - 1), std.num.min(j + m, h.d - 1))
+    if last_i <= i || last_j <= j || step == 0 { return s }
+    // The last row is always there, also when the step does not fit.
+    let (across, down) = ((last_i - i + step - 1) / step, (last_j - j + step - 1) / step)
+    for b in 0..down + 1 { for a in 0..across + 1 {
+        let _ = s.point(h.vertex(std.num.min(i + a * step, last_i), std.num.min(j + b * step, last_j), tile))
+    } }
+    s.net(0, across, down)
+    if skirt <= 0.0 { return s }
+    // Around the edge, with the ground on the left.
+    let edge: Vec<u32> = []
+    let row = across + 1
+    for b in 0..down { edge.push(b * row) }
+    for a in 0..across { edge.push(down * row + a) }
+    for b in 0..down { edge.push((down - b) * row + across) }
+    for a in 0..across { edge.push(across - a) }
+    let first = s.points.len().to_u32()
+    for k in edge {
+        let v = s.points[k.to_u64()]
+        v.y -= skirt
+        s.points.push(v)
+    }
+    for k in 0..edge.len() {
+        let next = (k + 1) % edge.len()
+        s.face(edge[k], first + k.to_u32(), first + next.to_u32())
+        s.face(edge[k], first + next.to_u32(), edge[next])
+    }
+    s
+}
+fn Heights.vertex(h: Heights, i: u32, j: u32, tile: f32) -> Vertex {
+    let p = h.point(i, j)
+    corner(p, h.lean(i, j), p.x / tile, p.z / tile, h.colors[(j * h.w + i).to_u64()])
+}
+
+/// How to show ground. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Tiles {
+    /// How much ground the image of the look covers.
+    tile: f32 = 4.0
+    /// The ground is in pieces of this many cells, and b2d skips pieces that are not in the picture.
+    piece: u32 = 32
+    /// Farther away than this, a piece has a quarter of its triangles. At each double distance, it has a quarter again.
+    fine: f32 = 120.0
+}
+
+/// Ground on the graphics card. `g.ground` draws it.
+pub struct Ground { priv pieces: Vec<Piece>, priv fine: f32 }
+/// A piece of ground: from all of its triangles to few of them.
+@derive(Copy)
+struct Piece { box: Box3, forms: [Mesh; 4] }
+
+/// Bring a grid of heights to the graphics card.
+pub fn Game.make_ground(mut g: Game, h: Heights, look: Look, how: Tiles) -> Ground needs { Host } {
+    assert how.piece > 0
+    let pieces: Vec<Piece> = []
+    let j: u32 = 0
+    while j + 1 < h.d {
+        let i: u32 = 0
+        while i + 1 < h.w {
+            let forms: [Mesh; 4] = [Mesh { at: 0 }; 4]
+            let step: u32 = 1
+            for k in 0..4u64 {
+                // Small pieces have fewer forms.
+                if k > 0 && step * 2 > how.piece { forms[k] = forms[k - 1]; continue }
+                if k > 0 { step *= 2 }
+                forms[k] = g.make_mesh(h.shape(i, j, how.piece, how.piece, step, how.tile, h.cell * step.to_f32()), look)
+            }
+            pieces.push(Piece { box: g.mesh_box(forms[0]), forms })
+            i += how.piece
+        }
+        j += how.piece
+    }
+    Ground { pieces: move pieces, fine: how.fine }
+}
+/// Draw the ground.
+pub fn Game.ground(mut g: Game, ground: Ground) {
+    assert g.stage.open
+    let eye = g.stage.camera.eye
+    for p in ground.pieces {
+        let far = std.f32.max(p.box.middle.far(eye) - p.box.reach(), 0.0)
+        let k: u64 = if far < ground.fine { 0 } else if far < ground.fine * 2.0 { 1 } else if far < ground.fine * 4.0 { 2 } else { 3 }
+        g.mesh(p.forms[k], Place3 {})
+    }
+}
+/// Give the memory of the ground back.
+pub fn Game.free_ground(mut g: Game, move ground: Ground) needs { Host } {
+    for p in ground.pieces { for m in p.forms { g.free_mesh(m) } }
+}
+
+test "heights between the points" {
+    let h = Heights.new(11, 21, 2.0)
+    h.fill { x, z => x * 0.5 + z * 0.25 + 3.0 }
+    assert close(h.x, -10.0) && close(h.z, -20.0) && close(h.height(1.3, 2.7), 0.65 + 0.675 + 3.0)
+    // Outside, it is the height of the edge.
+    assert close(h.height(100.0, 0.0), 8.0) && h.has(9.0, 19.0) && !h.has(11.0, 0.0)
+    assert near3(h.normal(3.0, 3.0), v3(-0.5, 1.0, -0.25).unit())
+    let r = Random.new(3)
+    h.fill { x, z => noise(x * 0.3, z * 0.3, 5) * 6.0 }
+    for _ in 0..300u32 {
+        let (x, z) = (r.range(-9.9, 9.9), r.range(-19.9, 19.9))
+        let y = h.height(x, z)
+        let .Some(down) = h.hit(Ray { from: v3(x, 50.0, z), way: v3(0.0, -3.0, 0.0) }, 100.0) else {
+            assert false
+            return
+        }
+        assert std.f32.abs(down.at.y - y) < 0.001 && close(down.far, 50.0 - y)
+    }
+}
+test "a ray finds the same ground as all triangles together" {
+    let h = Heights.new(17, 13, 1.5)
+    h.fill { x, z => noise(x * 0.4, z * 0.4, 9) * 7.0 }
+    let all = h.shape(0, 0, 100, 100, 1, 1.0, 0.0)
+    let r = Random.new(11)
+    let hits: u32 = 0
+    for _ in 0..600u32 {
+        let ray = Ray { from: v3(r.range(-20.0, 20.0), r.range(0.0, 9.0), r.range(-20.0, 20.0)), way: v3(r.range(-1.0, 1.0), r.range(-0.4, 0.2), r.range(-1.0, 1.0)).unit() }
+        let (a, b) = (h.hit(ray, 1000.0), all.hit(Place3 {}, ray))
+        if a is .Some(p) {
+            hits += 1
+            let .Some(q) = b else {
+                assert false
+                return
+            }
+            assert std.f32.abs(p.far - q.far) < 0.01
+        } else { assert b is .None }
+    }
+    assert hits > 100 && hits < 600
+}
+test "ground in pieces" {
+    let h = Heights.new(33, 20, 1.0)
+    h.fill { x, z => x }
+    let s = h.shape(0, 0, 32, 32, 1, 4.0, 0.0)
+    assert s.order.len() == 32 * 19 * 6 && near3(s.bounds().half, v3(16.0, 16.0, 9.5))
+    // Every second point, and the last row though it does not fit.
+    let t = h.shape(0, 0, 32, 32, 2, 4.0, 0.0)
+    assert t.order.len() == 16 * 10 * 6 && near3(t.bounds().half, v3(16.0, 16.0, 9.5))
+    let k = h.shape(8, 8, 8, 8, 1, 4.0, 1.0)
+    assert k.order.len() == 8 * 8 * 6 + 32 * 6
+    // The walls look to the outside.
+    for i in 128..k.order.len() / 3 {
+        let (a, b, c) = (k.points[k.order[i * 3].to_u64()].at(), k.points[k.order[i * 3 + 1].to_u64()].at(), k.points[k.order[i * 3 + 2].to_u64()].at())
+        let out = b.sub(a).cross(c.sub(a))
+        let from = a.sub(k.bounds().middle)
+        assert out.x * from.x + out.z * from.z >= -0.0001
+    }
+    assert h.shape(32, 0, 8, 8, 1, 4.0, 1.0).order.len() == 0
+}

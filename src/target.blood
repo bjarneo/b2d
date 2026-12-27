@@ -17,6 +17,7 @@ fn Game.aim(mut g: Game, t: Target) needs { Host } {
     g.target = t
     Gl.bind_fbo(0x8D40, t.fbo)
     Gl.viewport(0, 0, t.w, t.h)
+    g.stage.look_at(t.fbo)
     g.tell_view()
 }
 
@@ -64,7 +65,7 @@ pub fn Game.clear(mut g: Game, c: Color) needs { Host } {
     assert !g.s.keeping
     g.s.submit()
     Gl.clear_color(c.r * c.a, c.g * c.a, c.b * c.a, c.a)
-    Gl.clear(0x4000)
+    Gl.clear(if g.clipped { 0x4000 } else { g.stage.wipe() })
 }
 
 /// Only draw inside this rectangle from now on. It follows the transform, but it does not turn.
