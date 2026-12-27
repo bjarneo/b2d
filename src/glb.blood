@@ -6,101 +6,6 @@ namespace b2d
 @derive(Show)
 enum Flaw { Because { why: str } }
 
-// What the text of a file can say. The names are those of the format.
-@derive(std.Json)
-struct GltfFile {
-    scene: Option<u64>
-    scenes: Option<Vec<GltfScene>>
-    nodes: Option<Vec<GltfNode>>
-    meshes: Option<Vec<GltfMesh>>
-    materials: Option<Vec<GltfMaterial>>
-    textures: Option<Vec<GltfTexture>>
-    images: Option<Vec<GltfImage>>
-    samplers: Option<Vec<GltfSampler>>
-    skins: Option<Vec<GltfSkin>>
-    animations: Option<Vec<GltfAnimation>>
-    accessors: Option<Vec<GltfAccessor>>
-    bufferViews: Option<Vec<GltfView>>
-    buffers: Option<Vec<GltfBuffer>>
-    extensionsRequired: Option<Vec<str>>
-}
-@derive(std.Json)
-struct GltfScene { name: Option<str>, nodes: Option<Vec<u64>> }
-@derive(std.Json)
-struct GltfNode { name: Option<str>, children: Option<Vec<u64>>, mesh: Option<u64>, skin: Option<u64>, matrix: Option<Vec<f32>>, translation: Option<Vec<f32>>, rotation: Option<Vec<f32>>, scale: Option<Vec<f32>>, weights: Option<Vec<f32>>, extensions: Option<GltfNodeMore> }
-@derive(std.Json)
-struct GltfNodeMore { EXT_mesh_gpu_instancing: Option<GltfMany>, KHR_node_visibility: Option<GltfShown> }
-@derive(std.Json)
-struct GltfMany { attributes: GltfPlaces }
-@derive(std.Json)
-struct GltfPlaces { TRANSLATION: Option<u64>, ROTATION: Option<u64>, SCALE: Option<u64> }
-@derive(std.Json)
-struct GltfShown { visible: Option<bool> }
-@derive(std.Json)
-struct GltfMesh { primitives: Vec<GltfPart>, weights: Option<Vec<f32>>, extras: Option<std.json.Value> }
-@derive(std.Json)
-struct GltfPart { attributes: GltfFields, indices: Option<u64>, material: Option<u64>, mode: Option<u64>, targets: Option<Vec<GltfFields>>, extensions: Option<GltfPartMore> }
-@derive(std.Json)
-struct GltfPartMore { KHR_draco_mesh_compression: Option<GltfNothing> }
-@derive(std.Json)
-struct GltfFields { POSITION: Option<u64>, NORMAL: Option<u64>, TEXCOORD_0: Option<u64>, TEXCOORD_1: Option<u64>, COLOR_0: Option<u64>, JOINTS_0: Option<u64>, WEIGHTS_0: Option<u64>, JOINTS_1: Option<u64>, WEIGHTS_1: Option<u64> }
-@derive(std.Json)
-struct GltfMaterial { name: Option<str>, pbrMetallicRoughness: Option<GltfPaint>, normalTexture: Option<GltfSlot>, occlusionTexture: Option<GltfSlot>, emissiveTexture: Option<GltfSlot>, emissiveFactor: Option<Vec<f32>>, alphaMode: Option<str>, alphaCutoff: Option<f32>, doubleSided: Option<bool>, extensions: Option<GltfMore> }
-@derive(std.Json)
-struct GltfPaint { baseColorFactor: Option<Vec<f32>>, baseColorTexture: Option<GltfSlot>, metallicFactor: Option<f32>, roughnessFactor: Option<f32>, metallicRoughnessTexture: Option<GltfSlot> }
-@derive(std.Json)
-struct GltfSlot { index: u64, texCoord: Option<u64>, scale: Option<f32>, strength: Option<f32>, extensions: Option<GltfSlotMore> }
-@derive(std.Json)
-struct GltfSlotMore { KHR_texture_transform: Option<GltfShift> }
-@derive(std.Json)
-struct GltfShift { offset: Option<Vec<f32>>, rotation: Option<f32>, scale: Option<Vec<f32>>, texCoord: Option<u64> }
-@derive(std.Json)
-struct GltfMore { KHR_materials_unlit: Option<GltfNothing>, KHR_materials_emissive_strength: Option<GltfStrength>, KHR_materials_pbrSpecularGlossiness: Option<GltfOldPaint>, KHR_materials_transmission: Option<GltfGlass>, KHR_materials_volume: Option<GltfInside> }
-@derive(std.Json)
-struct GltfStrength { emissiveStrength: Option<f32> }
-@derive(std.Json)
-struct GltfOldPaint { diffuseFactor: Option<Vec<f32>>, diffuseTexture: Option<GltfSlot>, glossinessFactor: Option<f32> }
-@derive(std.Json)
-struct GltfGlass { transmissionFactor: Option<f32> }
-@derive(std.Json)
-struct GltfInside { thicknessFactor: Option<f32>, attenuationColor: Option<Vec<f32>> }
-@derive(std.Json)
-struct GltfNothing { x: Option<bool> }
-@derive(std.Json)
-struct GltfTexture { source: Option<u64>, sampler: Option<u64>, extensions: Option<GltfTextureMore> }
-@derive(std.Json)
-struct GltfTextureMore { EXT_texture_webp: Option<GltfSource> }
-@derive(std.Json)
-struct GltfSource { source: Option<u64> }
-@derive(std.Json)
-struct GltfImage { bufferView: Option<u64>, uri: Option<str> }
-@derive(std.Json)
-struct GltfSampler { magFilter: Option<u64>, wrapS: Option<u64>, wrapT: Option<u64> }
-@derive(std.Json)
-struct GltfSkin { joints: Vec<u64>, inverseBindMatrices: Option<u64> }
-@derive(std.Json)
-struct GltfAnimation { name: Option<str>, channels: Vec<GltfChannel>, samplers: Vec<GltfCurve> }
-@derive(std.Json)
-struct GltfChannel { sampler: u64, target: GltfAim }
-@derive(std.Json)
-struct GltfAim { node: Option<u64>, path: str }
-@derive(std.Json)
-struct GltfCurve { input: u64, output: u64, interpolation: Option<str> }
-@derive(std.Json)
-struct GltfAccessor { bufferView: Option<u64>, byteOffset: Option<u64>, componentType: u64, count: u64, @std.Json(rename: "type") form: str, normalized: Option<bool>, sparse: Option<GltfSparse> }
-@derive(std.Json)
-struct GltfSparse { count: u64, indices: GltfSparsePart, values: GltfSparsePart }
-@derive(std.Json)
-struct GltfSparsePart { bufferView: u64, byteOffset: Option<u64>, componentType: Option<u64> }
-@derive(std.Json)
-struct GltfView { buffer: u64, byteOffset: Option<u64>, byteLength: u64, byteStride: Option<u64>, extensions: Option<GltfViewMore> }
-@derive(std.Json)
-struct GltfViewMore { KHR_meshopt_compression: Option<GltfPacked>, EXT_meshopt_compression: Option<GltfPacked> }
-@derive(std.Json)
-struct GltfPacked { buffer: u64, byteOffset: Option<u64>, byteLength: u64, byteStride: u64, count: u64, mode: str, filter: Option<str> }
-@derive(std.Json)
-struct GltfBuffer { uri: Option<str>, byteLength: u64 }
-
 /// A file with its text and its numbers.
 struct Glb {
     all: GltfFile
@@ -163,7 +68,7 @@ fn open_glb(move bytes: Vec<u8>) -> Glb fails { Flaw } {
         while at < n && (bytes[at] == 32 || (bytes[at] >= 9 && bytes[at] <= 13)) { at += 1 }
         if at >= n || bytes[at] != 0x7B { fail .Because { why: "it is not a .glb file" } }
     }
-    let all = try { std.json.decode_bytes<GltfFile>(bytes[first..last])? } catch { e => fail .Because { why: "its text is broken: ${e.format()}" } }
+    let all = read_words(bytes[first..last])?
     if all.extensionsRequired is .Some(need) { for name in need { if !understood(name) { fail .Because { why: "it needs ${name}, which b2d does not read${other_way(name)}" } } } }
     let (no_nodes, no_meshes, no_materials): (Vec<GltfNode>, Vec<GltfMesh>, Vec<GltfMaterial>) = ([], [], [])
     let (nodes, meshes, materials) = (std.mem.take(mut all.nodes) ?? no_nodes, std.mem.take(mut all.meshes) ?? no_meshes, std.mem.take(mut all.materials) ?? no_materials)

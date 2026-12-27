@@ -257,6 +257,24 @@ fn square_with(m: Maker, material: str) -> Piece3 fails { Flaw } {
     let d = small(m, "'nodes':[{'mesh':0}],'meshes':[{'primitives':[{'attributes':{'POSITION':0},'mode':6,'material':0}]}],'materials':[{${material}}]")?
     std.mem.replace(mut d.pieces[0], Piece3 { shape: Shape3 {}, pulls: [], joint: 0, skin: 0, surface: Surface3 {}, keys: [], moves: [] })
 }
+test "the text of a file" {
+    let m = Maker.new()
+    let _ = m.floats("VEC3", SQUARE)
+    let text = "'nodes':[{'mesh':0,'translation':[1,2,3],'x':{'y':[1,{}]}}],'meshes':[{'name':null,'extras':'nothing','primitives':[{'attributes':{'POSITION':0},'mode':6}]}]"
+    assert small(m, text)?.shape().bounds().middle.y == 2.5
+    // Some programs write whole numbers with a point.
+    assert small(m, text.replace("'mode':6", "'mode':6.0"))?.shape().order.len() == 6
+    for (from, to, why) in [
+        ("[1,2,3]", "[1,'2',3]", "translation needs numbers"), ("[1,2,3]", "[1,2]", "a place needs 3 numbers"), ("[1,2,3]", "5", "translation needs a list"), ("[1,2,3]", "[1,2,3,4,5,6,7,8,9,1,2,3,4,5,6,7,8]", "translation needs a list of no more than 16 numbers")
+        ("[1,2,3]", "[1,2,1e39]", "without an end"), ("[1,2,3]", "[1,2,3", "its text is broken"), ("'mode':6", "'mode':-6", "mode needs a whole number"), ("'mode':6", "'mode':6.5", "mode needs a whole number"), ("'mesh':0", "'mesh':true", "mesh needs a whole number")
+        ("{'POSITION':0}", "[]", "attributes needs an object"), ("'attributes':{'POSITION':0},", "", "attributes needs a value"), ("'meshes':[", "'meshes':[1,", "meshes needs objects"), ("'meshes':[", "'meshes':{'a':[", "its text is broken"), ("'nodes':[", "'scenes':3,'nodes':[", "scenes needs a list")
+    ] {
+        let is = why_not(m.file(text.replace(from, to)))
+        assert (if is.contains(why) { "" } else { "${to}: ${is}" }) == ""
+    }
+    // Lists inside of lists without an end stop at a depth.
+    assert why_not(m.file("${text},'deep':${"[".repeat(100000)}")).contains("its text is broken")
+}
 test "materials" {
     let m = Maker.new()
     let _ = m.floats("VEC3", SQUARE)

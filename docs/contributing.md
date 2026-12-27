@@ -34,7 +34,7 @@ sh tests/run.sh
 | `src/shaders3.blood` | The programs for scenes. b2d compiles each one when a scene needs it for the first time |
 | `src/shape3.blood`, `ground.blood`, `coat.blood` | Shapes, ground from heights, and textures |
 | `src/many.blood`, `trail.blood`, `weather.blood`, `shadow.blood` | Copies, trails, sky and snow, shadows |
-| `src/glb.blood`, `src/packed.blood` | The outside of `.glb` and `.gltf` files: text, lists of numbers, and packed numbers |
+| `src/words.blood`, `src/glb.blood`, `src/packed.blood` | The outside of `.glb` and `.gltf` files: the text, lists of numbers, and packed numbers |
 | `src/draft.blood` | Makes parts, materials, skeletons and clips out of such a file, without the graphics card |
 | `src/tidy.blood` | Equal corners, the order of triangles, and whether a shape is closed |
 | `src/model.blood` | Models on the graphics card, and figures with bones |

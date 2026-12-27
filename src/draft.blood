@@ -128,10 +128,10 @@ pub struct Reading {
     scene: str = ""
 }
 
-fn three_of(v: Option<Vec<f32>>, other: V3) -> V3 fails { Flaw } {
+fn three_of(v: Option<Few>, other: V3) -> V3 fails { Flaw } {
     let .Some(k) = v else { return other }
-    if k.len() != 3 { fail .Because { why: "a place needs 3 numbers" } }
-    let to = v3(k[0], k[1], k[2])
+    if k.n != 3 { fail .Because { why: "a place needs 3 numbers" } }
+    let to = v3(k.v[0], k.v[1], k.v[2])
     if !to.is_real() { fail .Because { why: "a place has a number without an end" } }
     to
 }
@@ -140,17 +140,17 @@ fn seen_light(x: f32) -> f32 { if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else
 
 fn GltfNode.limb(n: GltfNode) -> Limb fails { Flaw } {
     if n.matrix is .Some(m) {
-        if m.len() != 16 { fail .Because { why: "a matrix needs 16 numbers" } }
-        for x in m { if !(std.f32.abs(x) < 1.0e18) { fail .Because { why: "a matrix has a number without an end" } } }
+        if m.n != 16 { fail .Because { why: "a matrix needs 16 numbers" } }
+        for x in m.v { if !(std.f32.abs(x) < 1.0e18) { fail .Because { why: "a matrix has a number without an end" } } }
         let to = Mat4.none()
-        for i in 0..16u64 { to.m[i] = m[i] }
+        for i in 0..16u64 { to.m[i] = m.v[i] }
         return to.limb()
     }
     let turn = Turn {}
     if n.rotation is .Some(r) {
-        if r.len() != 4 { fail .Because { why: "a turn needs 4 numbers" } }
-        for x in r { if !(std.f32.abs(x) < 1.0e6) { fail .Because { why: "a turn has a number without an end" } } }
-        turn = Turn { x: r[0], y: r[1], z: r[2], w: r[3] }.unit()
+        if r.n != 4 { fail .Because { why: "a turn needs 4 numbers" } }
+        for x in r.v { if !(std.f32.abs(x) < 1.0e6) { fail .Because { why: "a turn has a number without an end" } } }
+        turn = Turn { x: r.v[0], y: r.v[1], z: r.v[2], w: r.v[3] }.unit()
     }
     Limb { at: three_of(n.translation, V3 {})?, turn, size: three_of(n.scale, v3(1.0, 1.0, 1.0))? }
 }
@@ -347,7 +347,7 @@ fn Glb.read_keys(g: Glb, node: GltfNode, mut d: Draft) -> u32 fails { Flaw } {
     let to = d.keys.len().to_u32()
     for i in 0..n {
         let name = "${i}"
-        if g.meshes[m].extras is .Some(more) { if more.get_view("targetNames") is .Some(names) { if names is .List { items } { if i < items.len() { if items[i].as_str() is .Some(s) { name = s } } } } }
+        if i < g.meshes[m].names.len() && !g.meshes[m].names[i].is_empty() { name = g.meshes[m].names[i].clone() }
         let much = 0.0f32
         if node.weights is .Some(w) { if i < w.len() { much = w[i] } } else if g.meshes[m].weights is .Some(w) { if i < w.len() { much = w[i] } }
         if !(std.f32.abs(much) < 1.0e6) { fail .Because { why: "a shape key has a number without an end" } }
@@ -572,8 +572,8 @@ fn GltfSlot.cut(s: GltfSlot) -> Cut3 fails { Flaw } {
     let .Some(shift) = more.KHR_texture_transform else { return to }
     if shift.texCoord is .Some(k) { to.set = k }
     let (x, y, w, h) = (0.0f32, 0.0f32, 1.0f32, 1.0f32)
-    if shift.offset is .Some(o) { if o.len() != 2 { fail .Because { why: "a place on an image needs 2 numbers" } }; x = o[0]; y = o[1] }
-    if shift.scale is .Some(o) { if o.len() != 2 { fail .Because { why: "a place on an image needs 2 numbers" } }; w = o[0]; h = o[1] }
+    if shift.offset is .Some(o) { if o.n != 2 { fail .Because { why: "a place on an image needs 2 numbers" } }; x = o.v[0]; y = o.v[1] }
+    if shift.scale is .Some(o) { if o.n != 2 { fail .Because { why: "a place on an image needs 2 numbers" } }; w = o.v[0]; h = o.v[1] }
     let (sin, cos) = std.f32.sin_cos(shift.rotation ?? 0.0)
     to.u = v3(cos * w, sin * h, x)
     to.v = v3(-sin * w, cos * h, y)
@@ -588,23 +588,23 @@ fn Glb.surface(g: Glb, m: GltfMaterial, how: Reading, desk: Desk, mut d: Draft) 
     let color = [1.0f32, 1.0, 1.0, 1.0]
     let fine = how.look.fine
     let paint = m.pbrMetallicRoughness
-    let factor: Option<Vec<f32>> = .None
+    let factor: Option<Few> = .None
     if paint is .Some(p) {
-        factor = p.baseColorFactor.clone()
+        factor = p.baseColorFactor
         s.metal = p.metallicFactor ?? 1.0
         s.rough = p.roughnessFactor ?? 1.0
     } else { s.metal = 1.0 }
     let strength = 1.0f32
     if m.extensions is .Some(more) {
         if more.KHR_materials_pbrSpecularGlossiness is .Some(old) {
-            if factor.is_none() { factor = old.diffuseFactor.clone() }
+            if factor.is_none() { factor = old.diffuseFactor }
             if paint.is_none() { s.metal = 0.0; s.rough = 1.0 - (old.glossinessFactor ?? 1.0) }
         }
         if more.KHR_materials_emissive_strength is .Some(k) { strength = k.emissiveStrength ?? 1.0 }
     }
     if factor is .Some(c) {
-        if c.len() != 4 { fail .Because { why: "a colour needs 4 numbers" } }
-        for k in 0..4u64 { color[k] = if k < 3 { seen_light(c[k]) } else { std.f32.min(std.f32.max(c[k], 0.0), 1.0) } }
+        if c.n != 4 { fail .Because { why: "a colour needs 4 numbers" } }
+        for k in 0..4u64 { color[k] = if k < 3 { seen_light(c.v[k]) } else { std.f32.min(std.f32.max(c.v[k], 0.0), 1.0) } }
     }
     if m.name is .Some(name) { for dye in how.dyes { if dye.name.eq(name) { color = [dye.color.r, dye.color.g, dye.color.b, dye.color.a] } } }
     s.metal = std.f32.min(std.f32.max(s.metal, 0.0), 1.0)
@@ -619,7 +619,7 @@ fn Glb.surface(g: Glb, m: GltfMaterial, how: Reading, desk: Desk, mut d: Draft) 
         glass = std.f32.min(std.f32.max(t.transmissionFactor ?? 0.0, 0.0), 1.0)
         if glass > 0.1 && mode != 1 { s.cover = .Clear; color[3] *= 1.0 - glass * 0.7 }
         // Thick glass has the colour that its inside leaves over.
-        if glass > 0.1 { if more.KHR_materials_volume is .Some(v) { if (v.thicknessFactor ?? 0.0f32) > 0.0 { if v.attenuationColor is .Some(c) { if c.len() == 3 { for k in 0..3u64 { color[k] *= seen_light(c[k]) } } } } } }
+        if glass > 0.1 { if more.KHR_materials_volume is .Some(v) { if (v.thicknessFactor ?? 0.0f32) > 0.0 { if v.attenuationColor is .Some(c) { if c.n == 3 { for k in 0..3u64 { color[k] *= seen_light(c.v[k]) } } } } } }
     } }
     let cut = Cut3 {}
     let base = Picture3 { raw: NO_PART, how: Coat {}, across: 0x2901, down: 0x2901, full: false, alpha: 1.0, shine: NO_PART, shine_color: V3 {}, flat: WHITE }

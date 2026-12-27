@@ -1,0 +1,200 @@
+/// What the text of a `.glb` or `.gltf` file can say. The text becomes a tree one time, and then each struct takes its fields from it.
+/// The names are those of the format. A field of the wrong kind is an error that names it, and fields that b2d does not know stay out.
+namespace b2d
+
+/// A short list of numbers, such as a place or a matrix. It lies inside its struct, so it needs no memory of its own.
+@derive(Copy)
+struct Few { n: u64, v: [f32; 16] }
+
+fn broken(key: str, needs: str) -> Flaw { .Because { why: "its text is broken: ${key} needs ${needs}" } }
+/// A field that has to be there.
+fn must<T>(key: str, move v: Option<T>) -> T fails { Flaw } { if move v is .Some(k) { k } else { fail broken(key, "a value") } }
+
+/// A place in the tree.
+@derive(Copy)
+struct Said { n: std.json.DocNode }
+fn Said.part(s: Said, key: str) -> Option<Said> from { s } { if s.n.get(key) is .Some(n) { if n.is_null() { .None } else { .Some(Said { n }) } } else { .None } }
+/// A whole number. Some programs write 5.0 for 5.
+fn Said.as_whole(s: Said) -> Option<u64> {
+    if s.n.as_u64() is .Some(k) { return .Some(k) }
+    if s.n.as_f64() is .Some(k) { if k >= 0.0 && k < 9.0e15 && std.f64.floor(k) == k { return .Some(k.to_u64()) } }
+    .None
+}
+fn Said.whole(s: Said, key: str) -> Option<u64> fails { Flaw } {
+    let .Some(n) = s.part(key) else { return .None }
+    let .Some(k) = n.as_whole() else { fail broken(key, "a whole number") }
+    .Some(k)
+}
+fn Said.must_whole(s: Said, key: str) -> u64 fails { Flaw } { must(key, s.whole(key)?)? }
+fn Said.real(s: Said, key: str) -> Option<f32> fails { Flaw } {
+    let .Some(n) = s.part(key) else { return .None }
+    let .Some(k) = n.n.as_f64() else { fail broken(key, "a number") }
+    .Some(k.to_f32())
+}
+fn Said.flag(s: Said, key: str) -> Option<bool> fails { Flaw } {
+    let .Some(n) = s.part(key) else { return .None }
+    let .Some(k) = n.n.as_bool() else { fail broken(key, "true or false") }
+    .Some(k)
+}
+fn Said.words(s: Said, key: str) -> Option<str> fails { Flaw } {
+    let .Some(n) = s.part(key) else { return .None }
+    let .Some(k) = n.n.as_str() else { fail broken(key, "a text") }
+    .Some(k)
+}
+fn Said.must_words(s: Said, key: str) -> str fails { Flaw } { must(key, s.words(key)?)? }
+fn Said.few(s: Said, key: str) -> Option<Few> fails { Flaw } {
+    let .Some(n) = s.part(key) else { return .None }
+    if !n.n.is_array() || n.n.len() > 16 { fail broken(key, "a list of no more than 16 numbers") }
+    let to = Few { n: 0, v: [0.0; 16] }
+    let list = n.n.elems()
+    while list.next(n.n) is .Some(v) {
+        let .Some(k) = v.as_f64() else { fail broken(key, "numbers") }
+        to.v[to.n] = k.to_f32()
+        to.n += 1
+    }
+    .Some(to)
+}
+/// A list of things, with a function that makes one of them.
+fn Said.each<T>(s: Said, key: str, of: |Said| -> T from {} fails E) -> Option<Vec<T>> fails { Flaw, E } {
+    let .Some(n) = s.part(key) else { return .None }
+    if !n.n.is_array() { fail broken(key, "a list") }
+    let to: Vec<T> = Vec.with_capacity(n.n.len())
+    let list = n.n.elems()
+    while list.next(n.n) is .Some(v) { to.push(of(Said { n: v })?) }
+    .Some(to)
+}
+fn Said.wholes(s: Said, key: str) -> Option<Vec<u64>> fails { Flaw } { s.each(key, |v| v.as_whole() ?? fail broken(key, "whole numbers"))? }
+fn Said.reals(s: Said, key: str) -> Option<Vec<f32>> fails { Flaw } { s.each(key, |v| (v.n.as_f64() ?? fail broken(key, "numbers")).to_f32())? }
+fn Said.all_words(s: Said, key: str) -> Option<Vec<str>> fails { Flaw } { s.each(key, |v| v.n.as_str() ?? fail broken(key, "texts"))? }
+fn Said.many<T>(s: Said, key: str, of: |Said| -> T from {} fails E) -> Option<Vec<T>> fails { Flaw, E } {
+    s.each(key, |v| { if !v.n.is_object() { fail broken(key, "objects") }; of(v)? })?
+}
+fn Said.one<T>(s: Said, key: str, of: |Said| -> T from {} fails E) -> Option<T> fails { Flaw, E } {
+    let .Some(n) = s.part(key) else { return .None }
+    if !n.n.is_object() { fail broken(key, "an object") }
+    .Some(of(n)?)
+}
+/// Names that a program put beside the format. Anything else there is no mistake.
+fn Said.names(s: Said, key: str) -> Vec<str> {
+    let to: Vec<str> = []
+    if s.part(key) is .Some(n) {
+        let list = n.n.elems()
+        while list.next(n.n) is .Some(v) { to.push(v.as_str() ?? "") }
+    }
+    to
+}
+fn read_words(bytes: [u8]) -> GltfFile fails { Flaw } {
+    let tree = try { std.json.Doc.parse_bytes(bytes)? } catch { e => fail .Because { why: "its text is broken: ${e.format()}" } }
+    GltfFile.of(Said { n: tree.root() })?
+}
+
+struct GltfFile {
+    scene: Option<u64>
+    scenes: Option<Vec<GltfScene>>
+    nodes: Option<Vec<GltfNode>>
+    meshes: Option<Vec<GltfMesh>>
+    materials: Option<Vec<GltfMaterial>>
+    textures: Option<Vec<GltfTexture>>
+    images: Option<Vec<GltfImage>>
+    samplers: Option<Vec<GltfSampler>>
+    skins: Option<Vec<GltfSkin>>
+    animations: Option<Vec<GltfAnimation>>
+    accessors: Option<Vec<GltfAccessor>>
+    bufferViews: Option<Vec<GltfView>>
+    buffers: Option<Vec<GltfBuffer>>
+    extensionsRequired: Option<Vec<str>>
+}
+fn GltfFile.of(n: Said) -> GltfFile fails { Flaw } {
+    GltfFile {
+        scene: n.whole("scene")?
+        scenes: n.many("scenes", GltfScene.of)?
+        nodes: n.many("nodes", GltfNode.of)?
+        meshes: n.many("meshes", GltfMesh.of)?
+        materials: n.many("materials", GltfMaterial.of)?
+        textures: n.many("textures", GltfTexture.of)?
+        images: n.many("images", GltfImage.of)?
+        samplers: n.many("samplers", GltfSampler.of)?
+        skins: n.many("skins", GltfSkin.of)?
+        animations: n.many("animations", GltfAnimation.of)?
+        accessors: n.many("accessors", GltfAccessor.of)?
+        bufferViews: n.many("bufferViews", GltfView.of)?
+        buffers: n.many("buffers", GltfBuffer.of)?
+        extensionsRequired: n.all_words("extensionsRequired")?
+    }
+}
+struct GltfScene { name: Option<str>, nodes: Option<Vec<u64>> }
+fn GltfScene.of(n: Said) -> GltfScene fails { Flaw } { GltfScene { name: n.words("name")?, nodes: n.wholes("nodes")? } }
+struct GltfNode { name: Option<str>, children: Option<Vec<u64>>, mesh: Option<u64>, skin: Option<u64>, matrix: Option<Few>, translation: Option<Few>, rotation: Option<Few>, scale: Option<Few>, weights: Option<Vec<f32>>, extensions: Option<GltfNodeMore> }
+fn GltfNode.of(n: Said) -> GltfNode fails { Flaw } { GltfNode { name: n.words("name")?, children: n.wholes("children")?, mesh: n.whole("mesh")?, skin: n.whole("skin")?, matrix: n.few("matrix")?, translation: n.few("translation")?, rotation: n.few("rotation")?, scale: n.few("scale")?, weights: n.reals("weights")?, extensions: n.one("extensions", GltfNodeMore.of)? } }
+struct GltfNodeMore { EXT_mesh_gpu_instancing: Option<GltfMany>, KHR_node_visibility: Option<GltfShown> }
+fn GltfNodeMore.of(n: Said) -> GltfNodeMore fails { Flaw } { GltfNodeMore { EXT_mesh_gpu_instancing: n.one("EXT_mesh_gpu_instancing", GltfMany.of)?, KHR_node_visibility: n.one("KHR_node_visibility", GltfShown.of)? } }
+struct GltfMany { attributes: GltfPlaces }
+fn GltfMany.of(n: Said) -> GltfMany fails { Flaw } { GltfMany { attributes: must("attributes", n.one("attributes", GltfPlaces.of)?)? } }
+struct GltfPlaces { TRANSLATION: Option<u64>, ROTATION: Option<u64>, SCALE: Option<u64> }
+fn GltfPlaces.of(n: Said) -> GltfPlaces fails { Flaw } { GltfPlaces { TRANSLATION: n.whole("TRANSLATION")?, ROTATION: n.whole("ROTATION")?, SCALE: n.whole("SCALE")? } }
+struct GltfShown { visible: Option<bool> }
+fn GltfShown.of(n: Said) -> GltfShown fails { Flaw } { GltfShown { visible: n.flag("visible")? } }
+struct GltfMesh { primitives: Vec<GltfPart>, weights: Option<Vec<f32>>, names: Vec<str> }
+fn GltfMesh.of(n: Said) -> GltfMesh fails { Flaw } { GltfMesh { primitives: must("primitives", n.many("primitives", GltfPart.of)?)?, weights: n.reals("weights")?, names: match n.part("extras") { .Some(more) => more.names("targetNames"), .None => [] } } }
+struct GltfPart { attributes: GltfFields, indices: Option<u64>, material: Option<u64>, mode: Option<u64>, targets: Option<Vec<GltfFields>>, extensions: Option<GltfPartMore> }
+fn GltfPart.of(n: Said) -> GltfPart fails { Flaw } { GltfPart { attributes: must("attributes", n.one("attributes", GltfFields.of)?)?, indices: n.whole("indices")?, material: n.whole("material")?, mode: n.whole("mode")?, targets: n.many("targets", GltfFields.of)?, extensions: n.one("extensions", GltfPartMore.of)? } }
+struct GltfPartMore { KHR_draco_mesh_compression: Option<GltfNothing> }
+fn GltfPartMore.of(n: Said) -> GltfPartMore fails { Flaw } { GltfPartMore { KHR_draco_mesh_compression: n.one("KHR_draco_mesh_compression", GltfNothing.of)? } }
+struct GltfFields { POSITION: Option<u64>, NORMAL: Option<u64>, TEXCOORD_0: Option<u64>, TEXCOORD_1: Option<u64>, COLOR_0: Option<u64>, JOINTS_0: Option<u64>, WEIGHTS_0: Option<u64>, JOINTS_1: Option<u64>, WEIGHTS_1: Option<u64> }
+fn GltfFields.of(n: Said) -> GltfFields fails { Flaw } { GltfFields { POSITION: n.whole("POSITION")?, NORMAL: n.whole("NORMAL")?, TEXCOORD_0: n.whole("TEXCOORD_0")?, TEXCOORD_1: n.whole("TEXCOORD_1")?, COLOR_0: n.whole("COLOR_0")?, JOINTS_0: n.whole("JOINTS_0")?, WEIGHTS_0: n.whole("WEIGHTS_0")?, JOINTS_1: n.whole("JOINTS_1")?, WEIGHTS_1: n.whole("WEIGHTS_1")? } }
+struct GltfMaterial { name: Option<str>, pbrMetallicRoughness: Option<GltfPaint>, normalTexture: Option<GltfSlot>, occlusionTexture: Option<GltfSlot>, emissiveTexture: Option<GltfSlot>, emissiveFactor: Option<Few>, alphaMode: Option<str>, alphaCutoff: Option<f32>, doubleSided: Option<bool>, extensions: Option<GltfMore> }
+fn GltfMaterial.of(n: Said) -> GltfMaterial fails { Flaw } { GltfMaterial { name: n.words("name")?, pbrMetallicRoughness: n.one("pbrMetallicRoughness", GltfPaint.of)?, normalTexture: n.one("normalTexture", GltfSlot.of)?, occlusionTexture: n.one("occlusionTexture", GltfSlot.of)?, emissiveTexture: n.one("emissiveTexture", GltfSlot.of)?, emissiveFactor: n.few("emissiveFactor")?, alphaMode: n.words("alphaMode")?, alphaCutoff: n.real("alphaCutoff")?, doubleSided: n.flag("doubleSided")?, extensions: n.one("extensions", GltfMore.of)? } }
+struct GltfPaint { baseColorFactor: Option<Few>, baseColorTexture: Option<GltfSlot>, metallicFactor: Option<f32>, roughnessFactor: Option<f32>, metallicRoughnessTexture: Option<GltfSlot> }
+fn GltfPaint.of(n: Said) -> GltfPaint fails { Flaw } { GltfPaint { baseColorFactor: n.few("baseColorFactor")?, baseColorTexture: n.one("baseColorTexture", GltfSlot.of)?, metallicFactor: n.real("metallicFactor")?, roughnessFactor: n.real("roughnessFactor")?, metallicRoughnessTexture: n.one("metallicRoughnessTexture", GltfSlot.of)? } }
+struct GltfSlot { index: u64, texCoord: Option<u64>, scale: Option<f32>, strength: Option<f32>, extensions: Option<GltfSlotMore> }
+fn GltfSlot.of(n: Said) -> GltfSlot fails { Flaw } { GltfSlot { index: n.must_whole("index")?, texCoord: n.whole("texCoord")?, scale: n.real("scale")?, strength: n.real("strength")?, extensions: n.one("extensions", GltfSlotMore.of)? } }
+struct GltfSlotMore { KHR_texture_transform: Option<GltfShift> }
+fn GltfSlotMore.of(n: Said) -> GltfSlotMore fails { Flaw } { GltfSlotMore { KHR_texture_transform: n.one("KHR_texture_transform", GltfShift.of)? } }
+struct GltfShift { offset: Option<Few>, rotation: Option<f32>, scale: Option<Few>, texCoord: Option<u64> }
+fn GltfShift.of(n: Said) -> GltfShift fails { Flaw } { GltfShift { offset: n.few("offset")?, rotation: n.real("rotation")?, scale: n.few("scale")?, texCoord: n.whole("texCoord")? } }
+struct GltfMore { KHR_materials_unlit: Option<GltfNothing>, KHR_materials_emissive_strength: Option<GltfStrength>, KHR_materials_pbrSpecularGlossiness: Option<GltfOldPaint>, KHR_materials_transmission: Option<GltfGlass>, KHR_materials_volume: Option<GltfInside> }
+fn GltfMore.of(n: Said) -> GltfMore fails { Flaw } { GltfMore { KHR_materials_unlit: n.one("KHR_materials_unlit", GltfNothing.of)?, KHR_materials_emissive_strength: n.one("KHR_materials_emissive_strength", GltfStrength.of)?, KHR_materials_pbrSpecularGlossiness: n.one("KHR_materials_pbrSpecularGlossiness", GltfOldPaint.of)?, KHR_materials_transmission: n.one("KHR_materials_transmission", GltfGlass.of)?, KHR_materials_volume: n.one("KHR_materials_volume", GltfInside.of)? } }
+struct GltfStrength { emissiveStrength: Option<f32> }
+fn GltfStrength.of(n: Said) -> GltfStrength fails { Flaw } { GltfStrength { emissiveStrength: n.real("emissiveStrength")? } }
+struct GltfOldPaint { diffuseFactor: Option<Few>, diffuseTexture: Option<GltfSlot>, glossinessFactor: Option<f32> }
+fn GltfOldPaint.of(n: Said) -> GltfOldPaint fails { Flaw } { GltfOldPaint { diffuseFactor: n.few("diffuseFactor")?, diffuseTexture: n.one("diffuseTexture", GltfSlot.of)?, glossinessFactor: n.real("glossinessFactor")? } }
+struct GltfGlass { transmissionFactor: Option<f32> }
+fn GltfGlass.of(n: Said) -> GltfGlass fails { Flaw } { GltfGlass { transmissionFactor: n.real("transmissionFactor")? } }
+struct GltfInside { thicknessFactor: Option<f32>, attenuationColor: Option<Few> }
+fn GltfInside.of(n: Said) -> GltfInside fails { Flaw } { GltfInside { thicknessFactor: n.real("thicknessFactor")?, attenuationColor: n.few("attenuationColor")? } }
+struct GltfNothing {}
+fn GltfNothing.of(_n: Said) -> GltfNothing fails { Flaw } { GltfNothing {} }
+struct GltfTexture { source: Option<u64>, sampler: Option<u64>, extensions: Option<GltfTextureMore> }
+fn GltfTexture.of(n: Said) -> GltfTexture fails { Flaw } { GltfTexture { source: n.whole("source")?, sampler: n.whole("sampler")?, extensions: n.one("extensions", GltfTextureMore.of)? } }
+struct GltfTextureMore { EXT_texture_webp: Option<GltfSource> }
+fn GltfTextureMore.of(n: Said) -> GltfTextureMore fails { Flaw } { GltfTextureMore { EXT_texture_webp: n.one("EXT_texture_webp", GltfSource.of)? } }
+struct GltfSource { source: Option<u64> }
+fn GltfSource.of(n: Said) -> GltfSource fails { Flaw } { GltfSource { source: n.whole("source")? } }
+struct GltfImage { bufferView: Option<u64>, uri: Option<str> }
+fn GltfImage.of(n: Said) -> GltfImage fails { Flaw } { GltfImage { bufferView: n.whole("bufferView")?, uri: n.words("uri")? } }
+struct GltfSampler { magFilter: Option<u64>, wrapS: Option<u64>, wrapT: Option<u64> }
+fn GltfSampler.of(n: Said) -> GltfSampler fails { Flaw } { GltfSampler { magFilter: n.whole("magFilter")?, wrapS: n.whole("wrapS")?, wrapT: n.whole("wrapT")? } }
+struct GltfSkin { joints: Vec<u64>, inverseBindMatrices: Option<u64> }
+fn GltfSkin.of(n: Said) -> GltfSkin fails { Flaw } { GltfSkin { joints: must("joints", n.wholes("joints")?)?, inverseBindMatrices: n.whole("inverseBindMatrices")? } }
+struct GltfAnimation { name: Option<str>, channels: Vec<GltfChannel>, samplers: Vec<GltfCurve> }
+fn GltfAnimation.of(n: Said) -> GltfAnimation fails { Flaw } { GltfAnimation { name: n.words("name")?, channels: must("channels", n.many("channels", GltfChannel.of)?)?, samplers: must("samplers", n.many("samplers", GltfCurve.of)?)? } }
+struct GltfChannel { sampler: u64, target: GltfAim }
+fn GltfChannel.of(n: Said) -> GltfChannel fails { Flaw } { GltfChannel { sampler: n.must_whole("sampler")?, target: must("target", n.one("target", GltfAim.of)?)? } }
+struct GltfAim { node: Option<u64>, path: str }
+fn GltfAim.of(n: Said) -> GltfAim fails { Flaw } { GltfAim { node: n.whole("node")?, path: n.must_words("path")? } }
+struct GltfCurve { input: u64, output: u64, interpolation: Option<str> }
+fn GltfCurve.of(n: Said) -> GltfCurve fails { Flaw } { GltfCurve { input: n.must_whole("input")?, output: n.must_whole("output")?, interpolation: n.words("interpolation")? } }
+struct GltfAccessor { bufferView: Option<u64>, byteOffset: Option<u64>, componentType: u64, count: u64, form: str, normalized: Option<bool>, sparse: Option<GltfSparse> }
+fn GltfAccessor.of(n: Said) -> GltfAccessor fails { Flaw } { GltfAccessor { bufferView: n.whole("bufferView")?, byteOffset: n.whole("byteOffset")?, componentType: n.must_whole("componentType")?, count: n.must_whole("count")?, form: n.must_words("type")?, normalized: n.flag("normalized")?, sparse: n.one("sparse", GltfSparse.of)? } }
+struct GltfSparse { count: u64, indices: GltfSparsePart, values: GltfSparsePart }
+fn GltfSparse.of(n: Said) -> GltfSparse fails { Flaw } { GltfSparse { count: n.must_whole("count")?, indices: must("indices", n.one("indices", GltfSparsePart.of)?)?, values: must("values", n.one("values", GltfSparsePart.of)?)? } }
+struct GltfSparsePart { bufferView: u64, byteOffset: Option<u64>, componentType: Option<u64> }
+fn GltfSparsePart.of(n: Said) -> GltfSparsePart fails { Flaw } { GltfSparsePart { bufferView: n.must_whole("bufferView")?, byteOffset: n.whole("byteOffset")?, componentType: n.whole("componentType")? } }
+struct GltfView { buffer: u64, byteOffset: Option<u64>, byteLength: u64, byteStride: Option<u64>, extensions: Option<GltfViewMore> }
+fn GltfView.of(n: Said) -> GltfView fails { Flaw } { GltfView { buffer: n.must_whole("buffer")?, byteOffset: n.whole("byteOffset")?, byteLength: n.must_whole("byteLength")?, byteStride: n.whole("byteStride")?, extensions: n.one("extensions", GltfViewMore.of)? } }
+struct GltfViewMore { KHR_meshopt_compression: Option<GltfPacked>, EXT_meshopt_compression: Option<GltfPacked> }
+fn GltfViewMore.of(n: Said) -> GltfViewMore fails { Flaw } { GltfViewMore { KHR_meshopt_compression: n.one("KHR_meshopt_compression", GltfPacked.of)?, EXT_meshopt_compression: n.one("EXT_meshopt_compression", GltfPacked.of)? } }
+struct GltfPacked { buffer: u64, byteOffset: Option<u64>, byteLength: u64, byteStride: u64, count: u64, mode: str, filter: Option<str> }
+fn GltfPacked.of(n: Said) -> GltfPacked fails { Flaw } { GltfPacked { buffer: n.must_whole("buffer")?, byteOffset: n.whole("byteOffset")?, byteLength: n.must_whole("byteLength")?, byteStride: n.must_whole("byteStride")?, count: n.must_whole("count")?, mode: n.must_words("mode")?, filter: n.words("filter")? } }
+struct GltfBuffer { uri: Option<str>, byteLength: u64 }
+fn GltfBuffer.of(n: Said) -> GltfBuffer fails { Flaw } { GltfBuffer { uri: n.words("uri")?, byteLength: n.must_whole("byteLength")? } }
