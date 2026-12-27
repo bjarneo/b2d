@@ -91,13 +91,15 @@ fn Game.listen(mut g: Game) needs { Host } {
             7 => { if e.down == 0 { for k in mut g.in.keys { if k & 1 != 0 { k = 4 } } } }
             8 => {
                 g.leave_glass()
-                let p = g.in.pad(e.which)
+                let p = g.in.wake(e.which, g.glass.phone)
                 if p < 4 && i < 32 { g.in.pads[p].buttons[i] = change(g.in.pads[p].buttons[i], e.down != 0) }
             }
             9 => {
                 // A stick at rest trembles a little.
-                if std.f32.abs(e.x) > 0.35 { g.leave_glass() }
-                let p = g.in.pad(e.which)
+                let p = if std.f32.abs(e.x) > 0.35 {
+                    g.leave_glass()
+                    g.in.wake(e.which, g.glass.phone)
+                } else { g.in.pad(e.which) }
                 if p < 4 && i < 8 { g.in.pads[p].axes[i] = e.x }
             }
             10 => {
@@ -132,6 +134,33 @@ fn Game.listen(mut g: Game) needs { Host } {
 fn Input.pad(in: Input, id: u32) -> u64 {
     for i in 0..4u64 { if in.pads[i].id == id { return i } }
     4
+}
+
+/// The place of a gamepad that somebody uses. On a phone, the first one takes place 0. Some phones have a part, such as
+/// the reader for a fingerprint, that says that it is a gamepad, and it was there first.
+fn Input.wake(mut in: Input, id: u32, phone: bool) -> u64 {
+    let p = in.pad(id)
+    if p == 4 { return 4 }
+    if phone && p > 0 && !in.pads[0].used {
+        let first = in.pads[0]
+        in.pads[0] = in.pads[p]
+        in.pads[p] = first
+        p = 0
+    }
+    in.pads[p].used = true
+    p
+}
+test "the first gamepad that somebody uses on a phone is number 0" {
+    let in = Input.new()
+    in.pads[0].id = 5
+    in.pads[1].id = 7
+    assert in.wake(7, true) == 0 && in.pads[0].id == 7 && in.pads[1].id == 5
+    // The next one is another player.
+    assert in.wake(5, true) == 1 && in.wake(7, true) == 0 && in.wake(9, true) == 4
+    let in = Input.new()
+    in.pads[0].id = 5
+    in.pads[1].id = 7
+    assert in.wake(7, false) == 1
 }
 
 /// Whether a key is down now.
@@ -171,8 +200,8 @@ pub fn Game.typed(g: Game) -> str { g.in.text.clone() }
 
 /// A gamepad, with the names of an Xbox controller.
 @derive(Copy)
-struct Pad { id: u32, buttons: [u8; 32], axes: [f32; 8] }
-const NO_PAD: Pad = Pad { id: 0, buttons: [0; 32], axes: [0.0; 8] }
+struct Pad { id: u32, used: bool, buttons: [u8; 32], axes: [f32; 8] }
+const NO_PAD: Pad = Pad { id: 0, used: false, buttons: [0; 32], axes: [0.0; 8] }
 
 /// The buttons of a gamepad, with the names of an Xbox controller.
 @derive(Copy, Eq)

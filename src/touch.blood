@@ -120,6 +120,8 @@ fn Glass.change(mut q: Glass, id: u32, what: u32, x: f32, y: f32, on: bool) {
         for i in 0..10u64 { if at == 10 && q.held[i].state == 0 { at = i } }
         if at == 10 { return }
         let job: Job = if on { q.job(x, y) } else { .Free }
+        // One thumb for each stick.
+        if job != .Buttons { for h in q.held { if h.state != 0 && h.job == job { job = .Free } } }
         // The first finger without other work is also the mouse.
         if job == .Free {
             job = .Mouse
@@ -202,9 +204,12 @@ fn Game.leave_glass(mut g: Game) {
 }
 /// Nothing on the screen holds gamepad 0 any more.
 fn Game.free_pad(mut g: Game) {
-    let id = g.in.pads[0].id
+    let was = g.in.pads[0]
     g.in.pads[0] = NO_PAD
-    g.in.pads[0].id = if id == TOUCH_ID { 0 } else { id }
+    if was.id != TOUCH_ID {
+        g.in.pads[0].id = was.id
+        g.in.pads[0].used = was.used
+    }
 }
 
 /// After the events of a frame: the fingers become the mouse and gamepad 0.
@@ -394,6 +399,15 @@ test "two thumbs do two things, and a third finger is the mouse" {
     q.change(2, 2, s.x, s.y, true)
     q.turn()
     assert !q.holds(.A) && q.held[1].state == 0 && q.held[2].state == 1
+}
+test "a second finger does not take the stick" {
+    let q = a_phone(TouchPad {})
+    q.change(1, 1, 200.0, 250.0, true)
+    q.change(2, 1, 300.0, 200.0, true)
+    q.change(3, 1, 310.0, 200.0, true)
+    assert q.held[0].job == Job.LeftStick && q.held[1].job == Job.Mouse && q.held[2].job == Job.Free
+    q.change(1, 0, 258.0, 250.0, true)
+    assert q.stick(.LeftStick) == (1.0, 0.0)
 }
 test "a short tap is seen in its frame and then gone" {
     let q = a_phone(TouchPad { buttons: [.A] })
