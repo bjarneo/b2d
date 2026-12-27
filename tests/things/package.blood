@@ -1,0 +1,7 @@
+Package {
+    name: "things"
+    src: "src"
+    entry: "things.main"
+    caps: []
+    deps: [Dep { name: "b2d", allow_ffi: true, caps: [] }]
+}

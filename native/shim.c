@@ -546,6 +546,41 @@ unsigned b2d_film(int w, int h) {
 	SDL_IOprintf(film, "YUV4MPEG2 W%d H%d F60:1 Ip A1:1 C444\n", w, h);
 	return (unsigned)n;
 }
+/* B2D_THINGS=1 writes the things of the game into the film: ` XPink%20slime=410,220,96,88` in the line `FRAME` of each
+   picture. That is a comment of the format. Many tools take only short lines, so it needs the setting. */
+static char *things;
+static size_t things_n, things_room;
+int b2d_tells(void) {
+	const char *s = SDL_getenv("B2D_THINGS");
+	return film && s && *s && strcmp(s, "0");
+}
+void b2d_thing(const unsigned char *name, unsigned long n, float x, float y, float w, float h) {
+	static const char hex[] = "0123456789ABCDEF";
+	char *to;
+	/* Each byte of the name takes up to 3, and the numbers take less than 60. */
+	size_t want = things_n + n * 3 + 60;
+	if (n < 1 || n > 200) return;
+	if (want > things_room) {
+		if (!(to = SDL_realloc(things, want * 2))) return;
+		things = to;
+		things_room = want * 2;
+	}
+	to = things + things_n;
+	*to++ = ' ';
+	*to++ = 'X';
+	for (unsigned long i = 0; i < n; i++) {
+		unsigned char c = name[i];
+		if (c > ' ' && c < 127 && c != '%' && c != '=') {
+			*to++ = (char)c;
+			continue;
+		}
+		*to++ = '%';
+		*to++ = hex[c >> 4];
+		*to++ = hex[c & 15];
+	}
+	to += SDL_snprintf(to, 56, "=%d,%d,%d,%d", (int)SDL_lroundf(x), (int)SDL_lroundf(y), (int)SDL_lroundf(w), (int)SDL_lroundf(h));
+	things_n = (size_t)(to - things);
+}
 /* The rows come from the bottom to the top, with 4 bytes for each pixel. Returns 0 when nobody reads any more. */
 int b2d_film_add(const unsigned char *from, unsigned long size, int w, int h) {
 	size_t n = (size_t)w * h;
@@ -568,13 +603,17 @@ int b2d_film_add(const unsigned char *from, unsigned long size, int w, int h) {
 		u += w;
 		v += w;
 	}
-	ok = SDL_WriteIO(film, "FRAME\n", 6) == 6 && SDL_WriteIO(film, to, n * 3) == n * 3;
+	ok = SDL_WriteIO(film, "FRAME", 5) == 5 && (!things_n || SDL_WriteIO(film, things, things_n) == things_n) && SDL_WriteIO(film, "\n", 1) == 1 && SDL_WriteIO(film, to, n * 3) == n * 3;
+	things_n = 0;
 	SDL_free(to);
 	return ok;
 }
 void b2d_film_end(void) {
 	if (film) SDL_CloseIO(film);
 	film = 0;
+	SDL_free(things);
+	things = 0;
+	things_n = things_room = 0;
 }
 
 /* OpenGL ES: change a part of a texture that the GPU may still read.

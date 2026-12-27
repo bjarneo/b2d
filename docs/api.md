@@ -131,6 +131,12 @@ fn Game.set_fullscreen(mut g: Game, on: bool)
 /// Wait until the graphics card has drawn everything. A game does not need this: it is for measuring.
 fn Game.finish(mut g: Game)
 
+/// Say what is here: its name for the player, and the box around it. `g.here("Pink slime", x - 80.0, y - 110.0, 160.0, 120.0)`.
+/// It draws nothing. A program that shows the game can then name the thing under the mouse, see `B2D_THINGS` in tools.md.
+/// Call it where you draw the thing: the box moves, turns and grows with it. A thing that comes later lies on top.
+/// On a canvas, the place counts as if the canvas fills the picture. A canvas of another form says nothing.
+fn Game.here(mut g: Game, name: str, x: f32, y: f32, w: f32, h: f32)
+
 /// The picture so far, as a PNG file.
 fn Game.screenshot(mut g: Game, path: str) fails
 ```

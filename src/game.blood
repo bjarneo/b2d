@@ -121,6 +121,8 @@ pub linear struct Game {
     priv film: u32
     priv film_w: i32
     priv film_h: i32
+    /// A program asks what is where.
+    priv tells: bool
     priv even: bool
     priv fps: f32
     priv fps_frames: u64
@@ -179,12 +181,13 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let (film_w, film_h) = (0i32, 0i32)
     let _ = Sdl.pixels(window, mut film_w, mut film_h)
     let film = Shim.film(film_w, film_h)
+    let tells = Shim.tells()
     let even = film > 0 || shot.len() > 0
     let seed = if even { 1 } else { Sdl.ticks() ^ context }
     let g = Game {
         s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], clouds: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), glass: Glass.new(), set: move set
         window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, clipped: false, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
-        work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), frames: 0, shot: move shot, shot_frame, film, film_w, film_h, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
+        work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), frames: 0, shot: move shot, shot_frame, film, film_w, film_h, tells, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
     g.glass.phone = Shim.phone()
     g.glass.used = g.glass.phone
@@ -510,6 +513,33 @@ pub fn Game.set_fullscreen(mut g: Game, on: bool) needs { Host } { if !g.glass.p
 pub fn Game.finish(mut g: Game) needs { Host } {
     g.s.submit()
     Gl.finish()
+}
+
+/// Say what is here: its name for the player, and the box around it. `g.here("Pink slime", x - 80.0, y - 110.0, 160.0, 120.0)`.
+/// It draws nothing. A program that shows the game can then name the thing under the mouse, see `B2D_THINGS` in tools.md.
+/// Call it where you draw the thing: the box moves, turns and grows with it. A thing that comes later lies on top.
+/// On a canvas, the place counts as if the canvas fills the picture. A canvas of another form says nothing.
+pub fn Game.here(mut g: Game, name: str, x: f32, y: f32, w: f32, h: f32) needs { Host } {
+    if !g.tells { return }
+    // From the first corner to the next two. The sum of both goes to the last one.
+    let (ax, ay, bx, by) = (g.m.a * w, g.m.b * w, g.m.c * h, g.m.d * h)
+    let left = g.m.a * x + g.m.c * y + g.m.x + std.f32.min(ax, 0.0) + std.f32.min(bx, 0.0)
+    let top = g.m.b * x + g.m.d * y + g.m.y + std.f32.min(ay, 0.0) + std.f32.min(by, 0.0)
+    let wide = std.f32.abs(ax) + std.f32.abs(bx)
+    let high = std.f32.abs(ay) + std.f32.abs(by)
+    if g.target.fbo != 0 {
+        let kx = g.w * g.base.a / g.target.w.to_f32()
+        let ky = g.h * g.base.d / g.target.h.to_f32()
+        if std.f32.abs(kx - ky) > 0.03 * ky { return }
+        left = left * kx + g.base.x
+        top = top * ky + g.base.y
+        wide *= kx
+        high *= ky
+    }
+    // Nobody sees a thing that is outside the picture. This also leaves out what is not a number.
+    let inside = left + wide > 0.0 && top + high > 0.0 && left < g.pw.to_f32() && top < g.ph.to_f32()
+    if !inside || !(wide < 100000.0) || !(high < 100000.0) { return }
+    Shim.thing(std.bytes.of_str(name), left, top, wide, high)
 }
 
 /// The picture so far, as a PNG file.
