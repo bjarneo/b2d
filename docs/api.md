@@ -1202,6 +1202,10 @@ fn Game.make_texture(mut g: Game, w: u32, h: u32, move pixels: Vec<u8>, how: Coa
 ## 3D: ground
 
 ```text
+/// The height of a point without ground. `make_ground` leaves out each triangle that has such a corner, and `height` gives this number there.
+/// Ground can have holes and edges with it, such as an island in the air.
+const NO_GROUND: f32 = -1.0e9
+
 /// A grid of heights. The game writes into it, asks it for heights, and `make_ground` shows it.
 struct Heights {
     /// How many points it has in the direction of x, and in the direction of z.
