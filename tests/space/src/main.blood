@@ -1,0 +1,182 @@
+/// Draws small scenes in 3D and looks at the colours of single pixels.
+namespace space
+
+fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("${text}\n") }
+
+/// A picture to look at, in the units of the game.
+struct Seen { p: b2d.Pixels, scale: f32, left: f32, top: f32 }
+fn look(mut g: b2d.Game, name: str) -> Seen needs { b2d.Host } fails { b2d.Error } {
+    g.screenshot("space-${name}.png")?
+    let p = b2d.read_pixels("space-${name}.png")?
+    let (w, h) = (p.w.to_f32(), p.h.to_f32())
+    let scale = std.f32.min(w / g.width(), h / g.height())
+    // The picture of the game is in the middle of the window.
+    Seen { scale, left: (w - g.width() * scale) * 0.5, top: (h - g.height() * scale) * 0.5, p: move p }
+}
+fn Seen.at(s: Seen, x: f32, y: f32) -> [f32; 3] {
+    let i = ((y * s.scale + s.top).to_u64() * s.p.w.to_u64() + (x * s.scale + s.left).to_u64()) * 4
+    [s.p.bytes[i].to_f32(), s.p.bytes[i + 1].to_f32(), s.p.bytes[i + 2].to_f32()]
+}
+fn Seen.is(s: Seen, x: f32, y: f32, c: b2d.Color) -> bool {
+    let is = s.at(x, y)
+    std.f32.abs(is[0] - c.r * 255.0) < 3.0 && std.f32.abs(is[1] - c.g * 255.0) < 3.0 && std.f32.abs(is[2] - c.b * 255.0) < 3.0
+}
+fn Seen.check(s: Seen, x: f32, y: f32, c: b2d.Color, what: str) needs { std.sys.Stdio } {
+    let is = s.at(x, y)
+    if !s.is(x, y, c) { say("${what}: ${is[0]} ${is[1]} ${is[2]} and not ${c.r * 255.0} ${c.g * 255.0} ${c.b * 255.0}") }
+    assert s.is(x, y, c)
+}
+
+const RED: u32 = 0xE03040
+const GREEN: u32 = 0x30C060
+const BLUE: u32 = 0x3060E0
+const BACK: u32 = 0x808890
+/// Its own light only, so that a colour stays the same.
+fn plain(c: u32) -> b2d.Look { b2d.Look { color: b2d.hex(c), glow: 1.0 } }
+/// A camera that shows 10 units from the bottom to the top at the place of the target.
+fn straight() -> b2d.Camera3 { b2d.Camera3 { eye: b2d.v3(0.0, 0.0, 10.0), fov: 2.0 * std.f32.atan(0.5) } }
+
+struct Things { box: b2d.Mesh, green: b2d.Mesh, wall: b2d.Mesh }
+fn things(mut g: b2d.Game) -> Things needs { b2d.Host } {
+    Things { box: g.make_mesh(b2d.Shape3.box(2.0, 2.0, 2.0), plain(RED)), green: g.make_mesh(b2d.Shape3.box(2.0, 2.0, 2.0), plain(GREEN)), wall: g.make_mesh(b2d.Shape3.box(40.0, 2.0, 1.0), plain(BLUE)) }
+}
+/// A red box in front of a blue wall, and a green box half behind the wall.
+fn draw(mut g: b2d.Game, t: Things) needs { b2d.Host } {
+    g.begin_3d(straight())
+    g.mesh(t.wall, b2d.Place3 { at: b2d.v3(0.0, 0.0, -1.0) })
+    g.mesh(t.box, b2d.Place3 { at: b2d.v3(0.0, 0.0, 2.0), size: 0.5 })
+    g.mesh(t.green, b2d.Place3 { at: b2d.v3(4.0, 1.0, -3.0) })
+    g.mesh(t.green, b2d.Place3 { at: b2d.v3(400.0, 1.0, -3.0) })
+    g.end_3d()
+}
+
+/// The same scene in every kind of window. 2D before it lies behind it, and 2D after it lies on top.
+fn window(name: str, move set: b2d.Setup) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let g = b2d.open(b2d.Setup { title: "Space", background: b2d.hex(BACK), ..set })?
+    defer g.close()
+    while g.next() && g.time() < 0.3 {}
+    let t = things(mut g)
+    let half = (g.width() * 0.5, g.height() * 0.5)
+    let unit = g.height() / 10.0
+    for frame in 0..3u32 {
+        let _ = g.next()
+        g.color(b2d.hex(0xFFD000))
+        g.rect(0.0, 0.0, g.width(), unit * 2.0)
+        draw(mut g, t)
+        g.color(b2d.hex(0xFFFFFF))
+        g.rect(half.0 - unit * 3.0, half.1 - unit * 0.25, unit, unit * 0.5)
+        if frame < 2 { continue }
+        let s = look(mut g, name)?
+        s.check(20.0, unit, b2d.hex(0xFFD000), "${name}: 2D behind the scene")
+        s.check(20.0, unit * 3.0, b2d.hex(BACK), "${name}: the background")
+        s.check(half.0, half.1, b2d.hex(RED), "${name}: the box in front")
+        s.check(half.0 - unit * 1.5, half.1, b2d.hex(BLUE), "${name}: the wall")
+        s.check(half.0 - unit * 2.5, half.1, b2d.hex(0xFFFFFF), "${name}: 2D on top")
+        // 3 units behind the target, things are 10/13 as large. The wall hides the lower part.
+        s.check(half.0 + unit * 3.0, half.1 - unit * 1.2, b2d.hex(GREEN), "${name}: the green box over the wall")
+        s.check(half.0 + unit * 3.0, half.1 - unit * 0.5, b2d.hex(BLUE), "${name}: the wall hides the green box")
+        s.check(half.0 + unit * 3.0, half.1 + unit * 0.5, b2d.hex(BLUE), "${name}: nothing shines through")
+    }
+    let _ = g.next()
+    let stats = g.stats()
+    assert stats.triangles == 36 && stats.draws_3d == 3
+    say("${name}: ok")
+}
+
+/// A scene inside a canvas, twice as small, and one after another on the same canvas.
+fn canvas() needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let g = b2d.open(b2d.Setup { title: "Space", width: 640, height: 360, background: b2d.hex(BACK) })?
+    defer g.close()
+    while g.next() && g.time() < 0.3 {}
+    let t = things(mut g)
+    let c = g.make_canvas(320, 180)
+    for frame in 0..3u32 {
+        let _ = g.next()
+        g.begin_canvas(c)
+        g.clear(b2d.hex(0x202020))
+        draw(mut g, t)
+        // A new scene has nothing of the depth of the scene before it.
+        g.begin_3d(straight())
+        g.mesh(t.green, b2d.Place3 { at: b2d.v3(-5.0, 3.0, -30.0), size: 4.0 })
+        g.end_3d()
+        g.color(b2d.hex(0xFFD000))
+        g.rect(0.0, 170.0, 320.0, 10.0)
+        g.end_canvas()
+        g.color(b2d.hex(0xFFFFFF))
+        g.place(c.image, b2d.Place { sx: 2.0, sy: 2.0 })
+        if frame < 2 { continue }
+        let s = look(mut g, "canvas")?
+        s.check(4.0, 4.0, b2d.hex(0x202020), "canvas: its own background")
+        s.check(320.0, 180.0, b2d.hex(RED), "canvas: the box")
+        s.check(320.0 + 108.0, 180.0 - 43.0, b2d.hex(GREEN), "canvas: up is up")
+        s.check(320.0 - 45.0, 180.0 - 27.0, b2d.hex(GREEN), "canvas: the second scene covers the first one")
+        s.check(320.0, 355.0, b2d.hex(0xFFD000), "canvas: 2D on top")
+    }
+    say("canvas: ok")
+}
+
+/// A scene inside `clip`, with a shader and a blend of 2D in use. Both stay as they were.
+fn beside(name: str, move set: b2d.Setup) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let g = b2d.open(b2d.Setup { title: "Space", width: 640, height: 360, background: b2d.hex(BACK), ..set })?
+    defer g.close()
+    while g.next() && g.time() < 0.3 {}
+    let t = things(mut g)
+    let turn = g.make_shader("vec4 pixel(vec4 color, vec2 uv) { return vec4(color.b, color.r, color.g, color.a); }")?
+    for frame in 0..3u32 {
+        let _ = g.next()
+        g.shader(turn)
+        g.clip(300.0, 0.0, 340.0, 360.0)
+        g.color(b2d.hex(0xFF0000))
+        g.rect(0.0, 0.0, 640.0, 40.0)
+        draw(mut g, t)
+        g.rect(0.0, 300.0, 640.0, 40.0)
+        if frame < 2 { continue }
+        let s = look(mut g, "beside-${name}")?
+        s.check(320.0, 180.0, b2d.hex(RED), "${name}: the scene has its own shader")
+        s.check(250.0, 180.0, b2d.hex(BACK), "${name}: nothing outside of the clip")
+        s.check(400.0, 20.0, b2d.hex(0x00FF00), "${name}: the shader before the scene")
+        s.check(400.0, 320.0, b2d.hex(0x00FF00), "${name}: the shader after the scene")
+        s.check(200.0, 320.0, b2d.hex(BACK), "${name}: the clip after the scene")
+    }
+    say("beside ${name}: ok")
+}
+
+/// Meshes that change, and meshes that are gone.
+fn changes() needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let g = b2d.open(b2d.Setup { title: "Space", width: 640, height: 360, background: b2d.hex(BACK), depth: true })?
+    defer g.close()
+    while g.next() && g.time() < 0.3 {}
+    let m = g.make_mesh(b2d.Shape3 {}, plain(RED))
+    let gone = g.make_mesh(b2d.Shape3.box(50.0, 50.0, 1.0), plain(GREEN))
+    g.free_mesh(gone)
+    for frame in 0..6u32 {
+        let _ = g.next()
+        // It grows to the right, one unit in each frame.
+        let s = b2d.Shape3 {}
+        for i in 0..frame { s.quad(b2d.v3(i.to_f32(), 0.0, 0.0), b2d.v3(i.to_f32() + 1.0, 0.0, 0.0), b2d.v3(i.to_f32() + 1.0, 1.0, 0.0), b2d.v3(i.to_f32(), 1.0, 0.0), b2d.hex(0xFFFFFF).bits()) }
+        g.change_mesh(m, s)
+        g.begin_3d(straight())
+        g.mesh(m, b2d.Place3 {})
+        g.mesh(gone, b2d.Place3 {})
+        g.end_3d()
+        let p = look(mut g, "changes")?
+        for i in 0..7u32 { p.check(320.0 + i.to_f32() * 36.0 + 18.0, 180.0 - 18.0, b2d.hex(if i < frame { RED } else { BACK }), "changes: part ${i} of frame ${frame}") }
+    }
+    say("changes: ok")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
+    provide { b2d.Host } {
+        window("deep", b2d.Setup { width: 640, height: 360, depth: true })?
+        window("smooth", b2d.Setup { width: 640, height: 360, depth: true, samples: 4 })?
+        window("plain", b2d.Setup { width: 640, height: 360 })?
+        window("scaled", b2d.Setup { width: 700, height: 360, depth: true, fit: .Scale { width: 1280.0, height: 720.0 } })?
+        window("scaled-plain", b2d.Setup { width: 700, height: 360, fit: .Scale { width: 1280.0, height: 720.0 } })?
+        window("spilled", b2d.Setup { width: 640, height: 400, depth: true, spill: true, fit: .Scale { width: 1280.0, height: 720.0 } })?
+        canvas()?
+        beside("deep", b2d.Setup { depth: true })?
+        beside("plain", b2d.Setup {})?
+        changes()?
+    }
+    say("space ok")
+}

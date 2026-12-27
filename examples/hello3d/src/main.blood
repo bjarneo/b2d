@@ -1,0 +1,28 @@
+/// A small scene in 3D: a ball rolls around a tree on a green field.
+namespace hello3d
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Hello 3D", depth: true, samples: 4, background: b2d.hex(0x9CC4E4) })?
+        defer g.close()
+        let field = g.make_mesh(b2d.Shape3.plane(60.0, 60.0, 30), b2d.Look { color: b2d.hex(0x7FB24A) })
+        let ball = g.make_mesh(b2d.Shape3.ball(0.5, 24), b2d.Look { color: b2d.hex(0xFF3B4E), rim: 0.5 })
+        // A tree is one mesh from three shapes.
+        let shape = b2d.Shape3.cylinder(0.25, 0.2, 1.4, 8).painted(b2d.hex(0x7A5230))
+        shape.add(b2d.Shape3.cylinder(1.3, 0.0, 2.0, 10).painted(b2d.hex(0x2F6B3A)), b2d.Place3 { at: b2d.v3(0.0, 1.5, 0.0) })
+        shape.add(b2d.Shape3.cylinder(0.9, 0.0, 1.6, 10).painted(b2d.hex(0x3B8046)), b2d.Place3 { at: b2d.v3(0.0, 2.5, 0.0) })
+        let tree = g.make_mesh(shape, b2d.Look {})
+
+        while g.next() {
+            if g.pressed(.Escape) { g.quit() }
+            let (s, c) = std.f32.sin_cos(g.time().to_f32())
+            g.begin_3d(b2d.Camera3 { eye: b2d.v3(0.0, 4.0, 9.0), target: b2d.v3(0.0, 1.2, 0.0) })
+            g.fog(b2d.Fog { color: b2d.hex(0x9CC4E4), start: 10.0, end: 40.0 })
+            g.mesh(field, b2d.Place3 {})
+            g.mesh(tree, b2d.Place3 { at: b2d.v3(0.0, 0.7, 0.0) })
+            g.mesh(ball, b2d.Place3 { at: b2d.v3(c * 3.0, 0.5, s * 3.0) })
+            g.end_3d()
+            g.text("${g.stats().triangles} triangles, ${g.stats().draws_3d} draws", 20.0, 20.0)
+        }
+    }
+}
