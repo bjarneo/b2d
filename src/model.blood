@@ -408,7 +408,19 @@ pub fn Game.bring_shapes(mut g: Game, m: Model, mut s: Stance) needs { Host } {
     for i in 0..m.faces.len() {
         let f = m.faces[i]
         let to = bent_shape(f.shape, f.keys, f.moves, s.keys)
-        if i < s.own.len() { g.fill_mesh(s.own[i], to, f.pulls, STREAM_DRAW) } else { s.own.push(g.keep_mesh(to, f.pulls, g.stage.meshes[m.parts[f.part.to_u64()].mesh.at.to_u64()].look)) }
+        if i >= s.own.len() {
+            s.own.push(g.keep_mesh(to, f.pulls, g.stage.looks[m.parts[f.part.to_u64()].mesh.at.to_u64()]))
+            continue
+        }
+        // It changes all the time, so it gets memory of its own.
+        let at = s.own[i].at.to_u64()
+        let h = g.stage.meshes[at]
+        if !h.alone {
+            g.unshelve(mut h)
+            h.alone = true
+            g.stage.meshes[at] = h
+        }
+        g.fill_mesh(s.own[i], to, f.pulls)
     }
 }
 /// Give back what `bring_shapes` made for a stance.
@@ -502,8 +514,7 @@ const PAGE_SIZE: u64 = 4096
 pub fn Game.model(mut g: Game, m: Model, p: Place3) needs { Host } {
     assert g.stage.open
     if m.whole.len() > 0 {
-        let to = p.matrix()
-        for part in m.whole { g.stage.put(part.mesh.at, to, p.tint, g.stage.meshes[part.mesh.at.to_u64()].look, false) }
+        for part in m.whole { g.mesh(part.mesh, p) }
         return
     }
     g.stage.limbs.clear()
