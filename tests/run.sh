@@ -7,8 +7,8 @@ rider=$PWD/examples/snow3d/data/rider.glb
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export XDG_DATA_HOME="$out/data"
 blood test b2d
-for t in pictures crowds shaders space lights sounds world files; do blood build $t.main --lto thin -o "$out/$t"; done
-games='hello orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d'
+for t in pictures crowds shaders space lights sounds world solid3 files; do blood build $t.main --lto thin -o "$out/$t"; done
+games='hello orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d wreck3d'
 for e in $games; do blood build $e.main --lto thin -o "$out/$e"; done
 cd "$out"
 cp "$rider" .
@@ -21,7 +21,7 @@ cp tone.wav art/
 echo "not a sound" > workspace.blood
 B2D_PACK=art:files.b2d ./files
 rm -r art
-./files.b2d & ./world & ./pictures & ./crowds & ./shaders & (mkdir es && cd es && B2D_GL=es ../crowds && B2D_GL=es ../shaders 2> log && ! grep -A3 'a short shader' log) & ./sounds &
+./files.b2d & ./world & ./solid3 & ./pictures & ./crowds & ./shaders & (mkdir es && cd es && B2D_GL=es ../crowds && B2D_GL=es ../shaders 2> log && ! grep -A3 'a short shader' log) & ./sounds &
 # 3D on both kinds of OpenGL. The driver looks for mistakes in the calls.
 (mkdir space45 && cd space45 && cp "$rider" . && B2D_CHECK=1 B2D_GL=45 ../space 2> log && B2D_CHECK=1 B2D_GL=45 ../lights 2>> log && ! grep 'has a mistake\|a program for' log) &
 (mkdir spacees && cd spacees && cp "$rider" . && B2D_CHECK=1 B2D_GL=es ../space 2> log && B2D_CHECK=1 B2D_GL=es ../lights 2>> log && ! grep 'has a mistake\|a program for' log) &

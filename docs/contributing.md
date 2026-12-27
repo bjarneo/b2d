@@ -26,6 +26,7 @@ sh tests/run.sh
 | `src/touch.blood` | Fingers, and the controls on a touch screen |
 | `src/sound.blood` | Sounds and music |
 | `src/physics.blood` | Worlds and bodies |
+| `src/solid3.blood`, `walker.blood`, `car.blood` | Physics in 3D: worlds and bodies, people who walk, and cars |
 | `src/particles.blood`, `random.blood`, `save.blood` | Smaller tools |
 | `src/space.blood` | Points, turns, places, matrices, boxes and rays |
 | `src/scene.blood` | Scenes in 3D: the camera, light, meshes, and the order of the draws |
@@ -38,6 +39,8 @@ sh tests/run.sh
 | `src/host.blood` | The system functions that b2d calls |
 | `native/` | C code: the only place that touches raw memory. `android.c` has what only a phone needs. `many.c` has the loops over thousands of things, with a version for AVX2, `light.c` finds the lamps for each part of the picture, `hide.c` finds what is behind solid boxes, and `grains.c` moves particles |
 | `tools/android.py` | Makes an Android app of a game |
+| `native/solid3.c`, `grid3.c`, `walker3.c`, `car3.c` | Physics in 3D around Box3D: bodies, blocks and ground, walkers, and cars |
+| `vendor/box3d/` | Box3D 0.1, with the changes that `NOTICE` lists |
 | `vendor/box2d/` | Box2D 3.2, with two small changes |
 | `site/` | The [web page](https://bjarneo.github.io/b2d/). Its films are in a release, not in Git |
 
@@ -69,6 +72,6 @@ To find wrong calls of OpenGL, start a program with `B2D_CHECK=1`. The driver th
 - New functions start with a comment. `python3 tools/api.py` writes [the reference](api.md) from the comments.
 - `python3 tools/check_docs.py` compiles all code in the documentation.
 - An example is one file, plus `kit`. It has no image and no sound files, and it plays itself until somebody presses a key. Only `snow3d` has two files and a model.
-- Measure changes to drawing with `blood run bench.main --release`, and changes to 3D with `blood run bench.scene.main --release`.
+- Measure changes to drawing with `blood run bench.main --release`, changes to 3D with `blood run bench.scene.main --release`, and changes to the physics in 3D with `blood run bench.solid3.main --release`.
 
 What you send in gets the [MIT licence](../LICENSE) of b2d.

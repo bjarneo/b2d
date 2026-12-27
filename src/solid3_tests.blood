@@ -1,0 +1,540 @@
+/// Tests for the physics in 3D.
+namespace b2d
+
+const EARTH: V3 = V3 { x: 0.0, y: -9.81, z: 0.0 }
+const NOTHING: Seen3 = Seen3 { body: NOBODY3, part: 0, at: V3 { x: 0.0, y: 0.0, z: 0.0 }, normal: V3 { x: 0.0, y: 0.0, z: 0.0 }, far: -1.0 }
+const WALL: Solid3 = Solid3 { motion: Motion.Fixed }
+
+fn World3.after(mut w: World3, steps: u32) needs { Host } { for _ in 0..steps { w.tick() } }
+
+test "a box falls on the ground, lies there and sleeps" {
+    provide { Host } {
+        let w = World3.open(EARTH)
+        let floor = w.add_box(v3(0.0, -0.5, 0.0), v3(20.0, 1.0, 20.0), WALL)
+        let b = w.add_box(v3(0.0, 3.0, 0.0), v3(1.0, 1.0, 1.0), Solid3 {})
+        let heard = false
+        for _ in 0..240u32 {
+            w.tick()
+            for t in w.touches() { if (t.a == floor && t.b == b) || (t.a == b && t.b == floor) { heard = t.speed > 5.0 } }
+        }
+        assert heard && std.f32.abs(w.at(b).y - 0.5) < 0.01 && w.sleeps(b) && w.awake() == 0
+        assert w.mass(b) > 499.0 && w.mass(b) < 501.0 && w.mass(floor) == 0.0
+        assert w.touching(b).len() == 1 && w.touching(b)[0] == floor
+        // The place is between two steps.
+        w.kick(b, v3(6.0, 0.0, 0.0))
+        w.step(STEP * 1.5)
+        assert w.at(b).x > 0.04 && w.at(b).x < 0.06
+        w.remove(b)
+        assert !w.has(b) && w.has(floor) && w.touching(floor).len() == 0
+        let c = w.add_ball(v3(0.0, 1.0, 0.0), 0.5, Solid3 {})
+        assert c != b && !w.has(b) && w.has(c)
+        w.close()
+    }
+}
+
+test "forms have the mass of their size" {
+    provide { Host } {
+        let w = World3.open(EARTH)
+        let s = Solid3 { density: 1000.0 }
+        let ball = w.add_ball(V3 {}, 1.0, s)
+        let can = w.add_cylinder(v3(5.0, 0.0, 0.0), 1.0, 2.0, s)
+        let pill = w.add_capsule(v3(10.0, 0.0, 0.0), 0.5, 2.0, s)
+        let hull = w.add_hull(v3(15.0, 0.0, 0.0), Shape3.box(1.0, 2.0, 3.0).corners(), s)
+        let two = w.add_parts(v3(20.0, 0.0, 0.0), [Part3 { form: .Box { size: v3(1.0, 1.0, 1.0) }, at: v3(-1.0, 0.0, 0.0) }, Part3 { form: .Box { size: v3(1.0, 1.0, 1.0) }, at: v3(1.0, 0.0, 0.0) }], s)
+        let fixed = w.add_box(v3(25.0, 0.0, 0.0), v3(1.0, 1.0, 1.0), Solid3 { mass: 7.0 })
+        assert std.f32.abs(w.mass(ball) - 4188.8) < 1.0
+        // The can has 16 sides, so it is a little lighter than a round one.
+        assert w.mass(can) > 6000.0 && w.mass(can) < 6284.0
+        assert std.f32.abs(w.mass(pill) - 1309.0) < 2.0
+        assert std.f32.abs(w.mass(hull) - 6000.0) < 5.0
+        assert std.f32.abs(w.mass(two) - 2000.0) < 1.0
+        assert std.f32.abs(w.mass(fixed) - 7.0) < 0.01
+        w.close()
+    }
+}
+
+test "ground holds things where the heights say it" {
+    provide { Host } {
+        let r = Random.new(3)
+        let h = Heights.new(70, 50, 0.7)
+        h.fill { x, z => noise(x * 0.3, z * 0.3, 7) * 3.0 }
+        h.at[1234] = NO_GROUND
+        let w = World3.open(EARTH)
+        let g = w.add_ground(h, WALL)
+        assert w.has(g)
+        let hits: u32 = 0
+        for _ in 0..3000u32 {
+            let from = v3(r.range(-26.0, 26.0), r.range(-2.0, 9.0), r.range(-19.0, 19.0))
+            let to = v3(r.range(-26.0, 26.0), r.range(-9.0, 4.0), r.range(-19.0, 19.0))
+            let way = to.sub(from)
+            let mine = h.hit(Ray { from, way }, way.len())
+            match w.ray(from, to, Seek3 {}) {
+                .Some(s) => {
+                    // From below, only `hit` meets the ground: here only the front holds.
+                    assert s.body == g && s.normal.y > 0.0
+                    assert std.f32.abs(s.at.y - h.height(s.at.x, s.at.z)) < 0.005
+                    if mine is .Some(m) && m.normal.dot(way) < 0.0 {
+                        assert std.f32.abs(m.far - s.far) < 0.01 && m.normal.dot(s.normal) > 0.999
+                        hits += 1
+                    }
+                }
+                .None => if mine is .Some(m) { assert m.normal.dot(way) >= -0.02 }
+            }
+        }
+        assert hits > 500
+        w.close()
+    }
+}
+
+test "a world of blocks: rays, digging and building" {
+    provide { Host } {
+        let w = World3.open(EARTH)
+        let b = w.add_blocks(v3(0.0, 0.0, 0.0), 1.0, WALL)
+        let r = Random.new(9)
+        let here: Vec<bool> = Vec.filled<bool>(40 * 40 * 40, false)
+        // Blocks on both sides of the edges of the pieces.
+        for _ in 0..6000u32 {
+            let (x, y, z) = (r.below(40), r.below(40), r.below(40))
+            let on = r.below(3) > 0
+            here[(y * 40 + z) * 40 + x] = on
+            let _ = w.set_block(b, x.to_i32() - 20, y.to_i32() - 20, z.to_i32() - 20, on)
+        }
+        for y in 0..40u32 { for z in 0..40u32 { for x in 0..40u32 {
+            assert w.has_block(b, x.to_i32() - 20, y.to_i32() - 20, z.to_i32() - 20) == here[((y * 40 + z) * 40 + x).to_u64()]
+        } } }
+        let hits: u32 = 0
+        for _ in 0..2000u32 {
+            let from = v3(r.range(-20.0, 20.0), r.range(-20.0, 20.0), r.range(-20.0, 20.0))
+            let to = v3(r.range(-20.0, 20.0), r.range(-20.0, 20.0), r.range(-20.0, 20.0))
+            let (cx, cy, cz) = w.cell(b, from)
+            if w.has_block(b, cx, cy, cz) { continue }
+            // Small steps along the ray find the same block.
+            let way = to.sub(from)
+            let far: f32 = -1.0
+            for i in 0..8000u32 {
+                let p = from.plus(way, i.to_f32() / 8000.0)
+                let (x, y, z) = w.cell(b, p)
+                if w.has_block(b, x, y, z) {
+                    far = p.sub(from).len()
+                    break
+                }
+            }
+            match w.ray(from, to, Seek3 {}) {
+                .Some(s) => {
+                    let (x, y, z) = w.block_of(s)
+                    let (p, q, t) = w.block_before(s)
+                    assert w.has_block(b, x, y, z) && !w.has_block(b, p, q, t)
+                    // A step can jump over a corner, but the ray does not.
+                    if far >= 0.0 { assert s.far <= far + 0.001 }
+                    hits += 1
+                }
+                .None => assert far < 0.0
+            }
+        }
+        assert hits > 500
+        w.close()
+    }
+}
+
+test "blocks that change under a body" {
+    provide { Host } {
+        let w = World3.open(EARTH)
+        let b = w.add_blocks(v3(-8.0, 0.0, -8.0), 1.0, WALL)
+        let cells: Vec<u8> = Vec.filled<u8>(4096, 0)
+        for i in 0..1024u64 { cells[i] = 1 }
+        assert w.set_piece(b, 0, 0, 0, cells)
+        let box = w.add_box(v3(0.5, 4.5, 0.5), v3(0.8, 0.8, 0.8), Solid3 {})
+        w.after(120)
+        assert std.f32.abs(w.at(box).y - 4.4) < 0.01 && w.sleeps(box)
+        // Dig under it.
+        assert w.set_block(b, 8, 3, 8, false) && !w.set_block(b, 8, 3, 8, false)
+        assert !w.sleeps(box)
+        w.after(90)
+        assert std.f32.abs(w.at(box).y - 3.4) < 0.01
+        // Build where it is: it goes up.
+        assert w.set_block(b, 8, 3, 8, true)
+        w.after(90)
+        assert std.f32.abs(w.at(box).y - 4.4) < 0.02
+        // Take all away.
+        for i in 0..4096u64 { cells[i] = 0 }
+        assert w.set_piece(b, 0, 0, 0, cells)
+        w.after(60)
+        assert w.at(box).y < 1.0
+        w.close()
+    }
+}
+
+test "ground that changes under a body" {
+    provide { Host } {
+        let h = Heights.new(20, 20, 1.0)
+        let w = World3.open(EARTH)
+        let g = w.add_ground(h, WALL)
+        let ball = w.add_ball(v3(0.3, 0.5, 0.3), 0.5, Solid3 { roll: 0.5 })
+        w.after(120)
+        assert std.f32.abs(w.at(ball).y - 0.5) < 0.01 && w.sleeps(ball)
+        h.fill { x, z => if std.f32.abs(x) < 3.0 && std.f32.abs(z) < 3.0 { -2.0 } else { 0.0 } }
+        w.change_ground(g, h, 5, 5, 10, 10)
+        w.after(120)
+        assert w.at(ball).y < -1.0
+        h.fill { _, _ => 0.0 }
+        w.change_ground(g, h, 0, 0, 20, 20)
+        w.after(120)
+        assert std.f32.abs(w.at(ball).y - 0.5) < 0.05
+        w.close()
+    }
+}
+
+test "nothing quick falls through ground, walls and blocks" {
+    provide { Host } {
+        let h = Heights.new(40, 40, 2.0)
+        let w = World3.open(EARTH)
+        let _ = w.add_ground(h, WALL)
+        let blocks = w.add_blocks(v3(100.0, 0.0, 0.0), 1.0, WALL)
+        for x in -32..32i32 { for z in -32..32i32 { let _ = w.set_block(blocks, x, -1, z, true) } }
+        let _ = w.add_mesh(Place3 { at: v3(200.0, 0.0, 0.0) }, Shape3.plane(80.0, 80.0, 1), WALL)
+        let _ = w.add_box(v3(300.0, -0.05, 0.0), v3(80.0, 0.1, 80.0), WALL)
+        let all: Vec<Body3> = []
+        for i in 0..80u32 {
+            let at = v3((i % 4).to_f32() * 100.0 + i.to_f32() * 0.1, 30.0 + i.to_f32(), 0.3)
+            let b = if i % 8 < 4 { w.add_ball(at, 0.1, Solid3 {}) } else { w.add_box(at, v3(0.2, 0.2, 0.2), Solid3 {}) }
+            w.set_speed(b, v3(0.0, -300.0, 0.0))
+            all.push(b)
+        }
+        w.after(200)
+        for b in all { assert w.at(b).y > 0.0 }
+        w.close()
+    }
+}
+
+test "rays, sweeps and looking around" {
+    provide { Host } {
+        let w = World3.open(V3 {})
+        let a = w.add_box(v3(5.0, 0.0, 0.0), v3(1.0, 1.0, 1.0), Solid3 { group: 1 })
+        let b = w.add_ball(v3(8.0, 0.0, 0.0), 0.5, Solid3 { group: 2 })
+        let s = w.add_box(v3(3.0, 0.0, 0.0), v3(1.0, 1.0, 1.0), Solid3 { sensor: true })
+        let end = v3(20.0, 0.0, 0.0)
+        let one = w.ray(V3 {}, end, Seek3 {}) ?? NOTHING
+        assert one.body == a && std.f32.abs(one.far - 4.5) < 0.001 && one.normal.x < -0.99
+        let two = w.ray(V3 {}, end, Seek3 { hits: 4 }) ?? NOTHING
+        assert two.body == b && std.f32.abs(two.far - 7.5) < 0.001
+        let three = w.ray(V3 {}, end, Seek3 { skip: a }) ?? NOTHING
+        assert three.body == b
+        let four = w.ray(V3 {}, end, Seek3 { sensors: true }) ?? NOTHING
+        assert four.body == s
+        assert w.ray(V3 {}, v3(0.0, 9.0, 0.0), Seek3 {}) is .None
+        let five = w.sweep(.Ball { r: 0.4 }, v3(0.0, 0.8, 0.0), v3(20.0, 0.8, 0.0), Seek3 {}) ?? NOTHING
+        assert five.body == a && five.far > 4.1 && five.far < 4.5
+        let six = w.sweep(.Capsule { r: 0.4, height: 1.8 }, V3 {}, end, Seek3 {}) ?? NOTHING
+        assert six.body == a && std.f32.abs(six.far - 4.1) < 0.01
+        assert w.near(v3(6.5, 0.0, 0.0), 1.2, Seek3 {}).len() == 2 && w.near(v3(6.5, 0.0, 0.0), 0.5, Seek3 {}).len() == 0
+        assert w.inside(v3(5.0, 0.0, 0.0), .Box { size: v3(0.5, 9.0, 0.5) }, Seek3 {}).len() == 1
+        assert w.find(v3(8.2, 0.0, 0.0)) == .Some(b) && w.find(v3(0.0, 0.0, 0.0)) is .None
+        let lines = [Line3 { from: V3 {}, to: end }, Line3 { from: V3 {}, to: v3(0.0, 9.0, 0.0) }]
+        let out = [one, one]
+        w.rays(lines, Seek3 {}, mut out)
+        assert out[0].body == a && out[1].none()
+        w.blast(v3(6.5, 0.0, 0.0), 3.0, 10.0, Seek3 {})
+        assert w.speed(a).x < -1.0 && w.speed(b).x > 1.0
+        w.close()
+    }
+}
+
+test "sensors tell who comes and who goes" {
+    provide { Host } {
+        let w = World3.open(EARTH)
+        let _ = w.add_box(v3(0.0, -5.5, 0.0), v3(20.0, 1.0, 20.0), WALL)
+        let door = w.add_box(V3 {}, v3(2.0, 1.0, 2.0), Solid3 { motion: .Fixed, sensor: true })
+        let ball = w.add_ball(v3(0.0, 3.0, 0.0), 0.3, Solid3 {})
+        let came: u32 = 0
+        let went: u32 = 0
+        let inside: u32 = 0
+        for _ in 0..120u32 {
+            w.tick()
+            for t in w.touches() { if t.a == door { came += if t.b == ball { 1 } else { 10 } } }
+            let gone = w.parted()
+            for i in 0..gone.len() / 2 { if gone[i * 2] == door && gone[i * 2 + 1] == ball { went += 1 } }
+            if w.touching(door).len() == 1 { inside += 1 }
+        }
+        assert came == 1 && went == 1 && inside > 5
+        w.close()
+    }
+}
+
+test "groups pass through each other" {
+    provide { Host } {
+        let w = World3.open(EARTH)
+        let _ = w.add_box(v3(0.0, -0.5, 0.0), v3(20.0, 1.0, 20.0), Solid3 { motion: .Fixed, group: 1 })
+        let a = w.add_ball(v3(0.0, 2.0, 0.0), 0.5, Solid3 { hits: 1 })
+        let b = w.add_ball(v3(4.0, 2.0, 0.0), 0.5, Solid3 { hits: 2 })
+        w.after(60)
+        assert w.at(a).y < -1.0 && std.f32.abs(w.at(b).y - 0.5) < 0.02
+        w.set_group(b, 0, 1)
+        w.wake(b)
+        w.after(60)
+        assert w.at(b).y < -1.0
+        w.close()
+    }
+}
+
+test "joints hold" {
+    provide { Host } {
+        let w = World3.open(EARTH)
+        let post = w.add_box(v3(0.0, 5.0, 0.0), v3(0.2, 0.2, 0.2), WALL)
+        let arm = v3(1.0, 0.2, 0.2)
+        // A swing on a hinge, which stops at its limit.
+        let door = w.add_box(v3(0.6, 5.0, 0.0), arm, Solid3 {})
+        let hinge = w.join(post, door, .Hinge { at: v3(0.1, 5.0, 0.0), axis: v3(0.0, 0.0, 1.0), low: -0.5, high: 0.5, stiff: 0.0 })
+        let low: f32 = 0.0
+        for _ in 0..180u32 {
+            w.tick()
+            low = std.f32.min(low, w.bend(hinge))
+            assert std.f32.abs(w.at(door).z) < 0.01
+        }
+        assert w.joined(hinge) && low < -0.45 && low > -0.6 && w.strain(hinge) > 1.0
+        // Its motor lifts it.
+        w.motor(hinge, 1.0, 1000.0)
+        w.after(120)
+        assert w.bend(hinge) > 0.4
+        // A rope that gets tight.
+        let post2 = w.add_box(v3(10.0, 5.0, 0.0), v3(0.2, 0.2, 0.2), WALL)
+        let ball = w.add_ball(v3(12.0, 5.0, 0.0), 0.2, Solid3 {})
+        let rope = w.join(post2, ball, .Rope)
+        // Two that are one, and a spring.
+        let one = w.add_box(v3(20.0, 5.0, 0.0), arm, Solid3 {})
+        let two = w.add_box(v3(21.0, 5.0, 0.0), arm, Solid3 {})
+        let _ = w.join(one, two, .Weld { at: v3(20.5, 5.0, 0.0) })
+        let post3 = w.add_box(v3(30.0, 5.0, 0.0), v3(0.2, 0.2, 0.2), WALL)
+        let hung = w.add_ball(v3(30.0, 4.0, 0.0), 0.2, Solid3 { drag: 1.0 })
+        let _ = w.join(post3, hung, .Spring { hertz: 1.0 })
+        for _ in 0..240u32 {
+            w.tick()
+            assert w.at(ball).far(v3(10.0, 5.0, 0.0)) < 2.05
+            assert std.f32.abs(w.at(one).far(w.at(two)) - 1.0) < 0.02
+        }
+        // It hangs by g / (2 pi f)^2 lower.
+        assert std.f32.abs(w.at(hung).y - (4.0 - 9.81 / 39.48)) < 0.1
+        w.unjoin(rope)
+        assert !w.joined(rope)
+        w.after(60)
+        assert w.at(ball).y < 2.0
+        w.remove(door)
+        assert !w.joined(hinge) && w.bend(hinge) == 0.0
+        w.motor(hinge, 1.0, 1.0)
+        w.unjoin(hinge)
+        w.close()
+    }
+}
+
+test "a lift takes along what stands on it" {
+    provide { Host } {
+        let w = World3.open(EARTH)
+        let lift = w.add_box(V3 {}, v3(4.0, 0.5, 4.0), Solid3 { motion: .Driven })
+        let box = w.add_box(v3(0.0, 0.76, 0.0), v3(1.0, 1.0, 1.0), Solid3 {})
+        w.after(30)
+        w.glide_to(lift, v3(3.0, 2.0, 0.0), Turn {}, 2.0)
+        w.after(120)
+        assert w.at(lift).far(v3(3.0, 2.0, 0.0)) < 0.01
+        w.after(60)
+        assert w.at(lift).far(v3(3.0, 2.0, 0.0)) < 0.01 && std.f32.abs(w.at(box).y - 2.75) < 0.03 && std.f32.abs(w.at(box).x - 3.0) < 0.6
+        w.close()
+    }
+}
+
+test "bad numbers do not hurt a world" {
+    provide { Host } {
+        let w = World3.open(v3(0.0, std.f32.NAN, 0.0))
+        w.set_gravity(EARTH)
+        let _ = w.add_box(v3(0.0, -0.5, 0.0), v3(50.0, 1.0, 50.0), WALL)
+        let bad = [0.0f32, -1.0, std.f32.NAN, std.f32.INFINITY, -std.f32.INFINITY, 1.0e30, -1.0e30, 1.0e-30]
+        let all: Vec<Body3> = []
+        for x in bad {
+            let v = v3(x, x, x)
+            let turn = Turn { x, y: x, z: x, w: x }
+            for s in [Solid3 {}, Solid3 { density: x, friction: x, bounce: x, roll: x, drag: x, spin_drag: x, gravity: x, mass: x, turn, belt: v }] {
+                all.push(w.add_box(v3(1.0, 5.0, 0.0), v, s))
+                all.push(w.add_box(v, v3(1.0, 1.0, 1.0), s))
+                all.push(w.add_ball(v3(2.0, 5.0, 0.0), x, s))
+                all.push(w.add_capsule(v3(3.0, 5.0, 0.0), x, x, s))
+                all.push(w.add_capsule(v3(3.0, 5.0, 0.0), 1.0, x, s))
+                all.push(w.add_cylinder(v3(4.0, 5.0, 0.0), x, x, s))
+                all.push(w.add_hull(v3(5.0, 5.0, 0.0), [v, v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 0.0, 0.0)], s))
+                all.push(w.add_hull(v, [], s))
+                all.push(w.add_parts(v, [], s))
+                all.push(w.add_mesh(Place3 { at: v, turn, size: x, stretch: v }, Shape3.box(1.0, 1.0, 1.0), s))
+                all.push(w.add_blocks(v, x, s))
+                all.push(w.add_walker(v, Walker { radius: x, height: x, step: x, slope: x, mass: x, grip: x, air: x, strength: x, gravity: x }))
+            }
+        }
+        let good = w.add_box(v3(20.0, 0.5, 20.0), v3(1.0, 1.0, 1.0), Solid3 {})
+        for i in 0..all.len() {
+            let b = all[i]
+            for x in bad {
+                let v = v3(x, x, x)
+                w.set_speed(b, v)
+                w.set_spin(b, v)
+                w.kick(b, v)
+                w.kick_at(b, v, v)
+                w.push(b, v)
+                w.twist(b, v)
+                w.walk(b, v)
+                let _ = w.jump(b, x)
+                let _ = w.resize(b, x)
+                let _ = w.set_block(b, -2147483648, 2147483647, 0, true)
+                let _ = w.add_wheel(b, Wheel3 { at: v, radius: x, travel: x, hertz: x, damping: x, grip: x, side: x, steer: x, motor: x, fast: x, brake: x, hand: x })
+                w.drive(b, Drive { gas: x, steer: x, brake: x, hand: x })
+                w.glide_to(b, v, Turn { x, y: x, z: x, w: x }, x)
+                let _ = w.ray(v, V3 {}, Seek3 {})
+                let _ = w.ray(V3 {}, v, Seek3 {})
+                let _ = w.sweep(.Ball { r: x }, v, V3 {}, Seek3 {})
+                let _ = w.sweep(.Box { size: v }, V3 {}, v, Seek3 {})
+                let _ = w.near(v, x, Seek3 {})
+                w.blast(v, x, x, Seek3 {})
+                for how in [Hold3.Weld { at: v }, .Ball { at: v, axis: v, cone: x, twist: x, stiff: x }, .Hinge { at: v, axis: v, low: x, high: -x, stiff: x }, .Slide { at: v, axis: v, low: x, high: x, stiff: x }, .Rope, .Rod, .Spring { hertz: x }] {
+                    let l = w.join(b, all[(i * 7 + 3) % all.len()], how)
+                    w.motor(l, x, x)
+                    if i % 3 == 0 { w.unjoin(l) }
+                }
+            }
+            if i % 8 == 0 {
+                w.move_to(b, v3(0.0, 3.0, 0.0), Turn {})
+                w.tick()
+            }
+        }
+        w.after(30)
+        for b in all {
+            let p = w.at(b)
+            assert p.x - p.x == 0.0 && p.y - p.y == 0.0 && p.z - p.z == 0.0
+            w.remove(b)
+            w.remove(b)
+            w.set_speed(b, UP)
+            assert !w.has(b) && w.speed(b) == V3 {} && w.touching(b).len() == 0 && w.mass(b) == 0.0
+        }
+        w.after(30)
+        assert w.has(good)
+        w.close()
+    }
+}
+
+test "the same on each run and with each number of cores" {
+    provide { Host } {
+        let sums: Vec<f32> = []
+        for cores in [1i32, 1, 4] {
+            let w = World3.open_wide(EARTH, cores)
+            let h = Heights.new(40, 40, 1.0)
+            h.fill { x, z => noise(x * 0.2, z * 0.2, 3) * 2.0 }
+            let _ = w.add_ground(h, WALL)
+            let r = Random.new(11)
+            let all: Vec<Body3> = []
+            for i in 0..300u32 {
+                let at = v3(r.range(-8.0, 8.0), 3.0 + i.to_f32() * 0.1, r.range(-8.0, 8.0))
+                all.push(match i % 3 { 0 => w.add_box(at, v3(0.6, 0.8, 0.5), Solid3 {}), 1 => w.add_ball(at, 0.4, Solid3 {}), _ => w.add_capsule(at, 0.2, 1.0, Solid3 {}) })
+            }
+            for i in 0..20u32 {
+                let k = w.add_walker(v3(r.range(-8.0, 8.0), 6.0, r.range(-8.0, 8.0)), Walker {})
+                w.walk(k, v3(r.range(-4.0, 4.0), 0.0, r.range(-4.0, 4.0)))
+                all.push(k)
+            }
+            w.after(240)
+            let sum: f32 = 0.0
+            for b in all {
+                let p = w.at(b)
+                sum = sum * 0.9 + p.x + p.y * 3.0 + p.z * 7.0
+            }
+            sums.push(sum)
+            w.close()
+        }
+        assert sums[0] == sums[1] && sums[0] == sums[2]
+    }
+}
+
+test "a walker walks, climbs, jumps and stops at walls" {
+    provide { Host } {
+        let w = World3.open(EARTH)
+        let _ = w.add_box(v3(0.0, -0.5, 0.0), v3(100.0, 1.0, 100.0), WALL)
+        let _ = w.add_box(v3(5.0, 0.2, 0.0), v3(4.0, 0.4, 4.0), WALL)
+        let wall = w.add_box(v3(7.0, 2.0, 0.0), v3(1.0, 4.0, 4.0), WALL)
+        let b = w.add_walker(v3(0.0, 0.5, 0.0), Walker {})
+        w.after(30)
+        assert w.stands(b) && std.f32.abs(w.at(b).y) < 0.001
+        w.walk(b, v3(4.0, 0.0, 0.0))
+        w.after(120)
+        // Up the step, and to the wall.
+        assert std.f32.abs(w.at(b).x - 6.15) < 0.01 && std.f32.abs(w.at(b).y - 0.4) < 0.01 && w.speed(b).len() < 0.01
+        w.walk(b, V3 {})
+        assert w.jump(b, 1.0) && !w.jump(b, 1.0)
+        let high: f32 = 0.0
+        for _ in 0..90u32 {
+            w.tick()
+            high = std.f32.max(high, w.at(b).y)
+        }
+        assert w.stands(b) && std.f32.abs(high - 1.4) < 0.03
+        // Rays see it, and it can be left out.
+        let ray = w.ray(v3(6.15, 1.0, 5.0), v3(6.15, 1.0, -5.0), Seek3 {}) ?? NOTHING
+        assert ray.body == b && (w.ray(v3(6.15, 1.0, 5.0), v3(6.15, 1.0, -5.0), Seek3 { skip: b }) is .None)
+        let floor = w.floor(b) ?? NOTHING
+        assert w.has(floor.body) && floor.normal.y > 0.99
+        w.remove(wall)
+        w.fly(b, true)
+        w.walk(b, v3(0.0, 3.0, 0.0))
+        w.after(60)
+        assert !w.stands(b) && w.at(b).y > 3.0
+        assert w.resize(b, 1.0) && w.resize(b, 1.8)
+        w.close()
+    }
+}
+
+test "a walker goes back in time and does the same again" {
+    provide { Host } {
+        let w = World3.open(EARTH)
+        let h = Heights.new(40, 40, 1.0)
+        h.fill { x, z => noise(x * 0.3, z * 0.3, 5) * 2.0 }
+        let _ = w.add_ground(h, WALL)
+        let b = w.add_walker(v3(0.0, 3.0, 0.0), Walker {})
+        w.walk(b, v3(3.0, 0.0, 2.0))
+        w.after(40)
+        guard_state(mut w, b)
+        w.close()
+    }
+}
+fn guard_state(mut w: World3, b: Body3) needs { Host } {
+    match w.walker_state(b) {
+        .Some(s) => {
+            for _ in 0..60u32 { w.tick_walker(b) }
+            let one = w.at(b)
+            w.set_walker_state(b, s)
+            for _ in 0..60u32 { w.tick_walker(b) }
+            assert w.at(b) == one && one.far(s.at) > 2.0
+            w.set_walker_state(b, s)
+            w.after(60)
+            assert w.at(b) == one
+        }
+        .None => assert false
+    }
+}
+
+test "a car drives, steers and stops" {
+    provide { Host } {
+        let w = World3.open(EARTH)
+        let _ = w.add_box(v3(0.0, -0.5, 0.0), v3(1000.0, 1.0, 1000.0), WALL)
+        let car = w.add_box(v3(0.0, 1.2, 0.0), v3(1.8, 0.7, 4.0), Solid3 { mass: 1200.0 })
+        for x in [-0.8f32, 0.8] { for z in [-1.3f32, 1.3] {
+            let _ = w.add_wheel(car, Wheel3 { at: v3(x, -0.2, z), motor: 2.0, steer: if z > 0.0 { 0.5 } else { 0.0 } })
+        } }
+        w.after(120)
+        let rest = w.at(car)
+        assert std.f32.abs(rest.x) < 0.01 && std.f32.abs(rest.z) < 0.01 && rest.y > 0.5 && rest.y < 1.2
+        for i in 0..4i32 { assert !(w.wheel_floor(car, i) is .None) && std.f32.abs(w.wheel(car, i).at.y - 0.35) < 0.02 }
+        w.drive(car, Drive { gas: 1.0 })
+        w.after(120)
+        assert w.pace(car) > 10.0 && std.f32.abs(w.at(car).x) < 0.1
+        w.drive(car, Drive { gas: 0.3, steer: 1.0 })
+        w.after(60)
+        // The left of somebody who looks along z is where x goes.
+        assert w.at(car).x > 1.0 && w.turn(car).apply(UP).y > 0.9
+        w.drive(car, Drive { brake: 1.0 })
+        w.after(240)
+        assert std.f32.abs(w.pace(car)) < 0.05
+        assert w.add_wheel(Body3 {}, Wheel3 { at: V3 {} }) == -1
+        w.close()
+    }
+}

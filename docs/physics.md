@@ -1,6 +1,6 @@
 # Physics
 
-A world has bodies. They fall, hit each other and hang together. Distances are the same units as in drawing.
+A world has bodies. They fall, hit each other and hang together. Distances are the same units as in drawing. For scenes in 3D, read [Physics in 3D](physics-3d.md).
 
 ```blood
 let w = b2d.World.open(0.0, 900.0)

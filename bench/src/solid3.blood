@@ -1,0 +1,137 @@
+/// The physics in 3D, in milliseconds for each step of 1/60 second: the middle one and the slowest one of many steps.
+namespace bench.solid3
+
+const EARTH: b2d.V3 = b2d.V3 { x: 0.0, y: -9.81, z: 0.0 }
+const WALL: b2d.Solid3 = b2d.Solid3 { motion: b2d.Motion.Fixed }
+
+fn ms(ns: u64) -> f64 { ns.to_f64() / 1000000.0 }
+/// A number with three places behind the point.
+fn short(v: f64) -> str {
+    let n = (v * 1000.0 + 0.5).to_u64()
+    let rest = n % 1000
+    let zero = if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }
+    "${n / 1000}.${zero}${rest}"
+}
+
+/// Measure `n` steps after `before` steps, and print them.
+fn measure(name: str, mut w: b2d.World3, before: u32, n: u32, each: (mut b2d.World3, u32) -> ()) needs { b2d.Host, std.sys.Stdio } fails { std.sys.IoError } {
+    for i in 0..before {
+        each(mut w, i)
+        w.tick()
+    }
+    let all: Vec<u64> = []
+    for i in 0..n {
+        let begun = std.perf.now_ns()
+        each(mut w, before + i)
+        w.tick()
+        all.push(std.perf.now_ns() - begun)
+    }
+    all.sort()
+    std.sys.Stdio.write_out("${name}: ${short(ms(all[all.len() / 2]))} ms, slowest ${short(ms(all[all.len() - 1]))} ms, ${w.awake()} awake\n")?
+}
+
+fn hills() -> b2d.Heights {
+    let h = b2d.Heights.new(257, 257, 1.0)
+    h.fill { x, z => b2d.noise(x * 0.05, z * 0.05, 7) * 8.0 + b2d.noise(x * 0.2, z * 0.2, 9) }
+    h
+}
+/// Hills of blocks, 160 by 160 and up to 32 high.
+fn add_land(mut w: b2d.World3) -> b2d.Body3 needs { b2d.Host } {
+    let land = w.add_blocks(b2d.V3 {}, 1.0, WALL)
+    let cells = Vec.filled<u8>(4096, 0)
+    for py in 0..2i32 { for pz in -5..5i32 { for px in -5..5i32 {
+        for z in 0..16i32 { for x in 0..16i32 {
+            let top = (b2d.noise((px * 16 + x).to_f32() * 0.05, (pz * 16 + z).to_f32() * 0.05, 7) * 10.0 + 14.0).to_i32()
+            for y in 0..16i32 { cells[((y * 16 + z) * 16 + x).to_u64()] = if py * 16 + y < top { 1 } else { 0 } }
+        } }
+        let _ = w.set_piece(land, px, py, pz, cells)
+    } } }
+    land
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { b2d.Host } {
+        for cores in [1i32, 4, 6] {
+            std.sys.Stdio.write_out("${cores} cores\n")?
+            {
+                let w = b2d.World3.open_wide(EARTH, cores)
+                defer w.close()
+                let _ = w.add_box(b2d.v3(0.0, -0.5, 0.0), b2d.v3(200.0, 1.0, 200.0), WALL)
+                let last = b2d.NOBODY3
+                for y in 0..40u32 { for x in 0..40 - y { last = w.add_box(b2d.v3(x.to_f32() * 1.05 + y.to_f32() * 0.525 - 20.0, 0.5 + y.to_f32(), 0.0), b2d.v3(1.0, 1.0, 1.0), b2d.Solid3 {}) } }
+                measure("pyramid of 820 boxes", mut w, 60, 240) { w, _ => w.wake(last) }?
+            }
+            {
+                let w = b2d.World3.open_wide(EARTH, cores)
+                defer w.close()
+                let _ = w.add_box(b2d.v3(0.0, -0.5, 0.0), b2d.v3(200.0, 1.0, 200.0), WALL)
+                let r = b2d.Random.new(1)
+                let all: Vec<b2d.Body3> = []
+                for i in 0..5000u32 { all.push(w.add_box(b2d.v3((i % 20).to_f32() * 1.2 - 12.0 + r.range(-0.2, 0.2), 1.0 + (i / 400).to_f32() * 1.2, ((i / 20) % 20).to_f32() * 1.2 - 12.0 + r.range(-0.2, 0.2)), b2d.v3(0.8, 0.8, 0.8), b2d.Solid3 {})) }
+                measure("5,000 falling boxes", mut w, 0, 300) { _, _ => () }?
+                let places = Vec.filled<b2d.Place3>(5000, b2d.Place3 {})
+                let begun = std.perf.now_ns()
+                for _ in 0..200u32 { w.places(all, mut places) }
+                std.sys.Stdio.write_out("  their 5,000 places in one list: ${short(ms(std.perf.now_ns() - begun) / 200.0)} ms\n")?
+            }
+            {
+                let w = b2d.World3.open_wide(EARTH, cores)
+                defer w.close()
+                let _ = w.add_box(b2d.v3(0.0, -0.5, 0.0), b2d.v3(400.0, 1.0, 400.0), WALL)
+                let r = b2d.Random.new(2)
+                for i in 0..10000u32 { let _ = w.add_box(b2d.v3((i % 100).to_f32() * 2.0 - 100.0, 0.5, (i / 100).to_f32() * 2.0 - 100.0), b2d.v3(0.6, 1.0, 0.6), if i % 2 == 0 { WALL } else { b2d.Solid3 {} }) }
+                let all: Vec<b2d.Body3> = []
+                for _ in 0..1000u32 { all.push(w.add_ball(b2d.v3(r.range(-90.0, 90.0), r.range(3.0, 9.0), r.range(-90.0, 90.0)), 0.3, b2d.Solid3 { bounce: 0.5, roll: 0.0 })) }
+                measure("10,000 still and 1,000 moving", mut w, 60, 240) { w, i => {
+                    // They get a new push all the time, so that they do not come to rest.
+                    for k in 0..25u32 {
+                        let b = all[((i * 25 + k) % 1000).to_u64()]
+                        w.set_speed(b, b2d.v3(((i * 7 + k * 13) % 17).to_f32() - 8.0, 4.0, ((i * 11 + k * 5) % 17).to_f32() - 8.0))
+                    }
+                } }?
+            }
+            for land in 0..2u32 {
+                let w = b2d.World3.open_wide(EARTH, cores)
+                defer w.close()
+                let h = hills()
+                if land == 0 { let _ = w.add_ground(h, WALL) } else { let _ = add_land(mut w) }
+                let r = b2d.Random.new(3)
+                let all: Vec<b2d.Body3> = []
+                for _ in 0..96u32 { all.push(w.add_walker(b2d.v3(r.range(-60.0, 60.0), 28.0, r.range(-60.0, 60.0)), b2d.Walker {})) }
+                measure(if land == 0 { "96 walkers on ground" } else { "96 walkers on blocks" }, mut w, 150, 600) { w, i => {
+                    for k in 0..96u64 {
+                        let b = all[k]
+                        if (i + k.to_u32() * 7) % 120 == 0 {
+                            let p = w.at(b)
+                            let out = p.x * p.x + p.z * p.z > 3600.0
+                            w.walk(b, if out { b2d.v3(-p.x, 0.0, -p.z).unit().mul(5.0) } else { b2d.Turn.angles((i * 31 + k.to_u32() * 17).to_f32(), 0.0, 0.0).apply(b2d.v3(0.0, 0.0, 5.0)) })
+                        }
+                        if land == 1 && (i + k.to_u32() * 5) % 40 == 0 { let _ = w.jump(b, 1.25) }
+                    }
+                } }?
+                // Rays from one walker to another, and long ones over the land.
+                let lines: Vec<b2d.Line3> = []
+                for _ in 0..10000u32 {
+                    let from = b2d.v3(r.range(-60.0, 60.0), r.range(12.0, 24.0), r.range(-60.0, 60.0))
+                    lines.push(b2d.Line3 { from, to: from.add(b2d.v3(r.range(-100.0, 100.0), r.range(-30.0, 10.0), r.range(-100.0, 100.0))) })
+                }
+                let out = Vec.filled<b2d.Seen3>(10000, w.ray(b2d.v3(0.0, 30.0, 0.0), b2d.v3(0.0, -30.0, 0.0), b2d.Seek3 {}) ?? continue)
+                let begun = std.perf.now_ns()
+                for _ in 0..20u32 { w.rays(lines, b2d.Seek3 {}, mut out) }
+                let many = std.perf.now_ns() - begun
+                begun = std.perf.now_ns()
+                let hits: u32 = 0
+                for l in lines { if !(w.ray(l.from, l.to, b2d.Seek3 {}) is .None) { hits += 1 } }
+                std.sys.Stdio.write_out("  10,000 long rays there, ${hits} of them hit: in one call ${short(ms(many) / 20.0)} ms, one by one ${short(ms(std.perf.now_ns() - begun))} ms\n")?
+            }
+        }
+        let w = b2d.World3.open(EARTH)
+        defer w.close()
+        let begun = std.perf.now_ns()
+        let land = add_land(mut w)
+        std.sys.Stdio.write_out("200 pieces of 4,096 blocks: ${short(ms(std.perf.now_ns() - begun))} ms with the noise\n")?
+        begun = std.perf.now_ns()
+        for i in 0..10000u32 { let _ = w.set_block(land, (i % 100).to_i32() - 50, 5 + (i / 5000).to_i32(), (i / 100 % 50).to_i32() - 25, false) }
+        std.sys.Stdio.write_out("dig 10,000 blocks: ${short(ms(std.perf.now_ns() - begun))} ms\n")?
+    }
+}

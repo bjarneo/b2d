@@ -1,0 +1,58 @@
+/// Cars in a world with 3D physics: a body on wheels.
+namespace b2d
+
+/// A wheel of a car. The front of a car is where z goes. Leave out what is fine as it is.
+@repr(C) @derive(Copy)
+pub struct Wheel3 {
+    /// Where the middle of the wheel is when its spring is in all the way, seen from the body.
+    at: V3
+    radius: f32 = 0.35
+    /// How far the spring lets the wheel go down from there.
+    travel: f32 = 0.3
+    /// How stiff the spring is, in swings a second, and how quickly it comes to rest: 1 does not swing at all.
+    hertz: f32 = 2.0
+    damping: f32 = 0.6
+    /// How well the tyre holds on to the ground, and how much of that it has to the side. With little of it the car drifts.
+    grip: f32 = 1.4
+    side: f32 = 1.0
+    /// How far it steers to the side, in radians. A negative number steers the other way, for wheels at the back.
+    steer: f32 = 0.0
+    /// How hard the motor drives this wheel, in metres a second for each second of the whole car, and the speed where it ends.
+    motor: f32 = 0.0
+    fast: f32 = 40.0
+    /// How hard the brake and the hand brake stop this wheel, measured as the motor is.
+    brake: f32 = 3.0
+    hand: f32 = 0.0
+}
+/// What the driver does. Leave out what is not pressed.
+@derive(Copy)
+pub struct Drive {
+    /// 1 is all the gas, and -1 goes back.
+    gas: f32 = 0.0
+    /// 1 steers to the left, and -1 to the right.
+    steer: f32 = 0.0
+    /// 0 to 1.
+    brake: f32 = 0.0
+    hand: f32 = 0.0
+}
+
+/// Put a wheel on a `.Free` body, which becomes a car. It can have 16. The answer is the number of the wheel, or -1.
+pub fn World3.add_wheel(mut w: World3, car: Body3, wheel: Wheel3) -> i32 needs { Host } { if w.has(car) { Rock.car_wheel(w.id, car.at, wheel) } else { -1 } }
+/// What the driver of a car does, until you give something else.
+pub fn World3.drive(mut w: World3, car: Body3, d: Drive) needs { Host } { if w.has(car) { Rock.car_drive(w.id, car.at, d.gas, d.steer, d.brake, d.hand) } }
+/// Where to draw a wheel, with its spring, its steering and its rolling. The axle of the wheel goes along x.
+pub fn World3.wheel(w: World3, car: Body3, wheel: i32) -> Place3 needs { Host } {
+    let p = w.place(car)
+    let to = HERE
+    let on = NOBODY3
+    if w.has(car) { let _ = Rock.car_wheel_at(w.id, car.at, wheel, mut to, mut on) }
+    Place3 { at: p.at.add(p.turn.apply(to.at)), turn: to.turn.then(p.turn) }
+}
+/// What a wheel stands on, or nothing when it is in the air.
+pub fn World3.wheel_floor(w: World3, car: Body3, wheel: i32) -> Option<Body3> needs { Host } {
+    let to = HERE
+    let on = NOBODY3
+    if w.has(car) && Rock.car_wheel_at(w.id, car.at, wheel, mut to, mut on) > 0 { .Some(on) } else { .None }
+}
+/// How quickly a car goes ahead, in metres a second. It is negative when it goes back.
+pub fn World3.pace(w: World3, car: Body3) -> f32 needs { Host } { if w.has(car) { w.speed(car).dot(w.poses[car.at.to_u64()].now.turn.apply(V3 { z: 1.0 })) } else { 0.0 } }

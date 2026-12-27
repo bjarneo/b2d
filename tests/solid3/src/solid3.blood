@@ -1,0 +1,271 @@
+/// Physics in 3D: stacks that stay, quick things that hit, blocks that change, walkers on all kinds of ground, cars, and bad numbers.
+namespace solid3
+
+const EARTH: b2d.V3 = b2d.V3 { x: 0.0, y: -9.81, z: 0.0 }
+const WALL: b2d.Solid3 = b2d.Solid3 { motion: b2d.Motion.Fixed }
+
+fn near(a: f32, b: f32, by: f32) -> bool { std.f32.abs(a - b) <= by }
+fn after(mut w: b2d.World3, steps: u32) needs { b2d.Host } { for _ in 0..steps { w.tick() } }
+fn floor(mut w: b2d.World3) -> b2d.Body3 needs { b2d.Host } { w.add_box(b2d.v3(0.0, -0.5, 0.0), b2d.v3(400.0, 1.0, 400.0), WALL) }
+
+fn stacks() needs { b2d.Host } {
+    let w = b2d.World3.open(EARTH)
+    defer w.close()
+    let _ = floor(mut w)
+    let tower: Vec<b2d.Body3> = []
+    for i in 0..15u32 { tower.push(w.add_box(b2d.v3(0.0, 0.5 + i.to_f32(), 0.0), b2d.v3(1.0, 1.0, 1.0), b2d.Solid3 {})) }
+    let pyramid: Vec<b2d.Body3> = []
+    for y in 0..12u32 { for x in 0..12 - y { pyramid.push(w.add_box(b2d.v3(x.to_f32() * 1.05 + y.to_f32() * 0.525, 0.5 + y.to_f32(), 20.0), b2d.v3(1.0, 1.0, 1.0), b2d.Solid3 {})) } }
+    // A heavy one on a light one.
+    let low = w.add_box(b2d.v3(30.0, 0.25, 0.0), b2d.v3(0.5, 0.5, 0.5), b2d.Solid3 { mass: 10.0 })
+    let high = w.add_box(b2d.v3(30.0, 1.0, 0.0), b2d.v3(1.0, 1.0, 1.0), b2d.Solid3 { mass: 300.0 })
+    after(mut w, 1200)
+    for i in 0..15u64 {
+        let p = w.at(tower[i])
+        assert near(p.x, 0.0, 0.05) && near(p.z, 0.0, 0.05) && near(p.y, 0.5 + i.to_f32(), 0.1) && w.sleeps(tower[i])
+    }
+    let k: u64 = 0
+    for y in 0..12u32 { for x in 0..12 - y {
+        let p = w.at(pyramid[k])
+        assert near(p.x, x.to_f32() * 1.05 + y.to_f32() * 0.525, 0.1) && near(p.y, 0.5 + y.to_f32(), 0.08)
+        k += 1
+    } }
+    assert near(w.at(low).y, 0.25, 0.03) && near(w.at(high).y, 1.0, 0.05)
+    assert w.awake() == 0
+}
+
+fn hills() -> b2d.Heights {
+    let h = b2d.Heights.new(129, 129, 1.0)
+    h.fill { x, z => b2d.noise(x * 0.06, z * 0.06, 3) * 6.0 }
+    h
+}
+/// Quick and small things from above and from the side, on each kind of ground. None may be below it at the end.
+fn quick() needs { b2d.Host } {
+    let h = hills()
+    for kind in 0..3u32 {
+        let w = b2d.World3.open_wide(EARTH, 4)
+        defer w.close()
+        let ground = if kind == 0 { w.add_ground(h, WALL) } else if kind == 1 { w.add_mesh(b2d.Place3 {}, h.shape(0, 0, 128, 128, 1, 1.0, 0.0), WALL) } else {
+            let b = w.add_blocks(b2d.V3 {}, 1.0, WALL)
+            for z in -64..64i32 { for x in -64..64i32 { let _ = w.set_block(b, x, (h.height(x.to_f32() + 0.5, z.to_f32() + 0.5) - 1.0).to_i32(), z, true) } }
+            b
+        }
+        assert w.has(ground)
+        let r = b2d.Random.new(kind.to_u64() + 5)
+        let all: Vec<b2d.Body3> = []
+        for i in 0..600u32 {
+            let at = b2d.v3(r.range(-40.0, 40.0), r.range(12.0, 40.0), r.range(-40.0, 40.0))
+            let size = r.range(0.05, 0.5)
+            let b = match i % 3 { 0 => w.add_ball(at, size, b2d.Solid3 {}), 1 => w.add_box(at, b2d.v3(size, size * 2.0, size), b2d.Solid3 {}), _ => w.add_capsule(at, size * 0.5, size * 2.0, b2d.Solid3 {}) }
+            w.set_speed(b, b2d.v3(r.range(-20.0, 20.0), r.range(-390.0, -50.0), r.range(-20.0, 20.0)))
+            all.push(b)
+        }
+        after(mut w, 300)
+        for b in all {
+            let p = w.at(b)
+            let here = std.f32.abs(p.x) < 60.0 && std.f32.abs(p.z) < 60.0
+            // Blocks have holes between steps of the hills, where the hills are steep: there we ask for less.
+            assert !here || p.y > h.height(p.x, p.z) - (if kind == 2 { 3.5 } else { 0.1 })
+        }
+    }
+}
+
+fn blocks() needs { b2d.Host } {
+    let w = b2d.World3.open(EARTH)
+    defer w.close()
+    let land = w.add_blocks(b2d.v3(-16.0, 0.0, -16.0), 1.0, WALL)
+    for x in 0..32i32 { for z in 0..32i32 { for y in 0..4i32 { let _ = w.set_block(land, x, y, z, true) } } }
+    let box = w.add_box(b2d.v3(0.5, 4.5, 0.5), b2d.v3(0.9, 0.9, 0.9), b2d.Solid3 {})
+    let man = w.add_walker(b2d.v3(5.5, 4.0, 0.5), b2d.Walker {})
+    after(mut w, 200)
+    assert near(w.at(box).y, 4.45, 0.02) && w.sleeps(box) && near(w.at(man).y, 4.0, 0.001) && w.stands(man)
+    // Dig below both, one block after the other.
+    for y in 0..3i32 {
+        assert w.set_block(land, 16, 3 - y, 16, false) && w.set_block(land, 21, 3 - y, 16, false)
+        after(mut w, 60)
+        assert near(w.at(box).y, 3.45 - y.to_f32(), 0.03) && near(w.at(man).y, 3.0 - y.to_f32(), 0.001)
+    }
+    // Build a block where somebody stands: they get out of it, and do not stay in it.
+    let _ = w.set_block(land, 21, 1, 16, true)
+    after(mut w, 60)
+    assert w.at(man).y > 1.99
+    // What a ray meets is what a player digs and where they build.
+    let hit = w.ray(b2d.v3(3.5, 9.0, 3.5), b2d.v3(3.5, 0.0, 3.5), b2d.Seek3 {})
+    if hit is .Some(s) {
+        assert s.body == land && near(s.at.y, 4.0, 0.0001) && s.normal.y > 0.99
+        let (x, y, z) = w.block_of(s)
+        assert x == 19 && y == 3 && z == 19
+        let (_, up, _) = w.block_before(s)
+        assert up == 4 && !w.has_block(land, x, up, z) && w.has_block(land, x, y, z)
+    } else { assert false }
+}
+
+/// Things slide over the lines between blocks as over one plain floor.
+fn seams() needs { b2d.Host } {
+    let w = b2d.World3.open(EARTH)
+    defer w.close()
+    let smooth = b2d.Solid3 { friction: 0.0, roll: 0.0 }
+    let land = w.add_blocks(b2d.v3(-40.0, -1.0, -40.0), 1.0, b2d.Solid3 { motion: .Fixed, friction: 0.0 })
+    for x in 0..80i32 { for z in 0..80i32 { let _ = w.set_block(land, x, 0, z, true) } }
+    let all: Vec<b2d.Body3> = []
+    for i in 0..24u32 {
+        let at = b2d.v3(-32.0, 0.0, -34.0 + i.to_f32() * 2.0)
+        let b = match i % 3 { 0 => w.add_box(at.add(b2d.v3(0.0, 0.3, 0.0)), b2d.v3(0.8, 0.6, 1.2), smooth), 1 => w.add_ball(at.add(b2d.v3(0.0, 0.4, 0.0)), 0.4, smooth), _ => w.add_capsule(at.add(b2d.v3(0.0, 0.7, 0.0)), 0.3, 1.4, b2d.Solid3 { friction: 0.0, upright: true }) }
+        w.set_speed(b, b2d.v3(10.0, 0.0, i.to_f32() * 0.09))
+        all.push(b)
+    }
+    for _ in 0..330u32 {
+        w.tick()
+        for i in 0..all.len() { assert near(w.at(all[i]).y, [0.3f32, 0.4, 0.7][i % 3], 0.02) && w.speed(all[i]).x > 9.0 }
+    }
+}
+
+/// Many walkers on all kinds of ground at once. Nobody shakes while standing, falls through or gets lost.
+fn walkers() needs { b2d.Host } {
+    let h = hills()
+    let w = b2d.World3.open_wide(EARTH, 4)
+    defer w.close()
+    let _ = w.add_ground(h, WALL)
+    let _ = w.add_mesh(b2d.Place3 { at: b2d.v3(200.0, 0.0, 0.0) }, h.shape(0, 0, 128, 128, 1, 1.0, 0.0), WALL)
+    let r = b2d.Random.new(9)
+    let all: Vec<b2d.Body3> = []
+    for i in 0..96u32 { all.push(w.add_walker(b2d.v3((i % 2).to_f32() * 200.0 + r.range(-40.0, 40.0), 12.0, r.range(-40.0, 40.0)), b2d.Walker {})) }
+    for turn in 0..10u32 {
+        for b in all { w.walk(b, b2d.v3(r.range(-6.0, 6.0), 0.0, r.range(-6.0, 6.0))) }
+        after(mut w, 60)
+        for b in all {
+            let p = w.at(b)
+            let x = if p.x > 100.0 { p.x - 200.0 } else { p.x }
+            if std.f32.abs(x) < 62.0 && std.f32.abs(p.z) < 62.0 { assert p.y > h.height(x, p.z) - 0.05 }
+        }
+    }
+    for b in all { w.walk(b, b2d.V3 {}) }
+    after(mut w, 120)
+    let were: Vec<b2d.V3> = []
+    for b in all { were.push(w.at(b)) }
+    after(mut w, 60)
+    for i in 0..all.len() { assert w.at(all[i]).far(were[i]) < 0.002 || w.at(all[i]).y < -20.0 }
+
+    // A field that hurts knows who is in it, and a lift takes its guest along.
+    let hurt = w.add_box(b2d.v3(500.0, 1.0, 0.0), b2d.v3(2.0, 2.0, 2.0), b2d.Solid3 { motion: .Fixed, sensor: true })
+    let lift = w.add_box(b2d.v3(500.0, -0.25, 6.0), b2d.v3(3.0, 0.5, 3.0), b2d.Solid3 { motion: .Driven })
+    let _ = w.add_box(b2d.v3(500.0, -0.5, 0.0), b2d.v3(8.0, 1.0, 8.9), WALL)
+    let guest = w.add_walker(b2d.v3(500.0, 0.0, -3.0), b2d.Walker {})
+    w.walk(guest, b2d.v3(0.0, 0.0, 3.0))
+    let came = false
+    let went = false
+    for _ in 0..180u32 {
+        w.tick()
+        for t in w.touches() { if (t.a == hurt && t.b == guest) || (t.a == guest && t.b == hurt) { came = true; assert w.touching(hurt).len() == 1 } }
+        let gone = w.parted()
+        for i in 0..gone.len() / 2 { if (gone[i * 2] == hurt && gone[i * 2 + 1] == guest) || (gone[i * 2] == guest && gone[i * 2 + 1] == hurt) { went = true } }
+    }
+    assert came && went && near(w.at(guest).z, 6.0, 0.2)
+    w.walk(guest, b2d.V3 {})
+    w.glide_to(lift, b2d.v3(500.0, 9.75, 6.0), b2d.Turn {}, 2.0)
+    after(mut w, 130)
+    assert w.stands(guest) && near(w.at(guest).y, 10.0, 0.02)
+}
+
+/// A world with a bit of everything. The sum of all places must be the same on each run, with each number of cores.
+fn sum_of(cores: i32) -> u64 needs { b2d.Host } {
+    let w = b2d.World3.open_wide(EARTH, cores)
+    defer w.close()
+    let h = hills()
+    let _ = w.add_ground(h, WALL)
+    let r = b2d.Random.new(21)
+    let all: Vec<b2d.Body3> = []
+    for i in 0..500u32 {
+        let at = b2d.v3(r.range(-12.0, 12.0), 8.0 + i.to_f32() * 0.05, r.range(-12.0, 12.0))
+        all.push(match i % 4 {
+            0 => w.add_ball(at, 0.4, b2d.Solid3 { bounce: 0.5 })
+            1 => w.add_box(at, b2d.v3(0.6, 0.8, 1.0), b2d.Solid3 {})
+            2 => w.add_capsule(at, 0.25, 1.2, b2d.Solid3 {})
+            _ => w.add_cylinder(at, 0.4, 0.7, b2d.Solid3 {})
+        })
+        if i % 10 == 9 { let _ = w.join(all[i.to_u64()], all[i.to_u64() - 1], .Rope) }
+    }
+    for _ in 0..30u32 {
+        let b = w.add_walker(b2d.v3(r.range(-20.0, 20.0), 9.0, r.range(-20.0, 20.0)), b2d.Walker {})
+        w.walk(b, b2d.v3(r.range(-5.0, 5.0), 0.0, r.range(-5.0, 5.0)))
+        all.push(b)
+    }
+    for i in 0..400u32 {
+        w.tick()
+        if i == 200 { w.blast(b2d.v3(0.0, h.height(0.0, 0.0), 0.0), 8.0, 15.0, b2d.Seek3 {}) }
+    }
+    let sum: u64 = 7
+    for b in all {
+        let p = w.at(b)
+        for v in [p.x, p.y, p.z] { sum = (sum ^ v.to_bits().to_u64()).wrapping_mul(1099511628211) }
+    }
+    sum
+}
+
+/// Every call with numbers that make no sense, and with bodies that are gone. Nothing may crash, and the world must go on.
+fn bad() needs { b2d.Host } {
+    let w = b2d.World3.open(EARTH)
+    defer w.close()
+    let _ = floor(mut w)
+    let good = w.add_box(b2d.v3(0.0, 0.5, 0.0), b2d.v3(1.0, 1.0, 1.0), b2d.Solid3 {})
+    let man = w.add_walker(b2d.v3(3.0, 0.0, 0.0), b2d.Walker {})
+    let gone = w.add_box(b2d.v3(9.0, 0.5, 0.0), b2d.v3(1.0, 1.0, 1.0), b2d.Solid3 {})
+    let land = w.add_blocks(b2d.v3(50.0, 0.0, 0.0), 1.0, WALL)
+    w.remove(gone)
+    w.remove(gone)
+    let zero: f32 = 0.0
+    for v in [0.0f32, -1.0, 0.0 / zero, 1.0 / zero, -1.0 / zero, 3.0e38, 1.0e-38] {
+        let p = b2d.v3(v, v, v)
+        let turn = b2d.Turn { x: v, y: v, z: v, w: v }
+        for b in [good, man, gone, land, b2d.NOBODY3] {
+            w.set_speed(b, p); w.set_spin(b, p); w.kick(b, p); w.kick_at(b, p, p); w.push(b, p); w.twist(b, p)
+            w.move_to(b, p, turn); w.glide_to(b, p, turn, v); w.walk(b, p); w.face(b, turn)
+            let _ = w.jump(b, v)
+            let _ = w.resize(b, v)
+            let _ = w.add_wheel(b, b2d.Wheel3 { at: p, radius: v, travel: v, hertz: v, grip: v, motor: v })
+            w.drive(b, b2d.Drive { gas: v, steer: v, brake: v, hand: v })
+            for how in [b2d.Hold3.Weld { at: p }, b2d.Hold3.Rope, b2d.Hold3.Spring { hertz: v }] { w.unjoin(w.join(good, b, how)) }
+            let _ = w.touching(b)
+        }
+        for solid in [b2d.Solid3 {}, b2d.Solid3 { density: v, mass: v, friction: v, bounce: v, drag: v, gravity: v, belt: p }] {
+            for b in [w.add_box(p, p, solid), w.add_box(b2d.v3(0.0, 9.0, 0.0), p, solid), w.add_ball(b2d.v3(1.0, 9.0, 0.0), v, solid), w.add_capsule(b2d.v3(2.0, 9.0, 0.0), v, v, solid), w.add_cylinder(b2d.v3(3.0, 9.0, 0.0), v, v, solid), w.add_hull(p, [p, p, p, p], solid), w.add_walker(p, b2d.Walker { radius: v, height: v, step: v, slope: v, mass: v })] {
+                w.tick()
+                w.remove(b)
+            }
+        }
+        let _ = w.ray(p, b2d.V3 {}, b2d.Seek3 {})
+        let _ = w.sweep(.Ball { r: v }, p, b2d.V3 {}, b2d.Seek3 {})
+        let _ = w.near(p, v, b2d.Seek3 {})
+        let _ = w.find(p)
+        w.blast(p, v, v, b2d.Seek3 {})
+        w.step(v)
+        after(mut w, 5)
+    }
+    let _ = w.set_block(land, 2000000000, -2000000000, 5, true)
+    let _ = w.set_piece(land, 0, 0, 0, [1, 2, 3])
+    assert w.has(good) && w.has(man) && !w.has(gone)
+    w.move_to(good, b2d.v3(0.0, 3.0, 0.0), b2d.Turn {})
+    w.set_speed(good, b2d.V3 {})
+    w.set_spin(good, b2d.V3 {})
+    after(mut w, 200)
+    assert near(w.at(good).y, 0.5, 0.05)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { b2d.Host } {
+        stacks()
+        std.sys.Stdio.write_out("stacks ok\n")?
+        quick()
+        std.sys.Stdio.write_out("quick bodies ok\n")?
+        blocks()
+        seams()
+        std.sys.Stdio.write_out("blocks ok\n")?
+        walkers()
+        std.sys.Stdio.write_out("walkers ok\n")?
+        bad()
+        std.sys.Stdio.write_out("bad numbers ok\n")?
+        let sum = sum_of(1)
+        assert sum == sum_of(1) && sum == sum_of(2) && sum == sum_of(4)
+        std.sys.Stdio.write_out("the same with 1, 2 and 4 cores\nphysics in 3D ok\n")?
+    }
+}
