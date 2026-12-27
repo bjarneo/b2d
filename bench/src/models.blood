@@ -42,6 +42,17 @@ fn frames(mut g: b2d.Game, m: b2d.Mesh) -> f64 needs { b2d.Host } {
     ms(start) / n.to_f64()
 }
 
+/// How long it takes to work out a face with all its keys, in microseconds.
+fn faces(mut g: b2d.Game, m: b2d.Model) -> f64 needs { b2d.Host } {
+    let s = m.stance()
+    for i in 0..m.shapes().len() { s.shape(m, i.to_u32(), 0.5) }
+    let start = std.perf.now_ns()
+    for _ in 0..200u32 { g.bring_shapes(m, mut s) }
+    let to = ms(start) * 1000.0 / 200.0
+    g.free_shapes(mut s)
+    to
+}
+
 pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "bench", width: 1920, height: 1080, vsync: false, depth: true })?
@@ -64,6 +75,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { b2d.Error } {
                 if k == 0 { heap = std.perf.heap_bytes() - from; kept = std.num.max(std.perf.rss_bytes() ?? 0, before) - before }
                 triangles = m.triangles().to_u64()
                 if k == TIMES - 1 { say("${path}: ${triangles} triangles, load ${short(whole)} ms, only its triangles in ${short(paper)} ms, ${mb(heap)} MB asked for, ${mb(kept)} MB more in use after it, ${short(s.work().to_f64())} corners for each triangle") }
+                if k == TIMES - 1 && m.shapes().len() > 0 { say("    faces: ${short(faces(mut g, m))} us for one bring_shapes with ${m.shapes().len()} keys") }
                 g.free_model(move m)
                 let _ = g.next()
             }

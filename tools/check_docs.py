@@ -49,7 +49,7 @@ code = 'namespace doc_parts\n\n'
 calls = ''
 for i, (f, c, is_fn) in enumerate(parts):
     if is_fn: code += f'// {f}\n{c}\n'; continue
-    space = f == 'docs/3d.md'
+    space = f in ('docs/3d.md', 'docs/models.md')
     first = SPACE if space else START + (WORLD if 'physics' in f and 'World.open(' not in c else '')
     used = 'x, y' if space else 'ship, sheet, jump, drops, x, y, player_x, player_y, score, name.len(), colors.len()'
     code += f'// {f}\nfn part_{i}(mut g: b2d.Game) needs {{ b2d.Host }} fails {{ b2d.Error }} {{\n{first}{c}    let _ = ({used})\n}}\n\n'

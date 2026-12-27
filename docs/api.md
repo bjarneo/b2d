@@ -1504,8 +1504,33 @@ struct Dye {
     color: Color
 }
 
-/// Read all triangles of a `.glb` file as one shape, at rest. A game can add it to another shape, or let a ray hit it.
+/// How to read a model file. Leave out what is fine as it is.
+struct Reading {
+    /// For all of the model. Its colour goes over the colours of the file. Images, holes, glow and both sides come from the file.
+    look: Look = Look {}
+    /// Other colours for materials.
+    dyes: Vec<Dye> = []
+    /// Keep the parts of a file without clips, so that `Stance.turn` can move them, such as the wheels of a car. Without this, they become one part.
+    parts: bool = false
+    /// Read a file with bones or clips as one still thing at rest. It is then as quick as a stone, and `copies_of` works.
+    still: bool = false
+    /// The name of a scene in the file. Without it, b2d takes the one that the file starts with.
+    scene: str = ""
+}
+
+/// Read all triangles of a model file as one shape, at rest. A game can add it to another shape, or let a ray hit it.
 fn load_shape(path: str) -> Shape3 fails
+```
+
+## 3D: the order of triangles
+
+```text
+/// Join corners that are the same, drop triangles without a size, and put the triangles in the order that the graphics card likes.
+/// Call it one time for a large shape that stays, before `make_mesh`. Models from files are tidy already.
+fn Shape3.tidy(mut s: Shape3)
+
+/// How many corners the graphics card works out for each triangle, when it keeps the last ones. 3 is the worst, and 0.5 the best.
+fn Shape3.work(s: Shape3) -> f32
 ```
 
 ## 3D: models and figures
@@ -1523,15 +1548,27 @@ struct Clip {
 /// How a figure stands in one moment. Make it once for each figure with `stance`, and change it in each frame.
 struct Stance { .. }
 
-/// Load a `.glb` file, for example from Blender. `look` is for all of it: its colour goes over the colours of the file.
-/// An image, holes and glow come from the file.
+/// Load a `.glb` or `.gltf` file, for example from Blender. `look` is for all of it: its colour goes over the colours of the file.
+/// Images, holes, glow and both sides come from the file.
 fn Game.load_model(mut g: Game, path: str, look: Look) -> Model fails
 
 /// The same as `load_model`, with other colours for materials: `[b2d.Dye { name: "jacket", color: b2d.hex(0x2060E0) }]`.
 fn Game.load_dyed(mut g: Game, path: str, look: Look, dyes: [Dye]) -> Model fails
 
+/// Load a model file in the way that `Reading` tells: with parts that you can turn, as one still thing, or another scene of the file.
+fn Game.read_model(mut g: Game, path: str, how: Reading) -> Model fails
+
 /// Make a model from the bytes of a `.glb` file. The name is for the message when the file is broken.
 fn Game.make_model(mut g: Game, name: str, move bytes: Vec<u8>, look: Look) -> Model fails
+
+/// Give the memory of a model back, also that of its images. Do it between two scenes. Copies of the model draw nothing after that.
+fn Game.free_model(mut g: Game, move m: Model)
+
+/// The box around a model at rest, in the units of the file. With it, a game can bring files of any size to the size that it needs.
+fn Model.bounds(m: Model) -> Box3
+
+/// How many triangles a model has.
+fn Model.triangles(m: Model) -> u32
 
 /// The clip with this name, as Blender shows it.
 fn Model.clip(m: Model, name: str) -> Option<Clip>
@@ -1561,6 +1598,26 @@ fn Stance.play(mut s: Stance, m: Model, c: Clip, time: f32, k: f32)
 /// The same as `play`, but only for one bone and everything that hangs on it, such as an arm that waves while the figure walks.
 fn Stance.play_on(mut s: Stance, m: Model, bone: u32, c: Clip, time: f32, k: f32)
 
+/// Take the clips of another model with the same skeleton, such as a file that has only clips. Bones find each other by their names.
+/// The result is how many clips came.
+fn Model.learn(mut m: Model, other: Model) -> u32
+
+/// The names of all shape keys.
+fn Model.shapes(m: Model) -> Vec<str>
+
+/// The number of the shape key with this name.
+fn Model.shape(m: Model, name: str) -> Option<u32>
+
+/// How far a shape key goes: 0 is not at all, and 1 is all of it. Parts with a key of the same name, such as the teeth, go with it.
+fn Stance.shape(mut s: Stance, m: Model, shape: u32, k: f32)
+
+/// Bring the shape keys of a stance to the graphics card. Call it after `play` and `shape`, and before `figure`. Without this call, a face stays as it is in the file.
+/// The processor works out each corner of the parts with keys, so do it for figures that are near.
+fn Game.bring_shapes(mut g: Game, m: Model, mut s: Stance)
+
+/// Give back what `bring_shapes` made for a stance.
+fn Game.free_shapes(mut g: Game, mut s: Stance)
+
 /// Turn a bone by hand, on top of what the clip does. The turn is in the directions of the model: x is its left side, y is up and z is its front.
 /// Everything that hangs on the bone follows.
 fn Stance.turn(mut s: Stance, m: Model, bone: u32, t: Turn)
@@ -1584,13 +1641,17 @@ fn Stance.reach(mut s: Stance, m: Model, bone: u32, to: V3, knee: V3)
 /// Where something goes that a figure at `p` holds with a bone, such as a board at a foot. When the model is at rest, the thing looks in the same direction as the model.
 fn Stance.hold(s: Stance, m: Model, bone: u32, p: Place3) -> Place3
 
+/// Where something goes that lies in a bone and turns as the bone does, such as a weapon in a hand or a hat on a head.
+/// Its middle comes to the bone, and its x, y and z go along those of the bone.
+fn Stance.grip(s: Stance, m: Model, bone: u32, p: Place3) -> Place3
+
 /// Draw a model as it is in the file.
 fn Game.model(mut g: Game, m: Model, p: Place3)
 
 /// Draw a model in a stance.
 fn Game.figure(mut g: Game, m: Model, s: Stance, p: Place3)
 
-/// Get many copies of a model ready that do not move, such as houses or trees.
+/// Get many copies of a model ready that do not move, such as houses or trees. A part with a skeleton is not one of them: read such a file with `still`.
 fn Game.copies_of(mut g: Game, m: Model, places: [Place3]) -> Copies
 
 /// Tell b2d what to show when a model is far away: a model with the same parts and fewer triangles, or nothing.
