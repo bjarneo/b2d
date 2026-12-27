@@ -1,4 +1,4 @@
-/* A game's files: inside the program itself if it was packed, or in a folder. */
+/* A game's files: inside the program itself if it was packed, inside the app on Android, or in a folder. */
 #include <SDL3/SDL.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -14,6 +14,9 @@ static void look(void) {
 	Tail t;
 	Sint64 end;
 	pack.looked = 1;
+#ifdef __ANDROID__
+	return; /* The files are in the app, and SDL reads them there. */
+#endif
 	pack.io = SDL_IOFromFile("/proc/self/exe", "rb");
 	if (!pack.io) return;
 	end = SDL_GetIOSize(pack.io) - (Sint64)sizeof t;

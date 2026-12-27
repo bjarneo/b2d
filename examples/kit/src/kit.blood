@@ -138,6 +138,8 @@ pub fn Seat.look(mut s: Seat, mut g: b2d.Game) -> bool needs { b2d.Host } {
     if back { return false }
     if s.taken {
         if g.pressed(.P) || g.pad_pressed(0, .Start) { s.paused = !s.paused }
+        // A phone comes back to a game that waits.
+        if g.leaves() { s.paused = true }
         return false
     }
     let here = g.mouse_pressed(.Left)

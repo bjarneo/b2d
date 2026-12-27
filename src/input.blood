@@ -64,6 +64,7 @@ fn Game.listen(mut g: Game) needs { Host } {
     g.in.text = ""
     for p in mut g.in.pads { for b in mut p.buttons { b &= 1 } }
     g.glass.turn()
+    g.glass.leaves = false
     let e = Event { kind: 0, code: 0, down: 0, which: 0, x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, text: [0; 32] }
     while Shim.poll(mut e) {
         let i = e.code.to_u64()
@@ -114,6 +115,12 @@ fn Game.listen(mut g: Game) needs { Host } {
             13 => {
                 g.glass.used = true
                 g.glass.change(e.which, e.code, e.x * g.pw.to_f32(), e.y * g.ph.to_f32(), g.has_glass())
+            }
+            // The game gets one more frame, because the next look at the events waits for the player.
+            14 => {
+                g.glass.leaves = true
+                Shim.no_screen(g.context)
+                break
             }
             _ => {}
         }

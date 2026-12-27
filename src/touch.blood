@@ -49,6 +49,7 @@ struct Glass {
     pad: Option<TouchPad>
     /// This is a phone or a tablet.
     phone: bool
+    leaves: bool
     /// A finger was there, and nobody used something else after it.
     used: bool
     /// The part of the window that is good for controls, and the pixels of 1/160 inch.
@@ -58,7 +59,7 @@ struct Glass {
     h: f32
     u: f32
 }
-fn Glass.new() -> Glass { Glass { held: [NO_FINGER; 10], pad: .None, phone: false, used: false, x: 0.0, y: 0.0, w: 0.0, h: 0.0, u: 1.0 } }
+fn Glass.new() -> Glass { Glass { held: [NO_FINGER; 10], pad: .None, phone: false, leaves: false, used: false, x: 0.0, y: 0.0, w: 0.0, h: 0.0, u: 1.0 } }
 
 /// A round control, in pixels.
 @derive(Copy)
@@ -329,6 +330,10 @@ pub fn Game.no_touch_pad(mut g: Game) {
 /// Whether the player uses a touch screen: on a phone from the start, elsewhere after the first touch.
 /// It ends when the player uses a gamepad.
 pub fn Game.has_touch(g: Game) -> bool { g.glass.used }
+
+/// Whether the player goes to another app now, on a phone. This is the last frame before the game stops, and the
+/// system can end it while it is away: save here. The game goes on after this frame when the player comes back.
+pub fn Game.leaves(g: Game) -> bool { g.glass.leaves }
 
 /// The fingers on the screen, without those on the controls of `touch_pad`.
 pub fn Game.fingers(g: Game) -> Vec<Finger> {

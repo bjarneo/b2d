@@ -101,6 +101,7 @@ pub shareable extern service Shim {
     fn send(room: u64, at: u64, n: u64) = "b2d_send"
     fn want_gl() -> i32 = "b2d_want_gl"
     fn phone() -> bool = "b2d_phone"
+    fn no_screen(context: u64) = "b2d_no_screen"
     fn begin() = "b2d_begin"
     fn turn_with(wide: bool) = "b2d_turn_with"
     fn thumb(w: u64) -> f32 = "b2d_thumb"

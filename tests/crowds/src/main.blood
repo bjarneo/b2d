@@ -78,6 +78,8 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "Crowds", width: 640, height: 360 })?
         defer g.close()
+        // A phone needs a moment until the window has its last size.
+        while g.next() && g.time() < 0.5 {}
         let all = sheet(mut g)
         let r = b2d.Random.new(3)
         let spots: Vec<b2d.Spot> = []

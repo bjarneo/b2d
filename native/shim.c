@@ -137,12 +137,18 @@ int b2d_file_save(const char *path, unsigned long n, const char *data, unsigned 
 
 /* What b2d needs to know of an event. */
 typedef struct { unsigned kind, code, down, which; float x, y, dx, dy; unsigned char text[32]; } Event;
-enum { NOTHING, QUIT, KEY, BUTTON, MOTION, WHEEL, SIZED, FOCUS, PAD, AXIS, PAD_ADDED, PAD_GONE, TEXT, FINGER };
+enum { NOTHING, QUIT, KEY, BUTTON, MOTION, WHEEL, SIZED, FOCUS, PAD, AXIS, PAD_ADDED, PAD_GONE, TEXT, FINGER, LEAVE };
 
+int b2d_left(void);
 int b2d_poll(Event *to) {
 	SDL_Event e;
-	if (!SDL_PollEvent(&e)) return 0;
+	/* The player goes to another app. This comes without an event, see android.c. */
+	int left = b2d_left(), more = left ? 0 : SDL_PollEvent(&e);
 	*to = (Event){ 0 };
+	if (!more) {
+		to->kind = LEAVE;
+		return left || b2d_left();
+	}
 	switch (e.type) {
 	case SDL_EVENT_QUIT: to->kind = QUIT; break;
 	case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
