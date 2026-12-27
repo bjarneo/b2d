@@ -240,6 +240,8 @@ const S_LEFT: u8 = 2
 const S_PARTY: u8 = 3
 const S_WILL: u8 = 4
 const S_NAME: u8 = 5
+/// How many bytes from guests to other guests can wait at the host before it holds back who sends too much.
+const PASS_ON: u64 = 1 << 24
 const PORTS: u32 = 8
 const LOCAL: u32 = 0x7F000001
 
@@ -258,7 +260,7 @@ pub fn Net.open(move set: Lan) -> Net needs { Host } fails { Error } {
     let now = Wire.now()
     Net {
         wire, port, set: move set, tag, party: Party {}, status: .Alone, me: 0, host: 0, id: 0, secret: Wire.random(), secret_too: Wire.random(), links: [], folk: [], going: NO_TRY
-        now, time: 0.0, beat: 0.016, shift: -now, shift_to: -now, took: [9.0; 16], says: [0.0; 16], answers: 0, box: Inbox.new(), out: Outbox.new(), bytes: Vec.zeroed_u8(64 * 1280)
+        now, time: 0.0, beat: 0.016, shift: -now, shift_to: -now, took: [9.0; 16], says: [0.0; 16], answers: 0, box: Inbox { most: set.biggest * 2 + (1 << 20), ..Inbox.new() }, out: Outbox.new(), bytes: Vec.zeroed_u8(64 * 1280)
         list: Vec.filled<RawSlip>(64, RawSlip { ip: 0, port: 0, at: 0, len: 0, when: 0.0 }), m: Message.new(), sent: 0.0
         finding: false, find_nonce: 0, find_at: 0.0, find_next: 0.0, knock_at: 0, knock_next: 0.0, cards: [], cards_next: 0.0, found: [], near_next: 0.0, answers_left: 0.0
         goodbyes: [], will: 0, heir_until: 0.0, alone_until: 0.0, knocked: [0.0; 64], awake: false, second_at: now, was: QUIET, traffic: QUIET
@@ -574,11 +576,13 @@ pub fn Net.update(mut n: Net) needs { Host } {
         n.box.bytes.clear()
         n.box.list.clear()
         n.box.next = 0
+        n.box.full = false
     }
     n.set_clock()
     if n.status != .Alone || n.finding {
         // At most 2048 packets, so that a flood of them cannot stop the game.
         for _ in 0..32u32 {
+            n.hold_floods()
             let many = Wire.take(n.wire, mut n.bytes, mut n.list)
             for i in 0..many { n.hear(n.list[i]) }
             if many < 64 { break }
@@ -586,6 +590,21 @@ pub fn Net.update(mut n: Net) needs { Host } {
     }
     n.tick()
     n.flush()
+}
+/// Messages between guests wait at the host until they arrive. When too many wait, the players who sent the most of them have to
+/// wait too. So nobody can fill the memory of the host, and nobody else notices.
+fn Net.hold_floods(mut n: Net) {
+    if n.status != .Host { return }
+    let (all, guests) = (0u64, 0u64)
+    for i in 0..n.links.len() {
+        if !n.links[i].on { continue }
+        guests += 1
+        all += std.num.min(n.links[i].others, n.links[i].wait.len())
+    }
+    for i in 0..n.links.len() {
+        if all < PASS_ON / 2 { n.links[i].gave = 0 }
+        n.links[i].hold = all > PASS_ON && n.links[i].gave * guests > PASS_ON
+    }
 }
 /// Send what waits now. `update` does it too, one frame later: call this at the end of a frame, and the others get your
 /// messages sooner.
@@ -716,7 +735,7 @@ fn Net.tell_name(mut n: Net, who: u32) {
     n.m.put_u8(S_NAME)
     n.m.put_u8(who.to_u8())
     n.m.put_text(n.folk[who.to_u64()].name)
-    n.tell_all()
+    for i in 0..n.links.len() { if n.links[i].on { n.links[i].pass_on(SYSTEM, n.m.b.view_of()) } }
 }
 fn Net.set_person(mut n: Net, who: u32, move name: str) {
     let i = who.to_u64()
@@ -750,6 +769,7 @@ fn Net.sort_out(mut n: Net, k: u64) needs { Host } {
             let name = clean(n.m.text(), 32)
             if n.m.ok() {
                 n.folk[h.from.to_u64()].name = move name
+                n.links[h.from.to_u64()].gave += (to - from + 8) * n.links.len()
                 n.tell_name(h.from)
             }
         }
@@ -763,7 +783,10 @@ fn Net.sort_out(mut n: Net, k: u64) needs { Host } {
     let stamp = to_stamp(h.sent)
     for i in 0..n.links.len() {
         if !n.links[i].on || i == h.from.to_u64() || (i == who) == all { continue }
-        if h.safe { n.links[i].put_safe(h.from.to_u8(), n.box.bytes.view_range(from, to)) } else { n.links[i].put_quick(h.from.to_u8(), stamp, n.box.bytes.view_range(from, to)) }
+        if h.safe {
+            n.links[i].pass_on(h.from.to_u8(), n.box.bytes.view_range(from, to))
+            n.links[h.from.to_u64()].gave += to - from + 2
+        } else { n.links[i].put_quick(h.from.to_u8(), stamp, n.box.bytes.view_range(from, to)) }
     }
 }
 
@@ -836,7 +859,9 @@ fn Net.tick(mut n: Net) needs { Host } {
             if !n.links[i].on { continue }
             n.links[i].count_loss(now)
             n.links[i].beat = n.beat
-            if now - n.links[i].heard > patience || n.links[i].wait.len() > n.set.biggest * 4 + (1 << 24) {
+            if n.links[i].wait.len() == 0 { n.links[i].moved_at = now }
+            // It says nothing, it takes no safe messages, or it is much too slow for them.
+            if now - n.links[i].heard > patience || now - n.links[i].moved_at > patience || n.links[i].wait.len() > n.set.biggest * 4 + (1 << 24) {
                 n.goodbye(i, .Lost, GAME_ENDS)
                 n.link_ends(i.to_u32(), .Lost, GAME_ENDS)
                 if !n.in_game() { break }
@@ -1329,6 +1354,57 @@ test "a socket opens" {
         n.update()
         assert n.status() == .Alone
         n.close()
+    }
+}
+test "a member of the game cannot fill the memory of the host" {
+    provide { Host } {
+        let nets = Vec.new_linear<Net>()
+        defer nets.drain_with { move n => n.close() }
+        for _ in 0..4u32 { nets.push_linear(Net.open(Lan { game: "flood", patience: 2.0 })?) }
+        nets[0].host(Party {})
+        for i in 1..4u64 { assert nets[i].join_at("127.0.0.1:${nets[0].port}") }
+        let m = Message.new()
+        let end = Wire.now() + 5.0
+        while nets[0].count() < 4 && Wire.now() < end {
+            for i in 0..4u64 { nets[i].update() }
+            Sdl.wait(1000000)
+        }
+        assert nets[0].count() == 4
+        for i in 0..4u64 { while nets[i].next(mut m) is .Some(_) {} }
+        // The first guest says that it is there and takes nothing. The second one sends to it without end. The third one plays.
+        let (deaf, flood, good) = (nets[1].me(), nets[2].me(), nets[3].me())
+        let big = Message.new()
+        for _ in 0..1000000u32 { big.put_u8(9) }
+        let (most, sent, got, lost) = (0u64, 0u32, 0u32, false)
+        let begun = Wire.now()
+        while Wire.now() - begun < 6.0 {
+            nets[1].links[0].hold = true
+            if nets[2].links[0].wait.len() < 3000000 { nets[2].send(deaf, big) }
+            m.clear()
+            m.put_u32(sent)
+            nets[3].send(0, m)
+            sent += 1
+            for i in 0..4u64 {
+                nets[i].update()
+                nets[i].flush()
+                while nets[i].next(mut m) is .Some(news) {
+                    if i != 0 { continue }
+                    match news {
+                        .Message { from } => { if from == good { assert m.u32() == got; got += 1 } }
+                        .Left { who, .. } => { assert who == deaf; lost = true }
+                        _ => {}
+                    }
+                }
+            }
+            let all: u64 = 0
+            for i in 0..nets[0].links.len() { all += nets[0].links[i].wait.len() }
+            most = std.num.max(most, all)
+            if lost { break }
+            Sdl.wait(1000000)
+        }
+        // The one who takes nothing is out after two seconds, and all that waited for it is gone.
+        assert lost && most < PASS_ON + (1 << 23) && got + 60 > sent && nets[0].has(flood) && nets[0].has(good)
+        for i in 0..nets[0].links.len() { assert nets[0].links[i].wait.len() < 100000 }
     }
 }
 test "a member of the game who sends rubbish hurts nobody" {

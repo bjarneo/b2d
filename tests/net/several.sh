@@ -4,7 +4,8 @@
 set -e
 export B2D_NET=${B2D_NET:-here,loss=20,delay=60,jitter=20,double=5}
 "$1" host & host=$!
-trap 'kill -9 $host 2> /dev/null || true' EXIT
+# Nothing of this test stays behind, also when it fails.
+trap 'kill -9 $(jobs -p) 2> /dev/null || true' EXIT
 guests=
 for i in 1 2 3 4; do "$1" guest & guests="$guests $!"; done
 sleep 4

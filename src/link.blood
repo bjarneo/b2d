@@ -41,7 +41,9 @@ struct Heard { what: What, from: u32, route: u8, safe: bool, why: Why, at: u64, 
 /// `Raw` waits for the host to look where it goes. `Gone` was not for the game.
 @derive(Copy, Eq)
 enum What { Raw, Gone, Message, Ready, Joined, Left, Refused, Ended, NewHost }
-struct Inbox { bytes: std.bytes.Bytes, list: Vec<Heard>, next: u64 }
+/// `full` is true when the game leaves too much here: more than `most` bytes, or more than `BOX_LIST` messages.
+struct Inbox { bytes: std.bytes.Bytes, list: Vec<Heard>, next: u64, most: u64, full: bool }
+const BOX_LIST: u64 = 65536
 
 /// The numbers of one connection.
 struct Link {
@@ -126,6 +128,13 @@ struct Link {
     after: u32
     /// It sent what no b2d sends.
     broken: bool
+    /// How many of the waiting bytes come from other players, at most, and how many bytes this player gave to others while much waits.
+    others: u64
+    gave: u64
+    /// When the other side confirmed something, or had nothing to confirm.
+    moved_at: f64
+    /// Take no safe messages now: too much waits. The other side sends them again.
+    hold: bool
     /// For `Net.traffic`.
     in_bytes: u64
     out_bytes: u64
@@ -140,12 +149,12 @@ fn Link.new() -> Link {
         wait: std.bytes.Bytes.new(), gone: 0, cut: 0, pieces: [], first: 0, next: 0, flying: 0, there_at: 0.0, turn: 0.1, sway: 0.05, least: 0.0, beat: 0.016
         room: 32.0, round_at: 0.0, round_n: 0, full: false, rates: [0.0; 8], rate_at: 0, flat: 0, want: 0, early: [], early_n: 0, owe: false, need: 0, need_shift: 0, msg: std.bytes.Bytes.new()
         quick: std.bytes.Bytes.new(), part_out: 0, part_id: 0, part_got: 0, part_many: 0, part_len: 0, parts: std.bytes.Bytes.new(), asked: 0, asked_at: 0.0, ask_next: 0.0, asks: 0
-        told: false, told_t: [0.0; 4], ping: 0.0, bye: .None, after: 0, broken: false, in_bytes: 0, out_bytes: 0, in_packets: 0, out_packets: 0, again: 0
+        told: false, told_t: [0.0; 4], ping: 0.0, bye: .None, after: 0, broken: false, others: 0, gave: 0, moved_at: 0.0, hold: false, in_bytes: 0, out_bytes: 0, in_packets: 0, out_packets: 0, again: 0
     }
 }
 /// A connection that starts now.
 fn Link.start(ip: u32, port: u32, nonce: u64, key: u64, key_too: u64, side: u64, now: f64) -> Link {
-    Link { on: true, ip, port, nonce, key, key_too, side, heard: now, count_at: now, round_at: now, ..Link.new() }
+    Link { on: true, ip, port, nonce, key, key_too, side, heard: now, count_at: now, round_at: now, moved_at: now, ..Link.new() }
 }
 
 /// How far one number of 32 bits is after another one. They start again at 0 after the last one.
@@ -169,6 +178,13 @@ fn Link.put_safe(mut l: Link, route: u8, bytes: [u8]) {
     l.wait.push_byte(n.to_u8())
     l.wait.push_byte(route)
     l.wait.push_bytes(bytes)
+}
+/// Put a safe message of another player behind the others. The host counts these, because it does not decide how many come.
+fn Link.pass_on(mut l: Link, route: u8, bytes: [u8]) {
+    if l.wait.len() == 0 { l.others = 0 }
+    let before = l.wait.len()
+    l.put_safe(route, bytes)
+    l.others += l.wait.len() - before
 }
 /// Put a quick message into the next packet. `stamp` is when it was sent first, in milliseconds.
 @overflow(wrap)
@@ -511,6 +527,7 @@ fn Link.arrived(mut l: Link, id: u32, when: f64) {
     let p = l.pieces[at]
     if p.there { return }
     l.pieces[at].there = true
+    l.moved_at = when
     l.flying -= 1
     l.round_n += 1
     if p.times == 1 {
@@ -558,7 +575,7 @@ fn Link.measure(mut l: Link, when: f64) {
 fn Link.hear_piece(mut l: Link, id: u32, bytes: [u8], when: f64, from: u32, biggest: u64, mut to: Inbox) {
     l.owe = true
     let d = ahead(id, l.want)
-    if d < 0 || d >= 256 { return }
+    if d < 0 || d >= 256 || l.hold || to.full { return }
     if d > 0 {
         if l.early.len() == 0 { for _ in 0..FLIGHT { l.early.push(std.bytes.Bytes.new()) } }
         let at = (id & 255).to_u64()
@@ -666,11 +683,14 @@ fn from_stamp(stamp: u16, shared: f64) -> f64 {
     std.f64.max(0.0, (if d < 0x8000 { (now + d).to_f64() } else { now.to_f64() - (0x10000 - d).to_f64() }) / 1000.0)
 }
 
-fn Inbox.new() -> Inbox { Inbox { bytes: std.bytes.Bytes.new(), list: [], next: 0 } }
+fn Inbox.new() -> Inbox { Inbox { bytes: std.bytes.Bytes.new(), list: [], next: 0, most: 1 << 24, full: false } }
 fn Inbox.put(mut b: Inbox, from: u32, route: u8, safe: bool, sent: f64, bytes: [u8]) {
+    // A quick message can get lost, so it does here too.
+    if b.full && !safe { return }
     let at = b.bytes.len()
     b.bytes.push_bytes(bytes)
     b.list.push(Heard { what: .Raw, from, route, safe, why: .Left, at, len: bytes.len(), sent })
+    if b.bytes.len() > b.most || b.list.len() > BOX_LIST { b.full = true }
 }
 fn Inbox.tell(mut b: Inbox, what: What, who: u32, why: Why) { b.list.push(Heard { what, from: who, route: 0, safe: true, why, at: 0, len: 0, sent: 0.0 }) }
 
@@ -748,6 +768,30 @@ fn nonsense(mut r: Random, mut to: std.bytes.Bytes) {
     for _ in 0..r.below(12) {
         to.push_byte(r.below(10).to_u8())
         for _ in 0..r.below(12) { to.push_byte(if r.chance(0.5) { r.below(4).to_u8() } else { r.below(256).to_u8() }) }
+    }
+}
+test "messages that nobody reads stop at a limit" {
+    provide { Host } {
+        let p = Pair.new(4)
+        p.box_b.most = 100000
+        for k in 0..3000u32 {
+            for _ in 0..20u32 {
+                p.a.put_safe(0, [7u8; 200])
+                p.a.put_quick(0, 0, [7u8; 200])
+            }
+            if p.a.wait.len() > 3000000 { break }
+            p.turn(BadNet {})
+        }
+        assert p.box_b.full && p.box_b.bytes.len() < 100000 + 256 * 1200
+        // The game reads them, and all others come too, in their order.
+        let safe: u64 = 0
+        for _ in 0..4000u32 {
+            for h in p.box_b.list { if h.safe { safe += 1 } }
+            p.box_b = Inbox.new()
+            if p.a.wait.len() == 0 { break }
+            p.turn(BadNet {})
+        }
+        assert p.a.wait.len() == 0 && safe % 20 == 0 && safe > 10000
     }
 }
 test "a friend who sends rubbish hurts nobody" {

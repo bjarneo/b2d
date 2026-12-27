@@ -475,6 +475,8 @@ fn strangers() -> u64 needs { b2d.Host } fails { b2d.Error } {
             } else {
                 out.push_byte(if r.chance(0.4) { 0xB2 } else if r.chance(0.5) { 0xB3 } else { r.below(256).to_u8() })
                 for _ in 0..r.below(300) { out.push_byte(r.below(256).to_u8()) }
+                // One of a hundred is as large as a packet can be: more than b2d has room for.
+                if r.chance(0.01) { out.resize(at + 1200 + r.below(64000), 0xFF) }
             }
             for p in 0..3u32 { list.push(b2d.RawSlip { ip: 0x7F000001, port: 28740 + p, at: at.to_u32(), len: (out.len() - at).to_u32(), when: 0.0 }) }
             bytes_out += (out.len() - at) * 3
@@ -576,9 +578,40 @@ fn player(hosts: bool) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error, std.
     say("player ${n.me()} saw $most players, heard $got messages, and the new host is player ${n.host_player()}")?
 }
 
+/// A host and a guest who meet, for a test with several computers: see `walls.sh`. The guest says how long it looked.
+fn meet(hosts: bool) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    let n = b2d.Net.open(b2d.Lan { game: "meet" })?
+    defer n.close()
+    if hosts { n.host(b2d.Party { name: "Meet" }) } else { n.find() }
+    let m = b2d.Message.new()
+    let (found, done) = (0.0f64, false)
+    let begun = b2d.Wire.now()
+    while !done && b2d.Wire.now() - begun < 20.0 {
+        n.update()
+        if n.status() == .Alone && !hosts && n.games().len() > 0 {
+            found = b2d.Wire.now() - begun
+            let game = n.games()[0].address.clone()
+            assert n.join_at(game)
+        }
+        while n.next(mut m) is .Some(news) {
+            match news {
+                .Ready => { m.clear(); m.put_u8(1); n.send(0, m) }
+                .Message { from } => { m.clear(); m.put_u8(2); if hosts { n.send(from, m) } else { done = true } }
+                _ => {}
+            }
+        }
+        n.flush()
+        rest(8)
+    }
+    if hosts { return }
+    if done { say("found after ${found} s, in the game after ${b2d.Wire.now() - begun} s")? } else { say(if found > 0.0 { "found, but no way in" } else { "nothing found" })? }
+    assert done
+}
+
 pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { b2d.Error, std.sys.IoError } {
     let args = std.os.args()
     provide { b2d.Host } {
+        if args.len() > 1 { return meet(args[1].eq("host"))? }
         if args.len() > 0 { return player(args[0].eq("host"))? }
         search()?
         say("the list of games and the answers are right")?
