@@ -102,6 +102,21 @@ let brown = b2d.Dye { name: "hair", color: b2d.hex(0x704020) }
 let other = g.read_model("hero.glb", b2d.Reading { dyes: [green, brown] })?
 ```
 
+A file can also say where things go. Put empty objects with names into a level in Blender, and read them with `parts`:
+
+```blood
+let level = g.read_model("level.glb", b2d.Reading { parts: true })?
+let rest = level.stance()
+for name in level.bones() {
+    if !name.starts_with("chest") { continue }
+    if level.bone(name) is .Some(i) {
+        // Its place and its turn, for a level that stands at (0, 0, 0).
+        let at = rest.grip(level, i, b2d.Place3 {})
+        x += at.at.x
+    }
+}
+```
+
 `load_shape` reads only the triangles, without images and without the graphics card. Use it to add a model to a larger mesh, or to let a ray hit it.
 
 ## What b2d reads

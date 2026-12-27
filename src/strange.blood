@@ -343,6 +343,25 @@ test "images in the text, and where they go" {
         assert (if is.contains(why) { "" } else { "${to}: ${is}" }) == ""
     }
 }
+test "places with a name" {
+    let m = Maker.new()
+    let _ = m.floats("VEC3", SQUARE)
+    // A level: a house, and empty nodes that only say where something goes. One is inside of another.
+    let text = "'nodes':[{'name':'house','mesh':0},{'name':'gate','translation':[10,0,0],'rotation':[0,0.70710678,0,0.70710678],'children':[2]},{'name':'chest 1','translation':[0,1,2]}],'meshes':[{'primitives':[{'attributes':{'POSITION':0},'mode':6}]}]"
+    let d = read_draft(m.file(text), Reading { parts: true })?
+    assert d.whole.len() == 1 || d.pieces.len() == 1
+    let level = on_paper(move d)
+    let s = level.stance()
+    assert level.bones().len() == 3
+    let .Some(chest) = level.bone("chest 1") else { return assert false }
+    // The gate turns by a quarter, so 2 to the front of it is 2 along x.
+    let p = s.grip(level, chest, Place3 {})
+    assert near3(s.bone_at(level, chest), v3(12.0, 1.0, 0.0)) && near3(p.at, v3(12.0, 1.0, 0.0)) && near3(p.turn.apply(v3(0.0, 0.0, 1.0)), v3(1.0, 0.0, 0.0))
+    // Without `parts`, a still file has no names.
+    assert on_paper(small(m, text)?).bone("chest 1") is .None
+    // A file with only places.
+    assert on_paper(read_draft(m.file("'nodes':[{'name':'start','translation':[1,2,3]}]"), Reading { parts: true })?).bone("start") == .Some(0)
+}
 test "parts that move become one mesh" {
     let m = Maker.new()
     let _ = m.floats("VEC3", SQUARE)
