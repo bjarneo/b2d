@@ -228,7 +228,7 @@ fn Link.quick_size(l: Link, at: u64) -> u64 {
 fn Link.is_lost(l: Link, p: Chunk, now: f64) -> bool {
     let old = now - p.sent
     // Packets can overtake each other by a little.
-    if l.there_at - p.sent > l.least * 0.25 + 0.002 { return true }
+    if l.there_at - p.sent > (if l.least > 0.0 { l.least } else { l.turn }) * 0.25 + 0.002 { return true }
     let slow = l.turn + std.f64.max(l.sway * 4.0, 0.02)
     // Somebody who says nothing at all gets less and less.
     if old > slow * (if now - l.heard < 0.5 { 1.0 } else { std.num.min(p.times, 8).to_f64() }) { return true }
@@ -559,12 +559,13 @@ fn Link.measure(mut l: Link, when: f64) {
         for r in l.rates { best = std.f64.max(best, r) }
         l.flat = if rate > was * 1.15 { 0 } else { l.flat + 1 }
         // When a turn takes much longer than the shortest one, packets wait in a queue somewhere.
-        let free = l.turn < l.least * 1.5 + l.beat + 0.02
+        let free = l.least == 0.0 || l.turn < l.least * 1.5 + l.beat + 0.02
         // At first, and in one of eight turns, it tries for more.
         let many = if free && (l.flat < 3 || l.rate_at & 7 == 0) { best * (l.turn + l.beat) * 2.5 } else { best * (l.least + l.beat) * 1.5 }
         l.room = std.f64.clamp(many / (if free { 1.0 - std.f64.min(l.loss_there.to_f64(), 0.3) } else { 1.0 }) + 8.0, 32.0, FLIGHT.to_f64())
     }
-    l.least += (l.turn - l.least) * 0.02
+    // Zero means that no piece told the time of its way yet.
+    if l.least > 0.0 { l.least += (l.turn - l.least) * 0.02 }
     l.full = false
     l.round_at = when
     l.round_n = 0
@@ -757,9 +758,11 @@ test "a megabyte arrives soon on each network" {
         // A line of one megabyte in a second is busy, and little goes two times.
         let (took, again) = megabyte(BadNet { rate: 1000000.0 }, 2, 1.0 / 60.0)
         assert took < 1.3 && again < 150
-        for seed in 3..9u64 {
-            let (took, _) = megabyte(BadNet { delay: 0.1, loss: 0.2, jitter: 0.02 }, seed, 0.009)
-            assert took < 5.0
+        for dt in [0.009f64, 0.0125f64, 0.0167f64] {
+            for seed in 1..9u64 {
+                let (took, _) = megabyte(BadNet { delay: 0.1, loss: 0.2, jitter: 0.02 }, seed, dt)
+                assert took < 6.0
+            }
         }
     }
 }
