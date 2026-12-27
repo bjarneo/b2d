@@ -1,0 +1,284 @@
+/// A ride down a mountain in 3D: ground from a grid of heights, trees, shadows, a figure with a skeleton, and a track in the snow.
+/// Left and Right steer, Down makes you quick, Space jumps.
+namespace snow3d
+
+const AIR: u32 = 0xCFD6EC
+
+/// The rider on the board.
+struct Rider {
+    at: b2d.V3
+    /// The direction of the board: 0 is straight down the mountain.
+    way: f32
+    speed: f32
+    fall: f32
+    up: b2d.V3
+    /// How much it leans into a curve, from -1 to 1.
+    lean: f32
+    crouch: f32
+    /// Seconds in the air, how far it has turned there, and how much it holds the board.
+    air: f32
+    spin: f32
+    grab: f32
+    turning: f32
+    cheer: f32
+}
+/// A bit of snow that flies away from the board.
+@derive(Copy)
+struct Bit { at: b2d.V3, speed: b2d.V3, age: f32, size: f32 }
+
+fn mix(a: f32, b: f32, k: f32) -> f32 { a + (b - a) * k }
+/// How far to go to a value in this time, so that it looks the same with each number of frames.
+fn ease(quick: f32, dt: f32) -> f32 { 1.0 - std.f32.exp(-quick * dt) }
+
+fn Rider.start(l: Land) -> Rider {
+    let x = middle(-4.0)
+    Rider { at: b2d.v3(x, l.heights.height(x, -4.0), -4.0), way: 0.0, speed: 9.0, fall: 0.0, up: b2d.v3(0.0, 1.0, 0.0), lean: 0.0, crouch: 0.0, air: 0.0, spin: 0.0, grab: 0.0, turning: 0.0, cheer: 0.0 }
+}
+/// The way that the board points to, along the ground.
+fn Rider.ahead(r: Rider) -> b2d.V3 {
+    let flat = b2d.v3(std.f32.sin(r.way), 0.0, -std.f32.cos(r.way))
+    flat.plus(r.up, -flat.dot(r.up)).unit()
+}
+
+/// The game rides by itself in soft curves until somebody takes over.
+fn pilot(r: Rider, time: f32) -> (f32, f32, bool) {
+    let z = r.at.z - 16.0
+    let to = middle(z) + std.f32.sin(r.at.z * 0.055) * 7.5
+    for j in JUMPS { if r.at.z - j > -4.0 && r.at.z - j < 34.0 { to = middle(z) } }
+    let want = std.f32.atan2(to - r.at.x, r.at.z - z)
+    (std.f32.min(std.f32.max(kit.turn_to(r.way, want) * 2.6, -1.0), 1.0), if std.f32.sin(time * 0.23) > 0.55 { 1.0 } else { 0.0 }, false)
+}
+
+fn Rider.move_on(mut r: Rider, l: Land, steer: f32, tuck: f32, jump: bool, dt: f32) -> bool {
+    let landed = false
+    r.turning = mix(r.turning, steer, ease(6.0, dt))
+    let ground = l.heights.height(r.at.x, r.at.z)
+    if r.air > 0.0 {
+        r.air += dt
+        r.fall -= 13.0 * dt
+        r.at = r.at.add(b2d.v3(std.f32.sin(r.way) * r.speed * dt, r.fall * dt, -std.f32.cos(r.way) * r.speed * dt))
+        r.up = r.up.mix(b2d.v3(0.0, 1.0, 0.0), ease(1.5, dt)).unit()
+        r.lean = mix(r.lean, 0.0, ease(4.0, dt))
+        r.grab = mix(r.grab, if r.air > 0.25 && r.fall > -7.5 { 1.0 } else { 0.0 }, ease(7.0, dt))
+        r.spin += (if steer != 0.0 { steer * 5.2 } else { 0.0 }) * dt
+        let ground = l.heights.height(r.at.x, r.at.z)
+        if r.at.y <= ground {
+            r.at.y = ground
+            landed = r.air > 0.5
+            if r.air > 1.1 { r.cheer = 1.6 }
+            r.air = 0.0
+            r.spin = 0.0
+            r.crouch = 1.0
+        }
+    } else {
+        let n = l.heights.normal(r.at.x, r.at.z)
+        r.up = r.up.mix(n, ease(12.0, dt)).unit()
+        r.grab = mix(r.grab, 0.0, ease(8.0, dt))
+        // A curve with speed leans, and it costs a little speed.
+        r.way += r.turning * dt * (1.5 - std.f32.min(r.speed, 30.0) * 0.018)
+        r.way = std.f32.min(std.f32.max(r.way, -1.25), 1.25)
+        r.lean = mix(r.lean, r.turning * std.f32.min(r.speed / 16.0, 1.0), ease(7.0, dt))
+        r.crouch = mix(r.crouch, tuck, ease(5.0, dt))
+        let d = r.ahead()
+        r.speed += (-d.y * 17.0 - r.speed * r.speed * (0.0125 - 0.0035 * tuck) - std.f32.abs(r.turning) * 2.2 + 0.6) * dt
+        r.speed = std.f32.max(r.speed, 4.0)
+        let next = r.at.plus(d, r.speed * dt)
+        let floor = l.heights.height(next.x, next.z)
+        let rise = (floor - ground) / std.f32.max(dt, 0.001)
+        // The ground falls away faster than the rider: this is a jump.
+        if jump || r.fall - rise > 3.2 {
+            r.fall = std.f32.max(r.fall, 0.0) + (if jump { 5.0 } else { 1.6 })
+            r.air = 0.001
+        } else {
+            r.fall = rise
+            next.y = floor
+        }
+        r.at = next
+    }
+    r.cheer = std.f32.max(r.cheer - dt, 0.0)
+    if std.f32.abs(r.at.x) > WIDE * 0.5 - 6.0 { r.way = -r.way * 0.5; r.at.x = std.f32.min(std.f32.max(r.at.x, 6.0 - WIDE * 0.5), WIDE * 0.5 - 6.0) }
+    landed
+}
+
+/// Where the figure stands. Its left side is the front of the board.
+fn Rider.place(r: Rider) -> b2d.Place3 {
+    let d = r.ahead()
+    let turn = b2d.Turn.facing(d.cross(r.up), r.up).then(b2d.Turn.around(d, r.lean * 0.62)).then(b2d.Turn.around(r.up, -r.spin))
+    b2d.Place3 { at: r.at.plus(r.up, 0.02), turn }
+}
+
+/// The clips of the figure.
+struct Moves { ride: b2d.Clip, crouch: b2d.Clip, toe: b2d.Clip, heel: b2d.Clip, air: b2d.Clip, grab: b2d.Clip, cheer: b2d.Clip }
+fn moves(m: b2d.Model) -> Option<Moves> {
+    let (.Some(ride), .Some(crouch), .Some(toe), .Some(heel), .Some(air), .Some(grab), .Some(cheer)) = (m.clip("ride"), m.clip("crouch"), m.clip("toe"), m.clip("heel"), m.clip("air"), m.clip("grab"), m.clip("cheer")) else { return .None }
+    .Some(Moves { ride, crouch, toe, heel, air, grab, cheer })
+}
+/// Mix the clips for what the rider does now, and turn the head to where it goes.
+fn Rider.stand(r: Rider, m: b2d.Model, c: Moves, time: f32, mut s: b2d.Stance) {
+    s.play(m, c.ride, time * 1.3, 1.0)
+    s.play(m, if r.lean > 0.0 { c.toe } else { c.heel }, 0.0, std.f32.min(std.f32.abs(r.lean) * 1.1, 1.0))
+    s.play(m, c.crouch, time, r.crouch * 0.85)
+    s.play(m, c.air, time, std.f32.min(r.air * 5.0, 1.0))
+    s.play(m, c.grab, time, r.grab)
+    if m.bone("spine") is .Some(spine) { s.play_on(m, spine, c.cheer, time, std.f32.min(r.cheer * 2.0, 1.0) * (if r.air > 0.0 { 0.0 } else { 0.8 })) }
+    if m.bone("head") is .Some(head) { s.turn(m, head, b2d.Turn.angles(-r.turning * 0.35, 0.0, 0.0)) }
+}
+
+/// The image of a track: a smooth hollow in blue shade, scratches along it, and loose snow on both edges.
+fn track_image(mut g: b2d.Game) -> b2d.Image needs { b2d.Host } {
+    let pixels: Vec<u8> = []
+    for y in 0..64u32 { for x in 0..64u32 {
+        let u = std.f32.abs(x.to_f32() - 31.5) / 31.5
+        // The same on both ends, so that it repeats without a line.
+        let v = std.f32.abs(y.to_f32() - 31.5)
+        let line = b2d.noise(x.to_f32() * 0.9, v * 0.03, 5)
+        let lump = b2d.noise(x.to_f32() * 0.35, v * 0.35, 8)
+        let edge = 0.60 + lump * 0.16
+        let (c, a) = if u < edge {
+            // The side of the hollow that looks away from the sun is darker.
+            let deep = 0.40 + 0.30 * (1.0 - x.to_f32() / 63.0) + line * 0.24
+            (b2d.hex(0x8EA6D8), deep * std.f32.min((edge - u) * 9.0, 1.0))
+        } else { (b2d.hex(0xFFFFFF), std.f32.min((u - edge) * 9.0, 1.0) * std.f32.max(1.0 - (u - edge) / (1.02 - edge), 0.0) * (0.4 + lump * 0.8)) }
+        for k in [c.r, c.g, c.b, std.f32.min(a, 1.0)] { pixels.push((k * 255.0).to_u8()) }
+    } }
+    g.make_texture(64, 64, move pixels, b2d.Coat { slant: 8.0 })
+}
+
+fn load_rider(mut g: b2d.Game) -> b2d.Model needs { b2d.Host } fails { b2d.Error } {
+    // Beside the program, or in the folder of b2d.
+    let look = b2d.Look { rim: 0.55 }
+    try { g.load_model("rider.glb", look)? } catch { b2d.Error.NoFile { .. } => g.load_model("examples/snow3d/data/rider.glb", look)?, e => fail e }
+}
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Snow 3D", background: b2d.hex(AIR), depth: true, samples: 4, fit: .Scale { width: 1280.0, height: 720.0 }, spill: true })?
+        defer g.close()
+        let sun = b2d.Sun { way: b2d.v3(0.62, 0.50, -0.60), color: b2d.hex(0xB9936A), sky: b2d.hex(0x6282C2), ground: b2d.hex(0x8C9CC8), soft: 0.2, rim: b2d.hex(0xFFE2BC) }
+        let land = make_land(mut g, sun.way.unit())?
+        let model = load_rider(mut g)?
+        let .Some(clips) = moves(model) else { fail b2d.Error.BadFile { path: "rider.glb" } }
+        let stance = model.stance()
+        let track = track_image(mut g)
+        let trail = g.make_trail(0.46, 260.0, b2d.Look { image: .Some(track), cover: .Clear, on_ground: true })
+        let dot = g.soft_dot()
+        let r = Rider.start(land)
+        let eye = r.at.add(b2d.v3(0.0, 3.0, 8.0))
+        let bits: Vec<Bit> = []
+        let seat = kit.Seat.new()
+        let (time, best, points, told) = (0.0f32, 0.0f32, 0u32, 0.0f32)
+        let fog = b2d.Fog { color: b2d.hex(AIR), start: 60.0, end: 520.0, most: 0.94 }
+
+        while g.next() {
+            let dt = std.f32.min(g.dt(), 0.05)
+            if seat.look(mut g) {
+                r = Rider.start(land)
+                trail.clear()
+                points = 0
+            }
+            if !seat.paused {
+                time += dt
+                let (steer, down, jump) = if seat.taken {
+                    let (x, y) = kit.steer(g)
+                    (x, if y > 0.3 { 1.0f32 } else { 0.0 }, g.pressed(.Space) || g.pad_pressed(0, .A))
+                } else { pilot(r, time) }
+                let long = r.air
+                if r.move_on(land, steer, down, jump && r.air == 0.0, dt) {
+                    points += (long * 100.0).to_u32()
+                    best = std.f32.max(best, long)
+                    told = 1.6
+                    for _ in 0..40u32 { bits.push(Bit { at: r.at, speed: b2d.v3(g.random(-4.0, 4.0), g.random(0.5, 4.0), g.random(-4.0, 4.0)).plus(r.ahead(), r.speed * 0.5), age: 0.0, size: g.random(0.15, 0.5) }) }
+                }
+                told = std.f32.max(told - dt, 0.0)
+                if r.at.z < -LONG + 60.0 {
+                    r = Rider.start(land)
+                    trail.clear()
+                    eye = r.at.add(b2d.v3(0.0, 3.0, 8.0))
+                }
+                // The track, and the snow that the edge of the board throws up.
+                if r.air > 0.0 { trail.lift() } else {
+                    let n = land.heights.normal(r.at.x, r.at.z)
+                    trail.add(r.at, n, 0.55 + std.f32.min(std.f32.abs(r.lean), 1.0) * 0.45)
+                    let side = r.ahead().cross(r.up)
+                    let much = std.f32.abs(r.lean) * r.speed * 7.0 * dt
+                    while g.random(0.0, 1.0) < much {
+                        much -= 1.0
+                        let out = side.mul(if r.lean > 0.0 { -1.0 } else { 1.0 })
+                        bits.push(Bit { at: r.at.plus(r.ahead(), g.random(-0.7, 0.4)).plus(out, 0.1), speed: out.mul(g.random(1.0, 5.0)).plus(r.up, g.random(0.8, 3.2)).plus(r.ahead(), r.speed * g.random(0.25, 0.6)), age: 0.0, size: g.random(0.10, 0.42) })
+                    }
+                }
+                let i: u64 = 0
+                while i < bits.len() {
+                    let b = bits[i]
+                    b.age += dt
+                    b.speed = b.speed.mul(1.0 - dt * 1.6).plus(b2d.v3(0.0, -1.0, 0.0), 6.5 * dt)
+                    b.at = b.at.plus(b.speed, dt)
+                    // A puff stays above the snow, so that the ground does not cut it.
+                    b.at.y = std.f32.max(b.at.y, land.heights.height(b.at.x, b.at.z) + b.size * (0.5 + b.age * 1.1))
+                    if b.age > 0.9 {
+                        bits[i] = bits[bits.len() - 1]
+                        bits.truncate(bits.len() - 1)
+                    } else {
+                        bits[i] = b
+                        i += 1
+                    }
+                }
+            }
+
+            // The camera follows, looks a little ahead, and never goes into the ground.
+            let flat = b2d.v3(std.f32.sin(r.way * 0.55), 0.0, -std.f32.cos(r.way * 0.55))
+            let want = r.at.plus(flat, -4.7).add(b2d.v3(0.0, 1.9 + r.air * 0.4, 0.0))
+            want.y = std.f32.max(want.y, land.heights.height(want.x, want.z) + 1.3)
+            eye = eye.mix(want, ease(7.0, dt))
+            eye.y = std.f32.max(eye.y, land.heights.height(eye.x, eye.z) + 0.9)
+            let camera = b2d.Camera3 { eye, target: r.at.plus(flat, 4.0).add(b2d.v3(0.0, 0.75, 0.0)), up: b2d.v3(-r.lean * 0.05, 1.0, 0.0), fov: 0.95 + std.f32.min(r.speed, 40.0) * 0.006, near: 0.3, far: 2600.0 }
+
+            g.begin_3d(camera)
+            g.sun(sun)
+            g.fog(fog)
+            g.shadows(b2d.Shadows { reach: 34.0, size: 2048 })
+            g.sky(b2d.Sky { top: b2d.hex(0x3C6FB8), horizon: b2d.hex(0xEFDDD8), high: 0.6 })
+            land.draw(mut g, eye)
+            g.trail(mut trail)
+            r.stand(model, clips, time, mut stance)
+            g.figure(model, stance, r.place())
+            let floor = land.heights.height(r.at.x, r.at.z)
+            let high = r.at.y - floor
+            g.shade(b2d.Shade { at: b2d.v3(r.at.x, floor, r.at.z), normal: land.heights.normal(r.at.x, r.at.z), wide: 0.9, long: 1.9, way: r.ahead(), color: b2d.hex(0x2B3F78).with_alpha(0.5 / (1.0 + high)) })
+            let puffs: Vec<b2d.Spot3> = Vec.with_capacity(bits.len())
+            for b in bits { puffs.push(b2d.Spot3 { at: b.at, size: b.size * (1.0 + b.age * 2.2), tint: b2d.hex(0xFFFFFF).with_alpha(0.75 * (1.0 - b.age / 0.9)).bits() }) }
+            g.sprites(b2d.Look { image: .Some(dot), color: b2d.hex(0xF4F6FF), cover: .Clear, glow: 1.0 }, .Camera, puffs)
+            g.snow(b2d.Snow { amount: 700, room: 26.0, size: 0.055, speed: r.ahead().mul(r.speed) })
+            g.end_3d()
+
+            hud(mut g, r, points, told, best)
+            seat.sign(mut g, "Snow 3D", "Left and Right steer   ·   Down: quick   ·   Space: jump", "Left stick steers   ·   Down: quick   ·   A: jump", "Drag to steer   ·   Tap to jump", b2d.hex(0xFFFFFF))
+        }
+    }
+}
+
+/// Speed, way and points, over the picture.
+fn hud(mut g: b2d.Game, r: Rider, points: u32, told: f32, best: f32) needs { b2d.Host } {
+    let (w, ink) = (g.width(), b2d.hex(0x14305C))
+    let part = std.f32.min(std.f32.max(-r.at.z / (LONG - 60.0), 0.0), 1.0)
+    for (x, number, name) in [(24.0f32, (r.speed * 3.6).to_u32(), "km/h"), (w - 174.0, points, "points")] {
+        g.color(b2d.hex(0xFFFFFF).with_alpha(0.6))
+        g.round_rect(x, 22.0, 150.0, 92.0, 16.0)
+        g.color(ink)
+        g.font_size(42.0)
+        g.text_in("${number}", x, 28.0, 150.0, .Center)
+        kit.font(mut g, 16.0)
+        g.text_in(name, x, 80.0, 150.0, .Center)
+    }
+    // How far it is to the end.
+    g.color(b2d.hex(0xFFFFFF).with_alpha(0.6))
+    g.round_rect(w * 0.5 - 180.0, 34.0, 360.0, 10.0, 5.0)
+    g.color(b2d.hex(0xE8364A))
+    g.round_rect(w * 0.5 - 180.0, 34.0, 10.0 + 350.0 * part, 10.0, 5.0)
+    if told > 0.0 {
+        let long = (best * 10.0).to_u32()
+        g.color(b2d.hex(0xFFFFFF).with_alpha(std.f32.min(told * 2.0, 1.0)))
+        g.font_size(44.0)
+        g.text_in("${long / 10}.${long % 10} s in the air", 0.0, 130.0, w, .Center)
+    }
+}
