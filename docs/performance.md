@@ -80,21 +80,25 @@ On a handheld, the graphics chip is often the limit, and not the processor. Thes
 
 `g.stats()` has `triangles` and `draws_3d` of all scenes in the last frame, with the shadow map.
 
-This is the work of the processor for one scene, on an Intel Core Ultra with OpenGL ES 3.1:
+This is the time for one scene at 1920x1080 with OpenGL 4.5, on a Ryzen 5 2600X with an RTX 2080 SUPER. "Whole frame" has the graphics card too.
 
-| Scene | Triangles | Draws | Time |
-|---|---|---|---|
-| 60 different meshes with fog and one texture | 38,880 | 60 | 0.021 ms |
-| 1,000 copies that move: `g.meshes` | 19,104 | 1 | 0.045 ms |
-| 1,000 copies that stay: `g.copies` | 22,464 | 1 | 0.014 ms |
-| 1,000 pictures that look at the camera: `g.sprites` | 1,708 | 1 | 0.073 ms |
+| Scene | Triangles | Draws | Processor | Whole frame |
+|---|---|---|---|---|
+| 1,000 copies that move: `g.meshes` | 21,120 | 1 | 0.021 ms | 0.042 ms |
+| 50,000 copies that move | 477,648 | 1 | 0.38 ms | 0.41 ms |
+| 200,000 trees that stay: `g.copies` | 444,260 | 2 | 0.09 ms | 0.28 ms |
+| 20,000 pictures that look at the camera: `g.sprites` | 33,472 | 1 | 0.17 ms | 0.18 ms |
+| 3,000 things, each with a mesh of its own | 29,316 | 2 | 0.25 ms | 0.27 ms |
+| 100 figures with bones that move | 285,800 | 6 | 0.06 ms | 0.08 ms |
+| Ground with 2 million triangles | 142,848 | 3 | 0.02 ms | 0.05 ms |
+| All of a game: 500 things, 2,000 stones, trees, figures, sparks, ground, sky, snow and soft shadows | 1,244,601 | 30 | 0.39 ms | 0.44 ms |
 
-With OpenGL 4.5, these scenes need 0.012 to 0.048 ms. The number of triangles is less than all copies have, because b2d skips copies outside the picture.
+OpenGL ES 3.1 needs about the same time. The number of triangles is less than all copies have, because b2d skips copies outside the picture.
 
 These things keep a scene quick on a handheld:
 
 - **Give the window `depth: true`.** Without it, b2d draws the scene into a canvas and copies it to the window.
-- **Use few meshes and looks.** Copies with the same mesh and the same look are one draw. A tint for each copy costs nothing.
+- **Use few looks.** All meshes with the same image and the same kind of look are one draw, if the graphics chip can take a list of orders. Colours, glow and tints can be different.
 - **Put colours into the corners** with `painted`. Ten parts with ten colours are then one mesh.
 - **Use `g.far`** for trees and rocks. A tree that is 20 pixels high needs 50 triangles and not 500.
 - **Set `Look { shadow: false }`** for ground and for far things. Each thing with a shadow is drawn two times.
@@ -112,7 +116,8 @@ These programs measure your own computer. Close other programs first.
 - `blood run bench.main --release` prints the time of each drawing function, without the graphics card.
 - `blood run bench.world.main --release` prints the time of whole frames with 200,000 things.
 - `blood run bench.million.main --release` draws one million things, and prints the time of each frame.
-- `blood run bench.scene.main --release` prints the time of six scenes in 3D.
+- `blood run bench.scene.main --release` prints the time of 14 scenes in 3D. A number after `--` runs only that scene.
+- `python3 tools/speed.py OLD NEW` builds two versions of b2d and compares these scenes.
 
 The graphics card works at the same time as your code. So `work` can be small while the card is still busy. To measure both, draw some hundred frames, call `g.finish()`, and divide the time by the number of frames.
 

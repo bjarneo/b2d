@@ -25,6 +25,8 @@ rm -r art
 # 3D on both kinds of OpenGL. The driver looks for mistakes in the calls.
 (mkdir space45 && cd space45 && cp "$rider" . && B2D_CHECK=1 B2D_GL=45 ../space 2> log && ! grep 'has a mistake' log) &
 (mkdir spacees && cd spacees && cp "$rider" . && B2D_CHECK=1 B2D_GL=es ../space 2> log && ! grep 'has a mistake' log) &
+# And as a chip that cannot take a list of orders.
+(mkdir spaceplain && cd spaceplain && cp "$rider" . && B2D_CHECK=1 B2D_GL=es B2D_LISTS=0 ../space 2> log && ! grep 'has a mistake' log) &
 for e in $games; do B2D_SHOT=60:$e.png ./$e & done
 for job in $(jobs -p); do wait "$job"; done
 if [ -n "$1" ]; then cp ./*.png "$1"; fi

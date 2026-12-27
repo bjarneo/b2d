@@ -249,13 +249,13 @@ fn Game.add_piece(mut g: Game, h: Heights, look: Look, how: Tiles, i: u32, j: u3
     box
 }
 /// Draw the ground.
-pub fn Game.ground(mut g: Game, ground: Ground) {
+pub fn Game.ground(mut g: Game, ground: Ground) needs { Host } {
     assert g.stage.open
     let eye = g.stage.camera.eye
     let i: u64 = 0
     while i < ground.pieces.len() {
         let p = ground.pieces[i]
-        if g.stage.sees(p.box) == 0 { i = p.next; continue }
+        if Shim.sees(g.stage.view, p.box) == 0 { i = p.next; continue }
         // Too near for this piece: go on with the finer ones.
         if p.level > 0 && p.box.far(eye) < ground.fine * (1u32 << (p.level - 1)).to_f32() { i += 1; continue }
         g.mesh(p.mesh, Place3 {})

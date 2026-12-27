@@ -246,35 +246,36 @@ const PAGE: u64 = 341
 const PAGE_SIZE: u64 = 4096
 
 /// Draw a model as it is in the file.
-pub fn Game.model(mut g: Game, m: Model, p: Place3) {
+pub fn Game.model(mut g: Game, m: Model, p: Place3) needs { Host } {
     assert g.stage.open
     g.stage.limbs.clear()
     g.stage.limbs.append_copy(m.rest)
     g.stage.show(m, p)
 }
 /// Draw a model in a stance.
-pub fn Game.figure(mut g: Game, m: Model, s: Stance, p: Place3) {
+pub fn Game.figure(mut g: Game, m: Model, s: Stance, p: Place3) needs { Host } {
     assert g.stage.open && s.limbs.len() == m.joints.len()
-    g.stage.limbs.clear()
-    for i in 0..m.joints.len() {
-        let up = m.joints[i].up
-        let l = s.limbs[i].matrix()
-        let to = if up == NO_PART { l } else { l.join(g.stage.limbs[up.to_u64()]) }
-        g.stage.limbs.push(to)
-    }
+    g.stage.limbs.truncate(m.joints.len())
+    while g.stage.limbs.len() < m.joints.len() { g.stage.limbs.push(Mat4.none()) }
+    Shim.limbs(s.limbs, m.joints, mut g.stage.limbs)
     g.stage.show(m, p)
 }
 /// Put all parts of a model into the scene. Their matrices are in `limbs`.
-fn Stage.show(mut s: Stage, m: Model, p: Place3) {
+fn Stage.show(mut s: Stage, m: Model, p: Place3) needs { Host } {
     let to = p.matrix()
     if m.skins.len() > 0 { s.dress(m, to) }
     for part in m.parts {
-        let look = s.meshes[part.mesh.at.to_u64()].look
-        if part.skin == NO_PART { s.put(part.mesh.at, s.limbs[part.joint.to_u64()].join(to), p.tint, look, false) } else { s.put_skinned(part, look, to, p.tint) }
+        let k = part.mesh.at.to_u64()
+        if part.skin != NO_PART {
+            s.put_skinned(part, to, p.tint)
+            continue
+        }
+        let seen = Shim.put_matrix(s.view, s.limbs[part.joint.to_u64()].join(to), p.tint, s.meshes[k].box, s.meshes[k].dress.skin, mut s.out)
+        if seen != 0 { s.keep(part.mesh.at, s.meshes[k].dress, p.tint, seen, false, 0) }
     }
 }
 /// Get many copies of a model ready that do not move, such as houses or trees.
-pub fn Game.copies_of(g: Game, m: Model, places: [Place3]) -> Copies {
+pub fn Game.copies_of(mut g: Game, m: Model, places: [Place3]) -> Copies needs { Host } {
     let parts: Vec<(Mesh, Mat4)> = []
     for p in m.parts { if p.skin == NO_PART { parts.push((p.mesh, m.rest[p.joint.to_u64()])) } }
     g.copies_from(parts, places)
@@ -292,42 +293,34 @@ pub fn Game.far_model(mut g: Game, m: Model, other: Option<Model>, from: f32, en
 @derive(Copy)
 struct Dressed { base: u32, page: u32, far: f32, reach: f32, seen: u32 }
 /// Bring the bones of a figure to the list for the graphics card.
-fn Stage.dress(mut s: Stage, m: Model, to: Mat4) {
+fn Stage.dress(mut s: Stage, m: Model, to: Mat4) needs { Host } {
     s.dressed.clear()
-    let size = v3(to.m[0], to.m[1], to.m[2]).len()
     for k in m.skins {
         let first = k.first.to_u64()
-        let end = first + k.n.to_u64()
-        let (low, high) = (v3(1.0e30, 1.0e30, 1.0e30), v3(-1.0e30, -1.0e30, -1.0e30))
-        for i in first..end {
-            let p = to.point(s.limbs[m.bones[i].joint.to_u64()].at())
-            low = v3(std.f32.min(low.x, p.x), std.f32.min(low.y, p.y), std.f32.min(low.z, p.z))
-            high = v3(std.f32.max(high.x, p.x), std.f32.max(high.y, p.y), std.f32.max(high.z, p.z))
-        }
-        let box = Box3.of(low, high)
-        box.half = box.half.add(v3(1.0, 1.0, 1.0).mul(m.thick * size))
-        let seen = s.sees(box)
-        let d = Dressed { base: 0, page: 0, far: box.middle.far(s.camera.eye), reach: box.reach(), seen }
-        if seen != 0 {
+        let n = k.n.to_u64()
+        let d = Dressed { base: 0, page: 0, far: 0.0, reach: 0.0, seen: 0 }
+        d.seen = Shim.skeleton(s.view, to, m.bones[first..first + n], s.limbs, m.thick, mut d.far, mut d.reach) & (IN_PICTURE | IN_MAP)
+        if d.seen != 0 {
             // A skeleton lies on one page.
-            if s.pulls.len() % PAGE_SIZE + k.n.to_u64() * 12 > PAGE * 12 { while s.pulls.len() % PAGE_SIZE != 0 { s.pulls.push(0.0) } }
-            d.base = (s.pulls.len() % PAGE_SIZE / 12).to_u32()
-            d.page = (s.pulls.len() / PAGE_SIZE).to_u32()
-            for i in first..end {
-                let b = m.bones[i].back.join(s.limbs[m.bones[i].joint.to_u64()]).m
-                for r in 0..3u64 { for c in 0..4u64 { s.pulls.push(b[c * 4 + r]) } }
-            }
+            if s.pulls.len() % PAGE_SIZE + n * 12 > PAGE * 12 { while s.pulls.len() % PAGE_SIZE != 0 { s.pulls.push(0.0) } }
+            let at = s.pulls.len()
+            d.base = (at % PAGE_SIZE / 12).to_u32()
+            d.page = (at / PAGE_SIZE).to_u32()
+            for _ in 0..n * 12 { s.pulls.push(0.0) }
+            Shim.bones(m.bones[first..first + n], s.limbs, mut s.pulls[at..at + n * 12])
         }
         s.dressed.push(d)
     }
 }
 /// Put a part with a skeleton into the scene.
-fn Stage.put_skinned(mut s: Stage, p: ModelPart, look: Look, to: Mat4, tint: u32) {
+fn Stage.put_skinned(mut s: Stage, p: ModelPart, to: Mat4, tint: u32) {
     let d = s.dressed[p.skin.to_u64()]
     if d.seen == 0 { return }
-    let first = s.records.len().to_u32()
-    s.records.push(Record { part0: d.base, part1: 0, ..look.record(to, tint) })
-    s.wait(p.mesh.at, look, first, 1, d.far, d.reach, d.seen, d.page)
+    let a = to.m
+    let dress = s.meshes[p.mesh.at.to_u64()].dress
+    let skin = Skin { color: tinted(dress.skin.color, tint), part0: d.base, part1: 0, ..dress.skin }
+    s.out = Put3 { r: Record { xx: a[0], xy: a[4], xz: a[8], xw: a[12], yx: a[1], yy: a[5], yz: a[9], yw: a[13], zx: a[2], zy: a[6], zz: a[10], zw: a[14], skin }, far: d.far, reach: d.reach }
+    s.keep(p.mesh.at, dress, tint, d.seen, false, d.page)
 }
 
 test "a figure moves" {

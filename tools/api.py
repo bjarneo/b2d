@@ -9,7 +9,7 @@ PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('text', 'Text'), ('
          ('shadow', '3D: shadows'), ('weather', '3D: sky, snow and shaders'), ('trail', '3D: trails'),
         
          ('random', 'Random numbers'), ('save', 'Saved files'), ('host', 'Files and errors')]
-HIDDEN = re.compile(r'Raw[A-Z]|struct (Moved|Drawn|Event|Record|Pull)\b|extern service')
+HIDDEN = re.compile(r'Raw[A-Z]|struct (Moved|Drawn|Event|Record|Pull|Skin|Put3|Walls|View3|Command)\b|extern service')
 out = ['# Function reference', '', 'Every public name in b2d. `tools/api.py` writes this page from the source.', '',
        'A function that starts with `Game.` is called on the game: `Game.circle` is `g.circle(x, y, r)`.',
        'You do not write `mut` before `g`. Put `?` after a call that `fails`.', '']

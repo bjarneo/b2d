@@ -29,8 +29,8 @@ pub fn Game.sky(mut g: Game, s: Sky) needs { Host } {
     let k = std.f32.tan(c.fov * 0.5)
     let (x, y, z) = (q.apply(V3 { x: 1.0 }).mul(k * w.to_f32() / tall), q.apply(UP).mul(k * h.to_f32() / tall), q.apply(V3 { z: -1.0 }))
     let first = g.stage.records.len().to_u32()
-    g.stage.records.push(Record { xx: x.x, xy: x.y, xz: x.z, xw: 1.0 / std.f32.max(s.high, 0.01), yx: y.x, yy: y.y, yz: y.z, yw: s.sun, zx: z.x, zy: z.y, zz: z.z, zw: 0.0, color: pack(s.horizon), look: pack(s.top), part0: 0, part1: 0 })
-    g.stage.orders.push(Order { state: WITH_SKY, image: 0, mesh: mesh.at, first, n: 1, far: 1.0e30, seen: IN_PICTURE, page: 0 })
+    g.stage.records.push(Record { xx: x.x, xy: x.y, xz: x.z, xw: 1.0 / std.f32.max(s.high, 0.01), yx: y.x, yy: y.y, yz: y.z, yw: s.sun, zx: z.x, zy: z.y, zz: z.z, zw: 0.0, skin: Skin { color: pack(s.horizon), look: pack(s.top), part0: 0, part1: 0 } })
+    g.stage.orders.push(Order { kind: g.stage.kind_of(WITH_SKY, 0), mesh: mesh.at, source: 0, first, n: 1, far: 1.0e30, page: 0 })
 }
 
 /// Snow or rain that falls everywhere around the camera. Leave out what is fine as it is.
@@ -88,10 +88,10 @@ pub fn Game.snow(mut g: Game, s: Snow) needs { Host } {
     if line.len() < s.size { line = Turn.facing(way.mul(-1.0), c.up).apply(UP).mul(s.size) }
     let first = g.stage.records.len().to_u32()
     let look = Look { image: .Some(g.soft_dot()), color: s.color, cover: .Clear, fog: false }
-    g.stage.records.push(Record { xx: from.x - std.f32.floor(from.x), xy: from.y - std.f32.floor(from.y), xz: from.z - std.f32.floor(from.z), xw: s.room, yx: middle.x, yy: middle.y, yz: middle.z, yw: s.size, zx: line.x, zy: line.y, zz: line.z, zw: 0.0, ..look.record(Mat4.none(), WHITE) })
+    g.stage.records.push(Record { xx: from.x - std.f32.floor(from.x), xy: from.y - std.f32.floor(from.y), xz: from.z - std.f32.floor(from.z), xw: s.room, yx: middle.x, yy: middle.y, yz: middle.z, yw: s.size, zx: line.x, zy: line.y, zz: line.z, zw: 0.0, skin: look.skin() })
     let image = g.soft_dot().t.id
     // It is the nearest thing in the picture.
-    g.stage.orders.push(Order { state: look.state() | WITH_FLAKES | WITH_BACK, image, mesh: m.at, first, n: 1, far: 0.0, seen: IN_PICTURE, page: 0 })
+    g.stage.orders.push(Order { kind: g.stage.kind_of(look.state() | WITH_FLAKES | WITH_BACK, image), mesh: m.at, source: 0, first, n: 1, far: 0.0, page: 0 })
 }
 
 /// A shader of the game for meshes. Put it into a `Look`.

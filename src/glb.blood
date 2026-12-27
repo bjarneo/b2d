@@ -162,10 +162,10 @@ fn Glb.counts(g: Glb, i: u64, parts: u64, limit: u64) -> Vec<u32> fails { Flaw }
 }
 
 /// Where a part of a model is against the part that holds it.
-@derive(Copy)
+@repr(C) @derive(Copy)
 struct Limb { at: V3, turn: Turn, size: V3 }
 /// A part of a model, such as a bone. The parts lie so that everything a part holds comes directly after it.
-@derive(Copy)
+@repr(C) @derive(Copy)
 struct Joint3 {
     /// The part that holds it, or `NO_PART`.
     up: u32
@@ -175,7 +175,7 @@ struct Joint3 {
 }
 const NO_PART: u32 = 0xFFFFFFFF
 /// A bone that pulls at a mesh: its part, and the matrix from the mesh to the bone at rest.
-@derive(Copy)
+@repr(C) @derive(Copy)
 struct Bone { joint: u32, back: Mat4 }
 @derive(Copy)
 struct Skin3 { first: u32, n: u32 }

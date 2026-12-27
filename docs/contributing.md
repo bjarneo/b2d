@@ -29,12 +29,13 @@ sh tests/run.sh
 | `src/particles.blood`, `random.blood`, `save.blood` | Smaller tools |
 | `src/space.blood` | Points, turns, places, matrices, boxes and rays |
 | `src/scene.blood` | Scenes in 3D: the camera, light, meshes, and the order of the draws |
+| `src/shelf.blood` | Buffers that many meshes share, and memory for one scene that the graphics card reads directly |
 | `src/shaders3.blood` | The programs for scenes. b2d compiles each one when a scene needs it for the first time |
 | `src/shape3.blood`, `ground.blood`, `coat.blood` | Shapes, ground from heights, and textures |
 | `src/many.blood`, `trail.blood`, `weather.blood`, `shadow.blood` | Copies, trails, sky and snow, shadows |
 | `src/glb.blood`, `src/model.blood` | The reader for `.glb` files, and figures with bones |
 | `src/host.blood` | The system functions that b2d calls |
-| `native/` | C code: the only place that touches raw memory. `android.c` has what only a phone needs |
+| `native/` | C code: the only place that touches raw memory. `android.c` has what only a phone needs. `many.c` has the loops over thousands of things, with a version for AVX2 |
 | `tools/android.py` | Makes an Android app of a game |
 | `vendor/box2d/` | Box2D 3.2, with two small changes |
 | `site/` | The [web page](https://bjarneo.github.io/b2d/). Its films are in a release, not in Git |
@@ -49,9 +50,12 @@ sh tests/run.sh
 ## How a scene in 3D works
 
 1. `begin_3d` makes the camera. `mesh`, `copies` and the other functions put an `Order` into a list, unless the thing is outside the picture.
-2. `end_3d` sorts the list. Copies of the same mesh with the same look become one draw. Each copy is a `Record` of 64 bytes.
-3. The shadow map comes first, then solid things from near to far, then clear things from far to near.
-4. The depth buffer is thrown away at the end, because a chip that draws in tiles then does not write it to memory.
+2. The numbers of each copy go directly to memory that the graphics card reads (`room_for`). Each copy is a `Record` of 64 bytes. A fence says when the memory is free again.
+3. `end_3d` sorts small keys and not the orders. All orders with the same kind of look and the same buffers become one call, from near to far. Clear things come last, from far to near.
+4. The shadow map comes first, then the scene.
+5. On OpenGL ES, the depth buffer is thrown away at the end, because a chip that draws in tiles then does not write it to memory.
+
+Meshes lie in shared buffers (`Shelf`), so different meshes can be in one call. A chip that cannot take a list of orders gets one call for each mesh. To test this, start a program with `B2D_LISTS=0`.
 
 The first `begin_3d` makes the buffers and the programs. A 2D game never has them.
 

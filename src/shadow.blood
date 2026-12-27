@@ -23,7 +23,6 @@ struct Map3 {
     size: u32 = 0
     soft: bool = false
     to_map: Mat4 = Mat4 { m: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
-    sight: Sight = Sight { walls: [0.0; 24] }
     numbers: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
 }
 
@@ -36,7 +35,8 @@ pub fn Game.shadows(mut g: Game, how: Shadows) {
     let middle = how.at ?? c.eye.plus(c.target.sub(c.eye).unit(), how.reach * 0.8)
     let (to_map, clip) = sun_matrix(g.stage.sun.way, middle, how.reach, how.size)
     g.stage.map.to_map = to_map
-    g.stage.map.sight = clip.sight()
+    g.stage.view.map = clip.sight().walls8()
+    g.stage.view.shadows = 1
     let texel = how.reach * 2.0 / how.size.to_f32()
     g.stage.map.numbers = [std.f32.min(std.f32.max(how.dark, 0.0), 1.0), 1.0 / how.size.to_f32(), texel * 1.5, 0.0]
 }
@@ -57,14 +57,14 @@ fn sun_matrix(way: V3, middle: V3, reach: f32, size: u32) -> (Mat4, Mat4) {
     (clip.then(half), clip)
 }
 
-/// Draw everything that throws a shadow into the shadow map.
-fn Game.draw_map(mut g: Game) needs { Host } {
+/// Draw everything that throws a shadow into the shadow map: the first `n` batches.
+fn Game.draw_map(mut g: Game, n: u64) needs { Host } {
     let .Some(how) = g.stage.shadows else { return }
     if g.stage.map.size != how.size { g.make_map(how.size) }
     if g.clipped { Gl.disable(0x0C11) }
     // Nothing is in the picture yet, so the chip can forget it and start again after the map.
     let window = g.target.fbo == 0
-    let fresh = g.stage.wiped_at == g.s.draws && g.stage.draws == 0 && !g.clipped
+    let fresh = g.s.es && g.stage.wiped_at == g.s.draws && g.stage.draws == 0 && !g.clipped
     if fresh { Gl.forget(0x8D40, if g.stage.clean { 2 } else { 1 }, if window { [0x1800u32, 0x1801] } else { [0x8CE0, 0x8D00] }) }
     Gl.bind_fbo(0x8D40, g.stage.map.fbo)
     Gl.viewport(0, 0, how.size.to_i32(), how.size.to_i32())
@@ -77,7 +77,7 @@ fn Game.draw_map(mut g: Game) needs { Host } {
     Gl.enable(LIFT)
     Gl.lift(1.5, 3.0)
     g.stage.know_nothing()
-    for i in 0..g.stage.casts.len() { g.draw_bunch(g.stage.casts[i], 0) }
+    for i in 0..n { g.draw_batch(g.stage.batches[i], 0) }
     Gl.disable(LIFT)
     Gl.disable(CULL)
     Gl.disable(DEPTH_TEST)
@@ -143,7 +143,10 @@ pub fn Game.shade(mut g: Game, s: Shade) needs { Host } {
     let y = z.cross(x)
     let (a, b) = (x.mul(s.wide), y.mul(s.long))
     let at = s.at.plus(a, -0.5).plus(b, -0.5).plus(z, 0.02)
-    g.stage.put(mesh.at, Mat4 { m: [a.x, a.y, a.z, 0.0, b.x, b.y, b.z, 0.0, z.x, z.y, z.z, 0.0, at.x, at.y, at.z, 1.0] }, WHITE, Look { image: .Some(dot), color: s.color, cover: .Clear, on_ground: true, glow: 1.0, shadow: false }, true)
+    let look = Look { image: .Some(dot), color: s.color, cover: .Clear, on_ground: true, glow: 1.0, shadow: false }
+    let d = g.stage.dress_of(look, false)
+    let seen = Shim.put_matrix(g.stage.view, Mat4 { m: [a.x, a.y, a.z, 0.0, b.x, b.y, b.z, 0.0, z.x, z.y, z.z, 0.0, at.x, at.y, at.z, 1.0] }, WHITE, g.stage.meshes[mesh.at.to_u64()].box, d.skin, mut g.stage.out)
+    if seen != 0 { g.stage.keep(mesh.at, d, WHITE, seen, true, 0) }
 }
 /// A white dot with a soft edge, for `sprites`: sparks, glow, snow.
 pub fn Game.soft_dot(mut g: Game) -> Image needs { Host } {

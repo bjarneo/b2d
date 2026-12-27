@@ -17,15 +17,15 @@ pub fn Game.far(mut g: Game, m: Mesh, how: Far) {
     let i = m.at.to_u64()
     // Two meshes that point at each other would never end.
     let next = how.mesh
-    for _ in 0..16u32 { if next is .Some(n) { assert n != m; next = g.stage.meshes[n.at.to_u64()].far.mesh } }
-    g.stage.meshes[i].far = how
+    for _ in 0..16u32 { if next is .Some(n) { assert n != m; next = g.stage.fars[n.at.to_u64()].mesh } }
+    g.stage.fars[i] = how
     g.stage.meshes[i].ends = how.mesh.is_some() || how.end > 0.0
 }
 /// The mesh to show at a distance, or none.
 fn Stage.mesh_at(s: Stage, m: u32, far: f32) -> Option<u32> {
     let now = m
     while s.meshes[now.to_u64()].ends {
-        let f = s.meshes[now.to_u64()].far
+        let f = s.fars[now.to_u64()]
         if f.end > 0.0 && far >= f.end { return .None }
         let .Some(next) = f.mesh else { break }
         if far < f.from { break }
@@ -35,125 +35,202 @@ fn Stage.mesh_at(s: Stage, m: u32, far: f32) -> Option<u32> {
 }
 
 /// Draw a mesh at many places, all in one order to the graphics card. For things that stay where they are, `make_copies` costs less.
-pub fn Game.meshes(mut g: Game, m: Mesh, places: [Place3]) {
+pub fn Game.meshes(mut g: Game, m: Mesh, places: [Place3]) needs { Host } {
     assert g.stage.open
     let h = g.stage.meshes[m.at.to_u64()]
     if h.ends {
         // Each copy can need another mesh.
-        for p in places { g.stage.put(m.at, p.matrix(), p.tint, h.look, false) }
+        for p in places { g.mesh(m, p) }
         return
     }
-    if h.n == 0 { return }
-    let first = g.stage.records.len().to_u32()
-    let (where, near, eye) = (0u32, 1.0e30f32, g.stage.camera.eye)
-    let plain = h.look.record(Mat4.none(), WHITE)
-    for p in places {
-        let to = p.matrix()
-        let box = h.box.moved(to)
-        let seen = g.stage.sees(box)
-        if seen == 0 { continue }
-        where |= seen
-        near = std.f32.min(near, box.middle.far(eye))
-        g.stage.records.push(plain.at(to, tinted(plain.color, p.tint)))
+    if h.n == 0 || places.len() == 0 { return }
+    let got: [u32; 2] = [0, 0]
+    let near: f32 = 0.0
+    Shim.crowd(g.stage.view, places, h.box, h.dress.cast != NO_KIND, mut got, mut near)
+    if got[0] > 0 {
+        let (source, at) = g.stage.room_for(got[0].to_u64() * RECORD, RECORD)
+        Shim.crowd_lay(g.stage.address, places, h.dress.skin, 0, got[0].to_u64())
+        let far = if h.dress.through { near } else { std.f32.max(near - h.box.reach(), 0.0) }
+        g.stage.orders.push(Order { kind: if g.stage.view.shadows != 0 { h.dress.kind_map } else { h.dress.kind }, mesh: m.at, source, first: (at / RECORD).to_u32(), n: got[0], far, page: 0 })
     }
-    let n = g.stage.records.len().to_u32() - first
-    if n > 0 { g.stage.wait(m.at, h.look, first, n, near, h.box.reach(), where, 0) }
-}
-/// The same look at another place.
-@inline fn Record.at(r: Record, m: Mat4, color: u32) -> Record {
-    let a = m.m
-    Record { xx: a[0], xy: a[4], xz: a[8], xw: a[12], yx: a[1], yy: a[5], yz: a[9], yw: a[13], zx: a[2], zy: a[6], zz: a[10], zw: a[14], color, ..r }
+    if got[1] > 0 {
+        let (source, at) = g.stage.room_for(got[1].to_u64() * RECORD, RECORD)
+        Shim.crowd_lay(g.stage.address, places, h.dress.skin, 1, got[1].to_u64())
+        g.stage.casts.push(Order { kind: h.dress.cast, mesh: m.at, source, first: (at / RECORD).to_u32(), n: got[1], far: near, page: 0 })
+    }
 }
 
 /// Copies of a mesh that stay where they are, such as trees. Put them into a `Copies` once, and draw all of them with `g.copies`.
-pub struct Copies { priv groups: Vec<Flock>, priv forms: Vec<Form>, priv n: u64 }
-/// Copies that are near each other: b2d skips them together when they are not in the picture.
+/// They lie on the graphics card, and the processor only looks at groups of them.
+pub struct Copies {
+    priv twigs: Vec<Twig>
+    priv forms: Vec<Form>
+    priv places: Vec<Place3>
+    /// The buffer with the records of all forms, one form after the other.
+    priv buffer: u32
+}
+/// Copies that are near each other. After it come the two parts of it, and then `next`. The last ones have no parts.
 @derive(Copy)
-struct Flock { box: Box3, first: u32, n: u32 }
-/// How all copies look from near, or with one of the simpler meshes. `root` is the mesh for near.
-struct Form { root: u32, mesh: u32, look: Look, records: Vec<Record> }
+struct Twig { box: Box3, first: u32, n: u32, next: u32 }
+/// How all copies of a part look from this distance to another one, and which part it is.
+@derive(Copy)
+struct Form { mesh: u32, dress: Dress, at: Mat4, part: u32, from: f32, until: f32, first: u32 }
 const FLOCK: u64 = 24
+/// So many copies at most become one order: the near ones come first.
+const TAKE: u32 = 512
 
 /// Get many copies of a mesh ready.
-pub fn Game.make_copies(g: Game, m: Mesh, places: [Place3]) -> Copies { g.copies_from([(m, Mat4.none())], places) }
+pub fn Game.make_copies(mut g: Game, m: Mesh, places: [Place3]) -> Copies needs { Host } { g.copies_from([(m, Mat4.none())], places) }
 /// Copies of a thing that has one or more meshes, each with its place in the thing.
-fn Game.copies_from(g: Game, parts: [(Mesh, Mat4)], places: [Place3]) -> Copies {
+fn Game.copies_from(mut g: Game, parts: [(Mesh, Mat4)], places: [Place3]) -> Copies needs { Host } {
     let all: Vec<Place3> = []
     for p in places { all.push(p) }
-    let groups: Vec<Flock> = []
+    let twigs: Vec<Twig> = []
     let forms: Vec<Form> = []
-    if parts.len() == 0 { return Copies { groups: move groups, forms: move forms, n: 0 } }
+    if parts.len() == 0 || all.len() == 0 { return Copies { twigs: move twigs, forms: move forms, places: move all, buffer: 0 } }
     let box: Option<Box3> = .None
     for (m, at) in parts {
         let b = g.stage.meshes[m.at.to_u64()].box.moved(at)
         box = if box is .Some(k) { .Some(k.with(b)) } else { .Some(b) }
     }
-    gather(mut all, 0, all.len(), box ?? Box3 {}, mut groups)
-    for (m, at) in parts {
+    let _ = gather(mut all, 0, all.len(), box ?? Box3 {}, mut twigs)
+    let records: Vec<Record> = []
+    for part in 0..parts.len() {
+        let (m, at) = parts[part]
+        let (from, limit) = (0.0f32, 1.0e30f32)
         let next: Option<Mesh> = .Some(m)
         while next is .Some(now) {
-            let h = g.stage.meshes[now.at.to_u64()]
-            let records: Vec<Record> = Vec.with_capacity(all.len())
-            for p in all { records.push(h.look.record(at.join(p.matrix()), p.tint)) }
-            forms.push(Form { root: m.at, mesh: now.at, look: h.look, records: move records })
-            next = h.far.mesh
+            let f = g.stage.fars[now.at.to_u64()]
+            let dress = g.stage.meshes[now.at.to_u64()].dress
+            if f.end > 0.0 { limit = std.f32.min(limit, f.end) }
+            let until = if f.mesh.is_some() { std.f32.min(limit, f.from) } else { limit }
+            if until > from {
+                forms.push(Form { mesh: now.at, dress, at, part: part.to_u32(), from, until, first: records.len().to_u32() })
+                for p in all {
+                    let a = at.join(p.matrix()).m
+                    records.push(Record { xx: a[0], xy: a[4], xz: a[8], xw: a[12], yx: a[1], yy: a[5], yz: a[9], yw: a[13], zx: a[2], zy: a[6], zz: a[10], zw: a[14], skin: Skin { color: tinted(dress.skin.color, p.tint), ..dress.skin } })
+                }
+            }
+            from = std.f32.max(from, f.from)
+            next = f.mesh
         }
     }
-    Copies { groups: move groups, forms: move forms, n: places.len() }
+    let buffer: u32 = 0
+    Gl.new_buffers(1, mut buffer)
+    Gl.bind_buffer(COPY, buffer)
+    Gl.buffer_records(COPY, records.len() * RECORD, records, STATIC_DRAW)
+    Copies { twigs: move twigs, forms: move forms, places: move all, buffer }
 }
-/// Cut a part of a list of places in two on its longer side, until few are left that lie near each other.
-fn gather(mut all: Vec<Place3>, from: u64, end: u64, box: Box3, mut to: Vec<Flock>) {
-    if from >= end { return }
-    let (low, high) = (all[from].at, all[from].at)
-    for i in from..end {
-        let p = all[i].at
-        low = v3(std.f32.min(low.x, p.x), std.f32.min(low.y, p.y), std.f32.min(low.z, p.z))
-        high = v3(std.f32.max(high.x, p.x), std.f32.max(high.y, p.y), std.f32.max(high.z, p.z))
-    }
+/// Cut a part of a list of places in two on its longer side, until few are left that lie near each other. Returns the box around it.
+fn gather(mut all: Vec<Place3>, from: u64, end: u64, box: Box3, mut to: Vec<Twig>) -> Box3 {
+    let me = to.len()
+    to.push(Twig { box: Box3 {}, first: from.to_u32(), n: (end - from).to_u32(), next: 0 })
+    let around = Box3 {}
     if end - from <= FLOCK {
-        let around = box.moved(all[from].matrix())
+        around = box.moved(all[from].matrix())
         for i in from..end { around = around.with(box.moved(all[i].matrix())) }
-        to.push(Flock { box: around, first: from.to_u32(), n: (end - from).to_u32() })
-        return
+    } else {
+        let (low, high) = (all[from].at, all[from].at)
+        for i in from..end {
+            let p = all[i].at
+            low = v3(std.f32.min(low.x, p.x), std.f32.min(low.y, p.y), std.f32.min(low.z, p.z))
+            high = v3(std.f32.max(high.x, p.x), std.f32.max(high.y, p.y), std.f32.max(high.z, p.z))
+        }
+        let size = high.sub(low)
+        let part = all.slice_mut(from, end)
+        if size.x >= size.z && size.x >= size.y { part.sort_by { a, b => a.at.x.cmp(b.at.x) } } else if size.z >= size.y { part.sort_by { a, b => a.at.z.cmp(b.at.z) } } else { part.sort_by { a, b => a.at.y.cmp(b.at.y) } }
+        // Full groups in the first half.
+        let half = from + ((end - from) / FLOCK + 1) / 2 * FLOCK
+        let a = gather(mut all, from, half, box, mut to)
+        around = if half < end { a.with(gather(mut all, half, end, box, mut to)) } else { a }
     }
-    let size = high.sub(low)
-    let part = all.slice_mut(from, end)
-    if size.x >= size.z && size.x >= size.y { part.sort_by { a, b => a.at.x.cmp(b.at.x) } } else if size.z >= size.y { part.sort_by { a, b => a.at.z.cmp(b.at.z) } } else { part.sort_by { a, b => a.at.y.cmp(b.at.y) } }
-    // Full groups in the first half.
-    let half = from + ((end - from) / FLOCK + 1) / 2 * FLOCK
-    gather(mut all, from, half, box, mut to)
-    gather(mut all, half, end, box, mut to)
+    to[me].box = around
+    to[me].next = to.len().to_u32()
+    around
 }
 /// How many copies there are.
-pub fn Copies.len(c: Copies) -> u64 { c.n }
+pub fn Copies.len(c: Copies) -> u64 { c.places.len() }
+/// Give the memory of copies back.
+pub fn Game.free_copies(mut g: Game, move c: Copies) needs { Host } { if c.buffer != 0 { Gl.delete_buffers(1, [c.buffer]) } }
 
 /// Draw all copies that are in the picture.
-pub fn Game.copies(mut g: Game, c: Copies) {
+pub fn Game.copies(mut g: Game, c: Copies) needs { Host } {
     assert g.stage.open
-    for f in c.groups {
-        let seen = g.stage.sees(f.box)
-        if seen == 0 { continue }
-        let eye = g.stage.camera.eye
-        let (middle, reach) = (f.box.middle.far(eye), f.box.reach())
-        for k in 0..c.forms.len() {
-            let (root, mesh) = (c.forms[k].root, c.forms[k].mesh)
-            // Most groups look the same from their near side to their far side.
-            let near = g.stage.mesh_at(root, std.f32.max(middle - reach, 0.0))
-            let same = near == g.stage.mesh_at(root, middle + reach)
-            if same && near != .Some(mesh) { continue }
-            let first = g.stage.records.len().to_u32()
-            for i in f.first.to_u64()..(f.first + f.n).to_u64() {
-                let r = c.forms[k].records[i]
-                if same || g.stage.mesh_at(root, v3(r.xw, r.yw, r.zw).far(eye)) == .Some(mesh) { g.stage.records.push(r) }
+    let i: u64 = 0
+    while i < c.forms.len() {
+        // The forms of one part.
+        let end = i + 1
+        while end < c.forms.len() && c.forms[end].part == c.forms[i].part { end += 1 }
+        g.stage.walk(c, i, end, false)
+        if g.stage.view.shadows != 0 { g.stage.walk(c, i, end, true) }
+        i = end
+    }
+}
+/// Which form shows a copy that is so far away. `end` is none of them.
+fn Copies.form_at(c: Copies, from: u64, end: u64, far: f32) -> u64 {
+    for i in from..end { if far >= c.forms[i].from && far < c.forms[i].until { return i } }
+    end
+}
+/// Find the copies that the picture shows, or those that throw a shadow.
+fn Stage.walk(mut s: Stage, c: Copies, from: u64, end: u64, map: bool) needs { Host } {
+    let (some, all) = if map { (IN_MAP, ALL_IN_MAP) } else { (IN_PICTURE, ALL_IN_PICTURE) }
+    let eye = s.view.eye
+    let i: u64 = 0
+    while i < c.twigs.len() {
+        let t = c.twigs[i]
+        let seen = Shim.sees(s.view, t.box)
+        if seen & some == 0 { i = t.next.to_u64(); continue }
+        let last = t.next.to_u64() == i + 1
+        let near = t.box.far(eye)
+        let f = c.form_at(from, end, near)
+        let far = t.box.farthest(eye)
+        let same = f == c.form_at(from, end, far) && (f < end || near >= c.forms[end - 1].until)
+        if same && f == end { i = t.next.to_u64(); continue }
+        if same && (last || (seen & all != 0 && t.n <= TAKE)) {
+            let form = c.forms[f]
+            let kind = if map { form.dress.cast } else if seen & IN_MAP != 0 { form.dress.kind_map } else { form.dress.kind }
+            if kind != NO_KIND {
+                let o = Order { kind, mesh: form.mesh, source: c.buffer, first: form.first + t.first, n: t.n, far: if form.dress.through { far } else { near }, page: 0 }
+                if map { join_order(mut s.casts, o) } else { join_order(mut s.orders, o) }
             }
-            let n = g.stage.records.len().to_u32() - first
-            if n > 0 { g.stage.wait(mesh, c.forms[k].look, first, n, middle, reach, seen, 0) }
+            i = t.next.to_u64()
+            continue
+        }
+        if last {
+            // Some of these copies look different from the others.
+            for k in t.first.to_u64()..(t.first + t.n).to_u64() {
+                let p = c.places[k]
+                let f = c.form_at(from, end, p.at.far(eye))
+                if f == end { continue }
+                let form = c.forms[f]
+                let seen = Shim.put_matrix(s.view, form.at.join(p.matrix()), p.tint, s.meshes[form.mesh.to_u64()].box, form.dress.skin, mut s.out) & if map { IN_MAP } else { IN_PICTURE | IN_MAP }
+                if seen & some == 0 || (map && form.dress.cast == NO_KIND) { continue }
+                let first = s.records.len().to_u32()
+                s.records.push(s.out.r)
+                let kind = if map { form.dress.cast } else if seen & IN_MAP != 0 { form.dress.kind_map } else { form.dress.kind }
+                let o = Order { kind, mesh: form.mesh, source: 0, first, n: 1, far: s.out.far, page: 0 }
+                if map { s.casts.push(o) } else { s.orders.push(o) }
+            }
+        }
+        i += 1
+    }
+}
+/// Add an order, or make the last one longer when both lie side by side.
+fn join_order(mut all: Vec<Order>, o: Order) {
+    let n = all.len()
+    if n > 0 {
+        let a = all[n - 1]
+        if a.kind == o.kind && a.source == o.source && a.mesh == o.mesh && a.first + a.n == o.first && a.n + o.n <= TAKE {
+            all[n - 1].n += o.n
+            all[n - 1].far = std.f32.min(a.far, o.far)
+            return
         }
     }
+    all.push(o)
 }
 
 /// A picture in the world that always looks at the camera.
-@derive(Copy)
+@repr(C) @derive(Copy)
 pub struct Spot3 {
     /// Where the anchor of the image goes: `image.anchored(0.5, 1.0)` stands on this point.
     at: V3
@@ -163,6 +240,7 @@ pub struct Spot3 {
     angle: f32 = 0.0
     tint: u32 = 0xFFFFFFFF
 }
+const SPOT: u64 = 24
 /// How to show pictures that look at the camera.
 @derive(Copy, Eq)
 pub enum Facing {
@@ -173,51 +251,24 @@ pub enum Facing {
 }
 
 /// Draw many pictures that look at the camera, all in one order to the graphics card. `look` needs an image.
-/// Without `Solid` and `Holes`, the far ones come first.
+/// Without `Solid` and `Holes`, the far ones come first. The graphics card turns them.
 pub fn Game.sprites(mut g: Game, look: Look, how: Facing, spots: [Spot3]) needs { Host } {
     assert g.stage.open
     if spots.len() == 0 { return }
     let mesh = g.square()
     let c = g.stage.camera
-    let q = Turn.facing(c.eye.sub(c.target), c.up)
-    let (right, top, back) = (q.apply(V3 { x: 1.0 }), q.apply(UP), q.apply(V3 { z: 1.0 }))
-    if how is .Upright {
-        top = UP
-        right = UP.cross(back).unit()
-        back = right.cross(UP)
-    }
     let (wide, ox, oy) = match look.image { .Some(i) => (i.w / i.h, i.ox / i.h, i.oy / i.h), .None => (1.0f32, 0.5f32, 0.5f32) }
-    let first = g.stage.records.len().to_u32()
-    let plain = look.record(Mat4.none(), WHITE)
-    let color = pack(look.color)
-    let (low, high) = (1.0e30f32, 0.0f32)
     // How far an edge can be from the place.
     let reach = std.f32.max(ox, wide - ox) + std.f32.max(oy, 1.0 - oy)
-    for p in spots {
-        if !g.stage.sight.has_ball(p.at, p.size * reach) { continue }
-        let (x, y) = (right, top)
-        if p.angle != 0.0 {
-            let (s, k) = sin_cos(p.angle)
-            x = right.mul(k).plus(top, -s)
-            y = top.mul(k).plus(right, s)
-        }
-        x = x.mul(p.size * wide)
-        y = y.mul(p.size)
-        // The mesh goes from 0 to 1, and the anchor goes to the place.
-        let at = p.at.plus(x, -ox / wide).plus(y, oy - 1.0)
-        let far = p.at.sub(c.eye).dot(back) * -1.0
-        low = std.f32.min(low, far)
-        high = std.f32.max(high, far)
-        g.stage.records.push(Record { xx: x.x, xy: y.x, xz: back.x, xw: at.x, yx: x.y, yy: y.y, yz: back.y, yw: at.y, zx: x.z, zy: y.z, zz: back.z, zw: at.z, color: if p.tint == WHITE { color } else { tinted(color, p.tint) }, ..plain })
-    }
-    let n = g.stage.records.len().to_u32() - first
+    let (low, high) = (0.0f32, 0.0f32)
+    let n = Shim.spots3(g.stage.view, c.target.sub(c.eye).unit(), spots, reach, look.cover is .Clear, mut low, mut high).to_u64()
     if n == 0 { return }
-    if look.cover is .Clear && n > 1 {
-        let eye = c.eye
-        let some = g.stage.records.slice_mut(first.to_u64(), (first + n).to_u64())
-        some.sort_by { a, b => v3(a.xw, a.yw, a.zw).sub(eye).dot(back).cmp(v3(b.xw, b.yw, b.zw).sub(eye).dot(back)) }
-    }
-    g.stage.wait(mesh.at, Look { both_sides: false, ..look }, first, n, (low + high) * 0.5, (high - low) * 0.5, IN_PICTURE, 0)
+    let (source, at) = g.stage.room_for(RECORD + n * SPOT, RECORD)
+    Shim.fill_records(g.stage.address, [Record { xx: wide, xy: ox, xz: oy, xw: if how is .Upright { 1.0 } else { 0.0 }, skin: look.skin(), ..NO_RECORD }], RECORD)
+    Shim.spots3_lay(g.stage.address + RECORD, spots, n)
+    let state = Look { both_sides: false, ..look }.state() | WITH_SPOTS
+    let image = match look.image { .Some(i) => i.t.id, .None => 0u32 }
+    g.stage.orders.push(Order { kind: g.stage.kind_of(state, image), mesh: mesh.at, source, first: (at + RECORD).to_u32(), n: n.to_u32(), far: if state & THROUGH == 0 { std.f32.max(low, 0.0) } else { (low + high) * 0.5 }, page: at.to_u32() })
 }
 /// The mesh of a picture: a square from 0 to 1. Its light is that of the ground below it.
 fn Game.square(mut g: Game) -> Mesh needs { Host } {
@@ -235,11 +286,18 @@ test "copies in groups" {
     let r = Random.new(8)
     let all: Vec<Place3> = []
     for i in 0..1000u32 { all.push(Place3 { at: v3(r.range(-200.0, 200.0), r.range(0.0, 9.0), r.range(-50.0, 50.0)), tint: i }) }
-    let groups: Vec<Flock> = []
-    gather(mut all, 0, all.len(), Box3 { half: v3(1.0, 2.0, 1.0) }, mut groups)
+    let twigs: Vec<Twig> = []
+    let whole = gather(mut all, 0, all.len(), Box3 { half: v3(1.0, 2.0, 1.0) }, mut twigs)
+    assert whole.half.x > 190.0 && whole.half.x < 201.1 && twigs[0].n == 1000 && twigs[0].next.to_u64() == twigs.len()
     let seen = Vec.filled<bool>(1000, false)
     let n: u32 = 0
-    for f in groups {
+    for i in 0..twigs.len() {
+        let f = twigs[i]
+        // Only the last ones: the others hold them.
+        if f.next.to_u64() != i + 1 {
+            assert twigs[i + 1].first == f.first && twigs[i + 1].n + twigs[twigs[i + 1].next.to_u64()].n == f.n
+            continue
+        }
         assert f.first == n && f.n <= 24 && f.box.half.x < 40.0
         n += f.n
         for i in f.first..f.first + f.n {
@@ -248,5 +306,5 @@ test "copies in groups" {
             seen[p.tint.to_u64()] = true
         }
     }
-    assert n == 1000 && groups.len() < 50
+    assert n == 1000 && twigs.len() < 100
 }

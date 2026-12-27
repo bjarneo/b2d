@@ -135,7 +135,7 @@ pub fn Turn.angle(a: Turn) -> f32 {
 }
 
 /// Where a thing is, how it is turned and how large it is. Leave out what is fine as it is.
-@derive(Copy)
+@repr(C) @derive(Copy)
 pub struct Place3 {
     at: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
     turn: Turn = Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
@@ -163,7 +163,7 @@ pub fn Place3.matrix(p: Place3) -> Mat4 {
 }
 
 /// A matrix with four rows and four columns. The numbers lie column by column, as OpenGL wants them.
-@derive(Copy)
+@repr(C) @derive(Copy)
 pub struct Mat4 { m: [f32; 16] }
 
 /// The matrix that changes nothing.
@@ -253,7 +253,7 @@ pub fn Mat4.flat(w: f32, h: f32, near: f32, far: f32) -> Mat4 {
 }
 
 /// A box around something: its middle, and how far it goes to each side.
-@derive(Copy)
+@repr(C) @derive(Copy)
 pub struct Box3 { middle: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }, half: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 } }
 /// The box between two corners.
 pub fn Box3.of(low: V3, high: V3) -> Box3 { Box3 { middle: low.mix(high, 0.5), half: high.sub(low).mul(0.5) } }
@@ -273,6 +273,11 @@ pub fn Box3.moved(r: Box3, m: Mat4) -> Box3 {
 fn Box3.far(r: Box3, p: V3) -> f32 {
     let d = p.sub(r.middle)
     v3(std.f32.max(std.f32.abs(d.x) - r.half.x, 0.0), std.f32.max(std.f32.abs(d.y) - r.half.y, 0.0), std.f32.max(std.f32.abs(d.z) - r.half.z, 0.0)).len()
+}
+/// How far it is from a point to the farthest corner of the box.
+fn Box3.farthest(r: Box3, p: V3) -> f32 {
+    let d = p.sub(r.middle)
+    v3(std.f32.abs(d.x) + r.half.x, std.f32.abs(d.y) + r.half.y, std.f32.abs(d.z) + r.half.z).len()
 }
 /// A box around both of these.
 fn Box3.with(a: Box3, b: Box3) -> Box3 {

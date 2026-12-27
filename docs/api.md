@@ -1297,13 +1297,17 @@ fn Game.far(mut g: Game, m: Mesh, how: Far)
 fn Game.meshes(mut g: Game, m: Mesh, places: [Place3])
 
 /// Copies of a mesh that stay where they are, such as trees. Put them into a `Copies` once, and draw all of them with `g.copies`.
+/// They lie on the graphics card, and the processor only looks at groups of them.
 struct Copies { .. }
 
 /// Get many copies of a mesh ready.
-fn Game.make_copies(g: Game, m: Mesh, places: [Place3]) -> Copies
+fn Game.make_copies(mut g: Game, m: Mesh, places: [Place3]) -> Copies
 
 /// How many copies there are.
 fn Copies.len(c: Copies) -> u64
+
+/// Give the memory of copies back.
+fn Game.free_copies(mut g: Game, move c: Copies)
 
 /// Draw all copies that are in the picture.
 fn Game.copies(mut g: Game, c: Copies)
@@ -1328,7 +1332,7 @@ enum Facing {
 }
 
 /// Draw many pictures that look at the camera, all in one order to the graphics card. `look` needs an image.
-/// Without `Solid` and `Holes`, the far ones come first.
+/// Without `Solid` and `Holes`, the far ones come first. The graphics card turns them.
 fn Game.sprites(mut g: Game, look: Look, how: Facing, spots: [Spot3])
 ```
 
@@ -1429,7 +1433,7 @@ fn Game.model(mut g: Game, m: Model, p: Place3)
 fn Game.figure(mut g: Game, m: Model, s: Stance, p: Place3)
 
 /// Get many copies of a model ready that do not move, such as houses or trees.
-fn Game.copies_of(g: Game, m: Model, places: [Place3]) -> Copies
+fn Game.copies_of(mut g: Game, m: Model, places: [Place3]) -> Copies
 
 /// Tell b2d what to show when a model is far away: a model with the same parts and fewer triangles, or nothing.
 fn Game.far_model(mut g: Game, m: Model, other: Option<Model>, from: f32, end: f32)

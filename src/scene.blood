@@ -105,74 +105,136 @@ pub struct Look {
 @derive(Copy, Eq)
 pub struct Mesh { priv at: u32 }
 
-/// What b2d knows of a mesh.
+/// How a copy looks, for the graphics card: its colour, then glow, rim, gloss and glitter, and its part of a texture.
+/// For a mesh with bones, `part0` is its first bone.
+@repr(C) @derive(Copy)
+pub struct Skin { color: u32, look: u32, part0: u32, part1: u32 }
+/// A look that is ready: its skin, and its kind without shadows on it, with them, and for the shadow map.
 @derive(Copy)
-struct Held3 { points: u32, order: u32, first: u64, n: u32, kind: u32, bones: bool, ends: bool, box: Box3, look: Look, far: Far }
+struct Dress { skin: Skin, kind: u32, kind_map: u32, cast: u32, through: bool }
+const NO_KIND: u32 = 0xFFFFFFFF
+const NO_SHELF: u32 = 0xFFFFFFFF
 
-/// One copy of a mesh for the graphics card: its matrix row by row, its colour, how it looks, and its part of a texture.
+/// What b2d knows of a mesh: its box, its look, and where it lies.
+@derive(Copy)
+struct Held3 {
+    box: Box3
+    dress: Dress
+    shelf: u32
+    /// Its first corner and its first number on the shelf, and how many of them it has.
+    base: u32
+    start: u32
+    points: u32
+    n: u32
+    bones: bool
+    /// Another mesh takes its place far away.
+    ends: bool
+    /// It changes so often that it has a shelf of its own.
+    alone: bool
+    /// The frame of its last change.
+    changed: u64
+}
+
+/// One copy of a mesh for the graphics card: its matrix row by row, and its skin.
 @repr(C) @derive(Copy)
 pub struct Record {
     xx: f32, xy: f32, xz: f32, xw: f32
     yx: f32, yy: f32, yz: f32, yw: f32
     zx: f32, zy: f32, zz: f32, zw: f32
-    color: u32
-    look: u32
-    /// For a mesh with bones, the first number is its first bone.
-    part0: u32
-    part1: u32
+    skin: Skin
 }
 const RECORD: u64 = 64
-const NO_RECORD: Record = Record { xx: 0.0, xy: 0.0, xz: 0.0, xw: 0.0, yx: 0.0, yy: 0.0, yz: 0.0, yw: 0.0, zx: 0.0, zy: 0.0, zz: 0.0, zw: 0.0, color: 0, look: 0, part0: 0, part1: 0xFFFFFFFF }
+const NO_SKIN: Skin = Skin { color: 0xFFFFFFFF, look: 0, part0: 0, part1: 0xFFFFFFFF }
+const NO_RECORD: Record = Record { xx: 0.0, xy: 0.0, xz: 0.0, xw: 0.0, yx: 0.0, yy: 0.0, yz: 0.0, yw: 0.0, zx: 0.0, zy: 0.0, zz: 0.0, zw: 0.0, skin: NO_SKIN }
+/// The answer of `native/many.c` for one copy: its record, and how far away and how large it is.
+@repr(C) @derive(Copy)
+pub struct Put3 { r: Record, far: f32, reach: f32 }
+
+/// The walls of a view for `native/many.c`, eight at a time. The last two let everything through.
+@repr(C) @derive(Copy)
+pub struct Walls { x: [f32; 8], y: [f32; 8], z: [f32; 8], w: [f32; 8] }
+/// What the camera sees, and what the shadow map sees.
+@repr(C) @derive(Copy)
+pub struct View3 { picture: Walls, map: Walls, eye: V3, shadows: u32 }
+const NO_WALLS: Walls = Walls { x: [0.0; 8], y: [0.0; 8], z: [0.0; 8], w: [1.0e30; 8] }
+fn Sight.walls8(s: Sight) -> Walls {
+    let to = NO_WALLS
+    for i in 0..6u64 {
+        to.x[i] = s.walls[i * 4]
+        to.y[i] = s.walls[i * 4 + 1]
+        to.z[i] = s.walls[i * 4 + 2]
+        to.w[i] = s.walls[i * 4 + 3]
+    }
+    to
+}
 
 /// Which bones pull at a corner, and how much: four numbers in 8 bits each.
 @repr(C) @derive(Copy)
 pub struct Pull { bones: u32, pull: u32 }
 
+/// Copies that need the same program and the same texture are of one kind.
+@derive(Copy)
+struct Kind3 {
+    /// The bits of its program, and the shader of the game from bit 32 on.
+    state: u64
+    image: u32
+    /// The next kind in the same place of the table.
+    next: u32
+}
+/// Orders that one call can give: they have the same kind, and they read the same buffers. `near` is how near the nearest one is.
+@derive(Copy)
+struct Group3 { key: u64, near: f32, id: u32 }
 /// Something that waits for `end_3d`: copies of one mesh that look the same.
 @derive(Copy)
 struct Order {
-    /// The bits of its program, and the shader of the game from bit 20 on.
-    state: u32
-    image: u32
+    kind: u32
     mesh: u32
-    /// Where its copies are, and how many.
+    /// The buffer with its records, or 0 for the list `records`.
+    source: u32
+    /// Its first record, and how many.
     first: u32
     n: u32
     far: f32
-    /// Where it matters: `IN_PICTURE` and `IN_MAP`.
-    seen: u32
-    /// Which part of the list of bones it needs.
+    /// Which part of the list of bones it needs. For pictures that look at the camera: where their skin is.
     page: u32
 }
-const IN_PICTURE: u32 = 1
-/// Near enough for the shadow map: it gets shadows, and it throws them.
-const IN_MAP: u32 = 2
-/// It throws a shadow.
-const CASTS: u32 = 4
-/// The things that you see through.
-const THROUGH: u32 = 24
-/// What one draw shows: copies that lie side by side.
+/// Orders for the graphics card that need nothing between them.
 @derive(Copy)
-struct Bunch { state: u32, image: u32, mesh: u32, page: u32, first: u32, n: u32, far: f32 }
+struct Batch { kind: u32, source: u32, shelf: u32, page: u32, first: u32, n: u32 }
+/// One order in the form that OpenGL reads.
+@repr(C) @derive(Copy)
+pub struct Command { count: u32, copies: u32, start: u32, base: u32, first: u32 }
+
+/// What `Shim.sees` says: something is in the picture, or near enough for the shadow map. Then it gets shadows, and it can throw one.
+const IN_PICTURE: u32 = 1
+const IN_MAP: u32 = 2
+/// All of it is in the picture, or in the map.
+const ALL_IN_PICTURE: u32 = 4
+const ALL_IN_MAP: u32 = 8
+/// The things that you see through.
+const THROUGH: u64 = 24
 
 /// A program that is ready.
 @derive(Copy)
-struct Made3 { state: u32, id: u32, version: u32 }
+struct Made3 { state: u64, id: u32, version: u32 }
 /// The depth buffer of a canvas.
 @derive(Copy)
 struct Deep { fbo: u32, id: u32 }
 
-/// Buffers that get new numbers for each scene. The graphics card can still read those of the scenes before.
-const TURNS: u64 = 8
 const COPY: u32 = 0x8F37
+const LISTS: u32 = 0x8F3F
 const DEPTH_TEST: u32 = 0x0B71
 const CULL: u32 = 0x0B44
 const LIFT: u32 = 0x8037
+const KINDS: u64 = 1024
 
 /// Everything that 3D needs. Until the first scene, all of this is empty.
 struct Stage {
     ready: bool
     open: bool
+    /// One call can give many orders, and the memory of a scene stays in reach of the game.
+    lists: bool
+    stays: bool
     /// The target has a depth buffer, and it is clear.
     deep: bool
     clean: bool
@@ -180,8 +242,10 @@ struct Stage {
     window: u32
     /// For a window without a depth buffer: scenes go here first.
     own: Option<Canvas>
+    /// How the graphics card reads meshes, meshes with bones, and pictures that look at the camera.
     vao: u32
     vao_bones: u32
+    vao_spots: u32
     /// The mesh of `sprites`.
     square: Option<Mesh>
     /// The mesh of the sky, and those of falling snow.
@@ -197,18 +261,31 @@ struct Stage {
     grain_bound: bool
     /// How clean the chip can keep a texture that you look along.
     slant: f32
-    turn: u64
-    scenes: [u32; 8]
-    copies: [u32; 8]
-    bones: [u32; 8]
     meshes: Vec<Held3>
+    /// How each mesh looks for the game, and what takes its place far away.
+    looks: Vec<Look>
+    fars: Vec<Far>
+    shelves: Vec<Shelf>
+    /// The memory for scenes, the rooms of this scene, and how large the next one must be.
+    rooms: Vec<Tray>
+    mine: Vec<u64>
+    want: u64
+    /// The most that one of the last scenes needed, and how many scenes that counts.
+    most: u64
+    count: u32
+    turn: u64
+    /// Where the memory is that `room_for` gave last.
+    address: u64
+    kinds: Vec<Kind3>
+    table: Vec<u32>
     programs: Vec<Made3>
     shaders: Vec<Own3>
     depths: Vec<Deep>
     // The scene.
     camera: Camera3
     to_screen: Mat4
-    sight: Sight
+    view: View3
+    out: Put3
     sun: Sun
     fog: Option<Fog>
     lamps: Vec<Lamp>
@@ -217,22 +294,35 @@ struct Stage {
     /// The colour that the target has everywhere, and how much was drawn when it got it.
     wiped: Color
     wiped_at: u64
+    /// What the picture shows, and what throws shadows.
     orders: Vec<Order>
+    casts: Vec<Order>
     records: Vec<Record>
     /// The bones of all figures, 12 numbers each, and where those of the figure in work are.
     pulls: Vec<f32>
     dressed: Vec<Dressed>
     limbs: Vec<Mat4>
     // The scene in the order for the graphics card.
-    sorted: Vec<Record>
-    bunches: Vec<Bunch>
-    /// What throws shadows.
-    casts: Vec<Bunch>
+    keys: Vec<u64>
+    ranks: Vec<u32>
+    /// The records that must go to the graphics card, in their order.
+    picked: Vec<u32>
+    solid: Vec<Order>
+    groups: Vec<Group3>
+    plan: Vec<Order>
+    commands: Vec<Command>
+    batches: Vec<Batch>
+    numbers: Vec<f32>
+    /// The buffers with the orders and with the bones, and where they start in them.
+    list: (u32, u64)
+    bones: (u32, u64)
     // What OpenGL knows now.
     now_program: u32
-    now_state: u32
+    now_state: u64
     now_image: u32
-    now_mesh: u32
+    now_vao: u32
+    now_shelf: u32
+    now_source: u32
     now_page: u32
     drawn: u64
     draws: u64
@@ -242,9 +332,11 @@ struct Stage {
 
 fn Stage.new() -> Stage {
     Stage {
-        ready: false, open: false, deep: false, clean: false, window: 0, own: .None, vao: 0, vao_bones: 0, square: .None, whole: .None, snows: [], drifts: [], snow_at: 0, pixel: 0.002, dot: .None, grain: 0, grain_bound: false, slant: 1.0, turn: 0, scenes: [0; 8], copies: [0; 8], bones: [0; 8], meshes: [], programs: [], shaders: [], depths: []
-        camera: Camera3 {}, to_screen: Mat4.none(), sight: Sight { walls: [0.0; 24] }, sun: Sun {}, fog: .None, lamps: [], shadows: .None, map: Map3 {}, wiped: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, wiped_at: 0xFFFFFFFFFFFFFFFF, orders: [], records: [], pulls: [], dressed: [], limbs: [], sorted: [], bunches: [], casts: []
-        now_program: 0, now_state: 0, now_image: 0, now_mesh: 0, now_page: 0, drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
+        ready: false, open: false, lists: false, stays: false, deep: false, clean: false, window: 0, own: .None, vao: 0, vao_bones: 0, vao_spots: 0, square: .None, whole: .None, snows: [], drifts: [], snow_at: 0, pixel: 0.002, dot: .None, grain: 0, grain_bound: false, slant: 1.0
+        meshes: [], looks: [], fars: [], shelves: [], rooms: [], mine: [], want: 0, most: 0, count: 0, turn: 0, address: 0, kinds: [], table: [], programs: [], shaders: [], depths: []
+        camera: Camera3 {}, to_screen: Mat4.none(), view: View3 { picture: NO_WALLS, map: NO_WALLS, eye: V3 {}, shadows: 0 }, out: Put3 { r: NO_RECORD, far: 0.0, reach: 0.0 }, sun: Sun {}, fog: .None, lamps: [], shadows: .None, map: Map3 {}, wiped: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, wiped_at: 0xFFFFFFFFFFFFFFFF
+        orders: [], casts: [], records: [], pulls: [], dressed: [], limbs: [], keys: [], ranks: [], picked: [], solid: [], groups: [], plan: [], commands: [], batches: [], numbers: [], list: (0, 0), bones: (0, 0)
+        now_program: 0, now_state: 0, now_image: 0, now_vao: 0, now_shelf: 0, now_source: 0, now_page: 0, drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
     }
 }
 
@@ -267,10 +359,14 @@ fn Stage.wipe(mut s: Stage, c: Color, drawn: u64) -> u32 {
 fn Game.start_3d(mut g: Game) needs { Host } {
     if g.stage.ready { return }
     g.stage.ready = true
-    for bones in [false, true] {
+    g.stage.lists = Shim.lists(g.s.es)
+    g.stage.stays = !g.s.es
+    g.stage.table = Vec.filled<u32>(KINDS, NO_KIND)
+    for which in 0..3u32 {
         let vao: u32 = 0
         Gl.new_vaos(1, mut vao)
         Gl.bind_vao(vao)
+        let (bones, spots) = (which == 1, which == 2)
         // The places alone, then what belongs to them, then the copies.
         Gl.number_form(0, 3, 0x1406, false, 0)
         Gl.number_form(1, 4, 0x8D9F, true, 0)
@@ -279,26 +375,34 @@ fn Game.start_3d(mut g: Game) needs { Host } {
         if bones {
             Gl.field_form(4, 4, 0x1401, 16)
             Gl.number_form(5, 4, 0x1401, true, 20)
-            Gl.field_form(11, 2, 0x1405, 56)
-        } else { Gl.number_form(11, 4, 0x1403, true, 56) }
-        for i in 0..3u32 { Gl.number_form(6 + i, 4, 0x1406, false, i * 16) }
-        Gl.number_form(9, 4, 0x1401, true, 48)
-        Gl.number_form(10, 4, 0x1401, true, 52)
-        for i in 0..12u32 {
-            if !bones && (i == 4 || i == 5) { continue }
+        }
+        if spots {
+            // A picture that looks at the camera: its place and size, its angle and its colour. The rest is the same for all of them.
+            Gl.number_form(6, 4, 0x1406, false, 0)
+            Gl.number_form(7, 1, 0x1406, false, 16)
+            Gl.number_form(9, 4, 0x1401, true, 20)
+            Gl.number_form(8, 4, 0x1406, false, 0)
+            Gl.number_form(12, 4, 0x1401, true, 48)
+            Gl.number_form(10, 4, 0x1401, true, 52)
+            Gl.number_form(11, 4, 0x1403, true, 56)
+        } else {
+            for i in 0..3u32 { Gl.number_form(6 + i, 4, 0x1406, false, i * 16) }
+            Gl.number_form(9, 4, 0x1401, true, 48)
+            Gl.number_form(10, 4, 0x1401, true, 52)
+            if bones { Gl.field_form(11, 2, 0x1405, 56) } else { Gl.number_form(11, 4, 0x1403, true, 56) }
+        }
+        for i in 0..13u32 {
+            if (!bones && (i == 4 || i == 5)) || (!spots && i == 12) { continue }
             Gl.field_on(i)
-            Gl.field_from(i, if i == 0 { 0 } else if i < 6 { 1 } else { 2 })
+            Gl.field_from(i, if i == 0 { 0 } else if i < 6 { 1 } else if spots && (i == 8 || i > 9) { 3 } else { 2 })
         }
         Gl.field_step(2, 1)
-        if bones { g.stage.vao_bones = vao } else { g.stage.vao = vao }
+        // One skin for all pictures of an order.
+        if spots { Gl.field_step(3, 0x40000000) }
+        if which == 0 { g.stage.vao = vao } else if bones { g.stage.vao_bones = vao } else { g.stage.vao_spots = vao }
     }
     Gl.bind_vao(g.s.vao)
     g.stage.slant = Shim.slant()
-    for i in 0..TURNS {
-        Gl.new_buffers(1, mut g.stage.scenes[i])
-        Gl.new_buffers(1, mut g.stage.copies[i])
-        Gl.new_buffers(1, mut g.stage.bones[i])
-    }
 }
 
 // Meshes.
@@ -307,37 +411,43 @@ fn Game.start_3d(mut g: Game) needs { Host } {
 pub fn Game.make_mesh(mut g: Game, s: Shape3, look: Look) -> Mesh needs { Host } { g.keep_mesh(s, [], look) }
 fn Game.keep_mesh(mut g: Game, s: Shape3, pulls: [Pull], look: Look) -> Mesh needs { Host } {
     g.start_3d()
-    let points: u32 = 0
-    let order: u32 = 0
-    Gl.new_buffers(1, mut points)
-    Gl.new_buffers(1, mut order)
-    g.stage.meshes.push(Held3 { points, order, first: 0, n: 0, kind: 0x1403, bones: pulls.len() > 0, ends: false, box: Box3 {}, look, far: Far {} })
+    let bones = pulls.len() > 0
+    let dress = g.stage.dress_of(look, bones)
+    g.stage.meshes.push(Held3 { box: Box3 {}, dress, shelf: NO_SHELF, base: 0, start: 0, points: 0, n: 0, bones, ends: false, alone: false, changed: 0 })
+    g.stage.looks.push(look)
+    g.stage.fars.push(Far {})
+    assert g.stage.meshes.len() <= 1048576
     let m = Mesh { at: (g.stage.meshes.len() - 1).to_u32() }
-    g.fill_mesh(m, s, pulls, STATIC_DRAW)
+    g.fill_mesh(m, s, pulls)
     m
 }
-fn Game.fill_mesh(mut g: Game, m: Mesh, s: Shape3, pulls: [Pull], usage: u32) needs { Host } {
-    let h = g.stage.meshes[m.at.to_u64()]
+fn Game.fill_mesh(mut g: Game, m: Mesh, s: Shape3, pulls: [Pull]) needs { Host } {
     for i in s.order { assert i.to_u64() < s.points.len() }
-    Shim.mesh_put(h.points, s.points, pulls, usage)
-    // The vertex array keeps the last index buffer that somebody binds.
-    Gl.bind_vao(g.stage.vao)
-    h.kind = Shim.mesh_order(h.order, s.order, s.points.len(), usage)
-    Gl.bind_vao(g.s.vao)
-    g.stage.now_mesh = 0xFFFFFFFF
-    h.first = s.points.len() * 12
-    h.n = s.order.len().to_u32()
+    let h = g.stage.meshes[m.at.to_u64()]
+    if !h.alone || h.shelf == NO_SHELF { g.unshelve(mut h) }
+    g.shelve(mut h, s, pulls)
     h.box = s.bounds()
     g.stage.meshes[m.at.to_u64()] = h
+    g.stage.know_nothing()
 }
 /// Give a mesh another shape, such as a trail that grows. This is quick enough for each frame.
-pub fn Game.change_mesh(mut g: Game, m: Mesh, s: Shape3) needs { Host } { g.fill_mesh(m, s, [], STREAM_DRAW) }
+pub fn Game.change_mesh(mut g: Game, m: Mesh, s: Shape3) needs { Host } {
+    let h = g.stage.meshes[m.at.to_u64()]
+    // A mesh that changes all the time gets new memory each time, so that the graphics card can still read the old one.
+    if !h.alone && h.changed != 0 && g.frames - h.changed < 8 {
+        g.unshelve(mut h)
+        h.alone = true
+    }
+    h.changed = std.num.max(g.frames, 1)
+    g.stage.meshes[m.at.to_u64()] = h
+    g.fill_mesh(m, s, [])
+}
 /// Give the memory of a mesh back. After that, it draws nothing.
 pub fn Game.free_mesh(mut g: Game, m: Mesh) needs { Host } {
     let h = g.stage.meshes[m.at.to_u64()]
-    if h.points == 0 { return }
-    Gl.delete_buffers(2, [h.points, h.order])
-    g.stage.meshes[m.at.to_u64()] = Held3 { points: 0, order: 0, n: 0, ..h }
+    g.unshelve(mut h)
+    g.stage.meshes[m.at.to_u64()] = h
+    g.stage.know_nothing()
 }
 /// The box around a mesh.
 pub fn Game.mesh_box(g: Game, m: Mesh) -> Box3 { g.stage.meshes[m.at.to_u64()].box }
@@ -369,11 +479,14 @@ pub fn Game.begin_3d(mut g: Game, c: Camera3) needs { Host } {
     g.stage.open = true
     g.stage.camera = c
     g.stage.to_screen = c.matrix(std.f32.max(w.to_f32(), 1.0) / tall, std.f32.max(h.to_f32(), 1.0) / tall)
-    g.stage.sight = g.stage.to_screen.sight()
+    g.stage.view.picture = g.stage.to_screen.sight().walls8()
+    g.stage.view.eye = c.eye
+    g.stage.view.shadows = 0
     g.stage.sun = Sun {}
     g.stage.fog = .None
     g.stage.lamps.clear()
     g.stage.orders.clear()
+    g.stage.casts.clear()
     g.stage.records.clear()
     g.stage.pulls.clear()
     g.stage.shadows = .None
@@ -415,136 +528,220 @@ pub fn Game.fog(mut g: Game, f: Fog) { g.stage.fog = .Some(f) }
 pub fn Game.lamp(mut g: Game, l: Lamp) { if g.stage.lamps.len() < 4 { g.stage.lamps.push(l) } }
 
 /// The bits of the program that a look needs.
-fn Look.state(l: Look) -> u32 {
-    let to = match l.cover { .Solid => 0u32, .Holes => WITH_HOLES, .Clear => WITH_CLEAR, .Add => WITH_ADD }
+fn Look.state(l: Look) -> u64 {
+    let to = match l.cover { .Solid => 0u64, .Holes => WITH_HOLES, .Clear => WITH_CLEAR, .Add => WITH_ADD }
     if l.image.is_some() { to |= WITH_IMAGE } else { to &= ~WITH_HOLES }
     if l.fine || l.gloss > 0.0 { to |= WITH_FINE }
     if l.glitter > 0.0 { to |= WITH_GLITTER }
     if l.both_sides { to |= WITH_BACK }
     if l.on_ground { to |= ON_GROUND }
     if !l.fog { to |= WITHOUT_FOG }
-    if l.shader is .Some(own) { to |= (own.at + 1) << OWN_AT }
+    if l.shader is .Some(own) { to |= (own.at + 1).to_u64() << OWN_AT }
     to
 }
-/// A copy for the graphics card.
-fn Look.record(l: Look, m: Mat4, tint: u32) -> Record {
-    let a = m.m
+/// What the graphics card needs to know of a look for each copy.
+fn Look.skin(l: Look) -> Skin {
     let (part0, part1) = match l.image { .Some(i) => i.part3(), .None => (0u32, 0xFFFFFFFFu32) }
-    Record {
-        xx: a[0], xy: a[4], xz: a[8], xw: a[12], yx: a[1], yy: a[5], yz: a[9], yw: a[13], zx: a[2], zy: a[6], zz: a[10], zw: a[14]
-        color: tinted(pack(l.color), tint), look: part_of(l.glow) | (part_of(l.rim) << 8) | (part_of(l.gloss) << 16) | (part_of(l.glitter) << 24), part0, part1
-    }
+    Skin { color: pack(l.color), look: part_of(l.glow) | (part_of(l.rim) << 8) | (part_of(l.gloss) << 16) | (part_of(l.glitter) << 24), part0, part1 }
 }
 /// The corners of an image in its texture, from 0 to 65535.
 fn Image.part3(i: Image) -> (u32, u32) {
     (whole(i.x / i.t.w, 1.0, 65535.0) | (whole(i.y / i.t.h, 1.0, 65535.0) << 16), whole((i.x + i.w) / i.t.w, 1.0, 65535.0) | (whole((i.y + i.h) / i.t.h, 1.0, 65535.0) << 16))
 }
+/// The number of a kind. The same bits and the same image are always the same kind.
+fn Stage.kind_of(mut s: Stage, state: u64, image: u32) -> u32 {
+    let k = ((state ^ (state >> 17) ^ (state >> 32) * 31 ^ image.to_u64() * 0x9E3779B1) % KINDS)
+    let at = s.table[k]
+    while at != NO_KIND {
+        let i = at.to_u64()
+        if s.kinds[i].state == state && s.kinds[i].image == image { return at }
+        at = s.kinds[i].next
+    }
+    s.kinds.push(Kind3 { state, image, next: s.table[k] })
+    s.table[k] = (s.kinds.len() - 1).to_u32()
+    s.table[k]
+}
+/// Get a look ready. `make_mesh` does this one time, and `mesh_as` for each call.
+fn Stage.dress_of(mut s: Stage, l: Look, bones: bool) -> Dress {
+    let state = l.state() | (if bones { WITH_BONES } else { 0 })
+    let image = match l.image { .Some(i) => i.t.id, .None => 0u32 }
+    let through = state & THROUGH != 0
+    let kind = s.kind_of(state, image)
+    let kind_map = s.kind_of(state | WITH_MAP, image)
+    let cast = if through || !l.shadow { NO_KIND } else {
+        // Shadows need only the shape, so more things are the same. The part of a shader that bends corners also bends the shadow.
+        let bends = match l.shader { .Some(own) => s.shaders[own.at.to_u64()].bend.len() > 0, .None => false }
+        let holes = state & WITH_HOLES != 0
+        s.kind_of((state & (WITH_HOLES | WITH_BACK | WITH_BONES)) | ONLY_DEPTH | (if bends { state >> OWN_AT << OWN_AT } else { 0 }), if holes { image } else { 0 })
+    }
+    Dress { skin: l.skin(), kind, kind_map, cast, through }
+}
 
 /// Draw a mesh at a place, as it looks since `make_mesh`.
-pub fn Game.mesh(mut g: Game, m: Mesh, p: Place3) {
+pub fn Game.mesh(mut g: Game, m: Mesh, p: Place3) needs { Host } {
     assert g.stage.open
-    g.stage.put(m.at, p.matrix(), p.tint, g.stage.meshes[m.at.to_u64()].look, false)
+    let i = m.at.to_u64()
+    let seen = Shim.put3(g.stage.view, p, g.stage.meshes[i].box, g.stage.meshes[i].dress.skin, mut g.stage.out)
+    if seen != 0 { g.stage.keep(m.at, g.stage.meshes[i].dress, p.tint, seen, false, 0) }
 }
 /// Draw a mesh at a place with another look.
-pub fn Game.mesh_as(mut g: Game, m: Mesh, p: Place3, look: Look) {
+pub fn Game.mesh_as(mut g: Game, m: Mesh, p: Place3, look: Look) needs { Host } {
     assert g.stage.open
-    g.stage.put(m.at, p.matrix(), p.tint, look, true)
+    let i = m.at.to_u64()
+    let seen = Shim.put3(g.stage.view, p, g.stage.meshes[i].box, NO_SKIN, mut g.stage.out)
+    if seen == 0 { return }
+    let d = g.stage.dress_of(look, g.stage.meshes[i].bones)
+    g.stage.out.r.skin = Skin { color: tinted(d.skin.color, p.tint), ..d.skin }
+    g.stage.keep(m.at, d, p.tint, seen, true, 0)
 }
 
-/// Whether something in this box matters for the scene: for the picture, for the shadow map, or for both.
-fn Stage.sees(s: Stage, box: Box3) -> u32 { (if s.sight.has(box) { IN_PICTURE } else { 0 }) | (if s.shadows.is_some() && s.map.sight.has(box) { IN_MAP } else { 0 }) }
-/// Put one copy of a mesh into the scene, unless nobody sees it. With `own`, a simpler mesh for far away gets this look too.
-fn Stage.put(mut s: Stage, m: u32, to: Mat4, tint: u32, look: Look, own: bool) {
-    let mesh = m
-    let h = s.meshes[m.to_u64()]
-    let box = h.box.moved(to)
-    let seen = s.sees(box)
-    if seen == 0 || (seen == IN_MAP && !look.shadow) { return }
-    let far = box.middle.far(s.camera.eye)
-    let l = look
-    if h.ends {
+/// Keep the copy in `out` for `end_3d`. With `own`, a simpler mesh for far away gets this look too.
+fn Stage.keep(mut s: Stage, m: u32, dress: Dress, tint: u32, seen: u32, own: bool, page: u32) {
+    let (mesh, d) = (m, dress)
+    let far = s.out.far
+    if s.meshes[m.to_u64()].ends {
         let .Some(other) = s.mesh_at(m, far) else { return }
-        if other != m {
+        // A figure keeps its bones, so only another mesh with bones can take its place.
+        if other != m && s.meshes[other.to_u64()].bones == s.meshes[m.to_u64()].bones {
             mesh = other
-            if !own { l = s.meshes[other.to_u64()].look }
+            if !own {
+                d = s.meshes[other.to_u64()].dress
+                let bone = s.out.r.skin
+                s.out.r.skin = Skin { color: tinted(d.skin.color, tint), ..d.skin }
+                if s.meshes[other.to_u64()].bones { s.out.r.skin = Skin { part0: bone.part0, part1: bone.part1, ..s.out.r.skin } }
+            }
         }
     }
+    let cast = seen & IN_MAP != 0 && d.cast != NO_KIND
+    if seen & IN_PICTURE == 0 && !cast { return }
     let first = s.records.len().to_u32()
-    s.records.push(l.record(to, tint))
-    s.wait(mesh, l, first, 1, far, box.reach(), seen, 0)
-}
-/// Let copies wait for `end_3d`. Their middle is `far` away, and none of them reaches farther from it than `reach`.
-fn Stage.wait(mut s: Stage, mesh: u32, look: Look, first: u32, n: u32, far: f32, reach: f32, seen: u32, page: u32) {
-    let state = look.state() | (if seen & IN_MAP != 0 { WITH_MAP } else { 0 })
-    let seen = if look.shadow && state & THROUGH == 0 { seen | CASTS } else { seen }
-    let image = match look.image { .Some(i) => i.t.id, .None => 0u32 }
+    s.records.push(s.out.r)
     // Solid things count from their near side.
-    s.orders.push(Order { state, image, mesh, first, n, far: if state & THROUGH == 0 { std.f32.max(far - reach, 0.0) } else { far }, seen, page })
+    if seen & IN_PICTURE != 0 { s.orders.push(Order { kind: if seen & IN_MAP != 0 { d.kind_map } else { d.kind }, mesh, source: 0, first, n: 1, far: if d.through { far } else { std.f32.max(far - s.out.reach, 0.0) }, page }) }
+    if cast { s.casts.push(Order { kind: d.cast, mesh, source: 0, first, n: 1, far, page }) }
 }
 
-/// Which of two orders comes first when all copies that look the same must lie side by side.
-fn Order.before(a: Order, b: Order) -> Ordering {
-    if a.state != b.state { return if a.state < b.state { .Less } else { .Greater } }
-    if a.image != b.image { return if a.image < b.image { .Less } else { .Greater } }
-    if a.mesh != b.mesh { return if a.mesh < b.mesh { .Less } else { .Greater } }
-    if a.page != b.page { return if a.page < b.page { .Less } else { .Greater } }
-    a.far.cmp(b.far)
-}
-/// Bring the scene into the order for the graphics card: solid things from near to far, because near things hide far ones.
-/// Then everything that you see through, from far to near.
-fn Stage.sort(mut s: Stage) {
-    s.sorted.clear()
-    s.bunches.clear()
-    s.casts.clear()
-    s.orders.sort_by { a, b =>
-        let (x, y) = (a.state & THROUGH != 0, b.state & THROUGH != 0)
-        if x != y { if x { .Greater } else { .Less } } else if x { b.far.cmp(a.far) } else { a.before(b) }
+/// Bring a list of orders into the order for the graphics card, and add it to the plan. First come solid things. Those of one kind stay together,
+/// because a change of the program costs time, and near things come first, because they hide far ones. Then comes everything that you see through, from far to near.
+fn Stage.arrange(mut s: Stage, casts: bool) needs { Host } {
+    let n = if casts { s.casts.len() } else { s.orders.len() }
+    s.keys.clear()
+    s.solid.clear()
+    let through = false
+    // Single copies of the same mesh come side by side, so that they become one order.
+    for i in 0..n {
+        let o = if casts { s.casts[i] } else { s.orders[i] }
+        let k = o.kind.to_u64()
+        if s.kinds[k].state & THROUGH != 0 {
+            through = true
+            s.keys.push(0xFFFFFFFFFFFFFFFF)
+            continue
+        }
+        if o.source != 0 { s.solid.push(o) }
+        s.keys.push(if o.source != 0 { 0xFFFFFFFFFFFFFFFE } else { (k & 0xFFFF) << 36 | (o.mesh & 0xFFFFF).to_u64() << 16 | (o.page & 255).to_u64() << 8 | step_of(o.far) })
     }
-    let solid: u64 = 0
-    for i in 0..s.orders.len() {
-        let o = s.orders[i]
-        if o.seen & IN_PICTURE == 0 { continue }
-        let first = s.lay(o)
-        gather_bunch(mut s.bunches, Bunch { state: o.state, image: o.image, mesh: o.mesh, page: o.page, first, n: o.n, far: o.far })
-        if o.state & THROUGH == 0 { solid = s.bunches.len() }
-    }
-    // The nearest copy of a bunch is its first one.
-    let near = s.bunches.items.slice_mut(0, solid)
-    near.sort_by { a, b => a.far.cmp(b.far) }
-    if s.shadows is .None { return }
-    // Shadows need only the shape, so more things are the same.
-    for i in 0..s.orders.len() {
-        let o = s.orders[i]
-        if o.seen & (IN_MAP | CASTS) != IN_MAP | CASTS { continue }
-        let holes = o.state & WITH_HOLES != 0
-        // The part of a shader that bends corners also bends the shadow.
-        let own = if o.state >> OWN_AT != 0 && s.shaders[((o.state >> OWN_AT) - 1).to_u64()].bend.len() > 0 { o.state >> OWN_AT << OWN_AT } else { 0 }
-        let first = s.lay(o)
-        gather_bunch(mut s.casts, Bunch { state: (o.state & (WITH_HOLES | WITH_BACK)) | ONLY_DEPTH | own, image: if holes { o.image } else { 0 }, mesh: o.mesh, page: o.page, first, n: o.n, far: o.far })
-    }
-}
-/// Put the copies of an order side by side for the graphics card. Returns the place of the first one.
-fn Stage.lay(mut s: Stage, o: Order) -> u32 {
-    let first = s.sorted.len().to_u32()
-    for i in o.first.to_u64()..(o.first + o.n).to_u64() { s.sorted.push(s.records[i]) }
-    first
-}
-/// Add copies to the last bunch when they look the same, or start a new one.
-fn gather_bunch(mut all: Vec<Bunch>, b: Bunch) {
-    let last = all.len()
-    if last > 0 {
-        let a = all[last - 1]
-        if a.state == b.state && a.image == b.image && a.mesh == b.mesh && a.page == b.page && a.first + a.n == b.first {
-            all[last - 1].n += b.n
-            return
+    s.rank()
+    let last: u64 = 0xFFFFFFFFFFFFFFFF
+    for r in 0..n {
+        let i = s.ranks[r].to_u64()
+        let key = s.keys[i]
+        if key >= 0xFFFFFFFFFFFFFFFE { break }
+        let o = if casts { s.casts[i] } else { s.orders[i] }
+        s.picked.push(o.first)
+        if key >> 8 == last {
+            let k = s.solid.len() - 1
+            s.solid[k].n += 1
+        } else {
+            last = key >> 8
+            s.solid.push(Order { first: (s.picked.len() - 1).to_u32(), ..o })
         }
     }
-    all.push(b)
+    // Orders that one call can give stay together, and the group with the nearest thing is the first one.
+    s.keys.clear()
+    s.groups.clear()
+    let now: u64 = 0
+    for o in s.solid {
+        let key = o.kind.to_u64() << 40 ^ (if s.lists { s.meshes[o.mesh.to_u64()].shelf.to_u64() << 32 } else { 0 }) ^ o.source.to_u64() << 8 ^ o.page.to_u64()
+        if now >= s.groups.len() || s.groups[now].key != key {
+            now = 0
+            while now < s.groups.len() && s.groups[now].key != key { now += 1 }
+            if now == s.groups.len() { s.groups.push(Group3 { key, near: o.far, id: 0 }) }
+        }
+        if o.far < s.groups[now].near { s.groups[now].near = o.far }
+        s.keys.push(now << 16 | (std.f32.to_bits(o.far) >> 16).to_u64())
+    }
+    // A handful of groups: the place of each one is how many are nearer.
+    for i in 0..s.groups.len() {
+        let id: u32 = 0
+        for k in 0..s.groups.len() { if s.groups[k].near < s.groups[i].near || (k < i && s.groups[k].near == s.groups[i].near) { id += 1 } }
+        s.groups[i].id = id
+    }
+    for i in 0..s.keys.len() { s.keys[i] = s.groups[s.keys[i] >> 16].id.to_u64() << 16 | (s.keys[i] & 0xFFFF) }
+    s.rank()
+    for r in s.ranks { s.plan.push(s.solid[r.to_u64()]) }
+    if !through { return }
+    s.keys.clear()
+    s.solid.clear()
+    for i in 0..n {
+        let o = if casts { s.casts[i] } else { s.orders[i] }
+        if s.kinds[o.kind.to_u64()].state & THROUGH == 0 { continue }
+        s.keys.push((~std.f32.to_bits(std.f32.max(o.far, 0.0))).to_u64())
+        s.solid.push(o)
+    }
+    s.rank()
+    for r in s.ranks {
+        let o = s.solid[r.to_u64()]
+        if o.source == 0 {
+            s.picked.push(o.first)
+            o.first = (s.picked.len() - 1).to_u32()
+            let k = s.plan.len()
+            if k > 0 {
+                let a = s.plan[k - 1]
+                if a.source == 0 && a.kind == o.kind && a.mesh == o.mesh && a.page == o.page && a.first + a.n == o.first {
+                    s.plan[k - 1].n += 1
+                    continue
+                }
+            }
+        }
+        s.plan.push(o)
+    }
+}
+/// How far away, in 256 steps that grow with the distance. This is enough to draw near things first.
+fn step_of(far: f32) -> u64 {
+    let k = std.f32.to_bits(std.f32.max(far, 0.0))
+    if k <= 0x38000000 { 0 } else { std.num.min((k - 0x38000000) >> 20, 255).to_u64() }
+}
+/// The order of `keys`, as a list of places in `ranks`.
+fn Stage.rank(mut s: Stage) needs { Host } {
+    s.ranks.truncate(s.keys.len())
+    while s.ranks.len() < s.keys.len() { s.ranks.push(0) }
+    Shim.sort(s.keys, mut s.ranks)
+}
+/// Join what the graphics card can draw with one call, in this part of the plan.
+fn Stage.join_orders(mut s: Stage, from: u64, end: u64) {
+    let start = s.batches.len()
+    for i in from..end {
+        let o = s.plan[i]
+        let h = s.meshes[o.mesh.to_u64()]
+        if h.n == 0 || h.shelf == NO_SHELF { continue }
+        let spots = s.kinds[o.kind.to_u64()].state & WITH_SPOTS != 0
+        let at = s.commands.len().to_u32()
+        s.commands.push(Command { count: h.n, copies: o.n, start: h.start, base: h.base, first: o.first })
+        let k = s.batches.len()
+        if k > start && s.lists && !spots {
+            let b = s.batches[k - 1]
+            if b.kind == o.kind && b.source == o.source && b.shelf == h.shelf && b.page == o.page {
+                s.batches[k - 1].n += 1
+                continue
+            }
+        }
+        s.batches.push(Batch { kind: o.kind, source: o.source, shelf: h.shelf, page: o.page, first: at, n: 1 })
+    }
 }
 
 /// The numbers of the scene for the shaders, in the order of `SCENE3`.
-fn Stage.numbers(s: Stage, to: Mat4, seconds: f32) -> Vec<f32> {
-    let all: Vec<f32> = Vec.with_capacity(112)
+fn Stage.tell(mut s: Stage, to: Mat4, seconds: f32) {
+    s.numbers.clear()
     let c = s.camera
     let sun = s.sun
     let f = s.fog ?? Fog {}
@@ -554,40 +751,39 @@ fn Stage.numbers(s: Stage, to: Mat4, seconds: f32) -> Vec<f32> {
         four_of(c.eye, seconds), four_of(sun.way.unit(), sun.soft), colour_of(sun.color), colour_of(sun.sky), colour_of(sun.ground), colour_of(sun.rim), colour_of(f.color)
         [f.start, 1.0 / std.f32.max(f.end - f.start, 0.001), f.most, s.pixel], [f.high, deep, 1.0 / std.f32.max(f.deep, 0.001), 0.0], four_of(q.apply(V3 { x: 1.0 }), if to.m[1] * s.to_screen.m[1] + to.m[5] * s.to_screen.m[5] < 0.0 { -1.0 } else { 1.0 }), four_of(q.apply(UP), 0.0)
     ]
-    for v in to.m { all.push(v) }
-    for v in four { for k in v { all.push(k) } }
+    for v in to.m { s.numbers.push(v) }
+    for v in four { for k in v { s.numbers.push(k) } }
     for i in 0..4u64 {
         let v = if i < s.lamps.len() { four_of(s.lamps[i].at, 1.0 / std.f32.max(s.lamps[i].reach * s.lamps[i].reach, 0.0001)) } else { four_of(V3 {}, 1.0) }
-        for k in v { all.push(k) }
+        for k in v { s.numbers.push(k) }
     }
     for i in 0..4u64 {
         let v = if i < s.lamps.len() { colour_of(s.lamps[i].color) } else { four_of(V3 {}, 0.0) }
-        for k in v { all.push(k) }
+        for k in v { s.numbers.push(k) }
     }
-    for v in s.map.to_map.m { all.push(v) }
-    for v in s.map.numbers { all.push(v) }
-    all
+    for v in s.map.to_map.m { s.numbers.push(v) }
+    for v in s.map.numbers { s.numbers.push(v) }
 }
 fn four_of(v: V3, w: f32) -> [f32; 4] { [v.x, v.y, v.z, w] }
 fn colour_of(c: Color) -> [f32; 4] { [c.r * c.a, c.g * c.a, c.b * c.a, c.a] }
 
 /// The program for these bits. It is made when a scene first needs it.
-fn Game.program_3d(mut g: Game, state: u32) -> u32 needs { Host } {
+fn Game.program_3d(mut g: Game, state: u64) -> u32 needs { Host } {
     let want = state & ~(ON_GROUND | WITHOUT_FOG)
     let own = state >> OWN_AT
     for i in 0..g.stage.programs.len() {
         let p = g.stage.programs[i]
         if p.state != want { continue }
         if own != 0 {
-            let version = g.stage.shaders[(own - 1).to_u64()].version
+            let version = g.stage.shaders[own - 1].version
             if p.version != version && p.id != 0 {
                 g.stage.programs[i].version = version
-                Gl.uniform4s(p.id, 32, 32, g.stage.shaders[(own - 1).to_u64()].values)
+                Gl.uniform4s(p.id, 32, 32, g.stage.shaders[own - 1].values)
             }
         }
         return p.id
     }
-    let (bend, pixel) = if own != 0 { (g.stage.shaders[(own - 1).to_u64()].bend.clone(), g.stage.shaders[(own - 1).to_u64()].pixel.clone()) } else { ("", "") }
+    let (bend, pixel) = if own != 0 { (g.stage.shaders[own - 1].bend.clone(), g.stage.shaders[own - 1].pixel.clone()) } else { ("", "") }
     let id = try { make_program_3d(want, g.s.es, bend, pixel)? } catch {
         e => {
             Shim.say(std.bytes.of_str("a program for 3D: $e"))
@@ -598,7 +794,7 @@ fn Game.program_3d(mut g: Game, state: u32) -> u32 needs { Host } {
     if own != 0 { return g.program_3d(state) }
     id
 }
-fn make_program_3d(state: u32, es: bool, bend: str, pixel: str) -> u32 needs { Host } fails { Error } {
+fn make_program_3d(state: u64, es: bool, bend: str, pixel: str) -> u32 needs { Host } fails { Error } {
     let head: str = if es { HEAD3_ES.clone() } else { HEAD3_45.clone() }
     for (bit, name) in NAMES3 { if state & bit != 0 { head.push("#define ${name}\n") } }
     let own = pixel.len() > 0 && state & ONLY_DEPTH == 0
@@ -642,40 +838,62 @@ fn Game.window_is_deep(mut g: Game) -> bool needs { Host } {
 pub fn Game.end_3d(mut g: Game) needs { Host } {
     assert g.stage.open
     g.stage.open = false
-    g.stage.sort()
-    if g.stage.bunches.len() == 0 {
+    if g.stage.orders.len() == 0 {
         g.s.submit()
+        g.stage.shut_rooms()
+        g.stage.leave_rooms()
         return
+    }
+    // The order of everything: first the shadow map, then the picture.
+    g.stage.picked.clear()
+    g.stage.plan.clear()
+    g.stage.commands.clear()
+    g.stage.batches.clear()
+    if g.stage.shadows.is_some() { g.stage.arrange(true) }
+    let casts = g.stage.plan.len()
+    g.stage.arrange(false)
+    // The memory of the graphics card gets the records of the single copies, the orders, the numbers of the scene and the bones.
+    let (records, at) = g.stage.room_for(g.stage.picked.len() * RECORD, 64)
+    Shim.lay(g.stage.address, g.stage.records, g.stage.picked)
+    for i in 0..g.stage.plan.len() { if g.stage.plan[i].source == 0 {
+        g.stage.plan[i].source = records
+        g.stage.plan[i].first += (at / RECORD).to_u32()
+    } }
+    g.stage.join_orders(0, casts)
+    let map_batches = g.stage.batches.len()
+    g.stage.join_orders(casts, g.stage.plan.len())
+    if g.stage.lists {
+        g.stage.list = g.stage.room_for(g.stage.commands.len() * 20, 4)
+        Shim.fill_orders(g.stage.address, g.stage.commands, g.stage.commands.len() * 20)
     }
     let (_, _, _, _, tall) = g.view_3d()
     g.stage.pixel = 2.0 * std.f32.tan(g.stage.camera.fov * 0.5) / tall
-    // New pixels of images must be there before a mesh shows them.
-    if g.s.es { Shim.put_all() }
-    g.stage.turn = (g.stage.turn + 1) % TURNS
-    let turn = g.stage.turn
     let to = g.stage.to_screen
     // A canvas has its first row at the top, as images do.
     if g.target.fbo != 0 || !g.window_is_deep() { for i in 0..4u64 { to.m[i * 4 + 1] = -to.m[i * 4 + 1] } }
-    let numbers = g.stage.numbers(to, g.time.to_f32())
-    Gl.bind_buffer(UNIFORM, g.stage.scenes[turn])
-    Gl.buffer_new(UNIFORM, numbers.len() * 4, numbers, STREAM_DRAW)
-    Gl.buffer_base(UNIFORM, 2, g.stage.scenes[turn])
-    Gl.bind_buffer(COPY, g.stage.copies[turn])
-    Gl.buffer_records(COPY, g.stage.sorted.len() * RECORD, g.stage.sorted, STREAM_DRAW)
+    g.stage.tell(to, g.time.to_f32())
+    let (numbers, from) = g.stage.room_for(g.stage.numbers.len() * 4, 256)
+    Shim.fill_numbers(g.stage.address, g.stage.numbers, g.stage.numbers.len() * 4)
     if g.stage.pulls.len() > 0 {
         // The shaders always look at a whole page.
         while g.stage.pulls.len() % PAGE_SIZE != 0 { g.stage.pulls.push(0.0) }
-        Gl.bind_buffer(UNIFORM, g.stage.bones[turn])
-        Gl.buffer_new(UNIFORM, g.stage.pulls.len() * 4, g.stage.pulls, STREAM_DRAW)
+        g.stage.bones = g.stage.room_for(g.stage.pulls.len() * 4, 256)
+        Shim.fill_numbers(g.stage.address, g.stage.pulls, g.stage.pulls.len() * 4)
     }
+    // New pixels of images must be there before a mesh shows them.
+    if g.s.es { Shim.put_all() }
+    g.stage.shut_rooms()
+    Gl.buffer_range(UNIFORM, 2, numbers, from, g.stage.numbers.len() * 4)
+    if g.stage.lists { Gl.bind_buffer(LISTS, g.stage.list.0) }
     // The shadows come first, so that a chip that draws in tiles does not have to leave the picture in the middle of it.
-    if g.stage.shadows.is_some() { g.draw_map() }
+    if g.stage.shadows.is_some() { g.draw_map(map_batches) }
     g.s.submit()
-    if g.target.fbo == 0 && !g.window_is_deep() { g.draw_beside() } else { g.draw_scene() }
+    if g.target.fbo == 0 && !g.window_is_deep() { g.draw_beside(map_batches) } else { g.draw_scene(map_batches) }
+    g.stage.leave_rooms()
 }
 
 /// Draw the scene into a picture of its own, and put that on the window.
-fn Game.draw_beside(mut g: Game) needs { Host } {
+fn Game.draw_beside(mut g: Game, first: u64) needs { Host } {
     let (x, y, w, h, _) = g.view_3d()
     if w <= 0 || h <= 0 { return }
     let c = g.own_canvas(w.to_u32(), h.to_u32())
@@ -687,7 +905,7 @@ fn Game.draw_beside(mut g: Game) needs { Host } {
     Gl.clear_color(0.0, 0.0, 0.0, 0.0)
     Gl.clear(if g.stage.deep { 0x4100 } else { 0x4000 })
     g.stage.clean = g.stage.deep
-    g.draw_scene()
+    g.draw_scene(first)
     g.aim(window)
     if g.clipped { Gl.enable(0x0C11) }
     let (m, color, flags, blend) = (g.m, g.color, g.flags, g.s.blend)
@@ -720,11 +938,11 @@ fn Game.own_canvas(mut g: Game, w: u32, h: u32) -> Canvas needs { Host } {
     c
 }
 
-/// Draw the bunches of the scene to the target.
-fn Game.draw_scene(mut g: Game) needs { Host } {
+/// Draw the scene to the target: the batches from this one on.
+fn Game.draw_scene(mut g: Game, first: u64) needs { Host } {
     g.aim_3d()
     g.stage.grain_bound = false
-    let scene: u32 = (if g.stage.fog is .Some(f) { if f.high > f.low { WITH_FOG | WITH_MIST } else { WITH_FOG } } else { 0 }) | (if g.stage.lamps.len() > 0 { WITH_LAMPS } else { 0 })
+    let scene = (if g.stage.fog is .Some(f) { if f.high > f.low { WITH_FOG | WITH_MIST } else { WITH_FOG } } else { 0 }) | (if g.stage.lamps.len() > 0 { WITH_LAMPS } else { 0 })
     // The state that solid things need. Each draw changes only what is different.
     Gl.disable(0x0BE2)
     Gl.enable(DEPTH_TEST)
@@ -733,7 +951,7 @@ fn Game.draw_scene(mut g: Game) needs { Host } {
     Gl.front(if g.target.fbo == 0 { 0x0901 } else { 0x0900 })
     if g.stage.shadows.is_some() && g.stage.map.soft { scene |= WITH_SOFT_MAP }
     g.stage.know_nothing()
-    for i in 0..g.stage.bunches.len() { g.draw_bunch(g.stage.bunches[i], scene) }
+    for i in first..g.stage.batches.len() { g.draw_batch(g.stage.batches[i], scene) }
     let last = g.stage.now_state
     if last & ON_GROUND != 0 { Gl.disable(LIFT) }
     if last & THROUGH != 0 { Gl.depth_mask(true) }
@@ -744,7 +962,7 @@ fn Game.draw_scene(mut g: Game) needs { Host } {
     let blend = g.s.blend
     g.s.blend_with(blend)
     // A chip that draws in tiles does not have to keep the depth.
-    Gl.forget(0x8D40, 1, [if g.target.fbo == 0 { 0x1801u32 } else { 0x8D00 }])
+    if g.s.es { Gl.forget(0x8D40, 1, [if g.target.fbo == 0 { 0x1801u32 } else { 0x8D00 }]) }
     // Back to 2D.
     Gl.use_program(g.program)
     Gl.bind_vao(g.s.vao)
@@ -755,44 +973,47 @@ fn Stage.know_nothing(mut s: Stage) {
     s.now_program = 0
     s.now_state = 0
     s.now_image = 0
-    s.now_mesh = 0xFFFFFFFF
+    s.now_vao = 0
+    s.now_shelf = NO_SHELF
+    s.now_source = 0
     s.now_page = 0xFFFFFFFF
 }
-/// Draw copies of one mesh that look the same.
-fn Game.draw_bunch(mut g: Game, b: Bunch, scene: u32) needs { Host } {
-    let h = g.stage.meshes[b.mesh.to_u64()]
-    let scene = if b.state & WITH_SKY != 0 { 0 } else if b.state & WITHOUT_FOG != 0 { scene & ~(WITH_FOG | WITH_MIST) } else { scene }
-    let scene = if b.state & WITH_MAP == 0 { scene & ~WITH_SOFT_MAP } else { scene }
-    let state = b.state | scene | (if h.bones { WITH_BONES } else { 0 })
-    let id = g.program_3d(state)
-    if id == 0 || h.n == 0 { return }
-    if id != g.stage.now_program {
-        g.stage.now_program = id
-        Gl.use_program(id)
-    }
+/// Give some orders to the graphics card with one call, if it can do that.
+fn Game.draw_batch(mut g: Game, b: Batch, scene: u64) needs { Host } {
+    let kind = g.stage.kinds[b.kind.to_u64()]
+    let scene = if kind.state & WITH_SKY != 0 { 0 } else if kind.state & WITHOUT_FOG != 0 { scene & ~(WITH_FOG | WITH_MIST) } else { scene }
+    let state = kind.state | (if kind.state & WITH_MAP == 0 { scene & ~WITH_SOFT_MAP } else { scene })
     let change = g.stage.now_state ^ state
-    g.stage.now_state = state
-    if change & WITH_BACK != 0 { if state & WITH_BACK != 0 { Gl.disable(CULL) } else { Gl.enable(CULL) } }
-    if change & ON_GROUND != 0 {
-        if state & ON_GROUND != 0 {
-            Gl.enable(LIFT)
-            Gl.lift(-2.0, -8.0)
-        } else { Gl.disable(LIFT) }
-    }
-    if change & THROUGH != 0 {
-        if state & THROUGH != 0 {
-            Gl.enable(0x0BE2)
-            Gl.blend_func(1, 0x0303)
-            Gl.depth_mask(false)
-        } else {
-            Gl.disable(0x0BE2)
-            Gl.depth_mask(true)
+    if change != 0 || g.stage.now_program == 0 {
+        let id = g.program_3d(state)
+        if id == 0 { return }
+        if id != g.stage.now_program {
+            g.stage.now_program = id
+            Gl.use_program(id)
+        }
+        g.stage.now_state = state
+        if change & WITH_BACK != 0 { if state & WITH_BACK != 0 { Gl.disable(CULL) } else { Gl.enable(CULL) } }
+        if change & ON_GROUND != 0 {
+            if state & ON_GROUND != 0 {
+                Gl.enable(LIFT)
+                Gl.lift(-2.0, -8.0)
+            } else { Gl.disable(LIFT) }
+        }
+        if change & THROUGH != 0 {
+            if state & THROUGH != 0 {
+                Gl.enable(0x0BE2)
+                Gl.blend_func(1, 0x0303)
+                Gl.depth_mask(false)
+            } else {
+                Gl.disable(0x0BE2)
+                Gl.depth_mask(true)
+            }
         }
     }
-    if b.image != 0 && b.image != g.stage.now_image {
-        g.stage.now_image = b.image
+    if kind.image != 0 && kind.image != g.stage.now_image {
+        g.stage.now_image = kind.image
         Gl.unit(TEXTURE_0 + 17)
-        Gl.bind_texture(TEXTURE, b.image)
+        Gl.bind_texture(TEXTURE, kind.image)
     }
     if state & WITH_GLITTER != 0 && !g.stage.grain_bound {
         g.stage.grain_bound = true
@@ -800,19 +1021,44 @@ fn Game.draw_bunch(mut g: Game, b: Bunch, scene: u32) needs { Host } {
         Gl.unit(TEXTURE_0 + 19)
         Gl.bind_texture(TEXTURE, g.stage.grain)
     }
-    if b.mesh != g.stage.now_mesh {
-        g.stage.now_mesh = b.mesh
-        Gl.bind_vao(if h.bones { g.stage.vao_bones } else { g.stage.vao })
-        Gl.bind_buffer(ELEMENTS, h.order)
-        Gl.fields(0, h.points, 0, 12)
-        Gl.fields(1, h.points, h.first, if h.bones { 24 } else { 16 })
+    let (bones, spots) = (state & WITH_BONES != 0, state & WITH_SPOTS != 0)
+    let vao = if bones { g.stage.vao_bones } else if spots { g.stage.vao_spots } else { g.stage.vao }
+    if vao != g.stage.now_vao {
+        g.stage.now_vao = vao
+        g.stage.now_shelf = NO_SHELF
+        g.stage.now_source = 0
+        Gl.bind_vao(vao)
     }
-    if h.bones && b.page != g.stage.now_page {
+    let s = b.shelf.to_u64()
+    if b.shelf != g.stage.now_shelf {
+        g.stage.now_shelf = b.shelf
+        Gl.bind_buffer(ELEMENTS, g.stage.shelves[s].order)
+        Gl.fields(0, g.stage.shelves[s].points, 0, 12)
+        Gl.fields(1, g.stage.shelves[s].points, g.stage.shelves[s].room_points.to_u64() * 12, if bones { 24 } else { 16 })
+    }
+    if bones && b.page != g.stage.now_page {
         g.stage.now_page = b.page
-        Gl.buffer_range(UNIFORM, 3, g.stage.bones[g.stage.turn], b.page.to_u64() * PAGE_SIZE * 4, PAGE_SIZE * 4)
+        Gl.buffer_range(UNIFORM, 3, g.stage.bones.0, g.stage.bones.1 + b.page.to_u64() * PAGE_SIZE * 4, PAGE_SIZE * 4)
     }
-    Gl.fields(2, g.stage.copies[g.stage.turn], b.first.to_u64() * RECORD, RECORD.to_i32())
-    Gl.draw_meshes(4, h.n.to_i32(), h.kind, 0, b.n.to_i32())
+    let kind_of_number = g.stage.shelves[s].kind
+    let first = b.first.to_u64()
+    if g.stage.lists && !spots {
+        if b.source != g.stage.now_source {
+            g.stage.now_source = b.source
+            Gl.fields(2, b.source, 0, RECORD.to_i32())
+        }
+        Shim.draw_list(kind_of_number, g.stage.list.1 + first * 20, b.n.to_i32())
+    } else {
+        let c = g.stage.commands[first]
+        if spots {
+            // The list of the pictures, and the one skin for all of them.
+            g.stage.now_source = 0
+            Gl.fields(2, b.source, c.first.to_u64(), SPOT.to_i32())
+            Gl.fields(3, b.source, b.page.to_u64(), RECORD.to_i32())
+        } else { Gl.fields(2, b.source, c.first.to_u64() * RECORD, RECORD.to_i32()) }
+        let from = c.start.to_u64() * (if kind_of_number == LARGE_NUMBERS { 4u64 } else { 2 })
+        if c.base == 0 { Gl.draw_meshes(4, c.count.to_i32(), kind_of_number, from, c.copies.to_i32()) } else { Shim.draw_one(kind_of_number, c.count, from, c.copies, c.base) }
+    }
     g.stage.draws += 1
-    g.stage.drawn += (h.n / 3 * b.n).to_u64()
+    for i in first..first + b.n.to_u64() { g.stage.drawn += (g.stage.commands[i].count / 3).to_u64() * g.stage.commands[i].copies.to_u64() }
 }

@@ -1,0 +1,248 @@
+/// Where meshes and copies lie on the graphics card. Many meshes share a few large buffers, so one order can draw a lot of them.
+namespace b2d
+
+/// Two buffers with the corners and the triangles of meshes. A chip that needs one order for each mesh gets a shelf for each mesh.
+struct Shelf {
+    points: u32
+    order: u32
+    /// How many corners and numbers fit.
+    room_points: u32
+    room_order: u32
+    /// The kind of its numbers for OpenGL: 16 bits or 32.
+    kind: u32
+    bones: bool
+    /// Only one mesh lies here.
+    own: bool
+    /// The free places: where each one starts, and how long it is.
+    free_points: Vec<(u32, u32)>
+    free_order: Vec<(u32, u32)>
+}
+const SHELF_FIRST: u32 = 32768
+const SHELF_MOST: u32 = 1048576
+const SMALL_NUMBERS: u32 = 0x1403
+const LARGE_NUMBERS: u32 = 0x1405
+
+/// Take a place of this length out of a list of free places.
+fn take_place(mut free: Vec<(u32, u32)>, n: u32) -> Option<u32> {
+    if n == 0 { return .Some(0) }
+    for i in 0..free.len() {
+        let (at, long) = free[i]
+        if long < n { continue }
+        if long == n { let _ = try free.remove(i) } else { free[i] = (at + n, long - n) }
+        return .Some(at)
+    }
+    .None
+}
+/// Give a place back. It joins the free places beside it.
+fn give_place(mut free: Vec<(u32, u32)>, at: u32, n: u32) {
+    if n == 0 { return }
+    let i: u64 = 0
+    while i < free.len() && free[i].0 < at { i += 1 }
+    let (from, long) = (at, n)
+    if i < free.len() && at + n == free[i].0 {
+        long += free[i].1
+        let _ = try free.remove(i)
+    }
+    if i > 0 && free[i - 1].0 + free[i - 1].1 == at {
+        i -= 1
+        from = free[i].0
+        long += free[i].1
+        let _ = try free.remove(i)
+    }
+    let _ = try free.insert(i, (from, long))
+}
+
+/// Find a place for a mesh, or make a new shelf for it.
+fn Game.shelve(mut g: Game, mut h: Held3, s: Shape3, pulls: [Pull]) needs { Host } {
+    let (n, m) = (s.points.len().to_u32(), s.order.len().to_u32())
+    let kind = if n > 65535 { LARGE_NUMBERS } else { SMALL_NUMBERS }
+    h.n = m
+    h.points = n
+    if g.stage.lists && !h.alone && n < SHELF_MOST / 4 && m < SHELF_MOST {
+        for i in 0..g.stage.shelves.len() {
+            let k = g.stage.shelves[i].kind == kind && g.stage.shelves[i].bones == h.bones && !g.stage.shelves[i].own
+            if !k { continue }
+            let .Some(base) = take_place(mut g.stage.shelves[i].free_points, n) else { continue }
+            let .Some(start) = take_place(mut g.stage.shelves[i].free_order, m) else {
+                give_place(mut g.stage.shelves[i].free_points, base, n)
+                continue
+            }
+            h.shelf = i.to_u32()
+            h.base = base
+            h.start = start
+            g.shelve_at(h, s, pulls)
+            return
+        }
+        // Each new shelf is larger than the one before it.
+        let room = SHELF_FIRST
+        for i in 0..g.stage.shelves.len() { if !g.stage.shelves[i].own { room = std.num.min(std.num.max(room, g.stage.shelves[i].room_points * 2), SHELF_MOST) } }
+        while room < n || room * 4 < m { room *= 2 }
+        let to = g.new_shelf(kind, h.bones, false)
+        g.stage.shelves[to].room_points = room
+        g.stage.shelves[to].room_order = room * 4
+        Gl.bind_buffer(COPY, g.stage.shelves[to].points)
+        Gl.buffer_empty(COPY, room.to_u64() * (if h.bones { 36u64 } else { 28 }), 0, STATIC_DRAW)
+        Gl.bind_vao(g.stage.vao)
+        Gl.bind_buffer(ELEMENTS, g.stage.shelves[to].order)
+        Gl.buffer_empty(ELEMENTS, room.to_u64() * 4 * (if kind == LARGE_NUMBERS { 4u64 } else { 2 }), 0, STATIC_DRAW)
+        Gl.bind_vao(g.s.vao)
+        g.stage.shelves[to].free_points = [(n, room - n)]
+        g.stage.shelves[to].free_order = [(m, room * 4 - m)]
+        if room == n { g.stage.shelves[to].free_points = [] }
+        if room * 4 == m { g.stage.shelves[to].free_order = [] }
+        h.shelf = to.to_u32()
+        h.base = 0
+        h.start = 0
+        g.shelve_at(h, s, pulls)
+        return
+    }
+    // A shelf of its own. The graphics card can still draw the old corners, because the buffers get new memory.
+    if h.shelf == NO_SHELF { h.shelf = g.new_shelf(kind, h.bones, true).to_u32() }
+    let i = h.shelf.to_u64()
+    let usage = if h.alone { STREAM_DRAW } else { STATIC_DRAW }
+    h.base = 0
+    h.start = 0
+    g.stage.shelves[i].room_points = n
+    g.stage.shelves[i].room_order = m
+    Shim.mesh_put(g.stage.shelves[i].points, s.points, pulls, usage)
+    // The vertex array keeps the last index buffer that somebody binds.
+    Gl.bind_vao(g.stage.vao)
+    g.stage.shelves[i].kind = Shim.mesh_order(g.stage.shelves[i].order, s.order, s.points.len(), usage)
+    Gl.bind_vao(g.s.vao)
+}
+fn Game.shelve_at(mut g: Game, h: Held3, s: Shape3, pulls: [Pull]) needs { Host } {
+    let i = h.shelf.to_u64()
+    Shim.mesh_add(g.stage.shelves[i].points, g.stage.shelves[i].room_points.to_u64(), h.base.to_u64(), s.points, pulls)
+    Gl.bind_vao(g.stage.vao)
+    Shim.mesh_add_order(g.stage.shelves[i].order, h.start.to_u64(), s.order, g.stage.shelves[i].kind == LARGE_NUMBERS)
+    Gl.bind_vao(g.s.vao)
+}
+/// A shelf without room. It takes the number of one that is gone.
+fn Game.new_shelf(mut g: Game, kind: u32, bones: bool, own: bool) -> u64 needs { Host } {
+    let points: u32 = 0
+    let order: u32 = 0
+    Gl.new_buffers(1, mut points)
+    Gl.new_buffers(1, mut order)
+    let new = Shelf { points, order, room_points: 0, room_order: 0, kind, bones, own, free_points: [], free_order: [] }
+    for i in 0..g.stage.shelves.len() { if g.stage.shelves[i].points == 0 {
+        g.stage.shelves[i] = move new
+        return i
+    } }
+    g.stage.shelves.push(move new)
+    g.stage.shelves.len() - 1
+}
+/// Take a mesh from its shelf.
+fn Game.unshelve(mut g: Game, mut h: Held3) needs { Host } {
+    if h.shelf == NO_SHELF { return }
+    let i = h.shelf.to_u64()
+    if g.stage.shelves[i].own {
+        Gl.delete_buffers(2, [g.stage.shelves[i].points, g.stage.shelves[i].order])
+        g.stage.shelves[i].points = 0
+    } else {
+        give_place(mut g.stage.shelves[i].free_points, h.base, h.points)
+        give_place(mut g.stage.shelves[i].free_order, h.start, h.n)
+    }
+    h.shelf = NO_SHELF
+    h.points = 0
+    h.n = 0
+}
+
+/// Memory for one scene: the numbers of the scene, the records of the copies and the orders. The game writes it, and the graphics card reads it.
+@derive(Copy)
+struct Tray { buffer: u32, at: u64, size: u64, used: u64, fence: u64, turn: u64 }
+/// The smallest room, and the most rooms.
+const ROOM_FIRST: u64 = 262144
+const ROOMS_MOST: u64 = 24
+
+/// Get memory in the room of this scene. Returns the buffer, and where in the buffer it is.
+fn Stage.room_for(mut s: Stage, n: u64, step: u64) -> (u32, u64) needs { Host } {
+    if s.mine.len() > 0 {
+        let k = s.mine[s.mine.len() - 1]
+        let at = (s.rooms[k].used + step - 1) / step * step
+        if at + n <= s.rooms[k].size {
+            s.rooms[k].used = at + n
+            s.address = s.rooms[k].at + at
+            return (s.rooms[k].buffer, at)
+        }
+    }
+    let k = s.next_room(n)
+    s.mine.push(k)
+    s.rooms[k].used = n
+    s.address = s.rooms[k].at
+    (s.rooms[k].buffer, 0)
+}
+/// The room that waits longest, when the graphics card does not read it any more, or a new one.
+fn Stage.next_room(mut s: Stage, n: u64) -> u64 needs { Host } {
+    let want = std.num.max(s.want, ROOM_FIRST)
+    while want < n { want *= 2 }
+    let best: Option<u64> = .None
+    for i in 0..s.rooms.len() {
+        // A room of this scene has no fence yet.
+        let mine = false
+        for k in s.mine { if k == i { mine = true } }
+        if mine { continue }
+        if best is .Some(b) { if s.rooms[b].turn <= s.rooms[i].turn { continue } }
+        best = .Some(i)
+    }
+    s.turn += 1
+    if best is .Some(b) {
+        let free = s.rooms[b].fence == 0 || (if s.rooms.len() >= ROOMS_MOST { Gl.wait_sync(s.rooms[b].fence, 1, 1000000000) } else { Gl.wait_sync(s.rooms[b].fence, 0, 0) }) != 0x911B
+        if free || s.rooms.len() >= ROOMS_MOST {
+            if s.rooms[b].fence != 0 { Gl.delete_sync(s.rooms[b].fence) }
+            s.rooms[b].fence = 0
+            s.rooms[b].turn = s.turn
+            // A room that is much too large goes too: a heavy scene can be long ago.
+            if s.rooms[b].size < want || s.rooms[b].size > want * 4 {
+                Gl.delete_buffers(1, [s.rooms[b].buffer])
+                s.rooms[b] = s.new_room(want)
+            }
+            if !s.stays { s.rooms[b].at = Shim.room3_open(s.rooms[b].buffer, s.rooms[b].size) }
+            return b
+        }
+    }
+    let r = s.new_room(want)
+    if !s.stays { r.at = Shim.room3_open(r.buffer, r.size) }
+    s.rooms.push(r)
+    s.rooms.len() - 1
+}
+fn Stage.new_room(s: Stage, size: u64) -> Tray needs { Host } {
+    let buffer: u32 = 0
+    Gl.new_buffers(1, mut buffer)
+    Tray { buffer, at: Shim.room3(buffer, size, s.stays), size, used: 0, fence: 0, turn: s.turn }
+}
+/// Nobody writes into the rooms of this scene any more. This must happen before the first draw.
+fn Stage.shut_rooms(s: Stage) needs { Host } { if !s.stays { for k in s.mine { Shim.room3_shut(s.rooms[k].buffer, s.rooms[k].used) } } }
+/// All orders of this scene are given.
+fn Stage.leave_rooms(mut s: Stage) needs { Host } {
+    let all: u64 = 0
+    for k in s.mine {
+        s.rooms[k].fence = Gl.fence(0x9117, 0)
+        all += s.rooms[k].used
+    }
+    // The next scene gets everything into one room.
+    if s.mine.len() > 1 { s.want = std.num.max(s.want, all + all / 4) }
+    s.most = std.num.max(s.most, all)
+    s.count += 1
+    if s.count == 240 {
+        s.want = s.most + s.most / 4
+        s.most = 0
+        s.count = 0
+    }
+    s.mine.clear()
+}
+
+test "places on a shelf" {
+    let free: Vec<(u32, u32)> = [(0, 100)]
+    let (a, b, c) = (take_place(mut free, 10), take_place(mut free, 20), take_place(mut free, 30))
+    assert a == .Some(0) && b == .Some(10) && c == .Some(30) && free.len() == 1 && take_place(mut free, 41) == .None
+    give_place(mut free, 10, 20)
+    assert free.len() == 2 && take_place(mut free, 15) == .Some(10)
+    give_place(mut free, 10, 15)
+    give_place(mut free, 0, 10)
+    give_place(mut free, 30, 30)
+    assert free.len() == 1 && free[0] == (0, 100)
+    assert take_place(mut free, 100) == .Some(0) && free.len() == 0
+    give_place(mut free, 50, 50)
+    give_place(mut free, 0, 50)
+    assert free.len() == 1 && free[0].1 == 100
+}

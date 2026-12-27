@@ -91,7 +91,7 @@ while g.next() {
 - Make meshes, copies, ground and models before the loop. For ground, use `b2d.Heights` and `g.make_ground`: `heights.height(x, z)` keeps a thing on it.
 - Trees and rocks: `g.make_copies` one time, then `g.copies`. Things that move: `g.meshes`. Smoke: `g.sprites`.
 - A figure: `g.load_model`, one `m.stance()` for each figure, then `s.play(m, clip, time, k)` and `g.figure(m, s, place)`.
-- `g.stats()` has `triangles` and `draws_3d`. For a handheld, stay near 40,000 triangles and 60 draws.
+- `g.stats()` has `triangles` and `draws_3d`. For a handheld, stay near 40,000 triangles. `python3 tools/speed.py OLD NEW` compares the speed of two versions.
 - All of it is in [docs/3d.md](../../docs/3d.md). [snow3d](../../examples/snow3d/src/main.blood) is a complete example.
 
 ## Test your work

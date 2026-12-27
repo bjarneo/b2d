@@ -266,7 +266,7 @@ pub fn make_land(mut g: b2d.Game, sun: b2d.V3, detail: f32) -> Land needs { b2d.
     Land { heights: move heights, ground: move ground, trees: move trees, rocks: move rocks, huts: move huts, windows: move windows, poles: move poles, flags: move flags, far }
 }
 
-pub fn Land.draw(l: Land, mut g: b2d.Game, eye: b2d.V3) {
+pub fn Land.draw(l: Land, mut g: b2d.Game, eye: b2d.V3) needs { b2d.Host } {
     g.ground(l.ground)
     for t in l.trees { g.copies(t) }
     g.copies(l.rocks)

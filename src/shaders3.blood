@@ -12,34 +12,36 @@ precision mediump sampler2DShadow;
 "
 
 /// What a program can have. The game asks for the first ones with `Look`, and the scene for the others.
-const WITH_BONES: u32 = 1
-const WITH_IMAGE: u32 = 2
-const WITH_HOLES: u32 = 4
-const WITH_ADD: u32 = 8
-const WITH_CLEAR: u32 = 16
-const WITH_FINE: u32 = 32
-const WITH_GLITTER: u32 = 64
-const WITH_BACK: u32 = 128
+const WITH_BONES: u64 = 1
+const WITH_IMAGE: u64 = 2
+const WITH_HOLES: u64 = 4
+const WITH_ADD: u64 = 8
+const WITH_CLEAR: u64 = 16
+const WITH_FINE: u64 = 32
+const WITH_GLITTER: u64 = 64
+const WITH_BACK: u64 = 128
 /// This one changes the depth, and not the program: a mark that lies on the ground.
-const ON_GROUND: u32 = 256
-const WITH_FOG: u32 = 1024
-const WITH_MIST: u32 = 2048
-const WITH_LAMPS: u32 = 4096
-const WITH_MAP: u32 = 8192
-const WITH_SOFT_MAP: u32 = 16384
+const ON_GROUND: u64 = 256
+const WITH_FOG: u64 = 1024
+const WITH_MIST: u64 = 2048
+const WITH_LAMPS: u64 = 4096
+const WITH_MAP: u64 = 8192
+const WITH_SOFT_MAP: u64 = 16384
 /// Only the depth, for the shadow map.
-const ONLY_DEPTH: u32 = 32768
+const ONLY_DEPTH: u64 = 32768
 /// Snow that falls everywhere around the camera. The vertex shader moves it.
-const WITH_FLAKES: u32 = 512
-const WITH_SKY: u32 = 65536
-const WITHOUT_FOG: u32 = 131072
+const WITH_FLAKES: u64 = 512
+const WITH_SKY: u64 = 65536
+const WITHOUT_FOG: u64 = 131072
+/// Pictures that look at the camera. The vertex shader turns them.
+const WITH_SPOTS: u64 = 262144
 /// The shader of the game is in the bits from here on.
-const OWN_AT: u32 = 20
+const OWN_AT: u64 = 32
 
 /// The names of these bits in the text of the shaders.
-const NAMES3: [(u32, str); 16] = [
+const NAMES3: [(u64, str); 17] = [
     (1, "BONES"), (2, "IMAGE"), (4, "HOLES"), (8, "ADD"), (16, "CLEAR"), (32, "FINE"), (64, "GLITTER"), (128, "BACK"), (512, "FLAKES"), (65536, "SKY")
-    (1024, "FOG"), (2048, "MIST"), (4096, "LAMPS"), (8192, "MAP"), (16384, "SOFT_MAP"), (32768, "ONLY_DEPTH")
+    (1024, "FOG"), (2048, "MIST"), (4096, "LAMPS"), (8192, "MAP"), (16384, "SOFT_MAP"), (32768, "ONLY_DEPTH"), (262144, "SPOTS")
 ]
 
 /// The numbers of a scene. They are the same for everything in it, so nothing has to change between two draws.
@@ -106,10 +108,19 @@ layout(location = 11) in uvec2 i_part;
 // The part of a texture that the image is.
 layout(location = 11) in vec4 i_part;
 #endif
+#ifdef SPOTS
+// The place and the size of this picture, and how far it turns. Then what is the same for all of them:
+// how wide it is, its anchor, whether it stays upright, and its colour.
+layout(location = 6) in vec4 i_spot;
+layout(location = 7) in float i_turn;
+layout(location = 8) in vec4 i_form;
+layout(location = 12) in vec4 i_paint;
+#else
 // The matrix of this copy, row by row. Then its colour, and how it looks: glow, rim, gloss and glitter.
 layout(location = 6) in vec4 i_x;
 layout(location = 7) in vec4 i_y;
 layout(location = 8) in vec4 i_z;
+#endif
 layout(location = 9) in vec4 i_color;
 layout(location = 10) in vec4 i_look;
 #ifndef ONLY_DEPTH
@@ -156,6 +167,17 @@ void main() {
 }
 #else
 void main() {
+#ifdef SPOTS
+    vec3 across = right.xyz, up = top.xyz, n = cross(across, up);
+    if (i_form.w > 0.5) {
+        up = vec3(0.0, 1.0, 0.0);
+        across = normalize(cross(up, n));
+        n = cross(across, up);
+    }
+    float s = sin(i_turn), k = cos(i_turn);
+    vec3 base = i_spot.xyz;
+    vec3 place = base + (across * k - up * s) * ((v_at.x * i_form.x - i_form.y) * i_spot.w) + (up * k + across * s) * ((v_at.y + i_form.z - 1.0) * i_spot.w);
+#else
     vec4 p = vec4(v_at, 1.0);
     vec3 n = v_normal.xyz;
 #ifdef BONES
@@ -170,8 +192,10 @@ void main() {
     // A stretched surface leans the other way.
     n /= max(i_x.xyz * i_x.xyz + i_y.xyz * i_y.xyz + i_z.xyz * i_z.xyz, vec3(1e-12));
     n = normalize(vec3(dot(i_x.xyz, n), dot(i_y.xyz, n), dot(i_z.xyz, n)));
+    vec3 base = vec3(i_x.w, i_y.w, i_z.w);
+#endif
 #ifdef BEND
-    place = bend(place, vec3(i_x.w, i_y.w, i_z.w), v_uv);
+    place = bend(place, base, v_uv);
 #endif
 #if !defined(ONLY_DEPTH) || defined(HOLES)
 #ifdef BONES
@@ -186,6 +210,9 @@ void main() {
     if (dot(n, to_eye) < 0.0) n = -n;
 #endif
     vec4 c = v_color * i_color;
+#ifdef SPOTS
+    c *= i_paint;
+#endif
 #ifdef FINE
     tone = c;
 #else
