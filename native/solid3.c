@@ -2,6 +2,10 @@
 #include "solid3.h"
 #include "../vendor/box3d/src/scheduler.h"
 #include "../vendor/box3d/src/platform.h"
+#include <float.h>
+#ifdef __x86_64__
+#include <immintrin.h>
+#endif
 
 static Space spaces[B3_MAX_WORLDS];
 static unsigned serials;
@@ -87,7 +91,7 @@ void b2d_solid_world_done(unsigned w) {
 	for (int i = 0; i < s->n_things; i++) if (s->things[i].serial) drop_grid(s->things + i);
 	b2d_walkers_done(s);
 	b2d_cars_done(s);
-	free(s->things), free(s->free), free(s->moved), free(s->touches), free(s->parted), free(s->glides);
+	free(s->things), free(s->free), free(s->moved), free(s->touches), free(s->parted), free(s->glides), free(s->block_worlds);
 	memset(s, 0, sizeof *s);
 }
 void b2d_solid_gravity(unsigned w, const b3Vec3 *g) {
@@ -277,6 +281,14 @@ void b2d_solid_body_done(unsigned w, unsigned at) {
 	if (t->walker >= 0) b2d_walker_gone(s, t->walker);
 	if (t->car >= 0) b2d_car_gone(s, t->car);
 	if (t->glide >= 0) s->glides[t->glide].at = NOBODY;
+	if (t->is_blocks && t->grid) {
+		BlockWorld *b = t->grid;
+		s->block_shapes -= b->n_shown;
+		for (int i = 0; i < s->n_block_worlds; i++) if (s->block_worlds[i] == at) {
+			s->block_worlds[i] = s->block_worlds[--s->n_block_worlds];
+			break;
+		}
+	}
 	b3DestroyBody(t->id);
 	drop_grid(t);
 	t->serial = 0;
@@ -319,6 +331,18 @@ static Piece *make_piece(Thing *t, int x, int y, int z) {
 	p->b->size = b->size;
 	p->b->x = x * PIECE, p->b->y = y * PIECE, p->b->z = z * PIECE;
 	b2d_blocks_ready(p->b);
+	if (b->n == 1) {
+		b->min_x = b->max_x = x;
+		b->min_y = b->max_y = y;
+		b->min_z = b->max_z = z;
+	} else {
+		if (x < b->min_x) b->min_x = x;
+		if (x > b->max_x) b->max_x = x;
+		if (y < b->min_y) b->min_y = y;
+		if (y > b->max_y) b->max_y = y;
+		if (z < b->min_z) b->min_z = z;
+		if (z > b->max_z) b->max_z = z;
+	}
 	{
 		int k = piece_hash(x, y, z) & (b->table_size - 1);
 		while (b->table[k]) k = (k + 1) & (b->table_size - 1);
@@ -337,15 +361,17 @@ static Piece *make_piece(Thing *t, int x, int y, int z) {
 	return p;
 }
 /* The shape is there only while the piece has a block. */
-static void show_piece(Thing *t, Piece *p) {
+static void show_piece(Space *s, Thing *t, Piece *p) {
 	BlockWorld *b = t->grid;
 	if (p->b->count && B3_IS_NULL(p->shape)) {
 		b3ShapeDef d = b2d_solid_shape(&b->s);
 		d.invokeContactCreation = true;
 		p->shape = b3CreateHeightFieldShape(t->id, &d, &p->b->base);
+		if (!B3_IS_NULL(p->shape)) b->n_shown++, s->block_shapes++;
 	} else if (!p->b->count && !B3_IS_NULL(p->shape)) {
 		b3DestroyShape(p->shape, false);
 		p->shape = b3_nullShapeId;
+		b->n_shown--, s->block_shapes--;
 	}
 }
 /* Something of a grid changed in this box of the world: bodies there look at it again, and wake. */
@@ -410,7 +436,8 @@ static void lift_out(Space *s, Thing *t, b3AABB box) {
 static b3AABB world_box(Thing *t, b3Vec3 low, b3Vec3 high) { return b3AABB_Transform(b3Body_GetTransform(t->id), (b3AABB){ low, high }); }
 
 int b2d_solid_blocks(unsigned w, unsigned at, float size, const Solid *s) {
-	Thing *t = thing(b2d_space(w), at);
+	Space *sp = b2d_space(w);
+	Thing *t = thing(sp, at);
 	BlockWorld *b;
 	if (!t || t->grid || t->kind != FIXED3) return 0;
 	b = calloc(1, sizeof *b);
@@ -418,19 +445,28 @@ int b2d_solid_blocks(unsigned w, unsigned at, float size, const Solid *s) {
 	b->size = bound(size, 0.05f, 100);
 	b->s = *s;
 	t->grid = b, t->is_blocks = 1;
+	MORE(sp->block_worlds, sp->n_block_worlds, sp->room_block_worlds);
+	sp->block_worlds[sp->n_block_worlds++] = at;
 	return 1;
 }
-/* A block belongs to its piece, and as a neighbour to up to seven more. */
-static void put_block(BlockWorld *b, int x, int y, int z, int on) {
-	for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
-		int px = (x >> 4) + dx, py = (y >> 4) + dy, pz = (z >> 4) + dz, cx = x - px * 16, cy = y - py * 16, cz = z - pz * 16;
-		Piece *p;
-		unsigned *row;
-		if (cx < -1 || cy < -1 || cz < -1 || cx > 16 || cy > 16 || cz > 16) continue;
-		p = piece_at(b, px, py, pz);
+/* A block belongs to its piece, and as a neighbour to up to seven more when on a border of the 16x16x16 piece. */
+static void put_block(BlockWorld *b, Piece *own, int x, int y, int z, int on) {
+	int lx = x & 15, ly = y & 15, lz = z & 15;
+	unsigned *row = &own->b->rows[ly + 1][lz + 1];
+	*row = on ? (*row | (1u << (lx + 1))) : (*row & ~(1u << (lx + 1)));
+	/* Interior blocks touch no neighbouring piece: skip the 27-way lookup completely. */
+	if (lx > 0 && lx < 15 && ly > 0 && ly < 15 && lz > 0 && lz < 15) return;
+	int px0 = x >> 4, py0 = y >> 4, pz0 = z >> 4;
+	int dx0 = lx == 0 ? -1 : 0, dx1 = lx == 15 ? 1 : 0;
+	int dy0 = ly == 0 ? -1 : 0, dy1 = ly == 15 ? 1 : 0;
+	int dz0 = lz == 0 ? -1 : 0, dz1 = lz == 15 ? 1 : 0;
+	for (int dy = dy0; dy <= dy1; dy++) for (int dz = dz0; dz <= dz1; dz++) for (int dx = dx0; dx <= dx1; dx++) {
+		if (!(dx | dy | dz)) continue;
+		Piece *p = piece_at(b, px0 + dx, py0 + dy, pz0 + dz);
 		if (!p) continue;
-		row = &p->b->rows[cy + 1][cz + 1];
-		*row = on ? *row | 1u << (cx + 1) : *row & ~(1u << (cx + 1));
+		int cx = lx - dx * 16, cy = ly - dy * 16, cz = lz - dz * 16;
+		unsigned *r = &p->b->rows[cy + 1][cz + 1];
+		*r = on ? (*r | (1u << (cx + 1))) : (*r & ~(1u << (cx + 1)));
 	}
 }
 #define FAR_BLOCK 1000000
@@ -448,10 +484,10 @@ int b2d_solid_block(unsigned w, unsigned at, int x, int y, int z, int on) {
 		p = make_piece(t, x >> 4, y >> 4, z >> 4);
 	}
 	if (block_at(p->b, x & 15, y & 15, z & 15) == (on != 0)) return 0;
-	put_block(b, x, y, z, on);
+	put_block(b, p, x, y, z, on);
 	p->b->count += on ? 1 : -1;
 	b2d_blocks_look(p->b, x & 15, y & 15, z & 15);
-	show_piece(t, p);
+	show_piece(s, t, p);
 	box = world_box(t, (b3Vec3){ (float)x * b->size, (float)y * b->size, (float)z * b->size }, (b3Vec3){ (float)(x + 1) * b->size, (float)(y + 1) * b->size, (float)(z + 1) * b->size });
 	grid_changed(s, t, box);
 	if (on) lift_out(s, t, box);
@@ -473,8 +509,15 @@ int b2d_solid_piece(unsigned w, unsigned at, int x, int y, int z, const unsigned
 	if (!t || !t->is_blocks || n < 4096 || abs(x) > FAR_BLOCK / 16 || abs(y) > FAR_BLOCK / 16 || abs(z) > FAR_BLOCK / 16) return 0;
 	b = t->grid;
 	for (int cy = 0; cy < 16; cy++) for (int cz = 0; cz < 16; cz++) {
-		unsigned r = 0;
+		unsigned r;
+#ifdef __x86_64__
+		__m128i v = _mm_loadu_si128((const __m128i *)of);
+		r = (unsigned)(_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_setzero_si128())) ^ 0xFFFF);
+		of += 16;
+#else
+		r = 0;
 		for (int cx = 0; cx < 16; cx++) r |= (unsigned)(*of++ != 0) << cx;
+#endif
 		rows[cy][cz] = r;
 		count += __builtin_popcount(r);
 	}
@@ -489,7 +532,34 @@ int b2d_solid_piece(unsigned w, unsigned at, int x, int y, int z, const unsigned
 		*mine = (*mine & ~(0xFFFFu << 1)) | rows[cy][cz] << 1;
 	}
 	p->b->count = count;
-	for (int k = 0; k < 64; k++) b2d_blocks_look(p->b, (k & 3) << 2, k >> 4 << 2, (k >> 2 & 3) << 2);
+	p->b->y_mask = 0;
+	for (int cy = 0; cy < 16; cy++) {
+		unsigned slice = 0;
+		for (int cz = 0; cz < 16; cz++) slice |= rows[cy][cz];
+		if (slice) p->b->y_mask |= (unsigned short)(1u << cy);
+	}
+	if (p->b->y_mask) {
+		p->b->low_y = (unsigned char)__builtin_ctz((unsigned)p->b->y_mask);
+		p->b->high_y = (unsigned char)(32 - __builtin_clz((unsigned)p->b->y_mask));
+	} else {
+		p->b->low_y = 16;
+		p->b->high_y = 0;
+	}
+	p->b->coarse = 0;
+	p->b->full = 0;
+	for (int cy = 0; cy < 4; cy++) for (int cz = 0; cz < 4; cz++) {
+		unsigned any = 0, all = 0xFFFFu;
+		for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) {
+			unsigned r = rows[cy * 4 + i][cz * 4 + j];
+			any |= r;
+			all &= r;
+		}
+		for (int cx = 0; cx < 4; cx++) {
+			unsigned long long bit = 1ull << (cy << 4 | cz << 2 | cx);
+			if (any >> (cx * 4) & 15) p->b->coarse |= bit;
+			if ((all >> (cx * 4) & 15) == 15) p->b->full |= bit;
+		}
+	}
 	/* The pieces beside it. */
 	for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
 		Piece *o = dx || dy || dz ? piece_at(b, x + dx, y + dy, z + dz) : NULL;
@@ -500,7 +570,7 @@ int b2d_solid_piece(unsigned w, unsigned at, int x, int y, int z, const unsigned
 			*row = (*row & ~bits) | (dx > 0 ? r >> 15 : dx < 0 ? (r & 1) << 17 : r << 1);
 		}
 	}
-	show_piece(t, p);
+	show_piece(s, t, p);
 	box = world_box(t, p->b->base.aabb.lowerBound, p->b->base.aabb.upperBound);
 	grid_changed(s, t, box);
 	if (more) lift_out(s, t, box);
@@ -749,11 +819,39 @@ int b2d_solid_touching(unsigned w, unsigned at, Body *to, unsigned long room) {
 typedef struct { b3Vec3 at; b3Quat turn; float size; b3Vec3 stretch; unsigned tint; } Place3;
 void b2d_solid_places(const Pose *poses, unsigned long n, float k, const Body *who, unsigned long many, Place3 *to, unsigned long room) {
 	if (many > room) many = room;
+	if (k == 1.0f) {
+		for (unsigned long i = 0; i < many; i++) {
+			unsigned idx = who[i].at;
+			if (idx >= n) continue;
+			const Pose *p = poses + idx;
+			if (p->serial != who[i].serial) continue;
+			to[i].at = p->now.at;
+			to[i].turn = p->now.turn;
+		}
+		return;
+	}
+	if (k == 0.0f) {
+		for (unsigned long i = 0; i < many; i++) {
+			unsigned idx = who[i].at;
+			if (idx >= n) continue;
+			const Pose *p = poses + idx;
+			if (p->serial != who[i].serial) continue;
+			to[i].at = p->was.at;
+			to[i].turn = p->was.turn;
+		}
+		return;
+	}
 	for (unsigned long i = 0; i < many; i++) {
-		const Pose *p = poses + who[i].at;
-		if (who[i].at >= n || p->serial != who[i].serial) continue;
+		unsigned idx = who[i].at;
+		if (idx >= n) continue;
+		const Pose *p = poses + idx;
+		if (p->serial != who[i].serial) continue;
 		to[i].at = b3Lerp(p->was.at, p->now.at, k);
-		to[i].turn = b3NLerp(p->was.turn, p->now.turn, k);
+		if (p->was.turn.s == p->now.turn.s && p->was.turn.v.x == p->now.turn.v.x && p->was.turn.v.y == p->now.turn.v.y && p->was.turn.v.z == p->now.turn.v.z) {
+			to[i].turn = p->now.turn;
+		} else {
+			to[i].turn = b3NLerp(p->was.turn, p->now.turn, k);
+		}
 	}
 }
 
@@ -847,7 +945,7 @@ void b2d_solid_groups(unsigned w, unsigned at, unsigned group, unsigned hits) {
 
 static int wanted(const Space *s, const b3Shape *sh, const Seek *k) { return (sh->sensorIndex == B3_NULL_INDEX || k->sensors) && thing_of(s->world, sh) != k->skip; }
 
-typedef struct { const Space *s; const Seek *k; b3Vec3 from, way; float best; const b3Shape *shape; b3CastOutput hit; b3ShapeCastInput *cast; } Look;
+typedef struct { const Space *s; const Seek *k; b3Vec3 from, way; float best; const b3Shape *shape; b3CastOutput hit; b3ShapeCastInput *cast; int skip_blocks; } Look;
 static float look_one(const b3RayCastInput *in, int proxy, uint64_t user, void *to) {
 	Look *l = to;
 	const b3Shape *sh = l->s->world->shapes.data + user;
@@ -855,12 +953,95 @@ static float look_one(const b3RayCastInput *in, int proxy, uint64_t user, void *
 	b3CastOutput o;
 	b3RayCastInput mine = *in;
 	(void)proxy;
+	if (l->skip_blocks && sh->type == b3_heightShape && sh->heightField->grid == GRID_BLOCKS) return l->best;
 	if (!wanted(l->s, sh, l->k)) return in->maxFraction;
 	x = b3GetBodyTransform(l->s->world, sh->bodyId);
 	mine.origin = l->from, mine.translation = l->way, mine.maxFraction = l->best;
 	o = b3RayCastShape(sh, x, &mine);
 	if (o.hit && o.fraction < l->best) l->best = o.fraction, l->shape = sh, l->hit = o;
 	return l->best;
+}
+/* Walk the 16x16x16 pieces of a BlockWorld strictly front-to-back along a 3D DDA and stop at the first hit. */
+static void ray_block_world(const Space *s, unsigned at, Look *l) {
+	const Thing *th = s->things + at;
+	const BlockWorld *b = th->grid;
+	if (!th->serial || !b || !b->n_shown || at == l->k->skip) return;
+	if (b->s.sensor && !l->k->sensors) return;
+	if (!((1ull << (b->s.group & 31)) & mask_of(l->k->hits))) return;
+	const b3Body *body = s->world->bodies.data + (th->id.index1 - 1);
+	if (body->setIndex == b3_disabledSet) return;
+	b3Transform home = b3GetBodyTransform(s->world, th->id.index1 - 1);
+	int ident = home.q.v.x == 0.0f && home.q.v.y == 0.0f && home.q.v.z == 0.0f && home.p.x == 0.0f && home.p.y == 0.0f && home.p.z == 0.0f;
+	b3Vec3 lo = ident ? l->from : b3InvTransformPoint(home, l->from);
+	b3Vec3 lw = ident ? l->way : b3InvRotateVector(home.q, l->way);
+	float inv_size = 1.0f / b->size;
+	float from_b[3] = { lo.x * inv_size, lo.y * inv_size, lo.z * inv_size };
+	float way_b[3] = { lw.x * inv_size, lw.y * inv_size, lw.z * inv_size };
+	float fc[3] = { from_b[0] * (1.0f / 16.0f), from_b[1] * (1.0f / 16.0f), from_b[2] * (1.0f / 16.0f) };
+	float wc[3] = { way_b[0] * (1.0f / 16.0f), way_b[1] * (1.0f / 16.0f), way_b[2] * (1.0f / 16.0f) };
+	float inv_b[3], inv[3], bias[3], next[3], t = 0.0f, end = l->best;
+	int lo_p[3] = { b->min_x, b->min_y, b->min_z }, hi_p[3] = { b->max_x, b->max_y, b->max_z };
+	int c[3], go[3], add[3], last = -1;
+	for (int n = 0; n < 3; n++) {
+		go[n] = way_b[n] > 0.0f ? 1 : way_b[n] < 0.0f ? -1 : 0;
+		if (!go[n]) {
+			if (!(fc[n] >= (float)lo_p[n] && fc[n] <= (float)(hi_p[n] + 1))) return;
+			inv_b[n] = 0.0f, inv[n] = 0.0f, bias[n] = 0.0f;
+		} else {
+			inv_b[n] = 1.0f / way_b[n];
+			inv[n] = inv_b[n] * 16.0f;
+			bias[n] = -fc[n] * inv[n];
+			float p = (float)lo_p[n] * inv[n] + bias[n], q = (float)(hi_p[n] + 1) * inv[n] + bias[n];
+			float a = p < q ? p : q, z = p < q ? q : p;
+			if (a > t) t = a, last = n;
+			if (z < end) end = z;
+		}
+	}
+	if (!(t <= end)) return;
+	for (int n = 0; n < 3; n++) {
+		float at_n = fc[n] + wc[n] * t;
+		add[n] = go[n] > 0 ? 1 : 0;
+		int v = n == last ? (go[n] > 0 ? lo_p[n] : hi_p[n]) : (at_n <= (float)lo_p[n] ? lo_p[n] : at_n >= (float)hi_p[n] ? hi_p[n] : (int)floorf(at_n));
+		if (n != last && go[n] < 0 && at_n == (float)v && v > lo_p[n]) v--;
+		c[n] = v;
+		next[n] = go[n] ? (float)(c[n] + add[n]) * inv[n] + bias[n] : FLT_MAX;
+	}
+	b3RayCastInput in = { lo, lw, l->best };
+	float t_in = t;
+	int enter_axis = last;
+	for (;;) {
+		int n = next[0] < next[1] ? (next[0] < next[2] ? 0 : 2) : (next[1] < next[2] ? 1 : 2);
+		float leave = next[n];
+		float t_out = leave < end ? leave : end;
+		const Piece *p = piece_at(b, c[0], c[1], c[2]);
+		if (p && p->b->coarse && !B3_IS_NULL(p->shape)) {
+			/* Skip the entire 16x16x16 piece if the ray passes strictly above or below its solid y-span. */
+			float y0 = from_b[1] + way_b[1] * t_in - (float)p->b->y;
+			float y1 = from_b[1] + way_b[1] * t_out - (float)p->b->y;
+			float ymin = y0 < y1 ? y0 : y1, ymax = y0 < y1 ? y1 : y0;
+			if (ymax >= (float)p->b->low_y && ymin <= (float)p->b->high_y) {
+				in.maxFraction = l->best;
+				b3CastOutput o = b2d_block_ray_fast(p->b, &in, from_b, way_b, inv_b, go, t_in, t_out, enter_axis);
+				if (o.hit && o.fraction < l->best) {
+					if (!ident) {
+						o.point = b3TransformPoint(home, o.point);
+						o.normal = b3RotateVector(home.q, o.normal);
+					}
+					l->best = o.fraction;
+					l->shape = s->world->shapes.data + (p->shape.index1 - 1);
+					l->hit = o;
+					if (o.fraction <= leave + 1e-5f) return;
+					end = l->best;
+				}
+			}
+		}
+		if (!(leave <= end) || leave > l->best) return;
+		t_in = leave;
+		enter_axis = n;
+		c[n] += go[n];
+		if (c[n] < lo_p[n] || c[n] > hi_p[n]) return;
+		next[n] = (float)(c[n] + add[n]) * inv[n] + bias[n];
+	}
 }
 static float sweep_one(const b3BoxCastInput *in, int proxy, uint64_t user, void *to) {
 	Look *l = to;
@@ -879,14 +1060,20 @@ static int seen(const Look *l, Seen *to) {
 	return 1;
 }
 int b2d_ray_on(const Space *s, b3Vec3 from, b3Vec3 to, const Seek *k, Seen *out) {
-	Look l = { .s = s, .k = k, .from = from, .way = b3Sub(to, from), .best = 1.0f };
+	Look l = { .s = s, .k = k, .from = from, .way = b3Sub(to, from), .best = 1.0f, .skip_blocks = s->n_block_worlds > 0 };
 	if (!fine3(from) || !fine3(to)) return 0;
 	from = l.from = bound3(from, 2 * FAR3), l.way = b3Sub(bound3(to, 2 * FAR3), from);
 	if (!(b3LengthSquared(l.way) > 1e-12f)) return 0;
 	/* Things that move first: they are few, and a hit makes the way through the still ones shorter. */
-	for (int i = 2; i >= 0; i--) {
+	for (int i = 2; i >= 1; i--) {
 		b3RayCastInput in = { l.from, l.way, l.best };
 		b3DynamicTree_RayCast(&s->world->broadPhase.trees[i], &in, mask_of(k->hits), false, look_one, &l);
+	}
+	/* BlockWorlds: traverse 16x16x16 pieces strictly front-to-back via hash DDA instead of out-of-order BVH leaves. */
+	for (int i = 0; i < s->n_block_worlds; i++) ray_block_world(s, s->block_worlds[i], &l);
+	if (s->world->broadPhase.trees[0].proxyCount > s->block_shapes) {
+		b3RayCastInput in = { l.from, l.way, l.best };
+		b3DynamicTree_RayCast(&s->world->broadPhase.trees[0], &in, mask_of(k->hits), false, look_one, &l);
 	}
 	return seen(&l, out);
 }

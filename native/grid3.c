@@ -103,78 +103,105 @@ static void block_query(const Blocks *b, b3AABB box, b3MeshQueryFcn *f, void *to
 	}
 }
 
+/* Fast non-negative integer clamp: for `low >= 0`, `(int)v == (int)floorf(v)` whenever `v > low`. */
+static inline int cell_pos(float v, int low, int high) { return v > (float)low ? (v < (float)high ? (int)v : high) : low; }
+
+/* Shared inner DDA for a single 16x16x16 piece using precomputed block-space `from_b`, `way_b`, `inv_b` and entry interval `[t, end]`. */
+b3CastOutput b2d_block_ray_fast(const Blocks *b, const b3RayCastInput *in, const float from_b[3], const float way_b[3], const float inv_b[3], const int go[3], float t, float end, int last) {
+	b3CastOutput out = { 0 };
+	float from[3] = { from_b[0] - (float)b->x, from_b[1] - (float)b->y, from_b[2] - (float)b->z };
+	float bias[3], next[3];
+	int c[3], add1[3], add4[3];
+	for (int n = 0; n < 3; n++) {
+		bias[n] = -from[n] * inv_b[n];
+		add1[n] = go[n] > 0 ? 1 : 0;
+		add4[n] = go[n] > 0 ? 4 : 0;
+		float at = from[n] + way_b[n] * t;
+		c[n] = n == last ? (go[n] > 0 ? 0 : 15) : cell_pos(at, 0, 15);
+		if (n != last && go[n] < 0 && at == (float)c[n] && c[n] > 0) c[n]--;
+		next[n] = go[n] ? (float)(c[n] + add1[n]) * inv_b[n] + bias[n] : FLT_MAX;
+	}
+	int cur = block_at(b, c[0], c[1], c[2]);
+	/* The block where the ray comes in, unless the ray comes from a block. */
+	if (last >= 0 && cur) {
+		int p[3] = { c[0], c[1], c[2] };
+		p[last] -= go[last];
+		if (!block_at(b, p[0], p[1], p[2])) goto hit;
+	}
+	/* A completely solid 16x16x16 piece has no air inside, so once past the entry face no air-to-solid hit is possible. */
+	if (b->count == 4096) return out;
+	int cbit = coarse_bit(c[0], c[1], c[2]);
+	for (;;) {
+		if (!cur ? !(b->coarse >> cbit & 1) : (b->full >> cbit & 1)) {
+			/* Uniform 4x4x4 sub-cube (all air when in air, or all solid when in rock): jump straight to its exit face. */
+			float leave = FLT_MAX;
+			int n = 0;
+			for (int j = 0; j < 3; j++) if (go[j]) {
+				float at = (float)((c[j] & ~3) + add4[j]) * inv_b[j] + bias[j];
+				if (at < leave) leave = at, n = j;
+			}
+			if (!(leave <= end)) return out;
+			int was = cur;
+			t = leave, last = n;
+			for (int j = 0; j < 3; j++) if (go[j]) {
+				int low = c[j] & ~3;
+				if (j == n) c[j] = go[j] > 0 ? low + 4 : low - 1;
+				else c[j] = cell_pos(from[j] + way_b[j] * t, low, low + 3);
+			}
+			if ((unsigned)c[n] > 15u) return out;
+			for (int j = 0; j < 3; j++) if (go[j]) next[j] = (float)(c[j] + add1[j]) * inv_b[j] + bias[j];
+			cur = block_at(b, c[0], c[1], c[2]);
+			if (!was && cur) break;
+			cbit = coarse_bit(c[0], c[1], c[2]);
+			continue;
+		}
+		int n = next[0] < next[1] ? (next[0] < next[2] ? 0 : 2) : (next[1] < next[2] ? 1 : 2);
+		float nt = next[n];
+		if (!(nt <= end)) return out;
+		int was = cur;
+		t = nt, last = n;
+		int prev_cell = c[n];
+		c[n] = prev_cell + go[n];
+		if ((unsigned)c[n] > 15u) return out;
+		next[n] = (float)(c[n] + add1[n]) * inv_b[n] + bias[n];
+		cur = block_at(b, c[0], c[1], c[2]);
+		if (!was && cur) break;
+		if ((prev_cell ^ c[n]) & 4) cbit = coarse_bit(c[0], c[1], c[2]);
+	}
+hit:
+	out.hit = true;
+	out.fraction = t < 0.0f ? 0.0f : t;
+	out.point = b3MulAdd(in->origin, out.fraction, in->translation);
+	(&out.normal.x)[last] = (float)-go[last];
+	out.triangleIndex = block_index(c[0], c[1], c[2], last << 1 | (go[last] < 0), 0);
+	return out;
+}
+
 /* Go from block to block along a ray. Only the way from the air into a block counts. */
 static b3CastOutput block_ray(const Blocks *b, const b3RayCastInput *in) {
 	b3CastOutput out = { 0 };
-	float k = 1.0f / b->size, from[3], way[3], next[3], step[3], t = 0, end = in->maxFraction;
-	int c[3], go[3], last = -1;
-	from[0] = in->origin.x * k - (float)b->x, from[1] = in->origin.y * k - (float)b->y, from[2] = in->origin.z * k - (float)b->z;
-	way[0] = in->translation.x * k, way[1] = in->translation.y * k, way[2] = in->translation.z * k;
-	/* The part of the ray in the piece. */
+	if (!b->coarse) return out;
+	float k = 1.0f / b->size;
+	float from_b[3] = { in->origin.x * k, in->origin.y * k, in->origin.z * k };
+	float way_b[3] = { in->translation.x * k, in->translation.y * k, in->translation.z * k };
+	float inv_b[3], t = 0.0f, end = in->maxFraction;
+	int go[3], last = -1;
+	const int base[3] = { b->x, b->y, b->z };
 	for (int n = 0; n < 3; n++) {
-		if (way[n] == 0) {
-			if (!(from[n] >= 0 && from[n] <= 16)) return out;
+		float f = from_b[n] - (float)base[n];
+		go[n] = way_b[n] > 0.0f ? 1 : way_b[n] < 0.0f ? -1 : 0;
+		if (!go[n]) {
+			if (!(f >= 0.0f && f <= 16.0f)) return out;
+			inv_b[n] = 0.0f;
 		} else {
-			float p = -from[n] / way[n], q = (16 - from[n]) / way[n], a = p < q ? p : q, z = p < q ? q : p;
+			inv_b[n] = 1.0f / way_b[n];
+			float p = -f * inv_b[n], q = (16.0f - f) * inv_b[n], a = p < q ? p : q, z = p < q ? q : p;
 			if (a > t) t = a, last = n;
 			if (z < end) end = z;
 		}
 	}
 	if (!(t <= end)) return out;
-	for (int n = 0; n < 3; n++) {
-		float at = from[n] + way[n] * t;
-		go[n] = way[n] > 0 ? 1 : way[n] < 0 ? -1 : 0;
-		c[n] = n == last ? (go[n] > 0 ? 0 : 15) : cell(at, 0, 15);
-		/* Exactly on the side of a block, and on the way back: it is in the block before it. */
-		if (n != last && go[n] < 0 && at == (float)c[n] && c[n] > 0) c[n]--;
-		step[n] = go[n] ? fabsf(1.0f / way[n]) : FLT_MAX;
-		next[n] = go[n] ? ((float)(c[n] + (go[n] > 0)) - from[n]) / way[n] : FLT_MAX;
-	}
-	/* The block where the ray comes in, unless the ray comes from a block. */
-	if (last >= 0 && block_at(b, c[0], c[1], c[2])) {
-		int p[3] = { c[0], c[1], c[2] };
-		p[last] -= go[last];
-		if (!block_at(b, p[0], p[1], p[2])) goto hit;
-	}
-	for (;;) {
-		int n, was;
-		if (!(b->coarse >> coarse_bit(c[0], c[1], c[2]) & 1)) {
-			/* Nothing here: to the end of these 4 by 4 by 4. */
-			float leave = FLT_MAX;
-			n = 0;
-			for (int k = 0; k < 3; k++) if (go[k]) {
-				float at = ((float)((c[k] & ~3) + (go[k] > 0 ? 4 : 0)) - from[k]) / way[k];
-				if (at < leave) leave = at, n = k;
-			}
-			if (!(leave <= end)) return out;
-			t = leave, last = n;
-			for (int k = 0; k < 3; k++) if (go[k]) {
-				int low = c[k] & ~3;
-				if (k == n) c[k] = go[k] > 0 ? low + 4 : low - 1;
-				else c[k] = cell(from[k] + way[k] * t, low, low + 3);
-			}
-			if (c[n] < 0 || c[n] > 15) return out;
-			for (int k = 0; k < 3; k++) if (go[k]) next[k] = ((float)(c[k] + (go[k] > 0)) - from[k]) / way[k];
-			if (block_at(b, c[0], c[1], c[2])) break;
-			continue;
-		}
-		n = next[0] < next[1] ? next[0] < next[2] ? 0 : 2 : next[1] < next[2] ? 1 : 2;
-		if (!(next[n] <= end)) return out;
-		was = block_at(b, c[0], c[1], c[2]);
-		t = next[n], last = n;
-		c[n] += go[n];
-		if (c[n] < 0 || c[n] > 15) return out;
-		/* Count from the start each time, so that a long ray stays exact. */
-		next[n] = step[n] == FLT_MAX ? FLT_MAX : ((float)(c[n] + (go[n] > 0)) - from[n]) / way[n];
-		if (!was && block_at(b, c[0], c[1], c[2])) break;
-	}
-hit:
-	out.hit = true;
-	out.fraction = t < 0 ? 0 : t;
-	out.point = b3MulAdd(in->origin, out.fraction, in->translation);
-	(&out.normal.x)[last] = (float)-go[last];
-	out.triangleIndex = block_index(c[0], c[1], c[2], last << 1 | (go[last] < 0), 0);
-	return out;
+	return b2d_block_ray_fast(b, in, from_b, way_b, inv_b, go, t, end, last);
 }
 
 /* Ground */
@@ -275,23 +302,34 @@ static b3CastOutput ground_ray(const Ground *g, const b3RayCastInput *in) {
 	b3CastOutput out = { 0 };
 	b3Vec3 way = in->translation, from = in->origin;
 	float k = 1.0f / g->cell, px = (from.x - g->x) * k, pz = (from.z - g->z) * k, dx = way.x * k, dz = way.z * k, t = 0, end = in->maxFraction;
-	float size[2] = { (float)(g->w - 1), (float)(g->d - 1) }, p[2] = { px, pz }, d[2] = { dx, dz };
-	int gx = dx > 0 ? 1 : -1, gz = dz > 0 ? 1 : -1, i, j;
-	for (int n = 0; n < 2; n++) {
-		if (d[n] == 0) {
-			if (!(p[n] >= 0 && p[n] <= size[n])) return out;
-		} else {
-			float a = -p[n] / d[n], b = (size[n] - p[n]) / d[n];
-			t = b3MaxFloat(t, b3MinFloat(a, b));
-			end = b3MinFloat(end, b3MaxFloat(a, b));
-		}
+	float inv_dx = 0.0f, inv_dz = 0.0f, bias_x = 0.0f, bias_z = 0.0f;
+	float size_x = (float)(g->w - 1), size_z = (float)(g->d - 1);
+	int gx = dx > 0 ? 1 : -1, gz = dz > 0 ? 1 : -1, add_x = dx > 0 ? 1 : 0, add_z = dz > 0 ? 1 : 0, i, j;
+	if (dx == 0.0f) {
+		if (!(px >= 0.0f && px <= size_x)) return out;
+	} else {
+		inv_dx = 1.0f / dx;
+		bias_x = -px * inv_dx;
+		float a = bias_x, b = size_x * inv_dx + bias_x;
+		t = b3MaxFloat(t, b3MinFloat(a, b));
+		end = b3MinFloat(end, b3MaxFloat(a, b));
+	}
+	if (dz == 0.0f) {
+		if (!(pz >= 0.0f && pz <= size_z)) return out;
+	} else {
+		inv_dz = 1.0f / dz;
+		bias_z = -pz * inv_dz;
+		float a = bias_z, b = size_z * inv_dz + bias_z;
+		t = b3MaxFloat(t, b3MinFloat(a, b));
+		end = b3MinFloat(end, b3MaxFloat(a, b));
 	}
 	if (!(t <= end)) return out;
 	i = cell(px + dx * t, 0, g->w - 2), j = cell(pz + dz * t, 0, g->d - 2);
 	while (i >= 0 && j >= 0 && i < g->w - 1 && j < g->d - 1) {
 		/* Over or under a whole field of 8 by 8 cells: go to its end. */
 		int bi = i >> 3, bj = j >> 3, field = bj * g->bw + bi;
-		float ax = dx == 0 ? FLT_MAX : ((float)(gx > 0 ? (bi + 1) << 3 : bi << 3) - px) / dx, az = dz == 0 ? FLT_MAX : ((float)(gz > 0 ? (bj + 1) << 3 : bj << 3) - pz) / dz;
+		float ax = dx == 0.0f ? FLT_MAX : (float)(gx > 0 ? (bi + 1) << 3 : bi << 3) * inv_dx + bias_x;
+		float az = dz == 0.0f ? FLT_MAX : (float)(gz > 0 ? (bj + 1) << 3 : bj << 3) * inv_dz + bias_z;
 		float leave = b3MinFloat(ax, az), stop = b3MinFloat(leave, end), y0 = from.y + way.y * t, y1 = from.y + way.y * stop;
 		if (b3MinFloat(y0, y1) > g->high[field] || b3MaxFloat(y0, y1) < g->low[field]) {
 			if (!(leave < end)) return out;
@@ -303,13 +341,18 @@ static b3CastOutput ground_ray(const Ground *g, const b3RayCastInput *in) {
 			continue;
 		}
 		for (;;) {
-			float tx = dx == 0 ? FLT_MAX : ((float)(i + (gx > 0)) - px) / dx, tz = dz == 0 ? FLT_MAX : ((float)(j + (gz > 0)) - pz) / dz, go = b3MinFloat(tx, tz);
+			float tx = dx == 0.0f ? FLT_MAX : (float)(i + add_x) * inv_dx + bias_x;
+			float tz = dz == 0.0f ? FLT_MAX : (float)(j + add_z) * inv_dz + bias_z;
+			float go = b3MinFloat(tx, tz);
 			const float *a = g->at + j * g->w + i, *b = a + g->w;
-			float low = b3MinFloat(b3MinFloat(a[0], a[1]), b3MinFloat(b[0], b[1])), high = b3MaxFloat(b3MaxFloat(a[0], a[1]), b3MaxFloat(b[0], b[1]));
+			float a0 = a[0], a1 = a[1], b0 = b[0], b1 = b[1];
+			float low = b3MinFloat(b3MinFloat(a0, a1), b3MinFloat(b0, b1)), high = b3MaxFloat(b3MaxFloat(a0, a1), b3MaxFloat(b0, b1));
 			y1 = from.y + way.y * b3MinFloat(go, end), y0 = from.y + way.y * t;
-			if (b3MinFloat(y0, y1) <= high + 0.001f && b3MaxFloat(y0, y1) >= low - 0.001f && a[0] > NONE_BELOW && b[1] > NONE_BELOW) {
-				b3Vec3 v = ground_point(g, i, j), r = ground_point(g, i + 1, j + 1), q = ground_point(g, i, j + 1), s = ground_point(g, i + 1, j);
-				float m = b[0] > NONE_BELOW ? meet(from, way, v, q, r) : FLT_MAX, n = a[1] > NONE_BELOW ? meet(from, way, v, r, s) : FLT_MAX;
+			if (b3MinFloat(y0, y1) <= high + 0.001f && b3MaxFloat(y0, y1) >= low - 0.001f && a0 > NONE_BELOW && b1 > NONE_BELOW) {
+				float x0 = g->x + (float)i * g->cell, x1 = x0 + g->cell;
+				float z0 = g->z + (float)j * g->cell, z1 = z0 + g->cell;
+				b3Vec3 v = { x0, a0, z0 }, r = { x1, b1, z1 }, q = { x0, b0, z1 }, s = { x1, a1, z0 };
+				float m = b0 > NONE_BELOW ? meet(from, way, v, q, r) : FLT_MAX, n = a1 > NONE_BELOW ? meet(from, way, v, r, s) : FLT_MAX;
 				if (m <= in->maxFraction || n <= in->maxFraction) {
 					out.hit = true;
 					out.fraction = b3MinFloat(m, n);
@@ -466,10 +509,27 @@ void b2d_blocks_ready(Blocks *b) {
 }
 void b2d_blocks_look(Blocks *b, int x, int y, int z) {
 	unsigned long long bit = 1ull << coarse_bit(x, y, z);
-	unsigned any = 0;
-	x &= ~3, y &= ~3, z &= ~3;
-	for (int i = 1; i <= 4; i++) for (int j = 1; j <= 4; j++) any |= b->rows[y + i][z + j];
-	b->coarse = any >> (x + 1) & 15 ? b->coarse | bit : b->coarse & ~bit;
+	unsigned any = 0, all = ~0u;
+	int bx = x & ~3, by = y & ~3, bz = z & ~3;
+	for (int i = 1; i <= 4; i++) for (int j = 1; j <= 4; j++) {
+		unsigned r = b->rows[by + i][bz + j];
+		any |= r;
+		all &= r;
+	}
+	b->coarse = (any >> (bx + 1) & 15) ? b->coarse | bit : b->coarse & ~bit;
+	b->full = (all >> (bx + 1) & 15) == 15 ? b->full | bit : b->full & ~bit;
+	/* Keep tight per-slice occupancy mask and [low_y, high_y] bounds for fast empty-sky skipping. */
+	unsigned slice = 0;
+	for (int j = 1; j <= 16; j++) slice |= b->rows[y + 1][j];
+	if (slice & (0xFFFFu << 1)) b->y_mask |= (unsigned short)(1u << y);
+	else b->y_mask &= (unsigned short)~(1u << y);
+	if (b->y_mask) {
+		b->low_y = (unsigned char)__builtin_ctz((unsigned)b->y_mask);
+		b->high_y = (unsigned char)(32 - __builtin_clz((unsigned)b->y_mask));
+	} else {
+		b->low_y = 16;
+		b->high_y = 0;
+	}
 }
 /* The fields of 8 by 8 cells that touch these points, and the box around all. */
 void b2d_ground_ready(Ground *g, int i0, int j0, int i1, int j1) {

@@ -201,14 +201,16 @@ static bool side_near(b3Vec3 a, b3Vec3 b, b3Vec3 c, int index, void *to) {
 	b3Vec3 n;
 	float size;
 	(void)index;
-	a = b3TransformPoint(all->home, a), b = b3TransformPoint(all->home, b), c = b3TransformPoint(all->home, c);
+	if (!(all->home.q.v.x == 0.0f && all->home.q.v.y == 0.0f && all->home.q.v.z == 0.0f && all->home.p.x == 0.0f && all->home.p.y == 0.0f && all->home.p.z == 0.0f)) {
+		a = b3TransformPoint(all->home, a), b = b3TransformPoint(all->home, b), c = b3TransformPoint(all->home, c);
+	}
 	n = b3Cross(b3Sub(b, a), b3Sub(c, a));
 	size = b3Length(n);
 	if (!(size > 1e-9f) || !(t = more(all))) return true;
 	*t = all->one;
 	t->kind = SIDE;
 	t->a = a, t->b = b, t->c = c;
-	t->n = b3MulSV(1 / size, n);
+	t->n = b3MulSV(1.0f / size, n);
 	t->low = b3Min(a, b3Min(b, c)), t->high = b3Max(a, b3Max(b, c));
 	return true;
 }
@@ -281,7 +283,9 @@ static bool shape_near(int proxy, uint64_t user, void *to) {
 	if (th->kind == FREE3) all->one.light = b3GetBodySim((b3World *)w, w->bodies.data + sh->bodyId)->invMass, all->one.moves = 1;
 	if (sh->type == b3_heightShape) {
 		b3Quat q = all->home.q;
-		if (sh->heightField->grid == GRID_BLOCKS && q.v.x == 0 && q.v.y == 0 && q.v.z == 0) blocks_near(all, (const Blocks *)sh->heightField);
+		int no_rot = q.v.x == 0.0f && q.v.y == 0.0f && q.v.z == 0.0f;
+		if (sh->heightField->grid == GRID_BLOCKS && no_rot) blocks_near(all, (const Blocks *)sh->heightField);
+		else if (no_rot && all->home.p.x == 0.0f && all->home.p.y == 0.0f && all->home.p.z == 0.0f) b2d_grid_query(sh->heightField, all->box, side_near, all);
 		else b2d_grid_query(sh->heightField, b3AABB_Transform(b3InvertTransform(all->home), all->box), side_near, all);
 	} else if (sh->type == b3_meshShape) {
 		b3QueryMesh(&sh->mesh, b3AABB_Transform(b3InvertTransform(all->home), all->box), side_near, all);

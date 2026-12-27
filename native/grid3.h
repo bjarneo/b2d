@@ -15,8 +15,12 @@ typedef struct {
 	float size;
 	int x, y, z;
 	int count;
-	/* One bit for each 4 by 4 by 4 of them: is there a block? Rays go over the empty ones in one step. */
+	/* Bit `y` is 1 if y-slice `y` has any solid block; `low_y`..`high_y` is the tight vertical span `[low_y, high_y]` in blocks. */
+	unsigned short y_mask;
+	unsigned char low_y, high_y;
+	/* One bit for each 4 by 4 by 4: `coarse` is any solid block, `full` is all 64 blocks solid. Rays skip both empty and full sub-cubes in one step. */
 	unsigned long long coarse;
+	unsigned long long full;
 	unsigned rows[PIECE + 2][PIECE + 2]; /* [y + 1][z + 1], bit x + 1 */
 } Blocks;
 
@@ -42,6 +46,8 @@ bool b2d_grid_convex(const b3HeightFieldData *h, int index, int corner);
 bool b2d_grid_cone(const b3HeightFieldData *h, int index, int corner, b3Vec3 way, float slack);
 int b2d_grid_fan(const b3HeightFieldData *h, int corner, int to[6]);
 b3CastOutput b2d_grid_ray(const b3HeightFieldData *h, const b3RayCastInput *in);
+/* Fast chunk raycast with precomputed block-space ray and inverse direction (zero divisions per chunk). */
+b3CastOutput b2d_block_ray_fast(const Blocks *b, const b3RayCastInput *in, const float from_b[3], const float way_b[3], const float inv_b[3], const int go[3], float t, float end, int last);
 b3CastOutput b2d_grid_cast(const b3HeightFieldData *h, const b3ShapeCastInput *in);
 bool b2d_grid_overlap(const b3HeightFieldData *h, b3Transform at, const b3ShapeProxy *proxy);
 void b2d_grid_query(const b3HeightFieldData *h, b3AABB box, b3MeshQueryFcn *f, void *to);

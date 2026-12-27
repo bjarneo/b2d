@@ -51,6 +51,8 @@ typedef struct {
 	int n, room;
 	int *table; /* the number of a piece plus one */
 	int table_size;
+	/* Inclusive range of piece coordinates that exist, and count of shapes currently in Box3D's static tree. */
+	int min_x, min_y, min_z, max_x, max_y, max_z, n_shown;
 } BlockWorld;
 
 typedef struct { unsigned at; Place from, to; int step, steps; } Glide;
@@ -79,6 +81,9 @@ typedef struct {
 	int n_walkers, room_walkers;
 	Car *cars;
 	int n_cars, room_cars;
+	/* Bodies that hold a BlockWorld, and total piece shapes in trees[0] across all of them. */
+	unsigned *block_worlds;
+	int n_block_worlds, room_block_worlds, block_shapes;
 	unsigned mark;
 	b3Vec3 gravity;
 } Space;
