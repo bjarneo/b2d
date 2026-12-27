@@ -1,0 +1,338 @@
+/// Full CPU engine benchmark across every subsystem, timed without graphics-card rasterization overhead.
+namespace bench.engine
+
+fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+/// A number with two digits after the point.
+fn short(v: f64) -> str {
+    let n = (v * 100.0 + 0.5).to_u64()
+    let r = n % 100
+    "${n / 100}.${if r < 10 { "0" } else { "" }}$r"
+}
+
+fn median(mut all: Vec<u64>) -> u64 {
+    all.sort()
+    all[all.len() / 2]
+}
+
+/// Build frustum planes from a clip matrix, matching `src/scene.blood`.
+fn walls_of(a: b2d.Mat4) -> b2d.Walls {
+    let m = a.m
+    let to = b2d.Walls { x: [0.0; 8], y: [0.0; 8], z: [0.0; 8], w: [1.0e30; 8] }
+    for i in 0..6u64 {
+        let row = i / 2
+        let sign: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let vx = m[3] + sign * m[row]
+        let vy = m[7] + sign * m[4 + row]
+        let vz = m[11] + sign * m[8 + row]
+        let vw = m[15] + sign * m[12 + row]
+        let n = std.f32.sqrt(vx * vx + vy * vy + vz * vz)
+        let k = if n > 0.0 { 1.0 / n } else { 1.0 }
+        to.x[i] = vx * k
+        to.y[i] = vy * k
+        to.z[i] = vz * k
+        to.w[i] = vw * k
+    }
+    to
+}
+
+fn bench_2d_calls(mut g: b2d.Game) needs { b2d.Host, std.sys.Stdio } {
+    let one = g.make_image(16, 16, Vec.filled<u8>(1024, 200))
+    let two = g.make_image(16, 16, Vec.filled<u8>(1024, 90))
+    // Keep well under 32,768 quads per frame (even for 2-quad `g.quad`) so Stream.spill never triggers a GPU flush inside the timer.
+    let n: u64 = 8000
+    let names = ["2d.image", "2d.place_turned", "2d.rect", "2d.circle", "2d.line", "2d.color_rect", "2d.quad", "2d.text_cached", "2d.text_changing"]
+    let texts: Vec<str> = []
+    for i in 0..200u32 { texts.push("Score ${i * 137 + 42} pts  HP ${100 - i % 100}/100  Wave ${i % 20}") }
+    for k in 0..names.len() {
+        let times: Vec<u64> = []
+        let count = if k == 6 { 8000u64 } else if k >= 7 { 200u64 } else { n }
+        for f in 0..35u32 {
+            let _ = g.next()
+            let t0 = std.perf.now_ns()
+            match k {
+                0 => for i in 0..count { g.image(if i & 1 == 0 { one } else { two }, (i & 1023).to_f32() - 4000.0, (i % 700).to_f32()) }
+                1 => for i in 0..count { g.place(one, b2d.Place { x: (i & 1023).to_f32() - 4000.0, y: (i % 700).to_f32(), angle: (i & 255).to_f32() * 0.02, sx: 0.5, sy: 0.5 }) }
+                2 => for i in 0..count { g.rect((i & 1023).to_f32() - 4000.0, (i % 700).to_f32(), 8.0, 8.0) }
+                3 => for i in 0..count { g.circle((i & 1023).to_f32() - 4000.0, (i % 700).to_f32(), 5.0) }
+                4 => for i in 0..count { let x = (i & 1023).to_f32() - 4000.0; let y = (i % 700).to_f32(); g.line(x, y, x + 9.0, y + 5.0) }
+                5 => for i in 0..count { let v = (i % 700).to_f32() * 0.001; g.color(b2d.Color { r: v, g: 1.0 - v, b: v, a: 1.0 - v }); g.rect((i & 1023).to_f32() - 4000.0, (i % 700).to_f32(), 8.0, 8.0) }
+                6 => for i in 0..count {
+                    let x = (i & 1023).to_f32() - 4000.0
+                    let y = (i % 700).to_f32()
+                    let c = b2d.Color { r: 0.5, g: 0.5, b: 0.5 }
+                    g.quad(one, b2d.Corner { x, y, color: c }, b2d.Corner { x: x + 9.0, y, u: 16.0, color: c }, b2d.Corner { x: x + 9.0, y: y + 9.0, u: 16.0, v: 16.0, color: c }, b2d.Corner { x, y: y + 9.0, v: 16.0, color: c })
+                }
+                7 => for i in 0..count { g.text(texts[i], -4000.0, (i * 14).to_f32()) }
+                _ => for i in 0..count { g.text(texts[(i + f.to_u64() * 7) % 200], -4000.0 + (f % 17).to_f32(), (i * 14).to_f32()) }
+            }
+            let dt = std.perf.now_ns() - t0
+            if f >= 10 { times.push(dt) }
+        }
+        let med = median(mut times).to_f64()
+        let per = if k >= 7 { med / (count * 35).to_f64() } else { med / count.to_f64() }
+        say("${names[k]}: ${short(per)} ns")
+    }
+}
+
+fn bench_3d_cpu() needs { b2d.Host, std.sys.Stdio } {
+    let r = b2d.Random.new(1)
+    let eye = b2d.v3(0.0, 6.0, 12.0)
+    let target = b2d.v3(0.0, 2.0, -20.0)
+    let to_screen = b2d.Mat4.look(eye, target, b2d.v3(0.0, 1.0, 0.0)).then(b2d.Mat4.lens(1.0, 16.0 / 9.0, 0.25, 600.0))
+    let no_w = b2d.Walls { x: [0.0; 8], y: [0.0; 8], z: [0.0; 8], w: [1.0e30; 8] }
+    let view = b2d.View3 { picture: walls_of(to_screen), map: [no_w; 24], eye, maps: 0 }
+    let skin = b2d.Skin { color: 0xFFFFFFFF, look: 0, part0: 0, part1: 0xFFFFFFFF }
+    let skin_tinted = b2d.Skin { color: 0xFF80C0FF, look: 0, part0: 0, part1: 0xFFFFFFFF }
+    let box = b2d.Box3 { middle: b2d.V3 {}, half: b2d.v3(0.4, 0.4, 0.4) }
+    let box_off = b2d.Box3 { middle: b2d.v3(0.0, 0.5, 0.0), half: b2d.v3(0.4, 0.5, 0.4) }
+
+    // 1. 50,000 moving instances: crowd cull + lay
+    let crowd: Vec<b2d.Place3> = Vec.with_capacity(50000)
+    for _ in 0..50000u32 {
+        crowd.push(b2d.Place3 { at: b2d.v3(r.range(-90.0, 90.0), r.range(-6.0, 40.0), r.range(-200.0, -5.0)), turn: b2d.Turn.angles(r.range(0.0, 6.0), r.range(0.0, 6.0), 0.0), size: r.range(0.3, 1.0) })
+    }
+    let out_room = b2d.Shim.room(50000 * 64)
+    defer b2d.Shim.room_done(out_room)
+    {
+        let times: Vec<u64> = []
+        let seen: u32 = 0
+        for f in 0..45u32 {
+            let near: f32 = 0.0
+            let t0 = std.perf.now_ns()
+            let n = b2d.Shim.crowd(view, 0, crowd, box, mut near)
+            b2d.Shim.crowd_lay(out_room, crowd, skin, n.to_u64())
+            let dt = std.perf.now_ns() - t0
+            seen = n
+            if f >= 5 { times.push(dt) }
+        }
+        say("3d.crowd_50k: ${short(median(mut times).to_f64() / 1000.0)} us (${seen} visible)")
+    }
+    {
+        let times: Vec<u64> = []
+        for f in 0..45u32 {
+            let near: f32 = 0.0
+            let t0 = std.perf.now_ns()
+            let n = b2d.Shim.crowd(view, 0, crowd, box_off, mut near)
+            b2d.Shim.crowd_lay(out_room, crowd, skin_tinted, n.to_u64())
+            let dt = std.perf.now_ns() - t0
+            if f >= 5 { times.push(dt) }
+        }
+        say("3d.crowd_50k_tinted_off: ${short(median(mut times).to_f64() / 1000.0)} us")
+    }
+
+    // 2. 20,000 sorted 3D billboard sprites: spots3 cull + depth radix sort + lay
+    let sparks: Vec<b2d.Spot3> = Vec.with_capacity(20000)
+    for _ in 0..20000u32 { sparks.push(b2d.Spot3 { at: b2d.v3(r.range(-40.0, 40.0), r.range(-10.0, 30.0), r.range(-90.0, -5.0)), size: 0.15 }) }
+    let way = target.sub(eye).unit()
+    {
+        let times: Vec<u64> = []
+        let seen: u32 = 0
+        for f in 0..45u32 {
+            let (low, high) = (0.0f32, 0.0f32)
+            let t0 = std.perf.now_ns()
+            let n = b2d.Shim.spots3(view, way, sparks, 1.0, true, mut low, mut high)
+            b2d.Shim.spots3_lay(out_room, sparks, n.to_u64())
+            let dt = std.perf.now_ns() - t0
+            seen = n
+            if f >= 5 { times.push(dt) }
+        }
+        say("3d.spots3_20k_sorted: ${short(median(mut times).to_f64() / 1000.0)} us (${seen} visible)")
+    }
+
+    // 3. 3,000 single meshes via put3 + 10,000-key radix sort
+    {
+        let times: Vec<u64> = []
+        let put = b2d.Put3 { r: b2d.Record { xx: 0.0, xy: 0.0, xz: 0.0, xw: 0.0, yx: 0.0, yy: 0.0, yz: 0.0, yw: 0.0, zx: 0.0, zy: 0.0, zz: 0.0, zw: 0.0, skin }, far: 0.0, reach: 0.0 }
+        let hits: u64 = 0
+        for f in 0..45u32 {
+            let t0 = std.perf.now_ns()
+            let h: u64 = 0
+            for i in 0..3000u64 { if b2d.Shim.put3(view, crowd[i], box, skin, mut put) != 0 { h += 1 } }
+            let dt = std.perf.now_ns() - t0
+            hits = h
+            if f >= 5 { times.push(dt) }
+        }
+        say("3d.put3_3k: ${short(median(mut times).to_f64() / 1000.0)} us (${hits} visible)")
+    }
+    {
+        let keys: Vec<u64> = Vec.with_capacity(10000)
+        for i in 0..10000u64 { keys.push((i % 16) << 36 | (r.below(3000) << 16) | r.below(256)) }
+        let ranks = Vec.filled<u32>(10000, 0)
+        let times: Vec<u64> = []
+        for f in 0..45u32 {
+            let t0 = std.perf.now_ns()
+            b2d.Shim.sort(keys, mut ranks)
+            let dt = std.perf.now_ns() - t0
+            if f >= 5 { times.push(dt) }
+        }
+        say("3d.sort_10k: ${short(median(mut times).to_f64() / 1000.0)} us")
+    }
+
+    // 4. 100 clustered lamps into 16x9x24 frustum grid
+    {
+        let beams: Vec<b2d.Beam3> = []
+        for i in 0..100u32 {
+            beams.push(b2d.Beam3 { at: b2d.v3((i % 10).to_f32() * 12.0 - 54.0, 3.0, (i / 10).to_f32() * -14.0), reach: 12.0, light: b2d.v3(1.0, 0.8, 0.5), layer: -1.0, way: b2d.v3(0.0, 1.0, 0.0), wide: 0.0 })
+        }
+        let maps: Vec<b2d.Mat4> = []
+        let q = b2d.Turn.facing(eye.sub(target), b2d.v3(0.0, 1.0, 0.0))
+        let k = std.f32.tan(0.5)
+        let eye3 = b2d.Eye3 { right: q.apply(b2d.v3(1.0, 0.0, 0.0)), up: q.apply(b2d.v3(0.0, 1.0, 0.0)), back: q.apply(b2d.v3(0.0, 0.0, 1.0)), eye, tan_x: k * 16.0 / 9.0, tan_y: k, first: 0.6, steps: 2.6 }
+        let cells = Vec.filled<u32>(13824, 0)
+        let times: Vec<u64> = []
+        for f in 0..65u32 {
+            let t0 = std.perf.now_ns()
+            b2d.Shim.lamps(beams, maps, eye3, out_room, mut cells)
+            let dt = std.perf.now_ns() - t0
+            if f >= 5 { times.push(dt) }
+        }
+        say("3d.lamps_100: ${short(median(mut times).to_f64() / 1000.0)} us")
+    }
+
+    // 5. Software occlusion culling: 100 houses + 2,000 statues
+    {
+        let street_eye = b2d.v3(1.0, 1.7, 8.0)
+        let street_mat = b2d.Mat4.look(street_eye, b2d.v3(3.0, 1.7, -20.0), b2d.v3(0.0, 1.0, 0.0)).then(b2d.Mat4.lens(1.0, 16.0 / 9.0, 0.25, 500.0))
+        let street_view = b2d.View3 { picture: walls_of(street_mat), map: [no_w; 24], eye: street_eye, maps: 0 }
+        let walls: Vec<b2d.Box3> = []
+        for i in 0..100u32 { walls.push(b2d.Box3 { middle: b2d.v3((i % 10).to_f32() * 12.0 - 54.0, 4.0, (i / 10).to_f32() * -12.0 - 6.0), half: b2d.v3(4.5, 4.0, 4.5) }) }
+        let statues: Vec<b2d.Place3> = []
+        for _ in 0..2000u32 { statues.push(b2d.Place3 { at: b2d.v3((r.range(-5.0, 5.0)).floor() * 12.0, 0.5, r.range(-125.0, 5.0)) }) }
+        let sbox = b2d.Box3 { middle: b2d.V3 {}, half: b2d.v3(0.5, 0.5, 0.5) }
+        let times: Vec<u64> = []
+        let kept: u32 = 0
+        for f in 0..65u32 {
+            let near: f32 = 0.0
+            let t0 = std.perf.now_ns()
+            b2d.Shim.hide_start(street_mat)
+            b2d.Shim.hide_boxes(walls, street_eye)
+            let n = b2d.Shim.crowd(street_view, 0, statues, sbox, mut near)
+            b2d.Shim.hide_stop()
+            let dt = std.perf.now_ns() - t0
+            kept = n
+            if f >= 5 { times.push(dt) }
+        }
+        say("3d.occlusion_100h_2ks: ${short(median(mut times).to_f64() / 1000.0)} us (${kept} visible)")
+    }
+
+    // 6. 3D Particles: 20,000 grains with gravity, drag, floor bounce
+    {
+        let p = b2d.Particles3.new(b2d.Spray3 { rate: 0.0, life: 100.0, life_most: 200.0, speed: 2.0, speed_most: 8.0, spread: 1.5, pull: b2d.v3(0.0, -9.8, 0.0), drag: 0.2, floor: .Some(0.0), bounce: 0.5, most: 20000 }, b2d.v3(0.0, 5.0, 0.0))
+        p.burst(20000)
+        let times: Vec<u64> = []
+        for f in 0..65u32 {
+            let t0 = std.perf.now_ns()
+            p.update(0.016)
+            let dt = std.perf.now_ns() - t0
+            if f >= 5 { times.push(dt) }
+        }
+        say("3d.particles_20k: ${short(median(mut times).to_f64() / 1000.0)} us")
+    }
+}
+
+fn bench_night_cpu(mut g: b2d.Game) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let n = g.make_night(b2d.hex(0x10142A))?
+    let small = g.make_canvas(64, 64)
+    let r = b2d.Random.new(4)
+    for _ in 0..500u32 { n.add_box(r.range(0.0, 1900.0), r.range(0.0, 1060.0), r.range(8.0, 60.0), r.range(8.0, 40.0)) }
+    let all: Vec<b2d.Torch> = []
+    for _ in 0..100u64 { all.push(b2d.Torch { x: r.range(0.0, 1920.0), y: r.range(0.0, 1080.0), reach: r.range(150.0, 350.0), color: b2d.Color { r: r.range(0.5, 1.0), g: r.range(0.5, 1.0), b: r.range(0.5, 1.0) }, size: 6.0, flicker: 0.2 }) }
+    let stand_times: Vec<u64> = []
+    let move_times: Vec<u64> = []
+    for moving in [false, true] {
+        for f in 0..45u64 {
+            let _ = g.next()
+            // Render into a 64x64 canvas scaled to the 1920x1080 world so all 100 lamps raycast identically while GPU fill stays negligible.
+            g.begin_canvas(small)
+            g.scale(64.0 / 1920.0, 64.0 / 1080.0)
+            let t0 = std.perf.now_ns()
+            for i in 0..100u64 { n.add(if moving { b2d.Torch { x: all[i].x + (f % 40).to_f32() * 1.5, ..all[i] } } else { all[i] }) }
+            g.night(mut n)
+            let dt = std.perf.now_ns() - t0
+            g.end_canvas()
+            if f >= 5 { if moving { move_times.push(dt) } else { stand_times.push(dt) } }
+        }
+    }
+    let stand = median(mut stand_times).to_f64() / 1000.0
+    let moved = median(mut move_times).to_f64() / 1000.0
+    say("night.100_moving_cpu: ${short(std.f64.max(moved - stand, 0.0))} us (total ${short(moved)} us, stand ${short(stand)} us)")
+    g.free_night(move n)
+}
+
+fn bench_misc(mut g: b2d.Game) needs { b2d.Host, std.sys.Stdio } {
+    // 1. 2D Particles update: 200,000 particles
+    let sand = b2d.Particles.new(b2d.Spray { rate: 100000.0, life: 2.0, life_most: 2.0, speed: 20.0, speed_most: 400.0, pull_y: 60.0, drag: 0.5, size: 5.0, size_end: 1.0, most: 200000 })
+    for _ in 0..125u32 { sand.update(0.016) }
+    let times: Vec<u64> = []
+    for f in 0..65u32 {
+        let t0 = std.perf.now_ns()
+        sand.update(0.016)
+        let dt = std.perf.now_ns() - t0
+        if f >= 5 { times.push(dt) }
+    }
+    say("2d.particles_update_200k: ${short(median(mut times).to_f64() / 1000.0)} us")
+
+    // 2. 2D Noise: 100,000 samples
+    times.clear()
+    let acc: f32 = 0.0
+    for f in 0..35u32 {
+        let t0 = std.perf.now_ns()
+        for i in 0..100000u32 { acc += b2d.noise((i % 1000).to_f32() * 0.03, (i / 1000).to_f32() * 0.03, 7) }
+        let dt = std.perf.now_ns() - t0
+        if f >= 5 { times.push(dt) }
+    }
+    assert acc != 0.0
+    say("math.noise_100k: ${short(median(mut times).to_f64() / 1000.0)} us")
+
+    // 3. 2D Physics: 1,000 boxes, 1 core and 4 cores
+    for cores in [1i32, 4] {
+        let w = b2d.World.open_wide(0.0, 900.0, cores)
+        defer w.close()
+        let _ = w.add_ground([-3000.0, 500.0, 3000.0, 500.0], b2d.Solid {})
+        for i in 0..1000u32 { let _ = w.add_box((i % 50).to_f32() * 22.0 - 550.0, 480.0 - (i / 50).to_f32() * 22.0, 20.0, 20.0, b2d.Solid {}) }
+        let st: Vec<u64> = []
+        for f in 0..90u32 {
+            let t0 = std.perf.now_ns()
+            w.step(0.0166668)
+            let dt = std.perf.now_ns() - t0
+            if f >= 10 { st.push(dt) }
+        }
+        say("physics2d.1k_boxes_${cores}c: ${short(median(mut st).to_f64() / 1000.0)} us")
+    }
+
+    // 4. Audio: echo_sound on 0.5s mono sound + pan on 44100 stereo samples
+    let samples = Vec.filled<i16>(22050, 12000)
+    let snd = g.make_sound(44100, 1, move samples)
+    times.clear()
+    for f in 0..9u32 {
+        let t0 = std.perf.now_ns()
+        let _ = g.echo_sound(snd, b2d.Room { long: 1.2, echo: 0.35, soft: 0.4 })
+        let dt = std.perf.now_ns() - t0
+        if f >= 2 { times.push(dt) }
+    }
+    say("audio.echo_sound: ${short(median(mut times).to_f64() / 1000.0)} us")
+
+    let src = Vec.filled<i16>(88200, 12000)
+    let dst = Vec.filled<i16>(88200, 0)
+    times.clear()
+    for f in 0..45u32 {
+        let t0 = std.perf.now_ns()
+        b2d.Shim.pan(mut dst, src, 44100, 0.7, 0.9)
+        let dt = std.perf.now_ns() - t0
+        if f >= 5 { times.push(dt) }
+    }
+    say("audio.pan_44k: ${short(median(mut times).to_f64() / 1000.0)} us")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "engine", width: 1920, height: 1080, vsync: false })?
+        defer g.close()
+        say(g.graphics())
+        bench_2d_calls(mut g)
+        bench_3d_cpu()
+        bench_night_cpu(mut g)?
+        bench_misc(mut g)
+    }
+}
