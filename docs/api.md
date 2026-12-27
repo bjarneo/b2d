@@ -52,6 +52,8 @@ enum Blend {
     Screen
     /// In its place, transparency included.
     Replace
+    /// Only on what a canvas already holds: marks on a wall, light on a figure. Empty places stay empty.
+    Inside
 }
 
 /// An open game. Everything that b2d does goes through it.

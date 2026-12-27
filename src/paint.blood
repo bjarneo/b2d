@@ -50,6 +50,7 @@ fn blend_code(b: Blend) -> u32 {
         .Multiply => 0x3060303
         .Screen => 0x10301
         .Replace => 0x10000
+        .Inside => 0x3040303
     }
 }
 

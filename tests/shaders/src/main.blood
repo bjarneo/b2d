@@ -75,10 +75,47 @@ fn all_kinds(filter: b2d.Filter, name: str) needs { b2d.Host, std.sys.Stdio } fa
     assert wrong == 0
 }
 
+/// `Blend.Inside` paints on the solid half of a canvas and leaves its empty half empty, alone and with a shader of the game.
+fn inside() needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let g = b2d.open(b2d.Setup { title: "Inside", width: 320, height: 180 })?
+    defer g.close()
+    while g.next() && g.time() < 0.3 {}
+    let own = g.make_shader("vec4 pixel(vec4 color, vec2 uv) { return color; }")?
+    let ground = rgb(200, 150, 100)
+    let wall = rgb(40, 200, 90)
+    let mark = rgb(240, 60, 180)
+    let canvas = g.make_canvas(320, 90)
+    g.begin_canvas(canvas)
+    g.color(wall)
+    g.rect(0.0, 0.0, 160.0, 90.0)
+    g.blend(.Inside)
+    g.color(mark.with_alpha(0.5))
+    g.rect(80.0, 0.0, 160.0, 45.0)
+    g.shader(own)
+    g.rect(80.0, 45.0, 160.0, 45.0)
+    g.no_shader()
+    g.blend(.Alpha)
+    g.end_canvas()
+    let _ = g.next()
+    g.clear(ground)
+    g.color(rgb(255, 255, 255))
+    g.image(canvas.image, 0.0, 0.0)
+    g.screenshot("shaders-inside.png")?
+    let p = b2d.read_pixels("shaders-inside.png")?
+    let scale = std.f32.min(p.w.to_f32() / 320.0, p.h.to_f32() / 180.0)
+    let wants = [wall, wall.mix(mark, 0.5), ground, ground]
+    for i in 0..4u64 { for y in [20.0f32, 65.0] {
+        let at = ((y * scale).to_u64() * p.w.to_u64() + ((i.to_f32() * 80.0 + 40.0) * scale).to_u64()) * 4
+        let want = [wants[i].r, wants[i].g, wants[i].b]
+        for k in 0..3u64 { assert std.f32.abs(p.bytes[at + k].to_f32() - want[k] * 255.0) < 2.5 }
+    } }
+}
+
 pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
     provide { b2d.Host } {
         all_kinds(.Smooth, "shaders-smooth")?
         all_kinds(.Sharp, "shaders-sharp")?
+        inside()?
     }
     let _ = try std.sys.Stdio.write_out("shaders ok\n")
 }

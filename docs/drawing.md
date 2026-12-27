@@ -211,6 +211,7 @@ g.blend(.Alpha)
 | `.Multiply` | Shadows and coloured glass. |
 | `.Screen` | Soft light. |
 | `.Replace` | Holes in a canvas. |
+| `.Inside` | Marks on what a canvas already holds. Its empty places stay empty. |
 
 ## Clip
 

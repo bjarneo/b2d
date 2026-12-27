@@ -40,7 +40,7 @@ b2d collects quads and draws up to 16,384 with one order. These things end a bat
 | Colour, line width, font, `push`, `turn`, `camera` | No |
 | Another image | No, until a frame has more than 16 |
 | `.Alpha` and `.Add` | No |
-| `.Multiply`, `.Screen`, `.Replace` | Yes |
+| `.Multiply`, `.Screen`, `.Replace`, `.Inside` | Yes |
 | `clip`, `begin_canvas`, `shader` | Yes |
 | `many`, `layer`, `particles` | Yes, each call is one batch or a few |
 
