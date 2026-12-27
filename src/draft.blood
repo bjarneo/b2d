@@ -499,6 +499,22 @@ fn Glb.image_of(g: Glb, i: u64) -> u64 fails { Flaw } {
     if k >= g.images.len() { fail .Because { why: "there is no image ${k}" } }
     k
 }
+/// Where an image really ends. Some programs fill it up with zeros, and the PNG reader refuses those.
+fn picture_end(b: [u8]) -> u64 {
+    let n = b.len()
+    if n > 8 && b[0] == 0x89 && b[1] == 0x50 {
+        let at: u64 = 8
+        while at + 12 <= n {
+            let end = at + 12 + ((b[at].to_u64() << 24) | (b[at + 1].to_u64() << 16) | (b[at + 2].to_u64() << 8) | b[at + 3].to_u64())
+            if b[at + 4] == 0x49 && b[at + 5] == 0x45 && end <= n { return end }
+            at = end
+        }
+        return n
+    }
+    let end = n
+    while end > 2 && b[end - 1] == 0 { end -= 1 }
+    if end > 2 && b[end - 2] == 0xFF && b[end - 1] == 0xD9 { end } else { n }
+}
 fn Glb.read_image(g: Glb, k: u64) -> Raw3 fails { Flaw } {
     let (file, from, n) = (0u64, 0u64, 0u64)
     if g.images[k] != NO_PART {
@@ -513,7 +529,8 @@ fn Glb.read_image(g: Glb, k: u64) -> Raw3 fails { Flaw } {
         from = a
         n = size
     }
-    let p = try { image.decode(g.files[file][from..from + n], image.Caps {})? } catch { _ => fail .Because { why: "image ${k} is broken, or not in a format that b2d reads" } }
+    n = picture_end(g.files[file][from..from + n])
+    let p = try { image.decode(g.files[file][from..from + n], image.Caps { max_pixels: 8192 * 8192 })? } catch { _ => fail .Because { why: "image ${k} is broken, or not in a format that b2d reads" } }
     if p.w == 0 || p.h == 0 || p.w > 16384 || p.h > 16384 { fail .Because { why: "image ${k} is too large" } }
     // Pixels that are neither there nor away.
     let (holes, between) = (0u64, 0u64)

@@ -5,6 +5,6 @@ fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(
 
 pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { b2d.Error } {
     provide { b2d.Host } {
-        if std.sys.Env.arg(0) is .Some(a) { if a.eq("sheet") { return sheet()? } }
+        if std.sys.Env.arg(0) is .Some(a) { if a.eq("sheet") { return sheet()? } else if a.eq("read") { return read_all()? } else if a.eq("clips") { return clip_sheet()? } }
     }
 }

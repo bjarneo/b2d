@@ -16,6 +16,7 @@ pub struct Model {
     priv keys: Vec<Key3>
     priv much: Vec<f32>
     priv faces: Vec<Face3>
+    priv images: Vec<Image>
     /// The matrices of all parts at rest.
     priv rest: Vec<Mat4>
     /// No corner is farther than this from the bone that pulls most at it.
@@ -117,7 +118,7 @@ fn Game.finish_model(mut g: Game, move d: Draft, look: Look) -> Model needs { Ho
         parts.push(part)
     }
     let Draft { joints, names, bones, skins, motions, times, values, keys, much, .. } = move d
-    Model { joints, names, bones, skins, parts: move parts, whole: move whole, motions, times, values, keys, much, faces: move faces, rest: move rest, thick, box, count: count.to_u32() }
+    Model { joints, names, bones, skins, parts: move parts, whole: move whole, motions, times, values, keys, much, faces: move faces, images: move images, rest: move rest, thick, box, count: count.to_u32() }
 }
 fn picked(images: Vec<Image>, i: u32) -> Option<Image> { if i == NO_PART { .None } else { .Some(images[i.to_u64()]) } }
 /// How far each shape key is in the file.
@@ -198,6 +199,12 @@ fn Draft.thickness(d: Draft, p: Piece3, rest: Vec<Mat4>) -> f32 {
     most + key
 }
 
+/// Give the memory of a model back, also that of its images. Do it between two scenes. Copies of the model draw nothing after that.
+pub fn Game.free_model(mut g: Game, move m: Model) needs { Host } {
+    for p in m.parts { g.free_mesh(p.mesh) }
+    for p in m.whole { g.free_mesh(p.mesh) }
+    for i in m.images { g.drop_texture(i.t.id) }
+}
 /// The box around a model at rest, in the units of the file. With it, a game can bring files of any size to the size that it needs.
 pub fn Model.bounds(m: Model) -> Box3 { m.box }
 /// How many triangles a model has.
@@ -589,7 +596,7 @@ test "a figure moves" {
     // The corners at the bottom are at most 1 from the root, and those at the top are 1.414 from the tip.
     assert close(thick, std.f32.sqrt(2.0))
     let Draft { joints, names, bones, skins, motions, times, values, keys, much, .. } = move d
-    let m = Model { joints, names, bones, skins, parts: [], whole: [], motions, times, values, keys, much, faces: [], rest, thick, box: Box3 {}, count: 0 }
+    let m = Model { joints, names, bones, skins, parts: [], whole: [], motions, times, values, keys, much, faces: [], images: [], rest, thick, box: Box3 {}, count: 0 }
     let .Some(wave) = m.clip("wave") else {
         assert false
         return
@@ -635,7 +642,7 @@ test "a hand reaches a point" {
         let n = joints.len().to_u32()
         joints.push(Joint3 { up: if n == 0 { NO_PART } else { n - 1 }, all: 4 - n, rest: Limb { at: v3(0.0, y, 0.0), turn: Turn.angles(0.3, 0.2, 0.1), size: v3(1.0, 1.0, 1.0) } })
     }
-    let m = Model { joints: move joints, names: ["body", "arm", "low", "hand"], bones: [], skins: [], parts: [], whole: [], motions: [], times: [], values: [], keys: [], much: [], faces: [], rest: [], thick: 0.0, box: Box3 {}, count: 0 }
+    let m = Model { joints: move joints, names: ["body", "arm", "low", "hand"], bones: [], skins: [], parts: [], whole: [], motions: [], times: [], values: [], keys: [], much: [], faces: [], images: [], rest: [], thick: 0.0, box: Box3 {}, count: 0 }
     let s = m.stance()
     let shoulder = s.bone_at(m, 1)
     for way in [v3(1.0, 0.0, 0.0), v3(0.3, -1.0, 0.4), v3(0.0, 0.5, -0.7), v3(-0.4, 0.2, 0.1)] {
