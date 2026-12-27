@@ -870,6 +870,150 @@ fn Game.free_map(mut g: Game, move m: TileMap)
 fn Game.load_map(mut g: Game, path: str) -> TileMap fails
 ```
 
+## Find ways
+
+```text
+/// A flat grid with walls, for finding ways. Cells can also be slow: mud, or a place with danger.
+struct Paths {
+    /// How many cells there are.
+    w: u32
+    h: u32
+    /// The first cell. It is less than 0 for a map without an end.
+    left: i32
+    top: i32
+    /// Go from corner to corner too. A figure never cuts the corner of a wall.
+    across: bool
+    /// How much room a figure needs on each side of its middle, in cells: from 0 to 0.45. Straight ways keep so far away from walls.
+    room: f32
+    // One more cell on each side, which is always a wall.
+}
+
+/// A grid without walls. It has at most 8192 by 8192 cells.
+fn Paths.new(w: u32, h: u32) -> Paths
+
+/// A grid from the walls of a map.
+fn TileMap.paths(mut m: TileMap) -> Paths
+
+/// What it costs to go over a cell: 0 is a wall, 1 is usual, and 5 is five times as slow.
+fn Paths.set(mut p: Paths, x: i32, y: i32, cost: u8)
+
+/// What it costs to go over a cell. 0 is a wall, also outside of the grid.
+fn Paths.cost(p: Paths, x: i32, y: i32) -> u8
+
+/// Whether there is any way between two cells. It costs almost nothing.
+fn Paths.joined(mut p: Paths, x0: i32, y0: i32, x1: i32, y1: i32) -> bool
+
+/// The best way from one cell to another: the cells where the figure turns, from the start to the goal. It is straight where nothing is between.
+/// It is empty when there is no way.
+fn Paths.find(mut p: Paths, x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<(i32, i32)>
+
+/// The same into a list that the game has, for many ways in each frame. Returns whether there is a way.
+fn Paths.find_to(mut p: Paths, mut out: Vec<(i32, i32)>, x0: i32, y0: i32, x1: i32, y1: i32) -> bool
+
+/// The nearest free cell that a figure can reach from here, when the goal is a wall or on an island.
+fn Paths.nearest(mut p: Paths, x0: i32, y0: i32, x1: i32, y1: i32) -> Option<(i32, i32)>
+
+/// Whether a figure can go straight from the middle of one cell to the middle of another, over cells that cost the same.
+fn Paths.sees(p: Paths, x0: i32, y0: i32, x1: i32, y1: i32) -> bool
+
+/// The way to one goal from everywhere. Make it one time, and any number of figures can follow it: each one only looks at its own cell.
+struct Flow {
+    // The next field, while it is made.
+}
+
+/// A field without a goal.
+fn Flow.new() -> Flow
+
+/// Find the ways to these goals from everywhere, at once. Each figure goes to the goal that is nearest to it.
+fn Flow.aim(mut f: Flow, p: Paths, goals: [(i32, i32)])
+
+/// Begin to find the ways, and do the rest with `work` in the next frames. Until it is done, all figures still follow the old ways.
+fn Flow.begin(mut f: Flow, p: Paths, goals: [(i32, i32)])
+
+/// Look at so many cells more. Returns whether the field is complete.
+fn Flow.work(mut f: Flow, p: Paths, cells: u64) -> bool
+
+/// Where a figure in this cell goes: a direction with the length 1. It is (0, 0) at the goal, and where there is no way.
+fn Flow.way(f: Flow, x: i32, y: i32) -> (f32, f32)
+
+/// Where a figure at this point goes, in cells: a direction with the length 1. It goes to the middle of the next cell, so it does not stay behind at
+/// a corner.
+fn Flow.steer(f: Flow, x: f32, y: f32) -> (f32, f32)
+
+/// How far it is to the goal, in cells. It is less than 0 where there is no way.
+fn Flow.far(f: Flow, x: i32, y: i32) -> f32
+
+/// How a figure walks in a world of blocks.
+struct Legs {
+    /// How many blocks high it is.
+    high: u32 = 2
+    /// So many blocks it climbs with one step. It is never more than its own height.
+    climb: u32 = 1
+    /// So many blocks it falls without harm.
+    fall: u32 = 3
+    /// How much room it needs on each side of its middle, in blocks: from 0 to 0.45.
+    room: f32 = 0.3
+}
+
+/// The solid blocks of a world, for finding ways. `x` and `z` lie flat, and `y` goes up.
+struct Blocks { .. }
+
+/// An empty world: `w` and `d` lie flat, and `h` goes up. Every figure that asks for a way has these legs. It has at most 4096 by 256 by 4095 blocks.
+fn Blocks.new(w: u32, h: u32, d: u32, legs: Legs) -> Blocks
+
+/// Ask for each block of the world whether it is solid.
+fn Blocks.fill(mut b: Blocks, solid: |u32, u32, u32| -> bool)
+
+/// Give one column as bits, from the bottom to the top: the quickest way to take over a world. A list that is too short ends with air.
+fn Blocks.set_column(mut b: Blocks, x: u32, z: u32, bits: [u64])
+
+/// A block came or went.
+fn Blocks.set(mut b: Blocks, x: i32, y: i32, z: i32, solid: bool)
+
+/// Whether a block is solid. Outside of the world there is only air.
+fn Blocks.is_solid(b: Blocks, x: i32, y: i32, z: i32) -> bool
+
+/// Whether the figure can stand with its feet in this block.
+fn Blocks.can_stand(b: Blocks, x: i32, y: i32, z: i32) -> bool
+
+/// The place where a figure at this point stands, or falls to. `.None` is outside of the world, or in the middle of rock.
+fn Blocks.floor(b: Blocks, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)>
+
+/// Whether a figure can go straight over flat ground.
+fn Blocks.sees(b: Blocks, from: (i32, i32, i32), to: (i32, i32, i32)) -> bool
+
+/// The best way for a figure: the places where it turns, climbs or falls, from the start to the goal. It is straight where the ground is flat and
+/// nothing is between. It is empty when there is no way. `most` is how many places it looks at before it gives up: 0 is all.
+fn Blocks.find(mut b: Blocks, from: (i32, i32, i32), to: (i32, i32, i32), most: u64) -> Vec<(i32, i32, i32)>
+
+/// The same into a list that the game has. Returns whether there is a way.
+fn Blocks.find_to(mut b: Blocks, mut out: Vec<(i32, i32, i32)>, from: (i32, i32, i32), to: (i32, i32, i32), most: u64) -> bool
+
+/// The way to one goal from everywhere in a world of blocks, for any number of figures.
+struct BlockFlow {
+    // The next field, while it is made.
+}
+
+/// A field without a goal.
+fn BlockFlow.new() -> BlockFlow
+
+/// Find the ways to these goals from everywhere, at once. Each figure goes to the goal that is nearest to it.
+fn BlockFlow.aim(mut f: BlockFlow, mut b: Blocks, goals: [(i32, i32, i32)])
+
+/// Begin to find the ways, and do the rest with `work` in the next frames. Until it is done, all figures still follow the old ways. The world can
+/// change in the meantime: the field sees this only when it begins again.
+fn BlockFlow.begin(mut f: BlockFlow, mut b: Blocks, goals: [(i32, i32, i32)])
+
+/// Look at so many places more. Returns whether the field is complete.
+fn BlockFlow.work(mut f: BlockFlow, places: u64) -> bool
+
+/// The next place for a figure at this point, or `.None` at the goal and where there is no way.
+fn BlockFlow.next(f: BlockFlow, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)>
+
+/// How far it is to the goal, in blocks. It is less than 0 where there is no way.
+fn BlockFlow.far(f: BlockFlow, x: i32, y: i32, z: i32) -> f32
+```
+
 ## Menus
 
 ```text

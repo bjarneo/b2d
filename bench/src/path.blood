@@ -1,0 +1,109 @@
+/// What ways cost: on a flat grid of 512 by 512 cells, for many figures with one goal, and in a world of blocks.
+namespace bench.path
+
+const N: u32 = 512
+
+fn middle(mut all: Vec<u64>) -> str {
+    all.sort()
+    "${all[all.len() / 2] / 1000} us in the middle, ${all[all.len() - 1] / 1000} us at worst"
+}
+/// The height of the hills.
+fn hill(x: u32, z: u32) -> u32 { 12 + (b2d.noise(x.to_f32() * 0.02, z.to_f32() * 0.02, 5) * 24.0 + b2d.noise(x.to_f32() * 0.09, z.to_f32() * 0.09, 9) * 5.0).to_u32() }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let r = b2d.Random.new(5)
+    // Walls in the form of caves, and single stones.
+    let p = b2d.Paths.new(N, N)
+    let solid: u64 = 0
+    for y in 0..N.to_i32() { for x in 0..N.to_i32() {
+        if b2d.noise(x.to_f32() * 0.07, y.to_f32() * 0.07, 3) > 0.62 || r.below(100) < 6 { p.set(x, y, 0); solid += 1 }
+    } }
+    let (x, y) = p.nearest(256, 256, 256, 256) ?? (256, 256)
+    p.set(x, y, 0)
+    p.set(x, y, 1)
+    let t = std.perf.now_ns()
+    let (x, y) = p.nearest(x, y, 0, 0) ?? (0, 0)
+    std.sys.Stdio.write_out("$solid walls, the cell that is nearest to the corner is $x, $y. Look which parts are joined, after a wall came or went: ${(std.perf.now_ns() - t) / 1000} us\n")?
+    let way: Vec<(i32, i32)> = []
+    for far in [30i32, 100, 500] {
+        let all: Vec<u64> = []
+        let corners: u64 = 0
+        while all.len() < 200 {
+            let (x, y) = (r.below((N.to_i32() - far).to_u64()).to_i32(), r.below((N.to_i32() - far).to_u64()).to_i32())
+            let (tx, ty) = (x + far, y + r.below(far.to_u64()).to_i32())
+            if !p.joined(x, y, tx, ty) { continue }
+            let t = std.perf.now_ns()
+            let _ = p.find_to(mut way, x, y, tx, ty)
+            all.push(std.perf.now_ns() - t)
+            corners += way.len()
+        }
+        std.sys.Stdio.write_out("a way over $far cells: ${middle(mut all)}, ${corners / 200} corners\n")?
+    }
+    let f = b2d.Flow.new()
+    let all: Vec<u64> = []
+    for i in 0..20u32 {
+        let goal = p.nearest(256, 256, r.below(512).to_i32(), r.below(512).to_i32()) ?? (256, 256)
+        let t = std.perf.now_ns()
+        f.aim(p, [goal])
+        all.push(std.perf.now_ns() - t)
+    }
+    std.sys.Stdio.write_out("a field for all cells: ${middle(mut all)}\n")?
+    let walkers: Vec<(f32, f32)> = []
+    for _ in 0..1000u32 { walkers.push((r.range(0.0, 512.0), r.range(0.0, 512.0))) }
+    let t = std.perf.now_ns()
+    for _ in 0..100u32 { for i in 0..walkers.len() {
+        let (x, y) = walkers[i]
+        let (dx, dy) = f.steer(x, y)
+        walkers[i] = (x + dx * 0.05, y + dy * 0.05)
+    } }
+    std.sys.Stdio.write_out("1000 figures follow the field: ${(std.perf.now_ns() - t) / 100000} us in each frame\n")?
+
+    // Hills with trees, walls and caves.
+    let b = b2d.Blocks.new(N, 64, N, b2d.Legs {})
+    let t = std.perf.now_ns()
+    for z in 0..N { for x in 0..N { b.set_column(x, z, [(1u64 << hill(x, z).to_u64()) - 1]) } }
+    let made = std.perf.now_ns() - t
+    for _ in 0..12000u32 {
+        let (x, z) = (r.below(512).to_i32(), r.below(512).to_i32())
+        let y = hill(x.to_u32(), z.to_u32()).to_i32()
+        for k in 0..5i32 { b.set(x, y + k, z, true) }
+    }
+    std.sys.Stdio.write_out("blocks: 512 by 64 by 512 from columns: ${made / 1000} us with the noise\n")?
+    let way: Vec<(i32, i32, i32)> = []
+    for far in [30i32, 100, 500] {
+        let all: Vec<u64> = []
+        let (corners, tries) = (0u64, 0u32)
+        while all.len() < 200 && tries < 2000 {
+            tries += 1
+            let (x, z) = (r.below((N.to_i32() - far).to_u64()).to_i32(), r.below((N.to_i32() - far).to_u64()).to_i32())
+            // One block changes before each search, as in a game.
+            b.set(x, 1, z, tries % 2 == 0)
+            let t = std.perf.now_ns()
+            if b.find_to(mut way, (x, 63, z), (x + far, 63, z + r.below(far.to_u64()).to_i32()), 0) { all.push(std.perf.now_ns() - t); corners += way.len() }
+        }
+        std.sys.Stdio.write_out("blocks: a way over $far blocks: ${middle(mut all)}, ${corners / all.len()} corners\n")?
+    }
+    let f = b2d.BlockFlow.new()
+    let all: Vec<u64> = []
+    for i in 0..20u32 {
+        let t = std.perf.now_ns()
+        f.aim(mut b, [(r.below(512).to_i32(), 63, r.below(512).to_i32())])
+        all.push(std.perf.now_ns() - t)
+    }
+    std.sys.Stdio.write_out("blocks: a field for the whole world: ${middle(mut all)}\n")?
+    let parts: Vec<u64> = []
+    let t = std.perf.now_ns()
+    f.begin(mut b, [(256, 63, 256)])
+    let start = std.perf.now_ns() - t
+    loop {
+        let t = std.perf.now_ns()
+        let done = f.work(5000)
+        parts.push(std.perf.now_ns() - t)
+        if done { break }
+    }
+    std.sys.Stdio.write_out("blocks: the same in ${parts.len()} frames: ${start / 1000} us for the first one, then ${middle(mut parts)}\n")?
+    let t = std.perf.now_ns()
+    let sum: i32 = 0
+    for i in 0..100000u32 { if f.next((i * 7 % 512).to_i32(), 40, (i * 13 % 512).to_i32()) is .Some(n) { sum += n.1 % 2 } }
+    std.sys.Stdio.write_out("blocks: 1000 figures ask for the next place: ${(std.perf.now_ns() - t) / 100000} us ($sum)\n")?
+}

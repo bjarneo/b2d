@@ -75,6 +75,7 @@ let (cx, cy) = m.cell_at(player_x, player_y)
 if m.is_solid(cx, cy + 1) { score += 1 }
 
 let world = b2d.World.open(0.0, 900.0)
+defer world.close()
 let walls = m.add_to(mut world, b2d.Solid { friction: 0.8 })
 ```
 

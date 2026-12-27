@@ -26,6 +26,7 @@ sh tests/run.sh
 | `src/touch.blood` | Fingers, and the controls on a touch screen |
 | `src/sprite.blood` | Sheets, clips, sprites, and helpers for movement |
 | `src/map.blood`, `tree.blood` | Maps of tiles, and the reader for their files in XML and JSON |
+| `src/path.blood` | Ways on a flat grid and in a world of blocks |
 | `src/menu.blood`, `widgets.blood` | Menus: focus, scrolling and places, and the parts that the player sees |
 | `src/sound.blood` | Sounds and music |
 | `src/physics.blood` | Worlds and bodies |
