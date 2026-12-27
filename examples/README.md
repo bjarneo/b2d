@@ -11,7 +11,7 @@ Until you press a key, the ten games play themselves.
 
 You can play all ten with a gamepad: each game shows its buttons when one is connected. P or Start is a pause, F11 shows the keys again, and Escape or Back and Start together end the game.
 
-You can also play them without the compiler. Each [release](https://github.com/bjarneo/b2d/releases) has the ten games as `.b2d` files for x86-64 and for 64-bit ARM. Make the file a program with `chmod +x`, and start it.
+You can also play them without the compiler. The web page has [fourteen of them](https://bjarneo.github.io/b2d/#get) for Linux and for Android. On Linux, make the file a program with `chmod +x`, and start it.
 
 ## Start here
 
