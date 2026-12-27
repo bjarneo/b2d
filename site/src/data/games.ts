@@ -1,3 +1,4 @@
+import { base } from './links';
 const repo = 'https://github.com/bjarneo/b2d/blob/master/examples';
 
 const list = [
@@ -13,9 +14,34 @@ const list = [
   { id: 'gems', name: 'Gems', line: 'Swap, match, fall. A small game with smooth movement.', keys: 'Mouse', lines: 472, ink: '#c79bff' },
 ];
 
-export const games = list.map((g) => ({
+export interface Game {
+  id: string;
+  name: string;
+  /** The name on its small picture. */
+  tile: string;
+  line: string;
+  keys: string;
+  ink: string;
+  /** For a game that is in the repository: how to start it, and where its code is. */
+  run?: string;
+  code?: string;
+  lines?: number;
+  /** For a game that you only get as a program: `scripts/media.sh` gets these files. */
+  get?: { android: string; linux: string };
+}
+const inside: Game[] = list.map((g) => ({
   ...g,
+  tile: g.name,
   run: `blood run ${g.id}.main --release`,
   code: `${repo}/${g.id}/src/main.blood`,
 }));
-export type Game = (typeof games)[number];
+const knut: Game = {
+  id: 'knut',
+  name: 'Kanada Knut',
+  tile: 'Knut',
+  line: '18 levels through Norway, and trolls that took the silver.',
+  keys: 'Arrow keys, Space and X, or fingers',
+  ink: '#ff7a5c',
+  get: { android: `${base}/media/kanada-knut.apk`, linux: `${base}/media/kanada-knut-x86_64.b2d` },
+};
+export const games: Game[] = [inside[0], knut, ...inside.slice(1)];

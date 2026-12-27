@@ -136,15 +136,27 @@ function show(i: number, way = 1, quick = false) {
   });
   select.style.setProperty('--g', g.ink);
   $('[data-name]').textContent = g.name;
+  $('[data-name]').toggleAttribute('data-long', g.name.length > 8);
   $('[data-line]').textContent = g.line;
-  $('[data-lines]').textContent = String(g.lines);
   $('[data-keys]').textContent = g.keys;
-  $<HTMLAnchorElement>('[data-code]').href = g.code;
+  // A game of the repository has a command and its code. The others have files to get.
+  const code = $<HTMLAnchorElement>('[data-code]');
   const run = $('[data-run]');
-  run.dataset.copy = g.run;
-  const label = $('[data-copy-label]', run);
-  delete label.dataset.was;
-  label.textContent = g.run;
+  code.hidden = !g.code;
+  run.hidden = !g.run;
+  if (g.code && g.run) {
+    code.href = g.code;
+    $('[data-lines]').textContent = String(g.lines);
+    run.dataset.copy = g.run;
+    const label = $('[data-copy-label]', run);
+    delete label.dataset.was;
+    label.textContent = g.run;
+  }
+  for (const q of ['[data-android]', '[data-linux]', '[data-how]']) $(q).hidden = !g.get;
+  if (g.get) {
+    $<HTMLAnchorElement>('[data-android]').href = g.get.android;
+    $<HTMLAnchorElement>('[data-linux]').href = g.get.linux;
+  }
 
   wipe.forEach((a) => a.finish());
   wipe = [];
