@@ -224,6 +224,18 @@ pub fn Game.make_image(mut g: Game, w: u32, h: u32, move pixels: Vec<u8>) -> Ima
     Image { t, q0: 0, q1: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, ox: 0.0, oy: 0.0, anchor: CORNER }.part(0.0, 0.0, t.w, t.h)
 }
 
+/// Give the memory of an image back, such as when a level ends. All its parts go with it. Do not draw them after that, also not
+/// in a layer or on a mesh. This is for images and textures, and not for the image of a canvas.
+pub fn Game.free_image(mut g: Game, i: Image) needs { Host } {
+    if i.t.id == 0 { return }
+    // What is in the queue still needs it. OpenGL can give its number to the next image, so forget what is bound.
+    g.s.submit()
+    g.s.forget()
+    g.stage.now_image = 0
+    g.stage.now_more = [0; 3]
+    Gl.delete_textures(1, [i.t.id])
+}
+
 /// Replace a part of an image with `w` by `h` new pixels. The top left of the part is at `x` and `y`.
 /// Do this before you draw in a frame. Each call in the middle of a frame costs one more draw call.
 pub fn Game.update_image(mut g: Game, i: Image, x: u32, y: u32, w: u32, h: u32, pixels: [u8]) needs { Host } {

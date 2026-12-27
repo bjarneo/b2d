@@ -62,6 +62,8 @@ So:
 
 `load_image`, `load_sound`, `load_font`, `make_canvas` and `make_shader` are slow. Never call them in each frame.
 
+A game with levels loads images between them. Give the images of the old level back with `free_image` first. An image needs four bytes for each pixel, and a third more for its smaller copies.
+
 ## Fill rate
 
 The graphics card must colour each pixel of each thing. Many large, transparent images on top of each other are slow on a small graphics card. Make them smaller, or use fewer.

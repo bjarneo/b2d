@@ -170,6 +170,26 @@ fn changes() needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
         let p = look(mut g, "changes")?
         for i in 0..7u32 { p.check(320.0 + i.to_f32() * 36.0 + 18.0, 180.0 - 18.0, b2d.hex(if i < frame { RED } else { BACK }), "changes: part ${i} of frame ${frame}") }
     }
+    // An image that is gone, and the next one, which can get the same number.
+    let one = b2d.Shape3.box(4.0, 4.0, 1.0)
+    for frame in 0..6u32 {
+        let _ = g.next()
+        let color = if frame % 2 == 0 { RED } else { GREEN }
+        let pixels: Vec<u8> = []
+        let c = b2d.hex(color).bits()
+        for _ in 0..64 { for k in 0..4u32 { pixels.push(((c >> (k * 8)) & 255).to_u8()) } }
+        let image = g.make_texture(8, 8, move pixels, b2d.Coat {})
+        let box = g.make_mesh(one, b2d.Look { image: .Some(image), glow: 1.0 })
+        g.begin_3d(straight())
+        g.mesh(box, b2d.Place3 {})
+        g.end_3d()
+        g.image(image, 0.0, 0.0)
+        let p = look(mut g, "changes")?
+        p.check(320.0, 180.0, b2d.hex(color), "changes: image ${frame} on a mesh")
+        p.check(4.0, 4.0, b2d.hex(color), "changes: image ${frame} in 2D")
+        g.free_mesh(box)
+        g.free_image(image)
+    }
     say("changes: ok")
 }
 

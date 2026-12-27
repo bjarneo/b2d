@@ -214,6 +214,10 @@ fn Game.load_image(mut g: Game, path: str) -> Image fails
 /// An image from its pixels: 4 bytes each, red, green, blue and alpha.
 fn Game.make_image(mut g: Game, w: u32, h: u32, move pixels: Vec<u8>) -> Image
 
+/// Give the memory of an image back, such as when a level ends. All its parts go with it. Do not draw them after that, also not
+/// in a layer or on a mesh. This is for images and textures, and not for the image of a canvas.
+fn Game.free_image(mut g: Game, i: Image)
+
 /// Replace a part of an image with `w` by `h` new pixels. The top left of the part is at `x` and `y`.
 /// Do this before you draw in a frame. Each call in the middle of a frame costs one more draw call.
 fn Game.update_image(mut g: Game, i: Image, x: u32, y: u32, w: u32, h: u32, pixels: [u8])
