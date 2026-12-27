@@ -254,23 +254,32 @@ fn MapLayer.at(l: MapLayer, x: i32, y: i32) -> u64 {
     if cx < 0 || cy < 0 || cx >= l.w.to_i64() || cy >= l.h.to_i64() { return NOWHERE }
     (cy * l.w.to_i64() + cx).to_u64()
 }
+/// Put another tile into a cell of a layer. Returns true when the cell changed.
+@inline
+fn MapLayer.set(mut l: MapLayer, x: i32, y: i32, tile: u32) -> bool {
+    let cx = std.i64.cast_unsigned(x.to_i64() - l.left.to_i64())
+    let cy = std.i64.cast_unsigned(y.to_i64() - l.top.to_i64())
+    let (uw, uh) = (l.w.to_u64(), l.h.to_u64())
+    if cx >= uw || cy >= uh { return false }
+    let i = cy * uw + cx
+    if i >= l.cells.len() || l.cells[i] == tile { return false }
+    l.cells[i] = tile
+    let bi = (cy >> 6) * ((uw + SPAN - 1) >> 6) + (cx >> 6)
+    if l.blocks[bi].state != NEW { l.blocks[bi].state = NEW }
+    true
+}
 /// The tile in a cell of a layer. 0 is no tile. The upper bits tell how it is turned: `TILE_MIRROR`, `TILE_FLIP` and `TILE_TURN`.
+@inline
 pub fn TileMap.tile(m: TileMap, layer: u64, x: i32, y: i32) -> u32 {
     if layer >= m.layers.len() { return 0 }
     let i = m.layers[layer].at(x, y)
     if i == NOWHERE || i >= m.layers[layer].cells.len() { 0 } else { m.layers[layer].cells[i] }
 }
 /// Put another tile into a cell. 0 takes the tile away.
+@inline
 pub fn TileMap.set_tile(mut m: TileMap, layer: u64, x: i32, y: i32, tile: u32) {
     if layer >= m.layers.len() { return }
-    let i = m.layers[layer].at(x, y)
-    if i == NOWHERE || i >= m.layers[layer].cells.len() { return }
-    if m.layers[layer].cells[i] == tile { return }
-    m.layers[layer].cells[i] = tile
-    let across = (m.layers[layer].w.to_u64() + SPAN - 1) / SPAN
-    let (cx, cy) = (i % m.layers[layer].w.to_u64(), i / m.layers[layer].w.to_u64())
-    m.layers[layer].blocks[cy / SPAN * across + cx / SPAN].state = NEW
-    m.walls_new = true
+    if m.layers[layer].set(x, y, tile) && !m.walls_new { m.walls_new = true }
 }
 /// The class that a tile has in the editor.
 pub fn TileMap.tile_kind(m: TileMap, tile: u32) -> str { m.kinds[m.info(tile).kind.to_u64()].clone() }
@@ -302,42 +311,215 @@ pub fn TileMap.place_of(m: TileMap, x: i32, y: i32) -> (f32, f32) {
 
 // Walls.
 
+@inline
+fn bits_all_set(bits: [u64], from: u64, to: u64) -> bool {
+    let w0 = from >> 6
+    let w1 = (to - 1) >> 6
+    let lo = ~0u64 << (from & 63)
+    let hi = ~0u64 >> ((64 - (to & 63)) & 63)
+    if w0 == w1 {
+        let mask = lo & hi
+        return (bits[w0] & mask) == mask
+    }
+    if (bits[w0] & lo) != lo { return false }
+    for wi in w0 + 1..w1 { if bits[wi] != ~0u64 { return false } }
+    (bits[w1] & hi) == hi
+}
+@inline
+fn bits_clear(mut bits: Vec<u64>, from: u64, to: u64) {
+    let w0 = from >> 6
+    let w1 = (to - 1) >> 6
+    let lo = ~0u64 << (from & 63)
+    let hi = ~0u64 >> ((64 - (to & 63)) & 63)
+    if w0 == w1 {
+        bits[w0] &= ~(lo & hi)
+        return
+    }
+    bits[w0] &= ~lo
+    for wi in w0 + 1..w1 { bits[wi] = 0 }
+    bits[w1] &= ~hi
+}
+
+/// Accumulate solid bits from one layer's cells into `walls`, specialized for the common single-tile and all-solid cases.
+fn scan_walls_one(cells: [u32], mut walls: Vec<u64>, w: u64, mw: u64, y0: u64, y1: u64, x0: u64, span: u64, dx: i64, dy: i64, only: u32) {
+    let dst_x0 = (x0.to_i64() + dx).to_u64()
+    for y in y0..y1 {
+        let src_p = y * w + x0
+        let dst_p = (y.to_i64() + dy).to_u64() * mw + dst_x0
+        let rem = span
+        let b = dst_p & 63
+        if b != 0 {
+            let lead = least(64 - b, rem)
+            let word: u64 = 0
+            for k in 0..lead { if (cells[src_p + k] & TILE_ID) == only { word |= 1u64 << (b + k) } }
+            if word != 0 { walls[dst_p >> 6] |= word }
+            src_p += lead
+            dst_p += lead
+            rem -= lead
+        }
+        while rem >= 64 {
+            let s = cells[src_p..src_p + 64]
+            let word: u64 = 0
+            for k in 0..64u64 {
+                let hit: u64 = if (s[k] & TILE_ID) == only { 1 } else { 0 }
+                word |= hit << k
+            }
+            if word != 0 { walls[dst_p >> 6] |= word }
+            src_p += 64
+            dst_p += 64
+            rem -= 64
+        }
+        if rem > 0 {
+            let word: u64 = 0
+            for k in 0..rem { if (cells[src_p + k] & TILE_ID) == only { word |= 1u64 << k } }
+            if word != 0 { walls[dst_p >> 6] |= word }
+        }
+    }
+}
+fn scan_walls_all(cells: [u32], mut walls: Vec<u64>, w: u64, mw: u64, y0: u64, y1: u64, x0: u64, span: u64, dx: i64, dy: i64, nt: u32) {
+    let dst_x0 = (x0.to_i64() + dx).to_u64()
+    for y in y0..y1 {
+        let src_p = y * w + x0
+        let dst_p = (y.to_i64() + dy).to_u64() * mw + dst_x0
+        let rem = span
+        let b = dst_p & 63
+        if b != 0 {
+            let lead = least(64 - b, rem)
+            let word: u64 = 0
+            for k in 0..lead {
+                let t = cells[src_p + k] & TILE_ID
+                if t != 0 && t < nt { word |= 1u64 << (b + k) }
+            }
+            if word != 0 { walls[dst_p >> 6] |= word }
+            src_p += lead
+            dst_p += lead
+            rem -= lead
+        }
+        while rem >= 64 {
+            let s = cells[src_p..src_p + 64]
+            let word: u64 = 0
+            for k in 0..64u64 {
+                let t = s[k] & TILE_ID
+                let hit: u64 = if t != 0 && t < nt { 1 } else { 0 }
+                word |= hit << k
+            }
+            if word != 0 { walls[dst_p >> 6] |= word }
+            src_p += 64
+            dst_p += 64
+            rem -= 64
+        }
+        if rem > 0 {
+            let word: u64 = 0
+            for k in 0..rem {
+                let t = cells[src_p + k] & TILE_ID
+                if t != 0 && t < nt { word |= 1u64 << k }
+            }
+            if word != 0 { walls[dst_p >> 6] |= word }
+        }
+    }
+}
+fn scan_walls_lut(cells: [u32], lut: [u8], mut walls: Vec<u64>, w: u64, mw: u64, y0: u64, y1: u64, x0: u64, span: u64, dx: i64, dy: i64) {
+    let nt = lut.len()
+    let dst_x0 = (x0.to_i64() + dx).to_u64()
+    for y in y0..y1 {
+        let src_p = y * w + x0
+        let dst_p = (y.to_i64() + dy).to_u64() * mw + dst_x0
+        let rem = span
+        let b = dst_p & 63
+        if b != 0 {
+            let lead = least(64 - b, rem)
+            let word: u64 = 0
+            for k in 0..lead {
+                let t = (cells[src_p + k] & TILE_ID).to_u64()
+                word |= lut[if t < nt { t } else { 0 }].to_u64() << (b + k)
+            }
+            if word != 0 { walls[dst_p >> 6] |= word }
+            src_p += lead
+            dst_p += lead
+            rem -= lead
+        }
+        while rem >= 64 {
+            let s = cells[src_p..src_p + 64]
+            let word: u64 = 0
+            for k in 0..64u64 {
+                let t = (s[k] & TILE_ID).to_u64()
+                word |= lut[if t < nt { t } else { 0 }].to_u64() << k
+            }
+            if word != 0 { walls[dst_p >> 6] |= word }
+            src_p += 64
+            dst_p += 64
+            rem -= 64
+        }
+        if rem > 0 {
+            let word: u64 = 0
+            for k in 0..rem {
+                let t = (cells[src_p + k] & TILE_ID).to_u64()
+                word |= lut[if t < nt { t } else { 0 }].to_u64() << k
+            }
+            if word != 0 { walls[dst_p >> 6] |= word }
+        }
+    }
+}
+
 fn TileMap.find_walls(mut m: TileMap) {
     if !m.walls_new { return }
     m.walls_new = false
-    let n = m.w.to_u64() * m.h.to_u64()
-    m.walls = Vec.filled<u64>(n / 64 + 1, 0)
+    let (mw, mh) = (m.w.to_u64(), m.h.to_u64())
+    let words = (mw * mh) / 64 + 1
+    if m.walls.len() == words {
+        for i in 0..words { m.walls[i] = 0 }
+    } else {
+        m.walls = Vec.filled<u64>(words, 0)
+    }
+    let nt = m.tiles.len()
+    let lut = Vec.filled<u8>(nt, 0)
     for l in 0..m.layers.len() {
         if m.layers[l].kind != .Tiles { continue }
         let all_solid = m.layers[l].facts.flag("solid")
+        let solid_n: u64 = 0
+        let only_t: u32 = 0
+        lut[0] = 0
+        for t in 1..nt {
+            let s = m.tiles[t].solid || (all_solid && m.tiles[t].shapes == 0)
+            lut[t] = if s { 1 } else { 0 }
+            if s {
+                solid_n += 1
+                only_t = t.to_u32()
+            }
+        }
+        if solid_n == 0 { continue }
         let (w, h) = (m.layers[l].w.to_u64(), m.layers[l].h.to_u64())
         let (dx, dy) = ((m.layers[l].left - m.left).to_i64(), (m.layers[l].top - m.top).to_i64())
-        for y in 0..h {
-            let to = y.to_i64() + dy
-            if to < 0 || to >= m.h.to_i64() { continue }
-            for x in 0..w {
-                let t = m.layers[l].cells[y * w + x] & TILE_ID
-                if t == 0 || t.to_u64() >= m.tiles.len() { continue }
-                if !(m.tiles[t.to_u64()].solid || (all_solid && m.tiles[t.to_u64()].shapes == 0)) { continue }
-                let cx = x.to_i64() + dx
-                if cx < 0 || cx >= m.w.to_i64() { continue }
-                let i = to.to_u64() * m.w.to_u64() + cx.to_u64()
-                m.walls[i / 64] |= 1 << (i % 64)
-            }
+        let y0 = if dy < 0 { (-dy).to_u64() } else { 0 }
+        let y1 = least(h, if m.h.to_i64() > dy { (m.h.to_i64() - dy).to_u64() } else { 0 })
+        let x0 = if dx < 0 { (-dx).to_u64() } else { 0 }
+        let x1 = least(w, if m.w.to_i64() > dx { (m.w.to_i64() - dx).to_u64() } else { 0 })
+        if y0 >= y1 || x0 >= x1 { continue }
+        let span = x1 - x0
+        if solid_n == 1 {
+            scan_walls_one(m.layers[l].cells, mut m.walls, w, mw, y0, y1, x0, span, dx, dy, only_t)
+        } else if solid_n == nt - 1 {
+            scan_walls_all(m.layers[l].cells, mut m.walls, w, mw, y0, y1, x0, span, dx, dy, nt.to_u32())
+        } else {
+            scan_walls_lut(m.layers[l].cells, lut, mut m.walls, w, mw, y0, y1, x0, span, dx, dy)
         }
     }
 }
 /// Whether a cell stops things. A tile is solid when it has the fact `solid`, when its layer has it, or when the editor gave it a shape that
 /// fills it. Outside of the map nothing is solid.
+@inline
 pub fn TileMap.is_solid(mut m: TileMap, x: i32, y: i32) -> bool {
-    m.find_walls()
+    if m.walls_new { m.find_walls() }
     m.wall(x.to_i64() - m.left.to_i64(), y.to_i64() - m.top.to_i64())
 }
 @inline
 fn TileMap.wall(m: TileMap, x: i64, y: i64) -> bool {
-    if x < 0 || y < 0 || x >= m.w.to_i64() || y >= m.h.to_i64() { return false }
-    let i = y.to_u64() * m.w.to_u64() + x.to_u64()
-    m.walls[i / 64] >> (i % 64) & 1 != 0
+    let ux = std.i64.cast_unsigned(x)
+    let uy = std.i64.cast_unsigned(y)
+    let mw = m.w.to_u64()
+    if ux >= mw || uy >= m.h.to_u64() { return false }
+    let i = uy * mw + ux
+    (m.walls[i >> 6] >> (i & 63)) & 1 != 0
 }
 /// All solid cells, joined to few large boxes: x, y, width and height on the map.
 pub fn TileMap.boxes(mut m: TileMap) -> Vec<(f32, f32, f32, f32)> {
@@ -346,25 +528,51 @@ pub fn TileMap.boxes(mut m: TileMap) -> Vec<(f32, f32, f32, f32)> {
     if m.diamond { return all }
     let (w, h) = (m.w.to_u64(), m.h.to_u64())
     let left = m.walls.clone()
+    let (mleft, mtop, tw, th) = (m.left.to_i64(), m.top.to_i64(), m.tile_w, m.tile_h)
     for y in 0..h {
+        let row = y * w
         let x: u64 = 0
         while x < w {
-            let i = y * w + x
-            // 64 empty cells at once.
-            if i % 64 == 0 && left[i / 64] == 0 && x + 64 <= w { x += 64; continue }
-            if left[i / 64] >> (i % 64) & 1 == 0 { x += 1; continue }
-            let end = x + 1
-            while end < w && left[(y * w + end) / 64] >> ((y * w + end) % 64) & 1 != 0 { end += 1 }
-            // How far down is the whole row solid?
-            let low = y + 1
-            while low < h {
-                let whole_row = true
-                for k in x..end { if left[(low * w + k) / 64] >> ((low * w + k) % 64) & 1 == 0 { whole_row = false; break } }
-                if !whole_row { break }
-                low += 1
+            // Skip runs of 0 bits word-by-word via trailing_zeros.
+            let i = row + x
+            let b = i & 63
+            let word = left[i >> 6] >> b
+            if word == 0 {
+                x += 64 - b
+                while x < w {
+                    let wi = (row + x) >> 6
+                    let ww = left[wi]
+                    if ww != 0 {
+                        x += std.u64.trailing_zeros(ww)
+                        break
+                    }
+                    x += 64
+                }
+                if x >= w { break }
+            } else {
+                x += std.u64.trailing_zeros(word)
+                if x >= w { break }
             }
-            for r in y..low { for k in x..end { left[(r * w + k) / 64] &= ~(1 << ((r * w + k) % 64)) } }
-            all.push(((x.to_i64() + m.left.to_i64()).to_f32() * m.tile_w, (y.to_i64() + m.top.to_i64()).to_f32() * m.tile_h, (end - x).to_f32() * m.tile_w, (low - y).to_f32() * m.tile_h))
+            // Find the end of the solid run word-by-word via trailing_zeros(~word).
+            let end = x
+            while end < w {
+                let ei = row + end
+                let eb = ei & 63
+                let inv = (~left[ei >> 6]) >> eb
+                if inv == 0 {
+                    end = least(end + (64 - eb), w)
+                } else {
+                    end = least(end + std.u64.trailing_zeros(inv), w)
+                    break
+                }
+            }
+            // How far down is the whole span solid? Checked 64 bits at a time.
+            let low = y + 1
+            let span = end - x
+            while low < h && bits_all_set(left, low * w + x, low * w + end) { low += 1 }
+            // Row `y` is never scanned again, so only clear rows `y + 1..low`.
+            for r in y + 1..low { bits_clear(mut left, r * w + x, r * w + end) }
+            all.push(((x.to_i64() + mleft).to_f32() * tw, (y.to_i64() + mtop).to_f32() * th, span.to_f32() * tw, (low - y).to_f32() * th))
             x = end
         }
     }
@@ -440,14 +648,30 @@ fn Page.add(mut p: Page, mut m: TileMap, mut g: Game, from: Pixels, x: u32, y: u
         let more = std.num.max(need - p.bytes.len(), least(p.bytes.len(), 16777216) / row_bytes * row_bytes)
         p.bytes.resize_u8(p.bytes.len() + more, 0)
     }
-    for r in 0..bh {
-        // The last row and the last column again, `BORDER` times.
-        let sy = y + (if r < BORDER { 0 } else if r - BORDER >= h { h - 1 } else { r - BORDER })
-        let at = ((p.y + r).to_u64() * p.w.to_u64() + p.x.to_u64()) * 4
-        let start = (sy.to_u64() * from.w.to_u64() + x.to_u64()) * 4
-        for c in 0..bw {
-            let sx = (if c < BORDER { 0 } else if c - BORDER >= w { w - 1 } else { c - BORDER }).to_u64()
-            for k in 0..4u64 { p.bytes[at + c.to_u64() * 4 + k] = from.bytes[start + sx * 4 + k] }
+    let tile_bytes = w.to_u64() * 4
+    let b_bytes = BORDER.to_u64() * 4
+    let full_bytes = bw.to_u64() * 4
+    // Copy the interior tile rows with bulk slice copies and replicate edge pixels into the border.
+    for r in 0..h {
+        let at = ((p.y + BORDER + r).to_u64() * p.w.to_u64() + p.x.to_u64()) * 4
+        let start = ((y + r).to_u64() * from.w.to_u64() + x.to_u64()) * 4
+        let _ = std.slice.copy_from(mut p.bytes[at + b_bytes..at + b_bytes + tile_bytes], from.bytes[start..start + tile_bytes])
+        for c in 0..BORDER.to_u64() {
+            for k in 0..4u64 {
+                p.bytes[at + c * 4 + k] = from.bytes[start + k]
+                p.bytes[at + b_bytes + tile_bytes + c * 4 + k] = from.bytes[start + tile_bytes - 4 + k]
+            }
+        }
+    }
+    // Replicate top and bottom rows into the vertical borders via whole-row copies.
+    let top_src = ((p.y + BORDER).to_u64() * p.w.to_u64() + p.x.to_u64()) * 4
+    let bot_src = ((p.y + BORDER + h - 1).to_u64() * p.w.to_u64() + p.x.to_u64()) * 4
+    for r in 0..BORDER {
+        let top_dst = ((p.y + r).to_u64() * p.w.to_u64() + p.x.to_u64()) * 4
+        let bot_dst = ((p.y + BORDER + h + r).to_u64() * p.w.to_u64() + p.x.to_u64()) * 4
+        for k in 0..full_bytes {
+            p.bytes[top_dst + k] = p.bytes[top_src + k]
+            p.bytes[bot_dst + k] = p.bytes[bot_src + k]
         }
     }
     p.waits.push((to, p.x + BORDER, p.y + BORDER, w, h))
