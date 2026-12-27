@@ -1,0 +1,1033 @@
+/// Ways: on a flat grid, and on a world of blocks.
+namespace b2d
+
+// A step costs 10, and 14 from corner to corner. So all numbers are whole, and the next cell to look at comes from a ring of short lists, which
+// is quicker than a sorted list.
+
+const SIDE_COST: u32 = 10
+const CORNER_COST: u32 = 14
+/// More than any step can cost.
+const RING_SIZE: u32 = 4096
+const NO_CELL: u32 = 0xFFFFFFFF
+
+/// The cells to look at, by what they cost so far.
+struct Queue {
+    heads: Vec<u32>
+    /// Each entry: the cell, and the next entry of the same list.
+    all: Vec<(u32, u32)>
+    now: u32
+    many: u64
+}
+fn Queue.new() -> Queue { Queue { heads: Vec.filled<u32>(RING_SIZE.to_u64(), NO_CELL), all: [], now: 0, many: 0 } }
+fn Queue.start(mut q: Queue, at: u32) {
+    if q.many > 0 { for i in 0..q.heads.len() { q.heads[i] = NO_CELL } }
+    q.all.clear()
+    q.many = 0
+    q.now = at
+}
+@inline
+fn Queue.put(mut q: Queue, cost: u32, cell: u32) {
+    let k = (cost & (RING_SIZE - 1)).to_u64()
+    q.all.push((cell, q.heads[k]))
+    q.heads[k] = (q.all.len() - 1).to_u32()
+    q.many += 1
+}
+/// The next cell. The last one of a list comes first, because it is mostly the nearest to the goal.
+@inline
+fn Queue.take(mut q: Queue) -> u32 {
+    if q.many == 0 { return NO_CELL }
+    let k = (q.now & (RING_SIZE - 1)).to_u64()
+    while q.heads[k] == NO_CELL {
+        q.now += 1
+        k = (q.now & (RING_SIZE - 1)).to_u64()
+    }
+    let (cell, next) = q.all[q.heads[k].to_u64()]
+    q.heads[k] = next
+    q.many -= 1
+    cell
+}
+/// What a search knows about a cell. `run` tells which search wrote it, so nobody has to clean up. The last bit says that it is done.
+@derive(Copy)
+struct Mark { cost: u32, run: u32, way: u32 }
+
+/// A flat grid with walls, for finding ways. Cells can also be slow: mud, or a place with danger.
+pub struct Paths {
+    /// How many cells there are.
+    w: u32
+    h: u32
+    /// The first cell. It is less than 0 for a map without an end.
+    left: i32
+    top: i32
+    /// Go from corner to corner too. A figure never cuts the corner of a wall.
+    across: bool
+    /// How much room a figure needs on each side of its middle, in cells: from 0 to 0.45. Straight ways keep so far away from walls.
+    room: f32
+    // One more cell on each side, which is always a wall.
+    priv costs: Vec<u8>
+    priv marks: Vec<Mark>
+    priv run: u32
+    priv queue: Queue
+    priv parts: Vec<u32>
+    priv parts_new: bool
+}
+/// A grid without walls. It has at most 8192 by 8192 cells.
+pub fn Paths.new(w: u32, h: u32) -> Paths {
+    let (w, h) = (std.num.min(std.num.max(w, 1), 8192), std.num.min(std.num.max(h, 1), 8192))
+    let n = (w + 2).to_u64() * (h + 2).to_u64()
+    let costs = Vec.filled<u8>(n, 0)
+    for y in 1..h.to_u64() + 1 { for x in 1..w.to_u64() + 1 { costs[y * (w + 2).to_u64() + x] = 1 } }
+    Paths { w, h, left: 0, top: 0, across: true, room: 0.3, costs: move costs, marks: Vec.filled<Mark>(n, Mark { cost: 0, run: 0, way: 0 }), run: 0, queue: Queue.new(), parts: [], parts_new: true }
+}
+/// A grid from the walls of a map.
+pub fn TileMap.paths(mut m: TileMap) -> Paths {
+    let p = Paths.new(m.w, m.h)
+    p.left = m.left
+    p.top = m.top
+    for y in 0..p.h.to_i32() { for x in 0..p.w.to_i32() { if m.is_solid(m.left + x, m.top + y) { p.set(m.left + x, m.top + y, 0) } } }
+    p
+}
+@inline
+fn Paths.at(p: Paths, x: i32, y: i32) -> u32 {
+    let (cx, cy) = (x.to_i64() - p.left.to_i64(), y.to_i64() - p.top.to_i64())
+    if cx < 0 || cy < 0 || cx >= p.w.to_i64() || cy >= p.h.to_i64() { return 0 }
+    ((cy + 1) * (p.w + 2).to_i64() + cx + 1).to_u32()
+}
+@inline
+fn Paths.cell(p: Paths, i: u32) -> (i32, i32) { ((i % (p.w + 2)).to_i32() - 1 + p.left, (i / (p.w + 2)).to_i32() - 1 + p.top) }
+/// What it costs to go over a cell: 0 is a wall, 1 is usual, and 5 is five times as slow.
+pub fn Paths.set(mut p: Paths, x: i32, y: i32, cost: u8) {
+    let i = p.at(x, y).to_u64()
+    if i == 0 { return }
+    if (p.costs[i] == 0) != (cost == 0) { p.parts_new = true }
+    p.costs[i] = cost
+}
+/// What it costs to go over a cell. 0 is a wall, also outside of the grid.
+@inline
+pub fn Paths.cost(p: Paths, x: i32, y: i32) -> u8 { p.costs[p.at(x, y).to_u64()] }
+
+/// Give each cell the number of the part of the grid in which it lies. From one part, nobody comes to another one.
+fn Paths.find_parts(mut p: Paths) {
+    if !p.parts_new { return }
+    p.parts_new = false
+    p.parts = Vec.filled<u32>(p.costs.len(), 0)
+    let wide = p.w + 2
+    let wait: Vec<u32> = []
+    let part: u32 = 0
+    for i in 0..p.costs.len() {
+        if p.costs[i] == 0 || p.parts[i] != 0 { continue }
+        part += 1
+        p.parts[i] = part
+        wait.push(i.to_u32())
+        while wait.len() > 0 {
+            let c = wait.pop() ?? 0
+            // From corner to corner needs both sides free, so four sides are enough.
+            for n in [c - 1, c + 1, c - wide, c + wide] {
+                let k = n.to_u64()
+                if p.costs[k] != 0 && p.parts[k] == 0 { p.parts[k] = part; wait.push(n) }
+            }
+        }
+    }
+}
+/// Whether there is any way between two cells. It costs almost nothing.
+pub fn Paths.joined(mut p: Paths, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+    let (a, b) = (p.at(x0, y0).to_u64(), p.at(x1, y1).to_u64())
+    if a == 0 || b == 0 || p.costs[a] == 0 || p.costs[b] == 0 { return false }
+    p.find_parts()
+    p.parts[a] == p.parts[b]
+}
+
+/// The best way from one cell to another: the cells where the figure turns, from the start to the goal. It is straight where nothing is between.
+/// It is empty when there is no way.
+pub fn Paths.find(mut p: Paths, x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<(i32, i32)> {
+    let out: Vec<(i32, i32)> = []
+    let _ = p.find_to(mut out, x0, y0, x1, y1)
+    out
+}
+/// The same into a list that the game has, for many ways in each frame. Returns whether there is a way.
+pub fn Paths.find_to(mut p: Paths, mut out: Vec<(i32, i32)>, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+    out.clear()
+    if !p.joined(x0, y0, x1, y1) { return false }
+    let (start, goal) = (p.at(x0, y0), p.at(x1, y1))
+    if start == goal { out.push((x0, y0)); return true }
+    if !p.search(start, goal) { return false }
+    // Back from the goal to the start.
+    let i = goal
+    loop {
+        out.push(p.cell(i))
+        if i == start { break }
+        i = p.marks[i.to_u64()].way
+    }
+    out.reverse()
+    straighten(mut out, { (a: (i32, i32), b: (i32, i32)) -> bool => p.cost(a.0, a.1) == p.cost(b.0, b.1) }, { (a: (i32, i32), b: (i32, i32)) -> bool => p.sees(a.0, a.1, b.0, b.1) })
+    true
+}
+/// The nearest free cell that a figure can reach from here, when the goal is a wall or on an island.
+pub fn Paths.nearest(mut p: Paths, x0: i32, y0: i32, x1: i32, y1: i32) -> Option<(i32, i32)> {
+    let a = p.at(x0, y0).to_u64()
+    if a == 0 || p.costs[a] == 0 { return .None }
+    p.find_parts()
+    let part = p.parts[a]
+    let (gx, gy) = (std.num.min(std.num.max(x1, p.left), p.left + p.w.to_i32() - 1), std.num.min(std.num.max(y1, p.top), p.top + p.h.to_i32() - 1))
+    // Rings around the goal, from small to large. A larger ring can still have a cell that is nearer than a corner of this one.
+    let best: Option<(i32, i32)> = .None
+    let least_far: i64 = 0x7FFFFFFFFFFFFFFF
+    for r in 0..std.num.max(p.w, p.h).to_i32() + 1 {
+        if best is .Some(_) && r.to_i64() * r.to_i64() > least_far { break }
+        for k in -r..r + 1 {
+            for (x, y) in [(gx + k, gy - r), (gx + k, gy + r), (gx - r, gy + k), (gx + r, gy + k)] {
+                let i = p.at(x, y).to_u64()
+                if i == 0 || p.parts[i] != part { continue }
+                let (dx, dy) = ((x - gx).to_i64(), (y - gy).to_i64())
+                if dx * dx + dy * dy < least_far { least_far = dx * dx + dy * dy; best = .Some((x, y)) }
+            }
+        }
+    }
+    best
+}
+
+/// A number for a new search.
+fn Paths.next_run(mut p: Paths) -> u32 {
+    if p.run >= 0xFFFFFFF0 {
+        p.run = 0
+        for i in 0..p.marks.len() { p.marks[i].run = 0 }
+    }
+    p.run += 2
+    p.run
+}
+/// Look from the start until the goal is found. The ways point back to the start.
+fn Paths.search(mut p: Paths, start: u32, goal: u32) -> bool {
+    let run = p.next_run()
+    let wide = p.w + 2
+    let (gx, gy) = ((goal % wide).to_i32(), (goal / wide).to_i32())
+    let across = p.across
+    let first = guess((start % wide).to_i32() - gx, (start / wide).to_i32() - gy, across)
+    p.queue.start(first)
+    p.marks[start.to_u64()] = Mark { cost: 0, run, way: start }
+    p.queue.put(first, start)
+    loop {
+        let c = p.queue.take()
+        if c == NO_CELL { return false }
+        let m = p.marks[c.to_u64()]
+        // It was here before with a better way.
+        if m.run != run { continue }
+        p.marks[c.to_u64()].run = run + 1
+        if c == goal { return true }
+        let (cx, cy) = ((c % wide).to_i32() - gx, (c / wide).to_i32() - gy)
+        let sides: [u32; 4] = [c - 1, c + 1, c - wide, c + wide]
+        let steps: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+        let free: [bool; 4] = [false; 4]
+        for k in 0..4u64 {
+            let n = sides[k]
+            let cost = p.costs[n.to_u64()].to_u32()
+            if cost == 0 { continue }
+            free[k] = true
+            p.reach(n, c, m.cost + cost * SIDE_COST, run, cx + steps[k].0, cy + steps[k].1, across)
+        }
+        if !across { continue }
+        for (a, b, dx, dy) in [(0u64, 2u64, -1i32, -1i32), (1, 2, 1, -1), (0, 3, -1, 1), (1, 3, 1, 1)] {
+            if !free[a] || !free[b] { continue }
+            let n = sides[a] + sides[b] - c
+            let cost = p.costs[n.to_u64()].to_u32()
+            if cost != 0 { p.reach(n, c, m.cost + cost * CORNER_COST, run, cx + dx, cy + dy, across) }
+        }
+    }
+}
+@inline
+fn Paths.reach(mut p: Paths, n: u32, from: u32, cost: u32, run: u32, dx: i32, dy: i32, across: bool) {
+    let m = p.marks[n.to_u64()]
+    if m.run == run + 1 || (m.run == run && m.cost <= cost) { return }
+    p.marks[n.to_u64()] = Mark { cost, run, way: from }
+    p.queue.put(cost + guess(dx, dy, across), n)
+}
+/// The least that a way of this size can cost.
+@inline
+fn guess(dx: i32, dy: i32, across: bool) -> u32 {
+    let (a, b) = ((if dx < 0 { 0 - dx } else { dx }).to_u32(), (if dy < 0 { 0 - dy } else { dy }).to_u32())
+    if !across { return (a + b) * SIDE_COST }
+    if a > b { a * SIDE_COST + b * (CORNER_COST - SIDE_COST) } else { b * SIDE_COST + a * (CORNER_COST - SIDE_COST) }
+}
+
+/// Take out the places between which the figure can go straight. `alike` tells whether two places are on the same kind of ground: a way over a road
+/// must not go back into the mud beside it.
+fn straighten<T: Copy>(mut way: Vec<T>, alike: |T, T| -> bool, sees: |T, T| -> bool) {
+    if way.len() < 3 { return }
+    let last = way.len() - 1
+    // The places before `n` stay. The last of them is where the figure turned.
+    let n: u64 = 1
+    let i: u64 = 0
+    // All places from `i` to `end` are alike.
+    let end: u64 = 0
+    while i < last {
+        if end <= i {
+            end = i + 1
+            if alike(way[n - 1], way[end]) { while end < last && alike(way[n - 1], way[end + 1]) { end += 1 } }
+        }
+        // Look twice as far each time, and then go back by halves.
+        let good = i + 1
+        let far: u64 = 2
+        while good < end {
+            let there = least(i + far, end)
+            if sees(way[n - 1], way[there]) { good = there; far *= 2; continue }
+            while there - good > 1 {
+                let half = (good + there) / 2
+                if sees(way[n - 1], way[half]) { good = half } else { there = half }
+            }
+            break
+        }
+        way.swap(n, good)
+        n += 1
+        i = good
+    }
+    way.truncate(n)
+}
+/// Ask for each cell that a figure touches on its way between the middles of two cells. It stops at the first `false`.
+@inline
+fn over_way(x0: i32, y0: i32, x1: i32, y1: i32, room: f32, free: |i32, i32| -> bool) -> bool {
+    let (dx, dy) = ((x1 - x0).to_f32(), (y1 - y0).to_f32())
+    let long = std.f32.sqrt(dx * dx + dy * dy)
+    let (sx, sy) = (if x1 > x0 { 1i32 } else { -1 }, if y1 > y0 { 1i32 } else { -1 })
+    let r = if long == 0.0 { 0.0 } else { std.f32.min(std.f32.max(room, 0.01), 0.45) / long }
+    let (wide, high) = (std.f32.abs(dx), std.f32.abs(dy))
+    // The left side of the figure, and then its right side. Nothing fits between them.
+    for side in [-1.0f32, 1.0] {
+        let (ax, ay) = (0.5 - dy * r * side, 0.5 + dx * r * side)
+        let (x, y) = (x0, y0)
+        // How far it is to the next border on each side.
+        let (tx, ty) = ((if sx > 0 { 1.0 - ax } else { ax }) * high, (if sy > 0 { 1.0 - ay } else { ay }) * wide)
+        loop {
+            if !free(x, y) { return false }
+            if x == x1 && y == y1 { break }
+            if y == y1 || (x != x1 && tx < ty) { x += sx; tx += high } else { y += sy; ty += wide }
+        }
+    }
+    true
+}
+/// Whether a figure can go straight from the middle of one cell to the middle of another, over cells that cost the same.
+pub fn Paths.sees(p: Paths, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+    let cost = p.cost(x0, y0)
+    if cost == 0 || p.cost(x1, y1) != cost { return false }
+    // Count from the first cell, so that the numbers are small and exact.
+    over_way(0, 0, x1 - x0, y1 - y0, p.room, { (x: i32, y: i32) -> bool => p.cost(x0 + x, y0 + y) == cost })
+}
+
+/// The way to one goal from everywhere. Make it one time, and any number of figures can follow it: each one only looks at its own cell.
+pub struct Flow {
+    priv w: u32
+    priv left: i32
+    priv top: i32
+    priv h: u32
+    /// For each cell: the cost to the goal, and the direction of the next cell. `NO_CELL` is no way.
+    priv costs: Vec<u32>
+    priv ways: Vec<u8>
+    // The next field, while it is made.
+    priv next: Vec<u32>
+    priv next_ways: Vec<u8>
+    priv queue: Queue
+    priv works: bool
+}
+/// A field without a goal.
+pub fn Flow.new() -> Flow { Flow { w: 0, h: 0, left: 0, top: 0, costs: [], ways: [], next: [], next_ways: [], queue: Queue.new(), works: false } }
+/// Find the ways to these goals from everywhere, at once. Each figure goes to the goal that is nearest to it.
+pub fn Flow.aim(mut f: Flow, p: Paths, goals: [(i32, i32)]) {
+    f.begin(p, goals)
+    let _ = f.work(p, NOWHERE)
+}
+/// Begin to find the ways, and do the rest with `work` in the next frames. Until it is done, all figures still follow the old ways.
+pub fn Flow.begin(mut f: Flow, p: Paths, goals: [(i32, i32)]) {
+    let n = p.costs.len()
+    if f.next.len() != n {
+        f.next = Vec.filled<u32>(n, NO_CELL)
+        f.next_ways = Vec.filled<u8>(n, 8)
+    } else { for i in 0..n { f.next[i] = NO_CELL } }
+    f.queue.start(0)
+    for (x, y) in goals {
+        let i = p.at(x, y)
+        if i == 0 || f.next[i.to_u64()] == 0 { continue }
+        f.next[i.to_u64()] = 0
+        f.next_ways[i.to_u64()] = 8
+        f.queue.put(0, i)
+    }
+    f.works = true
+}
+/// Look at so many cells more. Returns whether the field is complete.
+pub fn Flow.work(mut f: Flow, p: Paths, cells: u64) -> bool {
+    if !f.works { return true }
+    // Somebody made the grid larger or smaller.
+    if f.next.len() != p.costs.len() { f.works = false; return true }
+    let wide = p.w + 2
+    let left = cells
+    while left > 0 {
+        let c = f.queue.take()
+        if c == NO_CELL {
+            f.works = false
+            std.mem.swap(mut f.costs, mut f.next)
+            std.mem.swap(mut f.ways, mut f.next_ways)
+            f.w = p.w
+            f.h = p.h
+            f.left = p.left
+            f.top = p.top
+            return true
+        }
+        let base = f.next[c.to_u64()]
+        // An older entry with a longer way.
+        if base != f.queue.now { continue }
+        left -= 1
+        // To leave this cell costs nothing: to come to it does. So the step from a neighbour costs what this cell costs.
+        let own = p.costs[c.to_u64()].to_u32()
+        let own = if own == 0 { 1 } else { own }
+        let sides: [u32; 4] = [c - 1, c + 1, c - wide, c + wide]
+        let free: [bool; 4] = [false; 4]
+        // The way back is the other direction: 0 right, 1 left, 2 down, 3 up.
+        for k in 0..4u64 {
+            let n = sides[k].to_u64()
+            if p.costs[n] == 0 { continue }
+            free[k] = true
+            let cost = base + own * SIDE_COST
+            if cost < f.next[n] { f.next[n] = cost; f.next_ways[n] = k.to_u8(); f.queue.put(cost, sides[k]) }
+        }
+        if !p.across { continue }
+        for (a, b, way) in [(0u64, 2u64, 4u8), (1, 2, 5), (0, 3, 6), (1, 3, 7)] {
+            if !free[a] || !free[b] { continue }
+            let i = sides[a] + sides[b] - c
+            if p.costs[i.to_u64()] == 0 { continue }
+            let cost = base + own * CORNER_COST
+            if cost < f.next[i.to_u64()] { f.next[i.to_u64()] = cost; f.next_ways[i.to_u64()] = way; f.queue.put(cost, i) }
+        }
+    }
+    false
+}
+@inline
+fn Flow.at(f: Flow, x: i32, y: i32) -> u64 {
+    let (cx, cy) = (x.to_i64() - f.left.to_i64(), y.to_i64() - f.top.to_i64())
+    if cx < 0 || cy < 0 || cx >= f.w.to_i64() || cy >= f.h.to_i64() { return 0 }
+    ((cy + 1) * (f.w + 2).to_i64() + cx + 1).to_u64()
+}
+const WAY_X: [f32; 9] = [1.0, -1.0, 0.0, 0.0, 0.70710677, -0.70710677, 0.70710677, -0.70710677, 0.0]
+const WAY_Y: [f32; 9] = [0.0, 0.0, 1.0, -1.0, 0.70710677, 0.70710677, -0.70710677, -0.70710677, 0.0]
+/// Where a figure in this cell goes: a direction with the length 1. It is (0, 0) at the goal, and where there is no way.
+@inline
+pub fn Flow.way(f: Flow, x: i32, y: i32) -> (f32, f32) {
+    let i = f.at(x, y)
+    if i == 0 || f.costs[i] == NO_CELL { return (0.0, 0.0) }
+    let k = f.ways[i].to_u64()
+    (WAY_X[k], WAY_Y[k])
+}
+/// Where a figure at this point goes, in cells: a direction with the length 1. It goes to the middle of the next cell, so it does not stay behind at
+/// a corner.
+pub fn Flow.steer(f: Flow, x: f32, y: f32) -> (f32, f32) {
+    if !(std.f32.abs(x) < 1.0e8 && std.f32.abs(y) < 1.0e8) { return (0.0, 0.0) }
+    let (cx, cy) = (std.f32.floor(x), std.f32.floor(y))
+    let i = f.at(cx.to_i32(), cy.to_i32())
+    if i == 0 || f.costs[i] == NO_CELL { return (0.0, 0.0) }
+    let k = f.ways[i].to_u64()
+    let (dx, dy) = (cx + 0.5 + sign_of(WAY_X[k]) - x, cy + 0.5 + sign_of(WAY_Y[k]) - y)
+    let long = std.f32.sqrt(dx * dx + dy * dy)
+    if long < 0.001 { (0.0, 0.0) } else { (dx / long, dy / long) }
+}
+@inline
+fn sign_of(v: f32) -> f32 { if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 } }
+/// How far it is to the goal, in cells. It is less than 0 where there is no way.
+@inline
+pub fn Flow.far(f: Flow, x: i32, y: i32) -> f32 {
+    let i = f.at(x, y)
+    if i == 0 || f.costs[i] == NO_CELL { -1.0 } else { f.costs[i].to_f32() * 0.1 }
+}
+
+// A world of blocks.
+
+/// How a figure walks in a world of blocks.
+@derive(Copy)
+pub struct Legs {
+    /// How many blocks high it is.
+    high: u32 = 2
+    /// So many blocks it climbs with one step. It is never more than its own height.
+    climb: u32 = 1
+    /// So many blocks it falls without harm.
+    fall: u32 = 3
+    /// How much room it needs on each side of its middle, in blocks: from 0 to 0.45.
+    room: f32 = 0.3
+}
+
+/// The blocks and the places to stand. A field of ways has its own copy, so the world can change while it works.
+struct Cubes {
+    w: u32
+    h: u32
+    d: u32
+    legs: Legs
+    /// How many numbers with 64 bits a column has.
+    words: u64
+    /// One bit for each block. A column has its blocks together, from the bottom to the top.
+    solid: Vec<u64>
+    /// One bit for each place where the figure can stand.
+    stand: Vec<u64>
+    /// The number of the first place in each group of 64 blocks.
+    first: Vec<u32>
+    /// Where the numbers of each run of `RUN` groups begin. Some numbers are free at the end of a run, so a new block changes only its own run.
+    runs: Vec<u32>
+    /// How many numbers there are.
+    many: u64
+}
+const RUN: u64 = 256
+const RUN_FREE: u32 = 32
+/// The solid blocks of a world, for finding ways. `x` and `z` lie flat, and `y` goes up.
+pub struct Blocks {
+    priv ground: Cubes
+    priv changed: bool
+    priv marks: Vec<Mark>
+    priv run: u32
+    priv queue: Queue
+}
+/// An empty world: `w` and `d` lie flat, and `h` goes up. Every figure that asks for a way has these legs. It has at most 4096 by 256 by 4095 blocks.
+pub fn Blocks.new(w: u32, h: u32, d: u32, legs: Legs) -> Blocks {
+    // So the number of each block has 32 bits.
+    let (w, h, d) = (std.num.min(std.num.max(w, 1), 4096), std.num.min(std.num.max(h, 1), 256), std.num.min(std.num.max(d, 1), 4095))
+    let words = (h.to_u64() + 63) / 64
+    let n = w.to_u64() * d.to_u64() * words
+    let high = std.num.min(std.num.max(legs.high, 1), 16)
+    let legs = Legs { high, climb: std.num.min(legs.climb, high), fall: std.num.min(legs.fall, 30), room: legs.room }
+    Blocks { ground: Cubes { w, h, d, legs, words, solid: Vec.filled<u64>(n, 0), stand: Vec.filled<u64>(n, 0), first: Vec.filled<u32>(n, 0), runs: [], many: 0 }, changed: true, marks: [], run: 0, queue: Queue.new() }
+}
+/// Ask for each block of the world whether it is solid.
+pub fn Blocks.fill(mut b: Blocks, solid: |u32, u32, u32| -> bool) {
+    for z in 0..b.ground.d { for x in 0..b.ground.w {
+        let c = b.ground.column(x, z)
+        for k in 0..b.ground.words {
+            let bits: u64 = 0
+            for y in 0..least(64, b.ground.h.to_u64() - k * 64) { if solid(x, (k * 64 + y).to_u32(), z) { bits |= 1 << y } }
+            b.ground.solid[c + k] = bits
+        }
+        b.ground.find_floor(c)
+    } }
+    b.changed = true
+}
+/// Give one column as bits, from the bottom to the top: the quickest way to take over a world. A list that is too short ends with air.
+pub fn Blocks.set_column(mut b: Blocks, x: u32, z: u32, bits: [u64]) {
+    if x >= b.ground.w || z >= b.ground.d { return }
+    let c = b.ground.column(x, z)
+    for k in 0..b.ground.words { b.ground.solid[c + k] = if k < bits.len() { bits[k] } else { 0 } }
+    b.ground.find_floor(c)
+    b.changed = true
+}
+/// A block came or went.
+pub fn Blocks.set(mut b: Blocks, x: i32, y: i32, z: i32, solid: bool) {
+    if !b.ground.has(x, y, z) { return }
+    let c = b.ground.column(x.to_u32(), z.to_u32())
+    let (k, bit) = (c + y.to_u64() / 64, 1u64 << (y.to_u64() % 64))
+    if (b.ground.solid[k] & bit != 0) == solid { return }
+    b.ground.solid[k] ^= bit
+    b.ground.find_floor(c)
+    // Count only this part of the world again. If its numbers are used up, count all.
+    if b.changed { return }
+    for r in c / RUN..(c + b.ground.words - 1) / RUN + 1 { if b.ground.count_run(r) > b.ground.runs[r + 1] { b.changed = true } }
+}
+/// Whether a block is solid. Outside of the world there is only air.
+pub fn Blocks.is_solid(b: Blocks, x: i32, y: i32, z: i32) -> bool { b.ground.is_solid(x, y, z) }
+/// Whether the figure can stand with its feet in this block.
+pub fn Blocks.can_stand(b: Blocks, x: i32, y: i32, z: i32) -> bool { b.ground.can_stand(x, y, z) }
+/// The place where a figure at this point stands, or falls to. `.None` is outside of the world, or in the middle of rock.
+pub fn Blocks.floor(b: Blocks, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)> { b.ground.floor(x, y, z) }
+/// Whether a figure can go straight over flat ground.
+pub fn Blocks.sees(b: Blocks, from: (i32, i32, i32), to: (i32, i32, i32)) -> bool { b.ground.sees(from, to) }
+
+@inline
+fn Cubes.is_solid(g: Cubes, x: i32, y: i32, z: i32) -> bool { g.has(x, y, z) && g.solid[g.column(x.to_u32(), z.to_u32()) + y.to_u64() / 64] >> (y.to_u64() % 64) & 1 != 0 }
+@inline
+fn Cubes.can_stand(g: Cubes, x: i32, y: i32, z: i32) -> bool { g.has(x, y, z) && g.stand[g.column(x.to_u32(), z.to_u32()) + y.to_u64() / 64] >> (y.to_u64() % 64) & 1 != 0 }
+@inline
+fn Cubes.has(g: Cubes, x: i32, y: i32, z: i32) -> bool { x >= 0 && y >= 0 && z >= 0 && x < g.w.to_i32() && y < g.h.to_i32() && z < g.d.to_i32() }
+@inline
+fn Cubes.column(g: Cubes, x: u32, z: u32) -> u64 { (z.to_u64() * g.w.to_u64() + x.to_u64()) * g.words }
+/// 64 bits of a column from any height. Over the world and under it there is nothing.
+@inline
+fn Cubes.bits(g: Cubes, all: Vec<u64>, c: u64, y: i32) -> u64 {
+    if g.words == 1 {
+        if y >= 0 { return if y >= 64 { 0 } else { all[c] >> y.to_u64() } }
+        return if y <= -64 { 0 } else { all[c] << (0 - y).to_u64() }
+    }
+    let k = if y >= 0 { y / 64 } else { 0 - (63 - y) / 64 }
+    let part = (y - k * 64).to_u64()
+    let low = if k < 0 || k.to_u64() >= g.words { 0 } else { all[c + k.to_u64()] }
+    if part == 0 { return low }
+    let up = k + 1
+    let high = if up < 0 || up.to_u64() >= g.words { 0 } else { all[c + up.to_u64()] }
+    (low >> part) | (high << (64 - part))
+}
+/// Find the places to stand in a column: air for the whole figure, and a solid block under it.
+fn Cubes.find_floor(mut g: Cubes, c: u64) {
+    for k in 0..g.words {
+        let y = (k * 64).to_i32()
+        let s = g.bits(g.solid, c, y - 1) & ~g.solid[c + k]
+        for i in 1..g.legs.high.to_i32() { s &= ~g.bits(g.solid, c, y + i) }
+        if (k + 1) * 64 > g.h.to_u64() { s &= (1 << (g.h.to_u64() - k * 64)) - 1 }
+        g.stand[c + k] = s
+    }
+}
+/// Give each place a number.
+fn Cubes.count(mut g: Cubes) {
+    let n: u32 = 0
+    g.runs.clear()
+    for r in 0..(g.stand.len() + RUN - 1) / RUN {
+        g.runs.push(n)
+        n = g.count_run(r) + RUN_FREE
+    }
+    g.runs.push(n)
+    g.many = n.to_u64()
+}
+/// Give the places in one run their numbers. Returns the number after the last one.
+fn Cubes.count_run(mut g: Cubes, r: u64) -> u32 {
+    let n = g.runs[r]
+    for i in r * RUN..least((r + 1) * RUN, g.stand.len()) {
+        g.first[i] = n
+        n += g.stand[i].popcount().to_u32()
+    }
+    n
+}
+@inline
+fn Cubes.number(g: Cubes, c: u64, y: i32) -> u64 {
+    let k = c + y.to_u64() / 64
+    g.first[k].to_u64() + (g.stand[k] & ((1 << (y.to_u64() % 64)) - 1)).popcount()
+}
+/// Where a step into the column `to` ends, for a figure that stands in the column `c` at `y`. -1 is no way.
+@inline
+fn Cubes.step(g: Cubes, c: u64, y: i32, to: u64) -> i32 {
+    let (fall, climb, high) = (g.legs.fall.to_i32(), g.legs.climb.to_i32(), g.legs.high.to_i32())
+    // The places from as deep as it falls to as high as it climbs.
+    let low = y - fall
+    let places = g.bits(g.stand, to, low) & ((1 << (fall + climb + 1).to_u64()) - 1)
+    if places == 0 { return -1 }
+    // Only the highest one counts: it is on the block that ends the fall.
+    let there = low + 63 - places.leading_zeros().to_i32()
+    if there > y {
+        // It needs air over its head to climb.
+        if g.bits(g.solid, c, y + high) & ((1 << (there - y).to_u64()) - 1) != 0 { return -1 }
+    } else if there < y {
+        // It goes out at its own height, and then down.
+        if g.bits(g.solid, to, there + high) & ((1 << (y - there).to_u64()) - 1) != 0 { return -1 }
+    }
+    there
+}
+fn climb_cost(from: i32, to: i32) -> u32 { if to > from { (to - from).to_u32() * 8 } else { (from - to).to_u32() * 3 } }
+fn Cubes.floor(g: Cubes, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)> {
+    if x < 0 || z < 0 || x >= g.w.to_i32() || z >= g.d.to_i32() { return .None }
+    let y = std.num.min(y, g.h.to_i32() - 1)
+    while y >= 0 {
+        if g.can_stand(x, y, z) { return .Some((x, y, z)) }
+        if g.is_solid(x, y, z) { return .None }
+        y -= 1
+    }
+    .None
+}
+fn Cubes.sees(g: Cubes, from: (i32, i32, i32), to: (i32, i32, i32)) -> bool {
+    let (x, y, z) = from
+    if y != to.1 || !g.can_stand(x, y, z) || !g.can_stand(to.0, y, to.2) { return false }
+    over_way(0, 0, to.0 - x, to.2 - z, g.legs.room, { (a: i32, b: i32) -> bool => g.can_stand(x + a, y, z + b) })
+}
+/// A place in one number: 12 bits for `z`, 12 bits for `x` and 8 bits for `y`.
+@inline
+fn place_code(p: (i32, i32, i32)) -> u32 { (p.2.to_u32() << 20) | (p.0.to_u32() << 8) | p.1.to_u32() }
+@inline
+fn place_of_code(code: u32) -> (i32, i32, i32) { (((code >> 8) & 4095).to_i32(), (code & 255).to_i32(), (code >> 20).to_i32()) }
+
+/// The best way for a figure: the places where it turns, climbs or falls, from the start to the goal. It is straight where the ground is flat and
+/// nothing is between. It is empty when there is no way. `most` is how many places it looks at before it gives up: 0 is all.
+pub fn Blocks.find(mut b: Blocks, from: (i32, i32, i32), to: (i32, i32, i32), most: u64) -> Vec<(i32, i32, i32)> {
+    let out: Vec<(i32, i32, i32)> = []
+    let _ = b.find_to(mut out, from, to, most)
+    out
+}
+/// The same into a list that the game has. Returns whether there is a way.
+pub fn Blocks.find_to(mut b: Blocks, mut out: Vec<(i32, i32, i32)>, from: (i32, i32, i32), to: (i32, i32, i32), most: u64) -> bool {
+    out.clear()
+    let .Some(s) = b.floor(from.0, from.1, from.2) else { return false }
+    let .Some(g) = b.floor(to.0, to.1, to.2) else { return false }
+    if s == g { out.push(s); return true }
+    if b.changed { b.changed = false; b.ground.count() }
+    if b.marks.len() < b.ground.many { b.marks = Vec.filled<Mark>(b.ground.many + b.ground.many / 4 + 64, Mark { cost: 0, run: 0, way: 0 }); b.run = 0 }
+    if b.run >= 0xFFFFFFF0 {
+        b.run = 0
+        for i in 0..b.marks.len() { b.marks[i].run = 0 }
+    }
+    b.run += 2
+    let run = b.run
+    let left = if most == 0 { NOWHERE } else { most }
+    let start = b.ground.number(b.ground.column(s.0.to_u32(), s.2.to_u32()), s.1)
+    let goal = place_code(g)
+    let first = guess(s.0 - g.0, s.2 - g.2, true)
+    b.queue.start(first)
+    b.marks[start] = Mark { cost: 0, run, way: NO_CELL }
+    b.queue.put(first, place_code(s))
+    loop {
+        let code = b.queue.take()
+        if code == NO_CELL || left == 0 { return false }
+        let (x, y, z) = place_of_code(code)
+        let c = b.ground.column(x.to_u32(), z.to_u32())
+        let i = b.ground.number(c, y)
+        let m = b.marks[i]
+        // It was here before with a better way.
+        if m.run != run { continue }
+        b.marks[i].run = run + 1
+        left -= 1
+        if code == goal { break }
+        let flat: [bool; 4] = [false; 4]
+        for k in 0..4u64 {
+            let (nx, nz) = (x + SIDE_X[k], z + SIDE_Z[k])
+            if nx < 0 || nz < 0 || nx >= b.ground.w.to_i32() || nz >= b.ground.d.to_i32() { continue }
+            let to = b.ground.column(nx.to_u32(), nz.to_u32())
+            let there = b.ground.step(c, y, to)
+            if there < 0 { continue }
+            flat[k] = there == y
+            b.reach(to, (nx, there, nz), code, m.cost + SIDE_COST + climb_cost(y, there), run, g)
+        }
+        // From corner to corner only on flat ground, with ground on both sides.
+        for (p, q) in [(0u64, 2u64), (1, 2), (0, 3), (1, 3)] {
+            if !flat[p] || !flat[q] { continue }
+            let (nx, nz) = (x + SIDE_X[p] + SIDE_X[q], z + SIDE_Z[p] + SIDE_Z[q])
+            if b.ground.can_stand(nx, y, nz) { b.reach(b.ground.column(nx.to_u32(), nz.to_u32()), (nx, y, nz), code, m.cost + CORNER_COST, run, g) }
+        }
+    }
+    let at = g
+    loop {
+        out.push(at)
+        let way = b.marks[b.ground.number(b.ground.column(at.0.to_u32(), at.2.to_u32()), at.1)].way
+        if way == NO_CELL { break }
+        at = place_of_code(way)
+    }
+    out.reverse()
+    straighten(mut out, { (p: (i32, i32, i32), q: (i32, i32, i32)) -> bool => p.1 == q.1 }, { (p: (i32, i32, i32), q: (i32, i32, i32)) -> bool => b.ground.sees(p, q) })
+    true
+}
+const SIDE_X: [i32; 4] = [-1, 1, 0, 0]
+const SIDE_Z: [i32; 4] = [0, 0, -1, 1]
+@inline
+fn Blocks.reach(mut b: Blocks, c: u64, p: (i32, i32, i32), from: u32, cost: u32, run: u32, goal: (i32, i32, i32)) {
+    let i = b.ground.number(c, p.1)
+    let m = b.marks[i]
+    if m.run == run + 1 || (m.run == run && m.cost <= cost) { return }
+    b.marks[i] = Mark { cost, run, way: from }
+    b.queue.put(cost + guess(p.0 - goal.0, p.2 - goal.2, true), place_code(p))
+}
+
+/// The way to one goal from everywhere in a world of blocks, for any number of figures.
+pub struct BlockFlow {
+    priv ground: Option<Cubes>
+    /// For each place: what it costs to the goal, and the next place.
+    priv marks: Vec<(u32, u32)>
+    // The next field, while it is made.
+    priv next_ground: Option<Cubes>
+    priv next: Vec<(u32, u32)>
+    priv queue: Queue
+    priv works: bool
+}
+/// A field without a goal.
+pub fn BlockFlow.new() -> BlockFlow { BlockFlow { ground: .None, marks: [], next_ground: .None, next: [], queue: Queue.new(), works: false } }
+/// Find the ways to these goals from everywhere, at once. Each figure goes to the goal that is nearest to it.
+pub fn BlockFlow.aim(mut f: BlockFlow, mut b: Blocks, goals: [(i32, i32, i32)]) {
+    f.begin(mut b, goals)
+    let _ = f.work(NOWHERE)
+}
+/// Begin to find the ways, and do the rest with `work` in the next frames. Until it is done, all figures still follow the old ways. The world can
+/// change in the meantime: the field sees this only when it begins again.
+pub fn BlockFlow.begin(mut f: BlockFlow, mut b: Blocks, goals: [(i32, i32, i32)]) {
+    if b.changed { b.changed = false; b.ground.count() }
+    let o = std.mem.take(mut f.next_ground) ?? Cubes { w: 0, h: 0, d: 0, legs: Legs {}, words: 0, solid: [], stand: [], first: [], runs: [], many: 0 }
+    o.w = b.ground.w
+    o.h = b.ground.h
+    o.d = b.ground.d
+    o.words = b.ground.words
+    o.legs = b.ground.legs
+    o.many = b.ground.many
+    if o.solid.len() != b.ground.solid.len() {
+        o.solid = b.ground.solid.clone()
+        o.stand = b.ground.stand.clone()
+        o.first = b.ground.first.clone()
+    } else {
+        std.slice.copy_from(mut o.solid, b.ground.solid)
+        std.slice.copy_from(mut o.stand, b.ground.stand)
+        std.slice.copy_from(mut o.first, b.ground.first)
+    }
+    f.next_ground = .Some(move o)
+    f.next.clear()
+    f.next.reserve(b.ground.many)
+    for _ in 0..b.ground.many { f.next.push((NO_CELL, NO_CELL)) }
+    f.queue.start(0)
+    for (x, y, z) in goals {
+        let .Some(p) = b.floor(x, y, z) else { continue }
+        f.next[b.ground.number(b.ground.column(p.0.to_u32(), p.2.to_u32()), p.1)] = (0, NO_CELL)
+        f.queue.put(0, place_code(p))
+    }
+    f.works = true
+}
+/// Look at so many places more. Returns whether the field is complete.
+pub fn BlockFlow.work(mut f: BlockFlow, places: u64) -> bool {
+    if !f.works { return true }
+    let .Some(g) = std.mem.take(mut f.next_ground) else { return true }
+    let done = f.spread(g, places)
+    if done {
+        f.works = false
+        std.mem.swap(mut f.marks, mut f.next)
+        f.next_ground = std.mem.replace(mut f.ground, .Some(move g))
+    } else { f.next_ground = .Some(move g) }
+    done
+}
+fn BlockFlow.spread(mut f: BlockFlow, g: Cubes, places: u64) -> bool {
+    let left = places
+    let (fall, climb) = (g.legs.fall.to_i32(), g.legs.climb.to_i32())
+    while left > 0 {
+        let code = f.queue.take()
+        if code == NO_CELL { return true }
+        let (x, y, z) = place_of_code(code)
+        let c = g.column(x.to_u32(), z.to_u32())
+        let base = f.next[g.number(c, y)].0
+        // An older entry with a longer way.
+        if base != f.queue.now { continue }
+        left -= 1
+        let flat: [bool; 4] = [false; 4]
+        for k in 0..4u64 {
+            let (nx, nz) = (x + SIDE_X[k], z + SIDE_Z[k])
+            if nx < 0 || nz < 0 || nx >= g.w.to_i32() || nz >= g.d.to_i32() { continue }
+            let from = g.column(nx.to_u32(), nz.to_u32())
+            // All places beside this one from which a step ends here.
+            let low = y - climb
+            let all = g.bits(g.stand, from, low) & ((1 << (climb + fall + 1).to_u64()) - 1)
+            while all != 0 {
+                let there = low + all.trailing_zeros().to_i32()
+                all &= all - 1
+                if g.step(from, there, c) != y { continue }
+                if there == y { flat[k] = true }
+                f.reach(g, from, (nx, there, nz), code, base + SIDE_COST + climb_cost(there, y))
+            }
+        }
+        for (p, q) in [(0u64, 2u64), (1, 2), (0, 3), (1, 3)] {
+            if !flat[p] || !flat[q] { continue }
+            let (nx, nz) = (x + SIDE_X[p] + SIDE_X[q], z + SIDE_Z[p] + SIDE_Z[q])
+            if g.can_stand(nx, y, nz) { f.reach(g, g.column(nx.to_u32(), nz.to_u32()), (nx, y, nz), code, base + CORNER_COST) }
+        }
+    }
+    false
+}
+@inline
+fn BlockFlow.reach(mut f: BlockFlow, g: Cubes, c: u64, p: (i32, i32, i32), to: u32, cost: u32) {
+    let i = g.number(c, p.1)
+    if f.next[i].0 <= cost { return }
+    f.next[i] = (cost, to)
+    f.queue.put(cost, place_code(p))
+}
+/// The next place for a figure at this point, or `.None` at the goal and where there is no way.
+pub fn BlockFlow.next(f: BlockFlow, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)> {
+    let .Some(g) = f.ground else { return .None }
+    let .Some(p) = g.floor(x, y, z) else { return .None }
+    let to = f.marks[g.number(g.column(p.0.to_u32(), p.2.to_u32()), p.1)].1
+    if to == NO_CELL { .None } else { .Some(place_of_code(to)) }
+}
+/// How far it is to the goal, in blocks. It is less than 0 where there is no way.
+pub fn BlockFlow.far(f: BlockFlow, x: i32, y: i32, z: i32) -> f32 {
+    let .Some(g) = f.ground else { return -1.0 }
+    let .Some(p) = g.floor(x, y, z) else { return -1.0 }
+    let cost = f.marks[g.number(g.column(p.0.to_u32(), p.2.to_u32()), p.1)].0
+    if cost == NO_CELL { -1.0 } else { cost.to_f32() * 0.1 }
+}
+
+// Tests.
+
+/// A grid from a drawing: `#` is a wall, `~` is mud.
+fn drawn(rows: [str]) -> Paths {
+    let p = Paths.new(rows[0].len().to_u32(), rows.len().to_u32())
+    for y in 0..rows.len() { for x in 0..rows[y].len() {
+        let c = rows[y].byte(x)
+        p.set(x.to_i32(), y.to_i32(), if c == '#' { 0 } else if c == '~' { 5 } else { 1 })
+    } }
+    p
+}
+/// The cheapest way by looking at all cells again and again: slow, but simple enough to trust.
+fn slow_cost(p: Paths, x0: i32, y0: i32, x1: i32, y1: i32) -> u32 {
+    let n = p.costs.len()
+    let far = Vec.filled<u32>(n, NO_CELL)
+    far[p.at(x0, y0).to_u64()] = 0
+    let wide = (p.w + 2).to_i64()
+    let again = true
+    while again {
+        again = false
+        for i in 0..n {
+            if far[i] == NO_CELL { continue }
+            for (dx, dy) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                let to = (i.to_i64() + dy * wide + dx).to_u64()
+                if p.costs[to] == 0 { continue }
+                let corner = dx != 0 && dy != 0
+                if corner && (!p.across || p.costs[(i.to_i64() + dx).to_u64()] == 0 || p.costs[(i.to_i64() + dy * wide).to_u64()] == 0) { continue }
+                let cost = far[i] + p.costs[to].to_u32() * (if corner { CORNER_COST } else { SIDE_COST })
+                if cost < far[to] { far[to] = cost; again = true }
+            }
+        }
+    }
+    far[p.at(x1, y1).to_u64()]
+}
+
+test "a way goes around walls and is straight between" {
+    let p = drawn(["..........", "..######..", ".......#..", ".......#..", ".......#..", ".........."])
+    let w = p.find(0, 4, 9, 4)
+    assert w[0] == (0, 4) && w[w.len() - 1] == (9, 4) && w.len() <= 4
+    for i in 1..w.len() { assert p.sees(w[i - 1].0, w[i - 1].1, w[i].0, w[i].1) }
+    assert p.find(0, 0, 0, 0).len() == 1
+    let open = Paths.new(512, 512)
+    assert open.find(3, 4, 500, 317).len() == 2
+}
+test "a way does not cut corners, and a figure with a width keeps away" {
+    let p = drawn(["...", ".#.", "..."])
+    assert !p.sees(0, 0, 2, 2) && !p.sees(0, 1, 1, 0) && p.sees(0, 0, 2, 0) && p.sees(2, 0, 2, 2)
+    let q = drawn(["....", "#...", "...."])
+    q.room = 0.01
+    assert q.sees(0, 0, 3, 1)
+    q.room = 0.45
+    assert !q.sees(0, 0, 3, 1) && q.sees(0, 0, 3, 0)
+}
+test "mud is slow, and the way stays on the road" {
+    let p = drawn(["......", ".~~~~.", ".~~~~.", ".~~~~."])
+    let w = p.find(0, 3, 5, 3)
+    for (x, y) in w { assert p.cost(x, y) == 1 }
+    let q = drawn([".....", "~~~~~", "~~~~~"])
+    // The start and the goal are in the mud, and the road is above.
+    let w = q.find(0, 1, 4, 1)
+    let up = false
+    for (x, y) in w { if y == 0 { up = true } }
+    assert up
+}
+test "no way, bad places and nobody home" {
+    let p = drawn(["..#..", "..#..", "..#.."])
+    assert p.find(0, 0, 4, 0).len() == 0 && !p.joined(0, 0, 4, 0) && p.joined(0, 0, 1, 2)
+    assert p.find(-1, 0, 1, 1).len() == 0 && p.find(0, 0, 2147483647, -2147483648).len() == 0 && p.find(2, 0, 0, 0).len() == 0
+    assert p.nearest(0, 0, 4, 1) == Option<(i32, i32)>.Some((1, 1)) && p.nearest(2, 0, 0, 0) is .None && p.nearest(0, 0, 1000000, 2) == Option<(i32, i32)>.Some((1, 2))
+    p.set(2, 1, 1)
+    assert p.joined(0, 0, 4, 0) && p.find(0, 0, 4, 0).len() >= 3
+    p.across = false
+    for (x, y) in p.find(0, 0, 4, 0) { assert p.cost(x, y) != 0 }
+    let tiny = Paths.new(0, 0)
+    assert tiny.w == 1 && tiny.find(0, 0, 0, 0).len() == 1
+}
+test "ways are as cheap as the slow and simple search finds them" {
+    let seed: u32 = 7
+    for turn in 0..60u32 {
+        let p = Paths.new(17, 13)
+        p.across = turn % 3 != 0
+        for y in 0..13i32 { for x in 0..17i32 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+            let r = (seed >> 16) % 100
+            p.set(x, y, if r < 28 { 0 } else if r < 40 { 7 } else if r < 45 { 255 } else { 1 })
+        } }
+        p.set(0, 0, 1)
+        p.set(16, 12, 1)
+        let good = slow_cost(p, 0, 0, 16, 12)
+        assert p.joined(0, 0, 16, 12) == (good != NO_CELL)
+        let f = Flow.new()
+        f.aim(p, [(0, 0)])
+        if good == NO_CELL { assert f.far(16, 12) < 0.0; continue }
+        assert p.search(p.at(0, 0), p.at(16, 12))
+        assert p.marks[p.at(16, 12).to_u64()].cost == good
+        // The field counts the other way round: the same way back, with the cells that it goes into.
+        assert f.far(16, 12) == slow_cost(p, 16, 12, 0, 0).to_f32() * 0.1
+    }
+}
+test "many figures follow a field to the nearest goal" {
+    let p = drawn(["..........", "..######..", ".......#..", ".......#..", ".......#..", ".........."])
+    let f = Flow.new()
+    assert f.way(0, 0) == (0.0, 0.0) && f.steer(1.5, 1.5) == (0.0, 0.0) && f.far(0, 0) < 0.0
+    f.aim(p, [(9, 4), (0, 0), (77, 77)])
+    for y in 0..6i32 { for x in 0..10i32 {
+        if p.cost(x, y) == 0 { continue }
+        let (px, py) = (x.to_f32() + 0.9, y.to_f32() + 0.1)
+        for _ in 0..400u32 { let (dx, dy) = f.steer(px, py); px += dx * 0.1; py += dy * 0.1 }
+        let there = (std.f32.floor(px).to_i32(), std.f32.floor(py).to_i32())
+        assert there == (9, 4) || there == (0, 0)
+    } }
+    assert f.steer(1.0e30, 0.0) == (0.0, 0.0)
+    // In small parts, and the old ways stay until it is done.
+    f.begin(p, [(5, 3)])
+    assert f.far(0, 0) == 0.0
+    let turns: u32 = 0
+    while !f.work(p, 7) { turns += 1 }
+    assert turns > 3 && f.far(0, 0) > 0.0 && f.far(5, 3) == 0.0
+    let none: [(i32, i32)] = []
+    f.aim(p, none)
+    assert f.far(0, 0) < 0.0
+}
+/// Flat ground at the height 4, in a world of blocks.
+fn meadow() -> Blocks {
+    let b = Blocks.new(16, 80, 16, Legs {})
+    b.fill({ (x: u32, y: u32, z: u32) -> bool => y < 4 })
+    b
+}
+test "a figure climbs one block, falls three, and needs room for its head" {
+    let b = meadow()
+    assert b.can_stand(3, 4, 3) && !b.can_stand(3, 5, 3) && !b.can_stand(3, 3, 3) && !b.can_stand(-1, 4, 3)
+    assert b.find((0, 4, 0), (15, 4, 15), 0).len() == 2
+    // It falls from the sky to the ground, and rock is no place.
+    assert b.floor(5, 1000, 5) == Option<(i32, i32, i32)>.Some((5, 4, 5)) && b.floor(5, 2, 5) is .None && b.floor(99, 5, 5) is .None
+    // A wall of two blocks across the whole world.
+    for z in 0..16i32 { b.set(8, 4, z, true); b.set(8, 5, z, true) }
+    assert b.find((0, 4, 0), (15, 4, 0), 0).len() == 0
+    // One stair is enough.
+    b.set(7, 4, 9, true)
+    let w = b.find((0, 4, 0), (15, 4, 0), 0)
+    assert w[0] == (0, 4, 0) && w[w.len() - 1] == (15, 4, 0)
+    let (stair, top) = (false, false)
+    for p in w { if p == (7, 5, 9) { stair = true }; if p == (8, 6, 9) { top = true } }
+    assert stair && top
+    // A roof over the stair stops it, because the head has no room.
+    b.set(7, 7, 9, true)
+    assert b.find((0, 4, 0), (15, 4, 0), 0).len() == 0
+    b.set(7, 7, 9, false)
+    // A pillar of four blocks is too high to fall from.
+    for y in 4..8i32 { b.set(3, y, 3, true) }
+    assert b.can_stand(3, 8, 3) && b.find((3, 8, 3), (0, 4, 0), 0).len() == 0
+    b.set(3, 7, 3, false)
+    assert b.find((3, 7, 3), (0, 4, 0), 0).len() > 0 && b.find((0, 4, 0), (3, 7, 3), 0).len() == 0
+}
+test "places over and under the border of 64 blocks" {
+    for level in [62i32, 63, 64, 65, 66] {
+        let b = Blocks.new(8, 80, 3, Legs {})
+        b.fill({ (x: u32, y: u32, z: u32) -> bool => y.to_i32() < level + (if x >= 4 { 1 } else { 0 }) })
+        let w = b.find((0, level, 0), (7, level + 1, 0), 0)
+        assert w.len() == 4 && w[1] == (3, level, 0) && w[2] == (4, level + 1, 0)
+        assert b.find((7, level + 1, 2), (0, level, 0), 0).len() > 0
+    }
+    // The top of the world, and columns as bits.
+    let b = Blocks.new(4, 64, 4, Legs { high: 1 })
+    for z in 0..4u32 { for x in 0..4u32 { b.set_column(x, z, [0x7FFFFFFFFFFFFFFF]) } }
+    b.set_column(9, 9, [1])
+    assert b.can_stand(0, 63, 0) && b.find((0, 63, 0), (3, 63, 3), 0).len() == 2 && b.find((0, 63, 0), (3, 63, 3), 2).len() == 0
+    let none: [u64] = []
+    b.set_column(1, 1, none)
+    assert !b.can_stand(1, 63, 1) && b.find((0, 63, 0), (3, 63, 3), 0).len() > 2
+    let tiny = Blocks.new(0, 0, 0, Legs { high: 0, climb: 99, fall: 99 })
+    assert tiny.find((0, 0, 0), (0, 0, 0), 0).len() == 0
+}
+test "a field in a world of blocks tells the same as the single ways" {
+    let seed: u32 = 11
+    for turn in 0..20u32 {
+        let b = Blocks.new(12, 70, 12, Legs { high: 1 + turn % 3, climb: 1 + turn % 2, fall: turn % 5 })
+        let up = if turn % 2 == 0 { 0i32 } else { 58 }
+        for z in 0..12i32 { for x in 0..12i32 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+            let r = (seed >> 13) % 64
+            for y in 0..up + 2 + (r % 4).to_i32() { b.set(x, y, z, true) }
+            // Some roofs and bridges.
+            if r > 48 { b.set(x, up + 6, z, true) }
+        } }
+        let .Some(goal) = b.floor(5, 69, 5) else { continue }
+        let f = BlockFlow.new()
+        assert f.next(0, 0, 0) is .None && f.far(0, 0, 0) < 0.0
+        f.begin(mut b, [goal, (500, 1, 1)])
+        while !f.work(9) {}
+        for z in 0..12i32 { for x in 0..12i32 {
+            let .Some(p) = b.floor(x, 69, z) else { continue }
+            let way = b.find(p, goal, 0)
+            assert (way.len() > 0) == (f.far(p.0, p.1, p.2) >= 0.0)
+            if way.len() == 0 { continue }
+            let i = b.ground.number(b.ground.column(goal.0.to_u32(), goal.2.to_u32()), goal.1)
+            assert p == goal || b.marks[i].cost.to_f32() * 0.1 == f.far(p.0, p.1, p.2)
+            // Walk along the field.
+            let (at, steps) = (p, 0u32)
+            while f.next(at.0, at.1, at.2) is .Some(n) { at = n; steps += 1; assert steps < 500 }
+            assert at == goal
+        } }
+    }
+}

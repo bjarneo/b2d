@@ -54,7 +54,7 @@ struct Type {
     written: Vec<Written>
     places: Map<u64, u64>
     /// The numbers of the last texts that were new.
-    seen: [u64; 256]
+    seen: [u64; 1024]
     /// Counts frames, to forget what is not drawn any more.
     frame: u64
     /// The spacing of pairs of plain characters, 128 by 128 for each font. `UNKNOWN` was not asked for yet.
@@ -72,7 +72,7 @@ const SMALL: u32 = 28
 const LARGE: u32 = 256
 
 fn Type.new() -> Type {
-    Type { faces: [], strikes: [], now: 0, t: Texture { id: 0, w: 1.0, h: 1.0 }, x: 1, y: 1, row: 0, size: 0, turns: 0, pixels: [], written: [], places: Map.new(), seen: [0; 256], frame: 0, pairs: [] }
+    Type { faces: [], strikes: [], now: 0, t: Texture { id: 0, w: 1.0, h: 1.0 }, x: 1, y: 1, row: 0, size: 0, turns: 0, pixels: [], written: [], places: Map.new(), seen: [0; 1024], frame: 0, pairs: [] }
 }
 
 /// Load a font: TrueType or OpenType.
@@ -126,7 +126,7 @@ fn Game.make_page(mut g: Game, size: i32) needs { Host } {
     g.type.strikes.clear()
     g.type.written.clear()
     g.type.places.clear()
-    g.type.seen = [0; 256]
+    g.type.seen = [0; 1024]
     g.type.now = 0
 }
 
@@ -262,7 +262,29 @@ fn Game.text_key(g: Game, s: str, x: f32, y: f32, width: f32, way: u32) -> u64 {
     let c = std.hash.mix64(b) ^ two(m.x, m.y)
     let d = std.hash.mix64(c) ^ two(g.font.size, width)
     let e = std.hash.mix64(d) ^ (g.color.to_u64() | (g.flags.to_u64() << 32) | (g.font.face.to_u64() << 40) | (way.to_u64() << 60))
-    std.hash.xxh64(std.bytes.of_str(s), std.hash.mix64(e)) | 1
+    hash_of(s, std.hash.mix64(e)) | 1
+}
+/// A number for a text. It reads the text where it is, without a copy.
+@overflow(wrap)
+fn hash_of(s: str, seed: u64) -> u64 {
+    let n = s.len()
+    let h = seed ^ (n * 0x9E3779B97F4A7C15)
+    let i: u64 = 0
+    while i + 8 <= n {
+        let w: u64 = 0
+        for k in 0..8u64 { w |= s.byte(i + k).to_u64() << (k * 8) }
+        h = (h ^ w) * 0xD6E8FEB86659FD93
+        h ^= h >> 32
+        i += 8
+    }
+    let w: u64 = 0
+    let k: u64 = 0
+    while i < n {
+        w |= s.byte(i).to_u64() << k
+        k += 8
+        i += 1
+    }
+    std.hash.mix64(h ^ w)
 }
 @inline fn two(a: f32, b: f32) -> u64 { std.f32.to_bits(a).to_u64() | (std.f32.to_bits(b).to_u64() << 32) }
 
@@ -286,7 +308,7 @@ fn Game.write_again(mut g: Game, key: u64, s: str) -> bool needs { Host } {
 fn Game.is_known(mut g: Game, key: u64) -> bool {
     if g.s.keeping { return false }
     // The place changes with time, so two texts that share one do not keep each other out for long.
-    let k = (key >> ((g.type.frame / 2 % 6) * 8 + 8)) & 255
+    let k = (key >> ((g.type.frame / 2 % 5) * 10 + 8)) & 1023
     if g.type.seen[k] == key { return true }
     g.type.seen[k] = key
     false
@@ -488,4 +510,14 @@ pub fn Game.text_height(mut g: Game, s: str, width: f32) -> f32 needs { Host } {
         n += 1.0
     }
     n * g.line_height()
+}
+test "texts have different numbers" {
+    let seen: Map<u64, u64> = Map.new()
+    for i in 0..3000u64 {
+        let _ = seen.insert(hash_of("Part $i", 1), i)
+        let _ = seen.insert(hash_of("Part number $i of many", 1), i)
+        let _ = seen.insert(hash_of("Part $i", 2), i)
+    }
+    assert seen.len() == 9000
+    assert hash_of("", 1) != hash_of("", 2) && hash_of("abcdefgh", 1) != hash_of("abcdefgi", 1) && hash_of("ab", 0) == hash_of("ab", 0)
 }

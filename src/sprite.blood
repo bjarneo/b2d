@@ -1,0 +1,662 @@
+/// Animation: sheets with clips, sprites that play them, and small helpers for movement.
+namespace b2d
+
+/// What a clip does at its end.
+@derive(Copy, Eq)
+pub enum Repeat {
+    /// It starts again: walking, a flame.
+    Always
+    /// It stays on its last picture: a jump, an explosion.
+    Once
+    /// Forward, then backward, and so on: breathing.
+    BackAndForth
+}
+
+/// A picture. A program can cut away its empty border: then `w` and `h` are the size that it had, and `x` and `y` tell what is gone.
+@derive(Copy)
+struct Shot { image: Image, time: f32, x: f32, y: f32, w: f32, h: f32 }
+fn Shot.pin(mut s: Shot, x: f32, y: f32) { s.image = s.image.anchored((x - s.x) / std.f32.max(s.image.w, 1.0), (y - s.y) / std.f32.max(s.image.h, 1.0)) }
+struct Reel {
+    name: str
+    /// The numbers of its pictures, in the order in which they come.
+    from: u32
+    n: u32
+    repeat: Repeat
+    /// It ends after so many rounds. 0 is never.
+    rounds: u32
+    /// How long one round takes.
+    long: f32
+}
+/// Something that happens at a picture of a clip.
+@derive(Copy)
+struct Cue { reel: u32, at: u32, bit: u32 }
+
+/// An image with many pictures, and the clips in it. Many sprites share one sheet.
+pub struct Sheet {
+    priv shots: Vec<Shot>
+    /// The pictures of all clips, one clip after another, with the sum of the times up to the end of each.
+    priv order: Vec<u32>
+    priv until: Vec<f32>
+    priv reels: Vec<Reel>
+    priv cues: Vec<Cue>
+    priv cue_names: Vec<str>
+    priv boxes: Vec<Slice>
+}
+/// A rectangle that the artist named, such as where a figure can be hit. It is measured from the anchor.
+@derive(Copy)
+struct Slice { name: u64, shot: u32, x: f32, y: f32, w: f32, h: f32 }
+
+/// A clip of a sheet.
+@derive(Copy, Eq)
+pub struct ClipId { priv i: u32 }
+
+/// One figure that plays the clips of a sheet. It is small, so a game can have many.
+@derive(Copy)
+pub struct Sprite {
+    /// The clip that plays.
+    clip: ClipId
+    /// How far the clip is, in seconds.
+    time: f32
+    /// 1 is the speed of the artist, 2 is twice as quick, 0 stands still.
+    speed: f32
+    /// Look to the other side.
+    mirror: bool
+    /// The clip came to its end, or its last round did.
+    done: bool
+    priv shot: u32
+    priv round: u32
+}
+
+/// A sheet from an image with pictures of the same size, row by row. The anchor of each picture is its middle: `anchored` changes it.
+pub fn Sheet.new(i: Image, w: f32, h: f32) -> Sheet {
+    let shots: Vec<Shot> = []
+    if w >= 1.0 && h >= 1.0 && w <= i.w && h <= i.h {
+        let n = (std.f32.floor(i.w / w) * std.f32.floor(i.h / h)).to_u32()
+        for k in 0..n { shots.push(Shot { image: i.cell(k, w, h).centered(), time: 0.1, x: 0.0, y: 0.0, w, h }) }
+    }
+    if shots.len() == 0 { shots.push(Shot { image: i.centered(), time: 0.1, x: 0.0, y: 0.0, w: i.w, h: i.h }) }
+    Sheet { shots: move shots, order: [], until: [], reels: [], cues: [], cue_names: [], boxes: [] }
+}
+/// Place and turn all pictures by another point: (0.5, 1) is the middle of the feet.
+pub fn Sheet.anchored(mut s: Sheet, x: f32, y: f32) { for i in 0..s.shots.len() { s.shots[i].pin(s.shots[i].w * x, s.shots[i].h * y) } }
+/// How many pictures there are.
+pub fn Sheet.len(s: Sheet) -> u32 { s.shots.len().to_u32() }
+/// One picture of the sheet.
+pub fn Sheet.picture(s: Sheet, n: u32) -> Image { s.shots[least(n.to_u64(), s.shots.len() - 1)].image }
+
+/// Make a clip of the pictures from `from` up to and with `to`, each one so many seconds. If `to` is lower, it plays backward.
+pub fn Sheet.add(mut s: Sheet, name: str, from: u32, to: u32, seconds: f32, r: Repeat) -> ClipId {
+    let last = s.len() - 1
+    let (a, b) = (std.num.min(from, last), std.num.min(to, last))
+    let all: Vec<u32> = []
+    if a <= b { for i in a..b + 1 { all.push(i) } } else { for i in 0..a - b + 1 { all.push(a - i) } }
+    s.add_list(name, all, seconds, r)
+}
+/// Make a clip of these pictures, in this order.
+pub fn Sheet.add_list(mut s: Sheet, name: str, all: [u32], seconds: f32, r: Repeat) -> ClipId {
+    let t = if seconds > 0.0001 { std.f32.min(seconds, 100000.0) } else { 0.0001 }
+    s.add_reel(name, all, .Some(t), r, 0)
+}
+fn Sheet.add_reel(mut s: Sheet, name: str, all: [u32], each: Option<f32>, r: Repeat, rounds: u32) -> ClipId {
+    let from = s.order.len()
+    let sum: f32 = 0.0
+    let n = all.len()
+    // Back and forth is one long round: neither end comes twice.
+    let whole_round = if r is .BackAndForth && n > 2 { n * 2 - 2 } else if n == 0 { 1 } else { n }
+    for i in 0..whole_round {
+        let k = if n == 0 { 0 } else { least(all[if i < n { i } else { n * 2 - 2 - i }].to_u64(), s.shots.len() - 1) }
+        sum += if each is .Some(t) { t } else { s.shots[k].time }
+        s.order.push(k.to_u32())
+        s.until.push(sum)
+    }
+    s.reels.push(Reel { name: name.clone(), from: from.to_u32(), n: whole_round.to_u32(), repeat: r, rounds, long: sum })
+    ClipId { i: (s.reels.len() - 1).to_u32() }
+}
+/// Give one picture of a clip its own time. `at` counts from 0 in the clip.
+pub fn Sheet.set_time(mut s: Sheet, c: ClipId, at: u32, seconds: f32) {
+    let r = c.i.to_u64()
+    if r >= s.reels.len() || at >= s.reels[r].n { return }
+    let from = s.reels[r].from.to_u64()
+    let i = from + at.to_u64()
+    let more = std.f32.max(seconds, 0.0001) - (s.until[i] - (if at == 0 { 0.0 } else { s.until[i - 1] }))
+    for k in i..from + s.reels[r].n.to_u64() { s.until[k] += more }
+    s.reels[r].long += more
+}
+/// The clip with this name. Ask one time and keep the answer: this call compares text.
+pub fn Sheet.find(s: Sheet, name: str) -> Option<ClipId> {
+    for i in 0..s.reels.len() { if s.reels[i].name.eq(name) { return .Some(ClipId { i: i.to_u32() }) } }
+    .None
+}
+/// The names of all clips.
+pub fn Sheet.names(s: Sheet) -> Vec<str> {
+    let all: Vec<str> = []
+    for r in s.reels { all.push(r.name.clone()) }
+    all
+}
+/// How long a clip takes, in seconds.
+pub fn Sheet.length(s: Sheet, c: ClipId) -> f32 { if c.i.to_u64() < s.reels.len() { s.reels[c.i.to_u64()].long } else { 0.0 } }
+
+/// Something happens at a picture of a clip: a step, a hit. Returns the bit that `Sprite.step` has when it comes. The same name has the same
+/// bit in all clips. A sheet can have 32 names.
+pub fn Sheet.mark(mut s: Sheet, c: ClipId, at: u32, name: str) -> u32 {
+    let bit = s.bit_of(name)
+    if c.i.to_u64() < s.reels.len() && bit != 0 && at < s.reels[c.i.to_u64()].n { s.cues.push(Cue { reel: c.i, at, bit }) }
+    bit
+}
+fn Sheet.bit_of(mut s: Sheet, name: str) -> u32 {
+    let bit = s.event(name)
+    if bit != 0 { return bit }
+    if s.cue_names.len() >= 32 { return 0 }
+    s.cue_names.push(name.clone())
+    1 << (s.cue_names.len() - 1).to_u32()
+}
+/// The bit of an event with this name, or 0 if there is none.
+pub fn Sheet.event(s: Sheet, name: str) -> u32 {
+    for i in 0..s.cue_names.len() { if s.cue_names[i].eq(name) { return 1 << i.to_u32() } }
+    0
+}
+
+/// A sprite that plays this clip.
+pub fn Sheet.sprite(s: Sheet, c: ClipId) -> Sprite {
+    let p = Sprite { clip: c, time: 0.0, speed: 1.0, mirror: false, done: false, shot: 0, round: 0 }
+    p.start(s, c)
+    p
+}
+/// Play a clip. If it plays already, it goes on, so call this in each frame.
+@inline
+pub fn Sprite.play(mut p: Sprite, s: Sheet, c: ClipId) { if p.clip != c { p.start(s, c) } }
+/// Play a clip from its start.
+pub fn Sprite.start(mut p: Sprite, s: Sheet, c: ClipId) {
+    p.clip = c
+    p.time = 0.0
+    p.done = false
+    p.round = 0
+    if c.i.to_u64() < s.reels.len() { p.shot = s.order[s.reels[c.i.to_u64()].from.to_u64()] }
+}
+/// Go on by `dt` seconds. Returns the bits of the events that came, see `Sheet.mark`. The event of the first picture comes when the clip
+/// has started or starts again.
+pub fn Sprite.step(mut p: Sprite, s: Sheet, dt: f32) -> u32 {
+    let i = p.clip.i.to_u64()
+    if p.done || i >= s.reels.len() || !(p.speed * dt > 0.0) { return 0 }
+    let from = s.reels[i].from.to_u64()
+    let (n, long, repeat, rounds) = (s.reels[i].n.to_u64(), s.reels[i].long, s.reels[i].repeat, s.reels[i].rounds)
+    let was = p.time
+    let first = was == 0.0
+    let t = was + p.speed * dt
+    let events: u32 = 0
+    let turned = t >= long
+    if turned {
+        let last_round = repeat is .Once || (rounds > 0 && p.round + 1 >= rounds)
+        if last_round {
+            t = long
+            p.done = true
+        } else {
+            // A very long frame can hold many rounds.
+            let k = std.f32.floor(t / long)
+            t -= k * long
+            if !(t >= 0.0 && t < long) { t = 0.0 }
+            p.round += std.f32.min(k, 1000000.0).to_u32()
+            if rounds > 0 && p.round >= rounds { t = long; p.done = true }
+            if p.round > 4000000 { p.round = 0 }
+        }
+    }
+    p.time = t
+    // The place of the picture: most clips have few pictures, so look at one after another.
+    let at: u64 = 0
+    while at + 1 < n && s.until[from + at] <= t { at += 1 }
+    p.shot = s.order[from + at]
+    if s.cues.len() > 0 {
+        for c in s.cues {
+            if c.reel.to_u64() != i { continue }
+            let k = c.at.to_u64()
+            let start = if k == 0 { 0.0 } else { s.until[from + k - 1] }
+            let came = if turned && !p.done { start > was || start <= t } else { start > was && start <= t }
+            if came || (first && start == 0.0) { events |= c.bit }
+        }
+    }
+    events
+}
+/// The picture that the sprite shows now, for `Game.place` and `Bunch.add`.
+@inline
+pub fn Sprite.picture(p: Sprite, s: Sheet) -> Image { s.shots[p.shot.to_u64()].image }
+/// The number of that picture in the sheet.
+pub fn Sprite.number(p: Sprite) -> u32 { p.shot }
+/// A rectangle that the artist named, for the picture of now: x, y, width and height from the anchor of the sprite.
+pub fn Sprite.slice(p: Sprite, s: Sheet, name: str) -> Option<(f32, f32, f32, f32)> {
+    let key = hash_of(name, 9)
+    let found: Option<Slice> = .None
+    for b in s.boxes { if b.name == key && b.shot <= p.shot { found = .Some(b) } }
+    if found is .Some(b) && b.w > 0.0 { return .Some((if p.mirror { 0.0 - b.x - b.w } else { b.x }, b.y, b.w, b.h)) }
+    .None
+}
+/// Draw a sprite. Its anchor goes to the point.
+@inline
+pub fn Game.sprite(mut g: Game, s: Sheet, p: Sprite, x: f32, y: f32) needs { Host } {
+    let i = s.shots[p.shot.to_u64()].image
+    if p.mirror { g.place(i, Place { x, y, sx: -1.0 }) } else { g.image(i, x, y) }
+}
+
+// Sheets from files.
+
+/// Read the file that Aseprite writes for a sheet, and the image that it names. Tags become clips, and slices become named rectangles. A slice
+/// with a pivot sets the anchor. The text that the artist gave to a cel is the name of an event.
+pub fn Game.load_sheet(mut g: Game, path: str) -> Sheet needs { Host } fails { Error } {
+    let bytes = read_file(path)?
+    let name = sheet_image(bytes, path)?
+    if name.len() == 0 { fail .BadFile { path: path.clone() } }
+    let i = g.load_image(beside(path, name))?
+    sheet_of(bytes, i, path)?
+}
+/// The same with the text of the file and an image that the game has.
+pub fn read_sheet(text: str, i: Image) -> Option<Sheet> { try { .Some(sheet_of(std.bytes.of_str(text), i, "")?) } catch { _ => .None } }
+
+/// The path of a file that another file names.
+fn beside(path: str, name: str) -> str {
+    let end: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { end = i + 1 } }
+    // Programs on other systems write the other stroke.
+    let n = name.replace("\\", "/")
+    let base = path[0..end].clone()
+    // `../` goes up one folder.
+    let from: u64 = 0
+    while from + 3 <= n.len() && n[from..from + 3].eq("../") && base.len() > 1 && !base.ends_with("../") {
+        let k = base.len() - 1
+        while k > 0 && base.byte(k - 1) != '/' { k -= 1 }
+        base = base[0..k].clone()
+        from += 3
+    }
+    "${base}${n[from..n.len()]}"
+}
+// One look into a file. What is not there, or has the wrong kind, is the last argument.
+
+fn number_at(n: std.json.DocNode, key: str, other: f32) -> f32 {
+    if n.get(key) is .Some(v) { if v.as_f64() is .Some(x) { return if x > -16777216.0 && x < 16777216.0 { x.to_f32() } else { other } } }
+    other
+}
+fn count_at(n: std.json.DocNode, key: str, other: u32) -> u32 {
+    if n.get(key) is .Some(v) { if v.as_u64() is .Some(x) { return if x <= 0xFFFFFFFF { x.to_u32() } else { other } } }
+    other
+}
+fn text_at(n: std.json.DocNode, key: str) -> str {
+    if n.get(key) is .Some(v) { if v.as_str() is .Some(s) { return s } }
+    ""
+}
+fn zone_at(n: std.json.DocNode, key: str) -> Option<Zone> {
+    if n.get(key) is .Some(z) { if z.is_object() { return .Some(Zone { x: number_at(z, "x", 0.0), y: number_at(z, "y", 0.0), w: std.f32.max(number_at(z, "w", 0.0), 0.0), h: std.f32.max(number_at(z, "h", 0.0), 0.0) }) } }
+    .None
+}
+
+fn json_of(bytes: [u8], path: str) -> std.json.Doc fails { Error } { try { std.json.Doc.parse_bytes(bytes)? } catch { _ => fail .BadFile { path: path.clone() } } }
+fn sheet_image(bytes: [u8], path: str) -> str fails { Error } {
+    let d = json_of(bytes, path)?
+    if d.root().get("meta") is .Some(m) { text_at(m, "image") } else { "" }
+}
+/// One picture of the file.
+fn shot_of(f: std.json.DocNode, i: Image) -> Shot {
+    let whole = Zone { x: 0.0, y: 0.0, w: i.w, h: i.h }
+    let z = (zone_at(f, "frame") ?? whole).both(whole)
+    let from = zone_at(f, "spriteSourceSize") ?? Zone { x: 0.0, y: 0.0, ..z }
+    let size = zone_at(f, "sourceSize") ?? Zone { w: z.w, h: z.h, ..from }
+    let ms = number_at(f, "duration", 100.0)
+    let s = Shot { image: i.part(z.x, z.y, z.w, z.h), time: std.f32.max(ms, 1.0) * 0.001, x: from.x, y: from.y, w: size.w, h: size.h }
+    s.pin(s.w * 0.5, s.h * 0.5)
+    s
+}
+fn sheet_of(bytes: [u8], i: Image, path: str) -> Sheet fails { Error } {
+    let d = json_of(bytes, path)?
+    let s = Sheet { shots: [], order: [], until: [], reels: [], cues: [], cue_names: [], boxes: [] }
+    // The pictures are a list, or fields with the names of files.
+    if d.root().get("frames") is .Some(all) {
+        if all.is_array() {
+            let e = all.elems()
+            while e.next(all) is .Some(f) { s.shots.push(shot_of(f, i)) }
+        } else {
+            let e = all.fields()
+            while e.next(all) is .Some(f) { s.shots.push(shot_of(f.value, i)) }
+        }
+    }
+    if s.shots.len() == 0 { fail .BadFile { path: path.clone() } }
+    let n = s.shots.len()
+    let .Some(m) = d.root().get("meta") else {
+        let _ = s.add_reel("all", every(n), .None, .Always, 0)
+        return s
+    }
+    if m.get("frameTags") is .Some(tags) {
+        let e = tags.elems()
+        while e.next(tags) is .Some(t) {
+            let from = least(count_at(t, "from", 0).to_u64(), n - 1)
+            let to = least(count_at(t, "to", 0).to_u64(), n - 1)
+            if to < from { continue }
+            let way = text_at(t, "direction")
+            let rounds = std.num.parse_u32(text_at(t, "repeat")) ?? 0
+            let all: Vec<u32> = []
+            for k in from..to + 1 { all.push(k.to_u32()) }
+            if way.starts_with("reverse") || way.eq("pingpong_reverse") { all.reverse() }
+            let both = way.starts_with("pingpong")
+            if both && rounds > 0 {
+                // Each way counts as one round. So write down all of them.
+                let one = all.clone()
+                for r in 1..std.num.min(rounds, 64) {
+                    for k in 1..one.len() { all.push(if r % 2 == 1 { one[one.len() - 1 - k] } else { one[k] }) }
+                }
+            }
+            let _ = s.add_reel(text_at(t, "name"), all, .None, if rounds == 1 || (both && rounds > 0) { .Once } else if both { .BackAndForth } else { .Always }, if both { 0 } else { rounds })
+        }
+    }
+    if s.reels.len() == 0 { let _ = s.add_reel("all", every(n), .None, .Always, 0) }
+    // Pivots and named rectangles hold from their picture on, until the next one.
+    if m.get("slices") is .Some(all) {
+        let pins: Vec<(f32, f32)> = []
+        for k in s.shots { pins.push((k.w * 0.5, k.h * 0.5)) }
+        let e = all.elems()
+        while e.next(all) is .Some(t) {
+            let .Some(keys) = t.get("keys") else { continue }
+            let q = keys.elems()
+            while q.next(keys) is .Some(k) {
+                let (.Some(b), .Some(p)) = (zone_at(k, "bounds"), zone_at(k, "pivot")) else { continue }
+                for f in least(count_at(k, "frame", 0).to_u64(), n)..n { pins[f] = (b.x + p.x, b.y + p.y) }
+            }
+        }
+        for k in 0..n { s.shots[k].pin(pins[k].0, pins[k].1) }
+        let e = all.elems()
+        while e.next(all) is .Some(t) {
+            let .Some(keys) = t.get("keys") else { continue }
+            let name = hash_of(text_at(t, "name"), 9)
+            let q = keys.elems()
+            while q.next(keys) is .Some(k) {
+                let .Some(b) = zone_at(k, "bounds") else { continue }
+                let last = (0.0f32 / 0.0, 0.0f32)
+                for f in least(count_at(k, "frame", 0).to_u64(), n)..n {
+                    if pins[f] == last { continue }
+                    last = pins[f]
+                    s.boxes.push(Slice { name, shot: f.to_u32(), x: b.x - last.0, y: b.y - last.1, w: b.w, h: b.h })
+                }
+            }
+        }
+    }
+    if m.get("layers") is .Some(all) {
+        let e = all.elems()
+        while e.next(all) is .Some(l) {
+            let .Some(cels) = l.get("cels") else { continue }
+            let q = cels.elems()
+            while q.next(cels) is .Some(c) {
+                let name = text_at(c, "data")
+                if name.len() == 0 { continue }
+                let shot = count_at(c, "frame", 0xFFFFFFFF)
+                for r in 0..s.reels.len() {
+                    for k in 0..s.reels[r].n { if s.order[(s.reels[r].from + k).to_u64()] == shot { let _ = s.mark(ClipId { i: r.to_u32() }, k, name) } }
+                }
+            }
+        }
+    }
+    s
+}
+fn every(n: u64) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for i in 0..n { all.push(i.to_u32()) }
+    all
+}
+
+// Movement.
+
+/// How a movement begins and ends. `at` gives the way from 0 to 1.
+@derive(Copy, Eq)
+pub enum Ease {
+    /// The same speed all the time.
+    Line
+    /// It begins slowly.
+    In
+    /// It ends slowly. Good for most things that come into the picture.
+    Out
+    /// It begins and ends slowly.
+    InOut
+    /// It goes a little too far, and comes back.
+    Back
+    /// It jumps like a ball at the end.
+    Bounce
+    /// It swings like rubber at the end.
+    Rubber
+}
+/// Where a movement is at the time `t`, from 0 to 1.
+pub fn Ease.at(e: Ease, t: f32) -> f32 {
+    if !(t > 0.0) { return 0.0 }
+    if t >= 1.0 { return 1.0 }
+    let u = 1.0 - t
+    match e {
+        .Line => t
+        .In => t * t * t
+        .Out => 1.0 - u * u * u
+        .InOut => if t < 0.5 { 4.0 * t * t * t } else { 1.0 - 4.0 * u * u * u }
+        .Back => 1.0 - u * u * (2.70158 * u - 1.70158)
+        .Bounce => {
+            let (k, t) = if t < 0.36363637 { (0.0f32, t) } else if t < 0.72727275 { (0.75f32, t - 0.54545456) } else if t < 0.90909094 { (0.9375f32, t - 0.8181818) } else { (0.984375f32, t - 0.95454544) }
+            k + 7.5625 * t * t
+        }
+        .Rubber => 1.0 - std.f32.exp(-6.9 * t) * std.f32.cos(t * 14.137167) * (1.0 - t * t * t)
+    }
+}
+/// A number between `a` and `b`, at `t` from 0 to 1.
+@inline
+pub fn between(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// A movement from one number to another in a time.
+@derive(Copy)
+pub struct Tween {
+    from: f32
+    to: f32
+    seconds: f32
+    ease: Ease
+    /// How long it goes already.
+    time: f32
+}
+/// A movement that starts now.
+pub fn Tween.new(from: f32, to: f32, seconds: f32, e: Ease) -> Tween { Tween { from, to, seconds, ease: e, time: 0.0 } }
+/// Go on by `dt` seconds. Returns where it is.
+pub fn Tween.step(mut t: Tween, dt: f32) -> f32 {
+    if dt > 0.0 { t.time = std.f32.min(t.time + dt, std.f32.max(t.seconds, 0.0)) }
+    t.now()
+}
+/// Where it is.
+pub fn Tween.now(t: Tween) -> f32 { if t.done() { t.to } else { between(t.from, t.to, t.ease.at(t.time / t.seconds)) } }
+/// Whether it is at its end.
+pub fn Tween.done(t: Tween) -> bool { !(t.time < t.seconds) }
+/// Go to another number from where it is now.
+pub fn Tween.turn(mut t: Tween, to: f32) { t = Tween { from: t.now(), to, time: 0.0, ..t } }
+
+/// A number that follows its goal like a weight on a spring: a camera, a needle, a button that somebody pressed.
+@derive(Copy)
+pub struct Spring {
+    at: f32
+    goal: f32
+    speed: f32
+    /// How often it would swing in a second. More is quicker.
+    quick: f32
+    /// 1 goes to the goal without swinging. Less swings, and 0 never stops.
+    calm: f32
+}
+/// A spring at rest at this number.
+pub fn Spring.new(at: f32, quick: f32, calm: f32) -> Spring { Spring { at, goal: at, speed: 0.0, quick, calm } }
+/// Go on by `dt` seconds. Returns where it is. Every `dt` gives the same way: a slow computer sees no other movement.
+pub fn Spring.step(mut s: Spring, dt: f32) -> f32 {
+    if !(dt > 0.0) || !(s.quick > 0.0) { return s.at }
+    // This is the exact answer, not a small step. So a long frame does no harm.
+    let w = s.quick * 6.2831855
+    let z = std.f32.max(s.calm, 0.0)
+    let x = s.at - s.goal
+    let v = s.speed
+    if z < 0.9999 {
+        let e = std.f32.exp(-z * w * dt)
+        let f = w * std.f32.sqrt(1.0 - z * z)
+        let (c, n) = (std.f32.cos(f * dt), std.f32.sin(f * dt))
+        let b = (v + z * w * x) / f
+        s.at = s.goal + e * (x * c + b * n)
+        s.speed = e * ((b * f - z * w * x) * c - (x * f + z * w * b) * n)
+    } else if z < 1.0001 {
+        let e = std.f32.exp(-w * dt)
+        let b = v + w * x
+        s.at = s.goal + e * (x + b * dt)
+        s.speed = e * (v - w * b * dt)
+    } else {
+        let r = std.f32.sqrt(z * z - 1.0)
+        let (p, q) = (-w * (z - r), -w * (z + r))
+        let a = (v - q * x) / (p - q)
+        let b = x - a
+        let (ep, eq_) = (std.f32.exp(p * dt), std.f32.exp(q * dt))
+        s.at = s.goal + a * ep + b * eq_
+        s.speed = a * p * ep + b * q * eq_
+    }
+    s.at
+}
+/// Whether it stands at its goal, as near as `near`.
+pub fn Spring.rests(s: Spring, near: f32) -> bool { std.f32.abs(s.at - s.goal) <= near && std.f32.abs(s.speed) <= near * s.quick }
+
+/// Go from `at` to `goal`, by at most `step`: `x = b2d.toward(x, 100.0, 40.0 * g.dt())`.
+@inline
+pub fn toward(at: f32, goal: f32, step: f32) -> f32 {
+    let d = goal - at
+    if std.f32.abs(d) <= step { goal } else if d > 0.0 { at + step } else { at - step }
+}
+/// Go softly from `at` to `goal`: quick when it is far away, slow when it is near. After `half` seconds, half of the way is left. It looks the
+/// same at every number of frames in a second.
+@inline
+pub fn follow(at: f32, goal: f32, half: f32, dt: f32) -> f32 { if half > 0.0 { goal + (at - goal) * std.f32.exp(-0.6931472 * dt / half) } else { goal } }
+/// The short way from one angle to another, in radians: from -pi to pi.
+pub fn turn_between(from: f32, to: f32) -> f32 {
+    let d = (to - from) % 6.2831855
+    if d > 3.1415927 { d - 6.2831855 } else if d < -3.1415927 { d + 6.2831855 } else { d }
+}
+
+// Tests.
+
+fn a_picture(w: f32, h: f32) -> Image { Image { t: Texture { id: 1, w, h }, anchor: CORNER, q0: 0, q1: 0, w, h, ox: 0.0, oy: 0.0, x: 0.0, y: 0.0 } }
+
+test "clips play forward, back and once" {
+    let s = Sheet.new(a_picture(64.0, 32.0), 16.0, 16.0)
+    assert s.len() == 8
+    let walk = s.add("walk", 0, 3, 0.1, .Always)
+    let jump = s.add("jump", 6, 4, 0.1, .Once)
+    let breathe = s.add("breathe", 0, 2, 0.1, .BackAndForth)
+    let step = s.mark(walk, 1, "step")
+    let land = s.mark(walk, 0, "land")
+    assert step == 1 && land == 2 && s.mark(jump, 2, "step") == 1 && s.event("no") == 0
+    assert s.find("jump") is .Some(j) && s.find("fly") is .None
+    let p = s.sprite(walk)
+    let seen: Vec<u32> = []
+    let events: Vec<u32> = []
+    for _ in 0..9u32 {
+        events.push(p.step(s, 0.05001))
+        seen.push(p.number())
+    }
+    assert seen == [0, 1, 1, 2, 2, 3, 3, 0, 0]
+    assert events == [2, 1, 0, 0, 0, 0, 0, 2, 0]
+    // To play the same clip does nothing.
+    p.play(s, walk)
+    assert p.time > 0.0
+    p.play(s, jump)
+    assert p.number() == 6 && !p.done
+    assert p.step(s, 0.25) == 1 && p.number() == 4 && !p.done
+    assert p.step(s, 5.0) == 0 && p.done && p.number() == 4 && p.step(s, 1.0) == 0
+    p.play(s, breathe)
+    seen.clear()
+    for _ in 0..7u32 { let _ = p.step(s, 0.1001); seen.push(p.number()) }
+    assert seen == [1, 2, 1, 0, 1, 2, 1]
+    // A long frame, and times that are no times.
+    let _ = p.step(s, 1000000.0)
+    let _ = p.step(s, 0.0 / 0.0)
+    let _ = p.step(s, -1.0)
+    assert p.number() < 3
+    p.play(s, ClipId { i: 77 })
+    assert p.step(s, 1.0) == 0
+    s.set_time(walk, 1, 0.5)
+    assert std.f32.abs(s.length(walk) - 0.8) < 0.0001
+}
+test "a sheet without pictures still has one" {
+    let s = Sheet.new(a_picture(8.0, 8.0), 100.0, 0.0)
+    let c = s.add_list("x", [], 0.0, .Always)
+    let p = s.sprite(c)
+    let _ = p.step(s, 0.5)
+    assert s.len() == 1 && p.number() == 0 && s.picture(99).w == 8.0
+}
+const HERO: str = """
+{ "frames": {
+   "hero 0.aseprite": { "frame": { "x": 0, "y": 0, "w": 10, "h": 20 }, "rotated": false, "trimmed": true, "spriteSourceSize": { "x": 11, "y": 12, "w": 10, "h": 20 }, "sourceSize": { "w": 32, "h": 32 }, "duration": 100 },
+   "hero 1.aseprite": { "frame": { "x": 10, "y": 0, "w": 12, "h": 20 }, "rotated": false, "trimmed": true, "spriteSourceSize": { "x": 10, "y": 12, "w": 12, "h": 20 }, "sourceSize": { "w": 32, "h": 32 }, "duration": 250 },
+   "hero 2.aseprite": { "frame": { "x": 22, "y": 0, "w": 32, "h": 32 }, "rotated": false, "trimmed": false, "spriteSourceSize": { "x": 0, "y": 0, "w": 32, "h": 32 }, "sourceSize": { "w": 32, "h": 32 }, "duration": 50 }
+ },
+ "meta": { "app": "x", "image": "hero.png", "format": "RGBA8888", "size": { "w": 64, "h": 32 }, "scale": "1",
+  "frameTags": [
+   { "name": "stand", "from": 0, "to": 1, "direction": "forward", "color": "#000000ff" },
+   { "name": "hit", "from": 0, "to": 2, "direction": "reverse", "repeat": "1" },
+   { "name": "twice", "from": 0, "to": 2, "direction": "pingpong", "repeat": "2" },
+   { "name": "swing", "from": 0, "to": 2, "direction": "pingpong" }
+  ],
+  "layers": [ { "name": "body", "opacity": 255, "blendMode": "normal", "cels": [ { "frame": 1, "data": "swish" } ] } ],
+  "slices": [ { "name": "feet", "color": "#0000ffff", "keys": [ { "frame": 0, "bounds": { "x": 8, "y": 10, "w": 16, "h": 22 }, "pivot": { "x": 8, "y": 22 } } ] } ]
+ } }
+"""
+test "a file of Aseprite" {
+    let .Some(s) = read_sheet(HERO, a_picture(64.0, 32.0)) else { assert false; return }
+    assert s.names() == ["stand", "hit", "twice", "swing"]
+    let stand = s.find("stand") ?? ClipId { i: 9 }
+    assert std.f32.abs(s.length(stand) - 0.35) < 0.0001
+    let p = s.sprite(stand)
+    assert s.event("swish") == 1 && p.step(s, 0.12) == 1 && p.number() == 1
+    // The pivot is at (16, 32) of the whole picture. The border that is gone does not move it.
+    let i = p.picture(s)
+    assert i.w == 12.0 && std.f32.abs(i.ox - 6.0) < 0.001 && std.f32.abs(i.oy - 20.0) < 0.001
+    assert p.slice(s, "feet") is .Some((x, y, w, h)) && x == -8.0 && y == -22.0 && w == 16.0 && h == 22.0
+    assert p.slice(s, "head") is .None
+    let hit = s.sprite(s.find("hit") ?? stand)
+    assert hit.number() == 2
+    let _ = hit.step(s, 9.0)
+    assert hit.done && hit.number() == 0
+    let twice = s.sprite(s.find("twice") ?? stand)
+    let _ = twice.step(s, 9.0)
+    assert twice.done && twice.number() == 0
+}
+test "broken files are no sheets" {
+    let i = a_picture(64.0, 32.0)
+    for t in ["", "{", "[]", "{}", "{\"frames\":[]}", "{\"frames\":3,\"meta\":[]}", "{\"frames\":{},\"meta\":{}}"] { assert read_sheet(t, i) is .None }
+    // Strange numbers, but pictures: it stays inside the image.
+    let t = "{\"frames\":[{\"frame\":{\"x\":-5,\"y\":1e300,\"w\":1e9,\"h\":-4},\"duration\":-1},{}],\"meta\":{\"frameTags\":[{\"name\":\"a\",\"from\":7,\"to\":99999999999},{\"from\":1,\"to\":0},4],\"slices\":[{\"keys\":[{\"frame\":88}]},{}],\"layers\":[{\"cels\":[{\"frame\":1,\"data\":\"x\"}]}]}}"
+    let .Some(s) = read_sheet(t, i) else { assert false; return }
+    let p = s.sprite(s.find("a") ?? ClipId { i: 0 })
+    let _ = p.step(s, 0.05)
+    for k in 0..s.len() { let q = s.picture(k); assert q.x >= 0.0 && q.y >= 0.0 && q.x + q.w <= 64.0 && q.y + q.h <= 32.0 }
+    assert beside("art/hero.json", "hero.png").eq("art/hero.png") && beside("a/b/c.json", "..\\d.png").eq("a/d.png") && beside("c.json", "../d.png").eq("../d.png")
+}
+test "movement comes to its goal" {
+    for e in [Ease.Line, .In, .Out, .InOut, .Back, .Bounce, .Rubber] {
+        assert e.at(0.0) == 0.0 && e.at(1.0) == 1.0 && e.at(-3.0) == 0.0 && e.at(9.0) == 1.0 && e.at(0.0 / 0.0) == 0.0
+        // No jump on the way.
+        let was: f32 = 0.0
+        for i in 0..1001u32 {
+            let v = e.at(i.to_f32() * 0.001)
+            assert std.f32.abs(v - was) < 0.03 && v > -0.4 && v < 1.4
+            was = v
+        }
+    }
+    let t = Tween.new(10.0, 20.0, 2.0, .Line)
+    assert t.step(1.0) == 15.0 && !t.done() && t.step(5.0) == 20.0 && t.done()
+    t.turn(0.0)
+    assert t.now() == 20.0 && t.step(1.0) == 10.0
+    assert Tween.new(1.0, 2.0, 0.0, .In).now() == 2.0
+    assert toward(1.0, 5.0, 2.0) == 3.0 && toward(4.0, 5.0, 2.0) == 5.0 && toward(5.0, 1.0, 2.0) == 3.0
+    assert std.f32.abs(follow(0.0, 8.0, 0.5, 0.5) - 4.0) < 0.001 && follow(1.0, 8.0, 0.0, 0.1) == 8.0
+    assert std.f32.abs(turn_between(3.0, -3.0) - 0.2831855) < 0.0001 && std.f32.abs(turn_between(0.1, 12.6664) - 0.0000294) < 0.0001
+}
+test "a spring moves the same with long and short frames" {
+    for calm in [0.0f32, 0.3, 1.0, 2.5] {
+        let a = Spring.new(0.0, 2.0, calm)
+        a.goal = 10.0
+        a.speed = 5.0
+        let b = a
+        for _ in 0..200u32 { let _ = a.step(0.005) }
+        let _ = b.step(1.0)
+        assert std.f32.abs(a.at - b.at) < 0.02 && std.f32.abs(a.speed - b.speed) < 0.2
+        if calm > 0.0 { let _ = b.step(100.0); assert b.rests(0.001) }
+    }
+    let s = Spring.new(3.0, 0.0, 1.0)
+    s.goal = 9.0
+    assert s.step(1.0) == 3.0 && s.step(-1.0) == 3.0
+}

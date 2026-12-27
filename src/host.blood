@@ -42,6 +42,8 @@ pub shareable extern service Gl {
     fn bind_texture(kind: u32, t: u32) = "glBindTexture"
     fn tex_storage(kind: u32, l: i32, f: u32, w: i32, h: i32) = "glTexStorage2D"
     fn tex_sub(kind: u32, l: i32, x: i32, y: i32, w: i32, h: i32, f: u32, k: u32, @ptr p: [u8]) = "glTexSubImage2D"
+    fn tex_floats(kind: u32, l: i32, x: i32, y: i32, w: i32, h: i32, f: u32, k: u32, @ptr p: [f32]) = "glTexSubImage2D"
+    fn tex_shorts(kind: u32, l: i32, x: i32, y: i32, w: i32, h: i32, f: u32, k: u32, @ptr p: [u16]) = "glTexSubImage2D"
     fn tex_param(kind: u32, p: u32, v: i32) = "glTexParameteri"
     fn tex_mips(kind: u32) = "glGenerateMipmap"
     fn new_fbos(n: i32, mut f: u32) = "glGenFramebuffers"
@@ -213,6 +215,14 @@ pub shareable extern service Shim {
     fn loop_end(v: u64) = "b2d_loop_end"
     fn pan(@ptr mut to: [i16], @ptr from: [i16], n: u64, left: f32, right: f32) = "b2d_pan"
     fn poll(mut e: Event) -> bool = "b2d_poll"
+    fn clipboard(mut to: [u8]) -> u64 = "b2d_clipboard"
+    fn type_at(window: u64, x: i32, y: i32, w: i32, h: i32) = "b2d_type_at"
+    fn act_frame() = "b2d_act_frame"
+    fn key_name(code: u32, mut to: [u8]) -> u64 = "b2d_key_name"
+    fn pad_kind(id: u32) -> u32 = "b2d_pad_kind"
+    // In `native/night.c`.
+    fn lamp_row(l: LampAt, walls: [Edge], squares: Squares, starts: [u32], list: [u32], mut seen: [u32], moving: [Edge], mut row: [u16]) -> u32 = "b2d_lamp_row"
+    fn act(mut e: Event, w: i32, h: i32) -> bool = "b2d_act"
 }
 
 /// Box2D, in `native/physics.c`.
@@ -338,6 +348,8 @@ pub enum Error {
     BadModel { path: str, why: str }
     /// The system gives no way to the network: the number of its reason.
     NoNetwork { number: i32 }
+    /// The map cannot be used, and why.
+    BadMap { path: str, why: str }
     /// The shader has a mistake: the message of the graphics driver.
     BadShader { why: str }
 }

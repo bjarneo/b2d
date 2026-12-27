@@ -515,6 +515,925 @@ fn Game.fingers(g: Game) -> Vec<Finger>
 fn Game.safe_area(g: Game) -> (f32, f32, f32, f32)
 ```
 
+## Animation and movement
+
+```text
+/// What a clip does at its end.
+enum Repeat {
+    /// It starts again: walking, a flame.
+    Always
+    /// It stays on its last picture: a jump, an explosion.
+    Once
+    /// Forward, then backward, and so on: breathing.
+    BackAndForth
+}
+
+/// An image with many pictures, and the clips in it. Many sprites share one sheet.
+struct Sheet { .. }
+
+/// A clip of a sheet.
+struct ClipId { .. }
+
+/// One figure that plays the clips of a sheet. It is small, so a game can have many.
+struct Sprite {
+    /// The clip that plays.
+    clip: ClipId
+    /// How far the clip is, in seconds.
+    time: f32
+    /// 1 is the speed of the artist, 2 is twice as quick, 0 stands still.
+    speed: f32
+    /// Look to the other side.
+    mirror: bool
+    /// The clip came to its end, or its last round did.
+    done: bool
+}
+
+/// A sheet from an image with pictures of the same size, row by row. The anchor of each picture is its middle: `anchored` changes it.
+fn Sheet.new(i: Image, w: f32, h: f32) -> Sheet
+
+/// Place and turn all pictures by another point: (0.5, 1) is the middle of the feet.
+fn Sheet.anchored(mut s: Sheet, x: f32, y: f32)
+
+/// How many pictures there are.
+fn Sheet.len(s: Sheet) -> u32
+
+/// One picture of the sheet.
+fn Sheet.picture(s: Sheet, n: u32) -> Image
+
+/// Make a clip of the pictures from `from` up to and with `to`, each one so many seconds. If `to` is lower, it plays backward.
+fn Sheet.add(mut s: Sheet, name: str, from: u32, to: u32, seconds: f32, r: Repeat) -> ClipId
+
+/// Make a clip of these pictures, in this order.
+fn Sheet.add_list(mut s: Sheet, name: str, all: [u32], seconds: f32, r: Repeat) -> ClipId
+
+/// Give one picture of a clip its own time. `at` counts from 0 in the clip.
+fn Sheet.set_time(mut s: Sheet, c: ClipId, at: u32, seconds: f32)
+
+/// The clip with this name. Ask one time and keep the answer: this call compares text.
+fn Sheet.find(s: Sheet, name: str) -> Option<ClipId>
+
+/// The names of all clips.
+fn Sheet.names(s: Sheet) -> Vec<str>
+
+/// How long a clip takes, in seconds.
+fn Sheet.length(s: Sheet, c: ClipId) -> f32
+
+/// Something happens at a picture of a clip: a step, a hit. Returns the bit that `Sprite.step` has when it comes. The same name has the same
+/// bit in all clips. A sheet can have 32 names.
+fn Sheet.mark(mut s: Sheet, c: ClipId, at: u32, name: str) -> u32
+
+/// The bit of an event with this name, or 0 if there is none.
+fn Sheet.event(s: Sheet, name: str) -> u32
+
+/// A sprite that plays this clip.
+fn Sheet.sprite(s: Sheet, c: ClipId) -> Sprite
+
+/// Play a clip. If it plays already, it goes on, so call this in each frame.
+fn Sprite.play(mut p: Sprite, s: Sheet, c: ClipId)
+
+/// Play a clip from its start.
+fn Sprite.start(mut p: Sprite, s: Sheet, c: ClipId)
+
+/// Go on by `dt` seconds. Returns the bits of the events that came, see `Sheet.mark`. The event of the first picture comes when the clip
+/// has started or starts again.
+fn Sprite.step(mut p: Sprite, s: Sheet, dt: f32) -> u32
+
+/// The picture that the sprite shows now, for `Game.place` and `Bunch.add`.
+fn Sprite.picture(p: Sprite, s: Sheet) -> Image
+
+/// The number of that picture in the sheet.
+fn Sprite.number(p: Sprite) -> u32
+
+/// A rectangle that the artist named, for the picture of now: x, y, width and height from the anchor of the sprite.
+fn Sprite.slice(p: Sprite, s: Sheet, name: str) -> Option<(f32, f32, f32, f32)>
+
+/// Draw a sprite. Its anchor goes to the point.
+fn Game.sprite(mut g: Game, s: Sheet, p: Sprite, x: f32, y: f32)
+
+/// Read the file that Aseprite writes for a sheet, and the image that it names. Tags become clips, and slices become named rectangles. A slice
+/// with a pivot sets the anchor. The text that the artist gave to a cel is the name of an event.
+fn Game.load_sheet(mut g: Game, path: str) -> Sheet fails
+
+/// The same with the text of the file and an image that the game has.
+fn read_sheet(text: str, i: Image) -> Option<Sheet>
+
+/// How a movement begins and ends. `at` gives the way from 0 to 1.
+enum Ease {
+    /// The same speed all the time.
+    Line
+    /// It begins slowly.
+    In
+    /// It ends slowly. Good for most things that come into the picture.
+    Out
+    /// It begins and ends slowly.
+    InOut
+    /// It goes a little too far, and comes back.
+    Back
+    /// It jumps like a ball at the end.
+    Bounce
+    /// It swings like rubber at the end.
+    Rubber
+}
+
+/// Where a movement is at the time `t`, from 0 to 1.
+fn Ease.at(e: Ease, t: f32) -> f32
+
+/// A number between `a` and `b`, at `t` from 0 to 1.
+fn between(a: f32, b: f32, t: f32) -> f32
+
+/// A movement from one number to another in a time.
+struct Tween {
+    from: f32
+    to: f32
+    seconds: f32
+    ease: Ease
+    /// How long it goes already.
+    time: f32
+}
+
+/// A movement that starts now.
+fn Tween.new(from: f32, to: f32, seconds: f32, e: Ease) -> Tween
+
+/// Go on by `dt` seconds. Returns where it is.
+fn Tween.step(mut t: Tween, dt: f32) -> f32
+
+/// Where it is.
+fn Tween.now(t: Tween) -> f32
+
+/// Whether it is at its end.
+fn Tween.done(t: Tween) -> bool
+
+/// Go to another number from where it is now.
+fn Tween.turn(mut t: Tween, to: f32)
+
+/// A number that follows its goal like a weight on a spring: a camera, a needle, a button that somebody pressed.
+struct Spring {
+    at: f32
+    goal: f32
+    speed: f32
+    /// How often it would swing in a second. More is quicker.
+    quick: f32
+    /// 1 goes to the goal without swinging. Less swings, and 0 never stops.
+    calm: f32
+}
+
+/// A spring at rest at this number.
+fn Spring.new(at: f32, quick: f32, calm: f32) -> Spring
+
+/// Go on by `dt` seconds. Returns where it is. Every `dt` gives the same way: a slow computer sees no other movement.
+fn Spring.step(mut s: Spring, dt: f32) -> f32
+
+/// Whether it stands at its goal, as near as `near`.
+fn Spring.rests(s: Spring, near: f32) -> bool
+
+/// Go from `at` to `goal`, by at most `step`: `x = b2d.toward(x, 100.0, 40.0 * g.dt())`.
+fn toward(at: f32, goal: f32, step: f32) -> f32
+
+/// Go softly from `at` to `goal`: quick when it is far away, slow when it is near. After `half` seconds, half of the way is left. It looks the
+/// same at every number of frames in a second.
+fn follow(at: f32, goal: f32, half: f32, dt: f32) -> f32
+
+/// The short way from one angle to another, in radians: from -pi to pi.
+fn turn_between(from: f32, to: f32) -> f32
+```
+
+## Maps of tiles
+
+```text
+/// Small facts that somebody gave to a map, a layer, a tile or an object in the editor.
+struct Facts { .. }
+
+/// Whether there is a fact with this name.
+fn Facts.has(f: Facts, name: str) -> bool
+
+/// A fact as text. The field `b` of a fact `a` that has fields is `a.b`.
+fn Facts.text(f: Facts, name: str) -> Option<str>
+
+/// A fact as a number.
+fn Facts.number(f: Facts, name: str) -> Option<f32>
+
+/// Whether a fact is there and true.
+fn Facts.flag(f: Facts, name: str) -> bool
+
+/// A fact as a colour.
+fn Facts.color(f: Facts, name: str) -> Option<Color>
+
+/// The names of all facts.
+fn Facts.names(f: Facts) -> Vec<str>
+
+/// What an object on a map is.
+enum Outline {
+    Box
+    Point
+    Round
+    /// A closed line: `points` has its corners.
+    Polygon
+    /// An open line, such as a way for a guard.
+    Line
+    /// Text to read.
+    Text
+    /// A picture: `tile` is its number.
+    Picture
+}
+
+/// An object that somebody put on a map: a door, a foe, the place where the player starts.
+struct MapObject {
+    id: u32
+    name: str
+    /// The class that it has in the editor.
+    kind: str
+    /// The layer on which it is.
+    layer: u64
+    outline: Outline
+    /// Its top left. For a turned one, the point that it turns around.
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    /// Clockwise, in radians.
+    angle: f32
+    /// The corners of a line, x and y in turn, on the map.
+    points: Vec<f32>
+    text: str
+    tile: u32
+    visible: bool
+    facts: Facts
+}
+
+/// The middle of an object.
+fn MapObject.middle(o: MapObject) -> (f32, f32)
+
+/// What a layer has.
+enum LayerKind { Tiles, Objects, Picture }
+
+/// One layer of a map.
+struct MapLayer {
+    name: str
+    /// The class that it has in the editor.
+    class: str
+    kind: LayerKind
+    visible: bool
+    /// It tints the layer. Change `color.a` to fade a roof when the player goes in.
+    color: Color
+    /// How far it is moved, in pixels.
+    x: f32
+    y: f32
+    /// How quickly it goes by when the camera moves: 0.5 is far away, 0 goes with the camera, and more than 1 is near.
+    near_x: f32
+    near_y: f32
+    facts: Facts
+    // Tiles: the first cell, and how many there are.
+}
+
+/// A map: its layers, its objects and its tiles.
+struct TileMap {
+    /// How many cells there are. A map without an end has as many as somebody painted.
+    w: u32
+    h: u32
+    /// The first cell. It is less than 0 only on maps without an end.
+    left: i32
+    top: i32
+    /// The size of a cell in pixels.
+    tile_w: f32
+    tile_h: f32
+    /// The cells are diamonds.
+    diamond: bool
+    back: Option<Color>
+    layers: Vec<MapLayer>
+    objects: Vec<MapObject>
+    facts: Facts
+}
+
+/// A tile is mirrored from left to right, from top to bottom, or its sides change places.
+const TILE_MIRROR: u32 = 0x80000000
+const TILE_FLIP: u32 = 0x40000000
+const TILE_TURN: u32 = 0x20000000
+
+/// An empty map for a game that makes its own. Add tiles, then layers.
+fn TileMap.new(w: u32, h: u32, tile_w: f32, tile_h: f32) -> TileMap
+
+/// Add the pictures of a sheet, row by row. Returns the number of the first tile: the others follow it.
+fn TileMap.add_tiles(mut m: TileMap, mut g: Game, sheet: Pixels, w: u32, h: u32) -> u32
+
+/// Say that a tile stops things. `boxes` and `is_solid` use it.
+fn TileMap.set_solid(mut m: TileMap, tile: u32, solid: bool)
+
+/// Add an empty layer of tiles over the others. Returns its number.
+fn TileMap.add_layer(mut m: TileMap, name: str) -> u64
+
+/// The number of the layer with this name.
+fn TileMap.layer(m: TileMap, name: str) -> Option<u64>
+
+/// The number of the first object with this name.
+fn TileMap.object(m: TileMap, name: str) -> Option<u64>
+
+/// The numbers of all objects of this kind.
+fn TileMap.objects_of(m: TileMap, kind: str) -> Vec<u64>
+
+/// The tile in a cell of a layer. 0 is no tile. The upper bits tell how it is turned: `TILE_MIRROR`, `TILE_FLIP` and `TILE_TURN`.
+fn TileMap.tile(m: TileMap, layer: u64, x: i32, y: i32) -> u32
+
+/// Put another tile into a cell. 0 takes the tile away.
+fn TileMap.set_tile(mut m: TileMap, layer: u64, x: i32, y: i32, tile: u32)
+
+/// The class that a tile has in the editor.
+fn TileMap.tile_kind(m: TileMap, tile: u32) -> str
+
+/// The facts of a tile.
+fn TileMap.tile_facts(m: TileMap, tile: u32) -> view Facts from
+
+/// The picture of a tile, as it is without a turn.
+fn TileMap.tile_image(m: TileMap, tile: u32) -> Option<Image>
+
+/// The cell at a point of the map.
+fn TileMap.cell_at(m: TileMap, x: f32, y: f32) -> (i32, i32)
+
+/// The top left of a cell on the map. For diamonds, the top of the box around it.
+fn TileMap.place_of(m: TileMap, x: i32, y: i32) -> (f32, f32)
+
+/// Whether a cell stops things. A tile is solid when it has the fact `solid`, when its layer has it, or when the editor gave it a shape that
+/// fills it. Outside of the map nothing is solid.
+fn TileMap.is_solid(mut m: TileMap, x: i32, y: i32) -> bool
+
+/// All solid cells, joined to few large boxes: x, y, width and height on the map.
+fn TileMap.boxes(mut m: TileMap) -> Vec<(f32, f32, f32, f32)>
+
+/// Give the solid parts of the map to a world: few large boxes, and the shapes of tiles that are only partly solid. Returns the bodies.
+fn TileMap.add_to(mut m: TileMap, mut world: World, s: Solid) -> Vec<Body>
+
+/// Draw a map with the transform in use: move and scale the camera before. What is not on the screen costs nothing.
+fn Game.map(mut g: Game, mut m: TileMap)
+
+/// Draw one layer of a map. Use it to draw your figures between two layers.
+fn Game.map_layer(mut g: Game, mut m: TileMap, layer: u64)
+
+/// Give the memory of a map on the graphics card back. Do not draw it after that.
+fn Game.free_map(mut g: Game, move m: TileMap)
+
+/// Load a map of Tiled: `.tmx`, `.tmj` or `.json`, with the tilesets and the images that it names.
+fn Game.load_map(mut g: Game, path: str) -> TileMap fails
+```
+
+## Find ways
+
+```text
+/// A flat grid with walls, for finding ways. Cells can also be slow: mud, or a place with danger.
+struct Paths {
+    /// How many cells there are.
+    w: u32
+    h: u32
+    /// The first cell. It is less than 0 for a map without an end.
+    left: i32
+    top: i32
+    /// Go from corner to corner too. A figure never cuts the corner of a wall.
+    across: bool
+    /// How much room a figure needs on each side of its middle, in cells: from 0 to 0.45. Straight ways keep so far away from walls.
+    room: f32
+    // One more cell on each side, which is always a wall.
+}
+
+/// A grid without walls. It has at most 8192 by 8192 cells.
+fn Paths.new(w: u32, h: u32) -> Paths
+
+/// A grid from the walls of a map.
+fn TileMap.paths(mut m: TileMap) -> Paths
+
+/// What it costs to go over a cell: 0 is a wall, 1 is usual, and 5 is five times as slow.
+fn Paths.set(mut p: Paths, x: i32, y: i32, cost: u8)
+
+/// What it costs to go over a cell. 0 is a wall, also outside of the grid.
+fn Paths.cost(p: Paths, x: i32, y: i32) -> u8
+
+/// Whether there is any way between two cells. It costs almost nothing.
+fn Paths.joined(mut p: Paths, x0: i32, y0: i32, x1: i32, y1: i32) -> bool
+
+/// The best way from one cell to another: the cells where the figure turns, from the start to the goal. It is straight where nothing is between.
+/// It is empty when there is no way.
+fn Paths.find(mut p: Paths, x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<(i32, i32)>
+
+/// The same into a list that the game has, for many ways in each frame. Returns whether there is a way.
+fn Paths.find_to(mut p: Paths, mut out: Vec<(i32, i32)>, x0: i32, y0: i32, x1: i32, y1: i32) -> bool
+
+/// The nearest free cell that a figure can reach from here, when the goal is a wall or on an island.
+fn Paths.nearest(mut p: Paths, x0: i32, y0: i32, x1: i32, y1: i32) -> Option<(i32, i32)>
+
+/// Whether a figure can go straight from the middle of one cell to the middle of another, over cells that cost the same.
+fn Paths.sees(p: Paths, x0: i32, y0: i32, x1: i32, y1: i32) -> bool
+
+/// The way to one goal from everywhere. Make it one time, and any number of figures can follow it: each one only looks at its own cell.
+struct Flow {
+    // The next field, while it is made.
+}
+
+/// A field without a goal.
+fn Flow.new() -> Flow
+
+/// Find the ways to these goals from everywhere, at once. Each figure goes to the goal that is nearest to it.
+fn Flow.aim(mut f: Flow, p: Paths, goals: [(i32, i32)])
+
+/// Begin to find the ways, and do the rest with `work` in the next frames. Until it is done, all figures still follow the old ways.
+fn Flow.begin(mut f: Flow, p: Paths, goals: [(i32, i32)])
+
+/// Look at so many cells more. Returns whether the field is complete.
+fn Flow.work(mut f: Flow, p: Paths, cells: u64) -> bool
+
+/// Where a figure in this cell goes: a direction with the length 1. It is (0, 0) at the goal, and where there is no way.
+fn Flow.way(f: Flow, x: i32, y: i32) -> (f32, f32)
+
+/// Where a figure at this point goes, in cells: a direction with the length 1. It goes to the middle of the next cell, so it does not stay behind at
+/// a corner.
+fn Flow.steer(f: Flow, x: f32, y: f32) -> (f32, f32)
+
+/// How far it is to the goal, in cells. It is less than 0 where there is no way.
+fn Flow.far(f: Flow, x: i32, y: i32) -> f32
+
+/// How a figure walks in a world of blocks.
+struct Legs {
+    /// How many blocks high it is.
+    high: u32 = 2
+    /// So many blocks it climbs with one step. It is never more than its own height.
+    climb: u32 = 1
+    /// So many blocks it falls without harm.
+    fall: u32 = 3
+    /// How much room it needs on each side of its middle, in blocks: from 0 to 0.45.
+    room: f32 = 0.3
+}
+
+/// The solid blocks of a world, for finding ways. `x` and `z` lie flat, and `y` goes up.
+struct Blocks { .. }
+
+/// An empty world: `w` and `d` lie flat, and `h` goes up. Every figure that asks for a way has these legs. It has at most 4096 by 256 by 4095 blocks.
+fn Blocks.new(w: u32, h: u32, d: u32, legs: Legs) -> Blocks
+
+/// Ask for each block of the world whether it is solid.
+fn Blocks.fill(mut b: Blocks, solid: |u32, u32, u32| -> bool)
+
+/// Give one column as bits, from the bottom to the top: the quickest way to take over a world. A list that is too short ends with air.
+fn Blocks.set_column(mut b: Blocks, x: u32, z: u32, bits: [u64])
+
+/// A block came or went.
+fn Blocks.set(mut b: Blocks, x: i32, y: i32, z: i32, solid: bool)
+
+/// Whether a block is solid. Outside of the world there is only air.
+fn Blocks.is_solid(b: Blocks, x: i32, y: i32, z: i32) -> bool
+
+/// Whether the figure can stand with its feet in this block.
+fn Blocks.can_stand(b: Blocks, x: i32, y: i32, z: i32) -> bool
+
+/// The place where a figure at this point stands, or falls to. `.None` is outside of the world, or in the middle of rock.
+fn Blocks.floor(b: Blocks, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)>
+
+/// Whether a figure can go straight over flat ground.
+fn Blocks.sees(b: Blocks, from: (i32, i32, i32), to: (i32, i32, i32)) -> bool
+
+/// The best way for a figure: the places where it turns, climbs or falls, from the start to the goal. It is straight where the ground is flat and
+/// nothing is between. It is empty when there is no way. `most` is how many places it looks at before it gives up: 0 is all.
+fn Blocks.find(mut b: Blocks, from: (i32, i32, i32), to: (i32, i32, i32), most: u64) -> Vec<(i32, i32, i32)>
+
+/// The same into a list that the game has. Returns whether there is a way.
+fn Blocks.find_to(mut b: Blocks, mut out: Vec<(i32, i32, i32)>, from: (i32, i32, i32), to: (i32, i32, i32), most: u64) -> bool
+
+/// The way to one goal from everywhere in a world of blocks, for any number of figures.
+struct BlockFlow {
+    // The next field, while it is made.
+}
+
+/// A field without a goal.
+fn BlockFlow.new() -> BlockFlow
+
+/// Find the ways to these goals from everywhere, at once. Each figure goes to the goal that is nearest to it.
+fn BlockFlow.aim(mut f: BlockFlow, mut b: Blocks, goals: [(i32, i32, i32)])
+
+/// Begin to find the ways, and do the rest with `work` in the next frames. Until it is done, all figures still follow the old ways. The world can
+/// change in the meantime: the field sees this only when it begins again.
+fn BlockFlow.begin(mut f: BlockFlow, mut b: Blocks, goals: [(i32, i32, i32)])
+
+/// Look at so many places more. Returns whether the field is complete.
+fn BlockFlow.work(mut f: BlockFlow, places: u64) -> bool
+
+/// The next place for a figure at this point, or `.None` at the goal and where there is no way.
+fn BlockFlow.next(f: BlockFlow, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)>
+
+/// How far it is to the goal, in blocks. It is less than 0 where there is no way.
+fn BlockFlow.far(f: BlockFlow, x: i32, y: i32, z: i32) -> f32
+```
+
+## Light and dark
+
+```text
+/// A lamp, a fire, or anything else that gives light. Leave out what is fine as it is.
+struct Torch {
+    /// Where it is, in the same units as the drawing.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// Its light ends this far away.
+    reach: f32 = 200.0
+    color: Color = Color { r: 1.0, g: 0.86, b: 0.66, a: 1.0 }
+    /// How bright it is. More than 1 makes the scene brighter than its own colours.
+    power: f32 = 1.0
+    /// How large the flame is. A larger one throws softer shadows.
+    size: f32 = 6.0
+    /// The direction of a lamp that shines only to one side, clockwise in radians from the right.
+    angle: f32 = 0.0
+    /// How wide this light is, in radians. The usual value is all around.
+    wide: f32 = 6.2831855
+    /// How much it flickers, from 0 to 1. A fire has 0.3.
+    flicker: f32 = 0.0
+    /// Whether walls stop it.
+    shadows: bool = true
+}
+
+/// A dark scene: its walls, its lamps, and the colour of the dark. Draw it over the scene with `Game.night`.
+struct Night {
+    /// The light that is everywhere. Black is a cave without lamps, and white is a day.
+    dark: Color
+    /// How far light goes into a box, so that its sides can be seen. A thin wall gets no light behind it.
+    deep: f32
+    /// How much of the light itself is in the air, from 0 to 1.
+    haze: f32
+    /// How large the picture of the light is, against the window. 0.5 is the usual value, and a small chip is quicker with 0.33.
+    detail: f32
+}
+
+/// Make a dark scene. `dark` is the light that is everywhere.
+fn Game.make_night(mut g: Game, dark: Color) -> Night fails
+
+/// Light in this frame.
+fn Night.add(mut n: Night, t: Torch)
+
+/// A thin wall that stays.
+fn Night.add_wall(mut n: Night, x0: f32, y0: f32, x1: f32, y1: f32)
+
+/// A box that stays, and stops the light.
+fn Night.add_box(mut n: Night, x: f32, y: f32, w: f32, h: f32)
+
+/// Many boxes that stay, such as those of `TileMap.boxes`.
+fn Night.add_boxes(mut n: Night, all: [(f32, f32, f32, f32)])
+
+/// Take away all walls that stay.
+fn Night.clear_walls(mut n: Night)
+
+/// A thin wall for this frame only.
+fn Night.wall_now(mut n: Night, x0: f32, y0: f32, x1: f32, y1: f32)
+
+/// A box for this frame only, such as a door that opens. It turns around its middle.
+fn Night.box_now(mut n: Night, x: f32, y: f32, w: f32, h: f32, angle: f32)
+
+/// Put the dark and all lamps of this frame over what was drawn. The transform in use is the camera, so call it before `Game.pop`. Draw what
+/// glows on its own, and what belongs to the screen, after it.
+fn Game.night(mut g: Game, mut n: Night)
+
+/// Give back the memory of a night.
+fn Game.free_night(mut g: Game, move n: Night)
+```
+
+## Own keys
+
+```text
+/// One way to do something: a key, a button of the mouse, its wheel, or a part of a gamepad.
+enum Press {
+    Key(Key), Mouse(Button), WheelUp, WheelDown
+    Pad(PadButton), StickLeft(Side), StickRight(Side), StickUp(Side), StickDown(Side), Trigger(Side)
+}
+
+/// An action of `Actions`. It is small, so copy it freely.
+struct Action { .. }
+
+/// What the player can do, and with what. Make one for each player.
+struct Actions {
+    /// The gamepad of this player, from 0 to 3.
+    pad: u64
+    /// The words on the page of `keys_page`, for other languages.
+    ask_key: str
+    ask_pad: str
+    first_keys: str
+}
+
+/// No actions yet.
+fn Actions.new() -> Actions
+
+/// Add an action, with the keys and buttons that it has at first: at most two keys or mouse buttons, and two parts of a gamepad.
+fn Actions.add(mut a: Actions, name: str, how: [Press]) -> Action
+
+/// Give an action other keys and buttons, as `add` does.
+fn Actions.set(mut a: Actions, act: Action, how: [Press])
+
+/// The name of an action.
+fn Actions.name(a: Actions, act: Action) -> str
+
+/// Use the keys and buttons of the start again.
+fn Actions.reset(mut a: Actions)
+
+/// Whether the player does this now.
+fn Game.does(g: Game, a: Actions, act: Action) -> bool
+
+/// Whether the player began to do this since the last frame.
+fn Game.begins(g: Game, a: Actions, act: Action) -> bool
+
+/// Whether the player stopped doing this since the last frame.
+fn Game.ends(g: Game, a: Actions, act: Action) -> bool
+
+/// How much the player does this, from 0 to 1: a key has only 0 and 1, and a stick or a trigger has all between.
+fn Game.much(g: Game, a: Actions, act: Action) -> f32
+
+/// A direction from four actions. It is never longer than 1, so nobody runs faster from corner to corner.
+fn Game.steer(g: Game, a: Actions, left: Action, right: Action, up: Action, down: Action) -> (f32, f32)
+
+/// The keys of all actions as text, for `Game.save`.
+fn Actions.text(a: Actions) -> str
+
+/// Take over the keys that `text` wrote. Actions that are not in the text, and words that b2d does not know, change nothing.
+fn Actions.read(mut a: Actions, text: str)
+
+/// The name of a key or a button, as the player sees it: a letter of their own keyboard, or the sign on their own gamepad.
+fn Game.press_name(g: Game, p: Press, pad: u64) -> str
+
+/// The name of the key or the button for an action, for a help text: "Space", or "A" for a player with a gamepad.
+fn Game.hint(g: Game, mut a: Actions, act: Action) -> str
+
+/// Draw the key or the button for an action as a small picture with its top left at this place. Returns how wide it is.
+fn Game.draw_hint(mut g: Game, mut a: Actions, act: Action, x: f32, y: f32, height: f32) -> f32
+
+/// A page in a menu where the player changes the keys: a row for each action, and a button to go back to the first ones. Returns true when something
+/// changed, so that the game can save it. While the page waits for a key, Escape stops it.
+fn Game.keys_page(mut g: Game, mut a: Actions) -> bool
+```
+
+## Menus
+
+```text
+/// How a button looks. Leave out what is fine as it is.
+struct Item {
+    /// The most important button of a menu. It has the accent colour, and the focus when the menu opens.
+    main: bool = false
+    /// The player cannot use it now.
+    off: bool = false
+    /// It is the chosen one, such as a row of a list.
+    on: bool = false
+    /// An image at its left side.
+    picture: Option<Image> = .None
+    align: Align = Align.Center
+    /// Text at its right side: a price, a number of players, a key.
+    note: str = ""
+    /// Its height in the unit of menus. 0 is the height of all buttons.
+    height: f32 = 0.0
+}
+
+/// The numbers that a slider can have.
+struct Range {
+    from: f32 = 0.0
+    to: f32 = 1.0
+    /// The way from one number to the next. 0 allows all numbers.
+    step: f32 = 0.0
+    /// What stands behind the number. A slider from 0 to 1 without a unit shows percent.
+    unit: str = ""
+}
+
+/// What a cell of a grid shows. Leave out what is fine as it is.
+struct Slot {
+    picture: Option<Image> = .None
+    tint: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
+    /// How many there are. 0 and 1 show no number.
+    count: u32 = 0
+    /// A small bar at the bottom, from 0 to 1. Less than 0 is no bar.
+    bar: f32 = -1.0
+    /// It is the chosen one.
+    on: bool = false
+    /// Nothing can be put here.
+    off: bool = false
+    /// The colour of its ground, such as for rare things. Clear is the usual one.
+    ground: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+}
+
+/// What the player did with a cell.
+struct Cell {
+    /// A click or a tap.
+    pressed: bool
+    /// The second mouse button, X, or a finger that rests on it.
+    second: bool
+    /// The mouse is over it, or it has the focus. Use it to show what the thing is.
+    hot: bool
+}
+
+/// How the menus look from now on.
+fn Game.menu_style(mut g: Game, s: Style)
+
+/// The sounds of the menus from now on.
+fn Game.menu_sounds(mut g: Game, s: MenuSounds)
+
+/// What the player used last: the mouse, keys, a gamepad or a finger.
+fn Game.hand(g: Game) -> Hand
+
+/// One unit of menus in the units of the game: 1/720 of the height of the picture, and more on a small screen, so that people can read it
+/// and a thumb finds the buttons.
+fn Game.menu_unit(g: Game) -> f32
+
+/// Whether the player wants to leave this menu: Escape, B, or the Back button of a phone. In a text field, and while the player carries
+/// something, it only ends that.
+fn Game.menu_back(g: Game) -> bool
+
+/// Whether a menu has the keys now, or the mouse or the finger is on one. The game should not walk or shoot then.
+fn Game.in_menu(g: Game) -> bool
+
+/// Draw an image with nine parts in a rectangle. The colour in use tints it.
+fn Game.patch(mut g: Game, p: Patch, x: f32, y: f32, w: f32, h: f32)
+
+/// Start a menu. Its parts stand under each other until `end_menu`. The title is its name too: a menu with another title is another menu, with its
+/// own focus. It can be empty.
+fn Game.begin_menu(mut g: Game, title: str, p: Panel)
+
+/// The menu is complete.
+fn Game.end_menu(mut g: Game)
+
+/// The next parts stand side by side. Each number is the weight of one part: `[1.0, 2.0]` gives the second one two thirds.
+fn Game.row(mut g: Game, parts: [f32])
+
+/// Start a column inside of a row: the next parts stand under each other in it, until `end_column`.
+fn Game.begin_column(mut g: Game)
+
+/// The column is complete.
+fn Game.end_column(mut g: Game)
+
+/// The next part stands in this rectangle of the picture, also outside of a menu: a button beside the map, a bar over the head of a foe.
+fn Game.at(mut g: Game, x: f32, y: f32, w: f32, h: f32)
+
+/// An empty place for the game's own drawing: x, y, width and height in the units of the game. `height` is in the unit of menus.
+fn Game.blank(mut g: Game, height: f32) -> (f32, f32, f32, f32)
+
+/// More space before the next part.
+fn Game.space(mut g: Game, height: f32)
+
+/// A thin line between two groups of parts.
+fn Game.divider(mut g: Game)
+
+/// A small title over a group of parts.
+fn Game.heading(mut g: Game, text: str)
+
+/// Text in as many lines as it needs.
+fn Game.label(mut g: Game, text: str)
+
+/// The same with its own place and colour.
+fn Game.label_as(mut g: Game, text: str, align: Align, c: Color)
+
+/// An image in the middle of the menu, this high.
+fn Game.picture(mut g: Game, i: Image, height: f32)
+
+/// A button. Returns true when the player pressed it.
+fn Game.button(mut g: Game, label: str) -> bool
+
+/// A button with more on it, such as the main button of a menu or a row of a list.
+fn Game.button_with(mut g: Game, label: str, i: Item) -> bool
+
+/// A switch. Returns true when the player changed it.
+fn Game.toggle(mut g: Game, label: str, mut on: bool) -> bool
+
+/// A slider for a number. Returns true in each frame in which the player changes it.
+fn Game.slider(mut g: Game, label: str, mut v: f32, r: Range) -> bool
+
+/// One of several words. Returns true when the player took another one.
+fn Game.choice(mut g: Game, label: str, all: [str], mut at: u64) -> bool
+
+/// The pages of a menu, side by side. Q and E or the shoulder buttons of a gamepad go from page to page. Returns true when another one opens.
+fn Game.tabs(mut g: Game, all: [str], mut at: u64) -> bool
+
+/// A bar for life, time or a download. `v` goes from 0 to 1.
+fn Game.bar(mut g: Game, label: str, v: f32, c: Color)
+
+/// A field for text, such as a name or an address, with at most `most` characters. A press on it starts writing. Returns true when the player
+/// is done with Enter.
+fn Game.field(mut g: Game, label: str, mut s: str, most: u64) -> bool
+
+/// Start a list that scrolls, this high. 0 takes the rest of a menu with a fixed height.
+fn Game.begin_list(mut g: Game, height: f32)
+
+/// The rows of a long list, `height` each. Draw only those from the first number up to the second one: the others are not in sight. A list
+/// with 100,000 rows then costs no more than a short one.
+fn Game.rows(mut g: Game, n: u64, height: f32) -> (u64, u64)
+
+/// The list is complete.
+fn Game.end_list(mut g: Game)
+
+/// Start a grid of cells, such as a bag. `bag` is its number, which `carried` tells. `size` is one cell in the unit of menus. 0 columns are as many as fit.
+fn Game.begin_cells(mut g: Game, bag: u32, columns: u64, size: f32)
+
+/// The next cell of the grid. The player can carry its thing to another cell: ask `carried` where it went.
+fn Game.cell(mut g: Game, s: Slot) -> Cell
+
+/// The grid is complete.
+fn Game.end_cells(mut g: Game)
+
+/// What the player carried from one cell to another in this frame. The game moves the thing in its own list.
+fn Game.carried(g: Game) -> Option<Carried>
+
+/// Show a short message at the top of the picture. It goes away after some seconds.
+fn Game.note(mut g: Game, text: str)
+
+/// The same with its own time and colour.
+fn Game.note_as(mut g: Game, text: str, seconds: f32, c: Color)
+
+/// Text beside the mouse or beside the part that has the focus, for this frame: what a thing is.
+fn Game.tip(mut g: Game, text: str)
+```
+
+## Menus: look and place
+
+```text
+/// What the player used last.
+enum Hand { Mouse, Keys, Pad, Touch }
+
+/// An image with nine parts, for a frame in each size: the corners stay as they are, and the rest is stretched.
+struct Patch {
+    image: Image
+    /// The width of its border, in pixels of the image.
+    edge: f32
+    /// How large the border is on the screen, against the image. In a menu, 1 grows with the menu.
+    size: f32 = 1.0
+    tint: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
+}
+
+/// How all menus look. Leave out what is fine as it is. Sizes are in the unit of menus, see `menu_unit`.
+struct Style {
+    /// The font of all text, and another one for titles. Their sizes do not count here.
+    font: Option<Font> = .None
+    title_font: Option<Font> = .None
+    /// Everything is this much larger. Give it to the player as a setting.
+    size: f32 = 1.0
+    /// The height of text, and of titles.
+    text: f32 = 17.0
+    title: f32 = 28.0
+    /// The height of a button, the space between two, and the space around all of them.
+    row: f32 = 46.0
+    gap: f32 = 8.0
+    pad: f32 = 26.0
+    /// How round corners are.
+    round: f32 = 11.0
+    /// Text, and text that is less important.
+    ink: Color = Color { r: 0.95, g: 0.945, b: 0.92 }
+    soft: Color = Color { r: 0.66, g: 0.68, b: 0.75 }
+    /// The colour that shows what is chosen, and the text on it.
+    accent: Color = Color { r: 0.965, g: 0.745, b: 0.42 }
+    on_accent: Color = Color { r: 0.10, g: 0.09, b: 0.12 }
+    /// The card behind a menu. A button on it, and one under the mouse. What is cut into it, such as a list.
+    card: Color = Color { r: 0.085, g: 0.098, b: 0.15, a: 0.95 }
+    button: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.065 }
+    button_hot: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.15 }
+    well: Color = Color { r: 0.0, g: 0.0, b: 0.02, a: 0.30 }
+    /// How dark the shadow of a card is.
+    shadow: f32 = 0.45
+    /// Images in place of the colours above.
+    card_image: Option<Patch> = .None
+    button_image: Option<Patch> = .None
+    button_hot_image: Option<Patch> = .None
+    cell_image: Option<Patch> = .None
+    /// Things move softly. Without it they are there at once.
+    motion: bool = true
+}
+
+/// The sounds of all menus.
+struct MenuSounds {
+    /// The focus goes to another button.
+    step: Option<Sound> = .None
+    press: Option<Sound> = .None
+    /// A switch, a slider or a choice changes.
+    change: Option<Sound> = .None
+    back: Option<Sound> = .None
+    volume: f32 = 1.0
+}
+
+/// Where a menu stands. Leave out what is fine as it is.
+struct Panel {
+    /// Its place in the picture: 0 is left or at the top, 0.5 is the middle, 1 is right or at the bottom.
+    x: f32 = 0.5
+    y: f32 = 0.5
+    /// Its size in the unit of menus. It is never wider than the screen. Without a height, it is as high as its content.
+    /// What does not fit on the screen scrolls.
+    width: f32 = 400.0
+    height: f32 = 0.0
+    /// The space to the sides of the screen.
+    margin: f32 = 24.0
+    /// How dark the picture behind it gets, from 0 to 1.
+    dim: f32 = 0.0
+    /// Draw a card behind it.
+    card: bool = true
+    /// Where its title stands.
+    align: Align = Align.Center
+    /// It is a part of the game's picture, and the game goes on: the mouse and fingers reach it, but keys and gamepads do not.
+    aside: bool = false
+}
+
+/// The player carried a thing from one cell to another, or out of the menu.
+struct Carried {
+    /// The number of the grid and of the cell that it comes from.
+    from: u32
+    from_at: u64
+    /// Where it goes to. This is `.None` if the player dropped it beside all menus.
+    to: Option<u32>
+    to_at: u64
+    /// The player took it with the second button: half of a pile, if the game wants that.
+    half: bool
+}
+```
+
 ## Sound
 
 ```text
@@ -2275,6 +3194,8 @@ enum Error {
     BadFile { path: str }
     /// The model cannot be used, and why.
     BadModel { path: str, why: str }
+    /// The map cannot be used, and why.
+    BadMap { path: str, why: str }
     /// The shader has a mistake: the message of the graphics driver.
     BadShader { why: str }
 }

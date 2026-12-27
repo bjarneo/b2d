@@ -16,6 +16,17 @@ Start with [Get started](getting-started.md). After that, read the pages in any 
 8. [Models from files](models.md): figures, clips, faces, and things in a hand.
 9. [More tools](tools.md): particles, random numbers, saved files, pictures and films.
 10. [Examples](../examples/README.md): ten games, and what each one shows.
+4. [Input](input.md): keys, the mouse, gamepads, fingers, and keys that the player chooses.
+5. [Animation](animation.md): sprites, clips, springs, and files of Aseprite.
+6. [Menus](menus.md): buttons, settings, lists and bags.
+7. [Maps](maps.md): maps of the editor Tiled, objects and walls.
+8. [Find ways](paths.md): around walls and over blocks, for one figure or for hundreds.
+9. [Light and dark](night.md): lamps, walls that throw shadows, and the night.
+10. [Sound](sound.md): sounds and music.
+11. [Physics](physics.md): things that fall, hit and join.
+12. [3D](3d.md): scenes, ground, models, light and shadows.
+13. [More tools](tools.md): particles, random numbers, saved files, pictures and films.
+14. [Examples](../examples/README.md): eleven games, and what each one shows.
 
 ## Finish
 

@@ -1,0 +1,1319 @@
+/// The parts of a menu: buttons, switches, sliders, choices, text fields, lists, tabs, bars, cells and short messages.
+namespace b2d
+
+/// How a button looks. Leave out what is fine as it is.
+pub struct Item {
+    /// The most important button of a menu. It has the accent colour, and the focus when the menu opens.
+    main: bool = false
+    /// The player cannot use it now.
+    off: bool = false
+    /// It is the chosen one, such as a row of a list.
+    on: bool = false
+    /// An image at its left side.
+    picture: Option<Image> = .None
+    align: Align = Align.Center
+    /// Text at its right side: a price, a number of players, a key.
+    note: str = ""
+    /// Its height in the unit of menus. 0 is the height of all buttons.
+    height: f32 = 0.0
+}
+
+/// The numbers that a slider can have.
+pub struct Range {
+    from: f32 = 0.0
+    to: f32 = 1.0
+    /// The way from one number to the next. 0 allows all numbers.
+    step: f32 = 0.0
+    /// What stands behind the number. A slider from 0 to 1 without a unit shows percent.
+    unit: str = ""
+}
+
+/// What a cell of a grid shows. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Slot {
+    picture: Option<Image> = .None
+    tint: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
+    /// How many there are. 0 and 1 show no number.
+    count: u32 = 0
+    /// A small bar at the bottom, from 0 to 1. Less than 0 is no bar.
+    bar: f32 = -1.0
+    /// It is the chosen one.
+    on: bool = false
+    /// Nothing can be put here.
+    off: bool = false
+    /// The colour of its ground, such as for rare things. Clear is the usual one.
+    ground: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+}
+/// What the player did with a cell.
+@derive(Copy)
+pub struct Cell {
+    /// A click or a tap.
+    pressed: bool
+    /// The second mouse button, X, or a finger that rests on it.
+    second: bool
+    /// The mouse is over it, or it has the focus. Use it to show what the thing is.
+    hot: bool
+}
+
+/// How the menus look from now on.
+pub fn Game.menu_style(mut g: Game, s: Style) {
+    g.menu.style = s
+    g.menu.looks += 1
+}
+/// The sounds of the menus from now on.
+pub fn Game.menu_sounds(mut g: Game, s: MenuSounds) { g.menu.sounds = s }
+/// What the player used last: the mouse, keys, a gamepad or a finger.
+pub fn Game.hand(g: Game) -> Hand { g.in.hand }
+
+/// One unit of menus in the units of the game: 1/720 of the height of the picture, and more on a small screen, so that people can read it
+/// and a thumb finds the buttons.
+pub fn Game.menu_unit(g: Game) -> f32 needs { Host } { g.menu_pixels() / g.base.a }
+fn Game.menu_pixels(g: Game) -> f32 needs { Host } {
+    let a = g.base.a
+    let k = std.f32.min(g.w * a / 1280.0, g.h * a / 720.0)
+    let least = if g.glass.phone { g.glass.u * 0.95 } else { std.f32.max(Sdl.density(g.window), 0.5) * 0.8 }
+    std.f32.max(k, least) * std.f32.min(std.f32.max(g.menu.style.size, 0.3), 5.0)
+}
+
+/// Whether the player wants to leave this menu: Escape, B, or the Back button of a phone. In a text field, and while the player carries
+/// something, it only ends that.
+pub fn Game.menu_back(g: Game) -> bool {
+    // A menu that opened in this frame does not have the keys yet: the press that opened it, or closed the one above it, is not for it.
+    if g.menu.top != 0 && g.menu.top != g.menu.was_top { return false }
+    if g.menu.was_top != 0 { return g.menu.back }
+    g.pressed(.Escape) || g.any_pad(.B)
+}
+/// Whether a menu has the keys now, or the mouse or the finger is on one. The game should not walk or shoot then.
+pub fn Game.in_menu(g: Game) -> bool {
+    if g.menu.top != 0 || g.menu.was_top != 0 || g.menu.load.on { return true }
+    if g.menu.was.len() == 0 && g.menu.leaves.len() == 0 { return false }
+    if g.in.hand is .Mouse | .Touch { g.menu.over_menu(g.menu.x, g.menu.y) } else { false }
+}
+fn Game.any_pad(g: Game, b: PadButton) -> bool {
+    for p in 0..4u64 { if g.pad_pressed(p, b) { return true } }
+    false
+}
+
+/// Take in the input of a new frame.
+fn Game.menu_turn(mut g: Game) needs { Host } {
+    let sleeps = g.menu.sleeps
+    if sleeps { g.menu.sleeps = !g.all_let_go() }
+    if !g.menu.live && g.menu.was.len() == 0 {
+        g.menu.now += 1
+        g.menu.was_top = 0
+        g.menu.top = 0
+        g.menu.carried = .None
+        return
+    }
+    let writes = g.menu.edit != 0
+    let density = std.f32.max(Sdl.density(g.window), 0.01)
+    let d = Did { x: g.in.x * density, y: g.in.y * density, how: g.in.hand, dt: g.dt, thumb: g.glass.u, wheel: g.in.wheel_y, ..NOTHING_DONE }
+    let b = g.in.buttons[1]
+    d.down = b & 1 != 0
+    d.went = b & 2 != 0
+    d.came = b & 4 != 0
+    d.second = g.mouse_pressed(.Right) || g.any_pad(.X) || (!writes && g.pressed(.X))
+    if g.down(.Left) || (!writes && g.down(.A)) { d.go_x -= 1 }
+    if g.down(.Right) || (!writes && g.down(.D)) { d.go_x += 1 }
+    if g.down(.Up) || (!writes && g.down(.W)) { d.go_y -= 1 }
+    if g.down(.Down) || (!writes && g.down(.S)) { d.go_y += 1 }
+    for p in 0..4u64 {
+        if g.in.pads[p].id == 0 { continue }
+        let (x, y) = g.stick(p, .Left)
+        if g.pad_down(p, .Left) || x < -0.55 { d.go_x = -1 }
+        if g.pad_down(p, .Right) || x > 0.55 { d.go_x = 1 }
+        if g.pad_down(p, .Up) || y < -0.55 { d.go_y = -1 }
+        if g.pad_down(p, .Down) || y > 0.55 { d.go_y = 1 }
+    }
+    d.enter = g.pressed(.Enter) || g.any_pad(.A) || (!writes && g.pressed(.Space))
+    d.back = g.pressed(.Escape) || g.any_pad(.B)
+    if g.any_pad(.LeftShoulder) || (!writes && g.pressed(.Q)) { d.tab = -1 }
+    if g.any_pad(.RightShoulder) || (!writes && g.pressed(.E)) { d.tab = 1 }
+    if g.pressed(.Tab) { d.next = if g.down(.LeftShift) || g.down(.RightShift) { -1 } else { 1 } }
+    if g.pressed(.PageDown) { d.page = 1 } else if g.pressed(.PageUp) { d.page = -1 }
+    if g.pressed(.End) { d.end = 1 } else if g.pressed(.Home) { d.end = -1 }
+    if sleeps { d = Did { x: d.x, y: d.y, how: d.how, dt: d.dt, thumb: d.thumb, ..NOTHING_DONE } }
+    let writes = g.menu.writes
+    let heard = g.menu.turn(d)
+    if writes && g.menu.edit == 0 {
+        g.menu.writes = false
+        g.type_text(false)
+    }
+    if heard != 0 { g.menu_heard(heard) }
+}
+fn Game.menu_heard(mut g: Game, heard: u32) needs { Host } {
+    let s = g.menu.sounds
+    let one = if heard & HEARD_PRESS != 0 { s.press } else if heard & HEARD_BACK != 0 { s.back } else if heard & HEARD_CHANGE != 0 { s.change } else { s.step }
+    if one is .Some(sound) { g.play_with(sound, Play { volume: s.volume }) }
+}
+
+/// The first part of a frame measures the picture.
+@inline
+fn Game.menu_ready(mut g: Game) needs { Host } { if !g.menu.ready { g.menu_measure() } }
+@inline(never)
+fn Game.menu_measure(mut g: Game) needs { Host } {
+    g.menu.k = g.menu_pixels()
+    let safe = Zone { x: g.glass.x, y: g.glass.y, w: g.glass.w, h: g.glass.h }
+    let picture = Zone { x: g.base.x, y: g.base.y, w: g.w * g.base.a, h: g.h * g.base.a }
+    g.menu.room = safe.both(picture)
+    if g.menu.room.w < 1.0 || g.menu.room.h < 1.0 { g.menu.room = picture }
+    let _ = g.line_height()
+    g.menu.prepare()
+}
+
+/// The state of drawing that a part of a menu gives back.
+@derive(Copy)
+struct Brush { m: Mat, color: u32, width: f32, font: Font }
+@inline
+fn Game.brush(mut g: Game) -> Brush {
+    let b = Brush { m: g.m, color: g.color, width: g.width, font: g.font }
+    g.m = STILL
+    b
+}
+@inline
+fn Game.brush_back(mut g: Game, b: Brush) {
+    g.m = b.m
+    g.color = b.color
+    g.width = b.width
+    g.font = b.font
+}
+/// Use a colour, as solid as the menu is now.
+@inline
+fn Game.dye(mut g: Game, c: Color) { g.color = pack(Color { a: c.a * g.menu.solid, ..c }) }
+
+// Most parts of a menu are the same in the next frame. b2d keeps all quads of a part that is at rest, and then one look at a table draws it.
+
+const DRAWN: u32 = 0
+const DRAW: u32 = 1
+const KEEP: u32 = 2
+/// Draw a part that is at rest. `state` is all that changes its look. After `DRAW`, draw it. After `KEEP`, draw it and call `rested`.
+@overflow(wrap)
+fn Game.at_rest(mut g: Game, p: Part, label: str, state: u64) -> u32 needs { Host } {
+    if p.held || g.s.keeping || g.menu.style.button_image is .Some(_) || g.menu.moves(p.id) { return DRAW }
+    let place = std.hash.mix64(two(p.z.x, p.z.y)) ^ two(p.z.w, p.z.h)
+    let look = std.hash.mix64((place * 0xD6E8FEB86659FD93) ^ state) ^ two(g.menu.solid, g.menu.k)
+    let key = hash_of(label, (look * 0x9E3779B97F4A7C15) ^ (g.menu.looks << 8) ^ (g.flags.to_u64() << 40) ^ (if p.hot { 1 } else { 0 }) ^ (if p.focus { 2 } else { 0 })) | 1
+    if g.write_again(key, label) { return DRAWN }
+    if !g.is_known(key) { return DRAW }
+    g.menu.rest = key
+    g.start_writing()
+    KEEP
+}
+@inline
+fn Game.rested(mut g: Game, how: u32, label: str) needs { Host } { if how == KEEP { g.keep_written(g.menu.rest, label) } }
+
+/// Text in one line of a zone, in pixels. What is too long gets smaller, and then it is cut.
+fn Game.words(mut g: Game, s: str, z: Zone, size: f32, align: Align, c: Color) needs { Host } {
+    if s.len() == 0 || z.w < 1.0 { return }
+    g.dye(c)
+    let face = if g.menu.style.font is .Some(f) { f.face } else { 0 }
+    g.words_in(s, z, Font { face, size }, align)
+}
+fn Game.words_in(mut g: Game, s: str, z: Zone, f: Font, align: Align) needs { Host } {
+    g.font = Font { size: std.f32.max(std.f32.floor(f.size + 0.5), 1.0), ..f }
+    let y = std.f32.floor(z.y + (z.h - g.line_height()) * 0.5 + 0.5)
+    let key = g.words_key(s, z.x, y, z.w, match align { .Left => 1, .Center => 2, .Right => 3 })
+    if g.write_again(key, s) { return }
+    let again = g.is_known(key)
+    let l = g.fit_line(s, 0, z.w)
+    for _ in 0..3u32 {
+        if l.next >= s.len() && l.width <= z.w { break }
+        g.font.size = std.f32.max(std.f32.floor(g.font.size * 0.92), 1.0)
+        l = g.fit_line(s, 0, z.w)
+    }
+    let cut = l.next < s.len() || l.width > z.w
+    let y = std.f32.floor(z.y + (z.h - g.line_height()) * 0.5 + 0.5)
+    if again { g.start_writing() }
+    if cut { g.cut_line(s, z.x, y, z.w) } else {
+        let from: u64 = 0
+        g.strike(g.font.face, g.font_pixels())
+        g.run(s, mut from, l.end, match align { .Left => z.x, .Center => std.f32.floor(z.x + (z.w - l.width) * 0.5), .Right => z.x + z.w - l.width }, y)
+    }
+    if again { g.keep_written(key, s) }
+}
+/// As `text_key`, but shorter: menus draw in whole pixels, and nothing moves or turns them.
+@inline @overflow(wrap)
+fn Game.words_key(g: Game, s: str, x: f32, y: f32, width: f32, way: u64) -> u64 {
+    let place = std.hash.mix64(two(x, y)) ^ two(width, g.font.size)
+    hash_of(s, (place * 0xD6E8FEB86659FD93) ^ (g.color.to_u64() | (g.font.face.to_u64() << 40) | (way << 60))) | 1
+}
+/// Draw as much of a line as fits, and three dots.
+fn Game.cut_line(mut g: Game, s: str, x: f32, y: f32, width: f32) needs { Host } {
+    let dots = g.fit_line("…", 0, 100000.0).width
+    g.strike(g.font.face, g.font_pixels())
+    let i: u64 = 0
+    let end: u64 = 0
+    let pen: f32 = 0.0
+    while i < s.len() {
+        let c = character(s, mut i)
+        if c == 10 { break }
+        pen += g.letter(c, 0).advance * g.font.size
+        if pen > width - dots { break }
+        end = i
+    }
+    let at: u64 = 0
+    g.run(s, mut at, end, x, y)
+    let at: u64 = 0
+    let there = g.fit_line(s[0..end], 0, 1000000.0).width
+    g.strike(g.font.face, g.font_pixels())
+    g.run("…", mut at, 3, x + there, y)
+}
+
+/// Draw an image with nine parts in a rectangle. The colour in use tints it.
+pub fn Game.patch(mut g: Game, p: Patch, x: f32, y: f32, w: f32, h: f32) needs { Host } { g.nine(p, x, y, w, h, p.edge * p.size) }
+fn Game.nine(mut g: Game, p: Patch, x: f32, y: f32, w: f32, h: f32, edge: f32) needs { Host } {
+    if !(w > 0.0 && h > 0.0) { return }
+    let i = p.image
+    let e = std.f32.min(std.f32.max(p.edge, 0.0), std.f32.min(i.w, i.h) * 0.5)
+    // In a small rectangle the corners meet in the middle.
+    let to = std.f32.min(std.f32.max(edge, 0.0), std.f32.min(w, h) * 0.5)
+    let color = g.color
+    let (a, b) = (unpack(color), p.tint)
+    g.color = pack(Color { r: a.r * b.r, g: a.g * b.g, b: a.b * b.b, a: a.a * b.a })
+    let (us, vs) = ([0.0f32, e, i.w - e, i.w], [0.0f32, e, i.h - e, i.h])
+    let (xs, ys) = ([x, x + to, x + w - to, x + w], [y, y + to, y + h - to, y + h])
+    for r in 0..3u64 { for c in 0..3u64 {
+        let (pw, ph) = (us[c + 1] - us[c], vs[r + 1] - vs[r])
+        let (tw, th) = (xs[c + 1] - xs[c], ys[r + 1] - ys[r])
+        if pw <= 0.0 || ph <= 0.0 || tw <= 0.0 || th <= 0.0 { continue }
+        g.place(i.part(us[c], vs[r], pw, ph), Place { x: xs[c], y: ys[r], sx: tw / pw, sy: th / ph })
+    } }
+    g.color = color
+}
+/// A patch of a menu: its border grows with the menu.
+fn Game.menu_patch(mut g: Game, p: Patch, z: Zone, solid: f32) needs { Host } {
+    g.color = pack(Color { r: 1.0, g: 1.0, b: 1.0, a: solid * g.menu.solid })
+    g.nine(p, z.x, z.y, z.w, z.h, std.f32.floor(p.edge * p.size * g.menu.k + 0.5))
+}
+
+/// The soft edge of a shadow: a small image that is made one time.
+fn Game.soft_edge(mut g: Game) -> Image needs { Host } {
+    if g.menu.soft is .Some(i) { return i }
+    let px: Vec<u8> = Vec.with_capacity(64 * 64 * 4)
+    for y in 0..64u32 { for x in 0..64u32 {
+        let dx = std.f32.max(std.f32.abs(x.to_f32() - 31.5) - 1.5, 0.0) / 30.0
+        let dy = std.f32.max(std.f32.abs(y.to_f32() - 31.5) - 1.5, 0.0) / 30.0
+        let k = std.f32.max(1.0 - std.f32.hypot(dx, dy), 0.0)
+        for _ in 0..3u32 { px.push(255) }
+        px.push((k * k * (3.0 - 2.0 * k) * 255.0).to_u8())
+    } }
+    let i = g.make_image(64, 64, move px)
+    // Soft also in a game with sharp images.
+    Gl.tex_param(TEXTURE, 0x2801, 0x2601)
+    Gl.tex_param(TEXTURE, 0x2800, 0x2601)
+    g.menu.soft = .Some(i)
+    i
+}
+fn Game.shadow_of(mut g: Game, z: Zone, dark: f32, wide: f32) needs { Host } {
+    if dark <= 0.0 { return }
+    let i = g.soft_edge()
+    g.dye(Color { r: 0.0, g: 0.0, b: 0.0, a: dark })
+    g.nine(Patch { image: i, edge: 30.0 }, z.x - wide, z.y - wide * 0.7, z.w + wide * 2.0, z.h + wide * 2.0, wide * 2.0)
+}
+
+/// Start a menu. Its parts stand under each other until `end_menu`. The title is its name too: a menu with another title is another menu, with its
+/// own focus. It can be empty.
+pub fn Game.begin_menu(mut g: Game, title: str, p: Panel) needs { Host } {
+    assert !g.s.keeping
+    g.menu_ready()
+    assert g.menu.piles.len() == 1
+    g.no_clip()
+    g.no_shader()
+    g.blend(.Alpha)
+    let b = g.brush()
+    let id = hash_of(title, 7) | 1
+    let at = g.menu.leaf_of(id)
+    while g.menu.leaves[at].seen == g.menu.now {
+        id = std.hash.mix64(id) | 1
+        at = g.menu.leaf_of(id)
+    }
+    let l = g.menu.leaves[at]
+    if l.seen + 1 < g.menu.now { l.age = 0.0 }
+    l.age += g.menu.dt
+    l.seen = g.menu.now
+    // In its first frame, nobody knows how high it is. So nobody sees it.
+    let part = if g.menu.style.motion { std.f32.min(l.age / 0.17, 1.0) } else { 1.0 }
+    g.menu.solid = if l.height == 0.0 { 0.0 } else { 1.0 - (1.0 - part) * (1.0 - part) }
+    let s = g.menu.style
+    let room = g.menu.room
+    let margin = std.f32.min(g.menu.px(p.margin), std.f32.min(room.w, room.h) * 0.1)
+    let pad = if p.card { g.menu.px(s.pad) } else { g.menu.px(4.0) }
+    let size = g.menu.px(s.title)
+    let head = pad + (if title.len() > 0 { std.f32.floor(size * 1.2) + g.menu.px(14.0) } else { 0.0 })
+    let w = std.f32.floor(std.f32.min(g.menu.px(std.f32.max(p.width, 40.0)), room.w - margin * 2.0))
+    let h = std.f32.floor(std.f32.min(if p.height > 0.0 { g.menu.px(p.height) } else { head + l.height + pad }, room.h - margin * 2.0))
+    let z = Zone {
+        x: std.f32.floor(room.x + margin + (room.w - margin * 2.0 - w) * p.x)
+        y: std.f32.floor(room.y + margin + (room.h - margin * 2.0 - h) * p.y + (1.0 - g.menu.solid) * g.menu.px(12.0))
+        w, h
+    }
+    l.z = z
+    g.menu.leaves[at] = l
+    g.menu.leaf = at
+    if !p.aside {
+        g.menu.first = g.menu.knobs.len()
+        g.menu.top = id
+    }
+    if p.dim > 0.0 {
+        g.dye(Color { r: 0.01, g: 0.01, b: 0.03, a: p.dim })
+        g.rect(0.0, 0.0, g.pw.to_f32(), g.ph.to_f32())
+    }
+    if p.card && g.menu.solid > 0.0 {
+        if s.card_image is .Some(i) { g.menu_patch(i, z, 1.0) } else {
+            g.shadow_of(z, s.shadow, g.menu.px(26.0))
+            g.dye(s.card)
+            let r = g.menu.px(s.round * 1.5)
+            g.round_rect(z.x, z.y, z.w, z.h, r)
+            // A thin light edge parts the card from a dark picture.
+            g.width = std.f32.max(g.menu.px(1.0), 1.0)
+            g.dye(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.07 })
+            g.rect_line(z.x, z.y, z.w, z.h, r)
+        }
+    }
+    if title.len() > 0 && g.menu.solid > 0.0 {
+        let own = if s.title_font is .Some(f) { f } else if s.font is .Some(f) { f } else { Font { face: 0, size } }
+        g.dye(s.ink)
+        g.words_in(title, Zone { x: z.x + pad, y: z.y + pad - g.menu.px(3.0), w: z.w - pad * 2.0, h: std.f32.floor(size * 1.2) }, Font { size, ..own }, p.align)
+    }
+    let view = Zone { x: z.x, y: z.y + head, w: z.w, h: std.f32.max(z.h - head - (if p.card { pad * 0.6 } else { 0.0 }), 1.0) }
+    let a = g.menu.area(id)
+    g.menu.areas[a].seen = g.menu.now
+    g.menu.areas[a].own = view
+    g.menu.areas[a].all = if p.height > 0.0 { l.height } else { l.height * (if head + l.height + pad > h + 1.0 { 1.0 } else { 0.0 }) }
+    let scrolls = g.menu.areas[a].most() > 0.0
+    g.menu.areas[a].z = if scrolls { view } else { g.menu.areas[0].z }
+    if scrolls { g.clip(view.x, view.y, view.w, view.h) }
+    let from = view.y - std.f32.floor(g.menu.areas[a].now + 0.5)
+    g.menu.piles.push(pile_at(a.to_u32(), z.x + pad, from, z.w - pad * 2.0, g.menu.gap()))
+    g.brush_back(b)
+}
+/// The menu is complete.
+pub fn Game.end_menu(mut g: Game) needs { Host } {
+    assert g.menu.piles.len() == 2 && g.menu.leaf != NOWHERE
+    let p = g.menu.piles.pop() ?? pile_at(0, 0.0, 0.0, 0.0, 0.0)
+    let a = p.area.to_u64()
+    let b = g.brush()
+    g.ring(p)
+    let high = std.f32.max(p.end() - p.from_y, 1.0)
+    let at = g.menu.leaf
+    g.menu.leaves[at].height = high
+    g.menu.leaf = NOWHERE
+    if g.menu.areas[a].most() > 0.0 {
+        g.no_clip()
+        g.slide_bar(a)
+    }
+    g.menu.solid = 1.0
+    g.brush_back(b)
+}
+
+/// Draw the frame around the part that has the focus. It moves from part to part.
+fn Game.ring(mut g: Game, p: Pile) needs { Host } {
+    if g.menu.ring_seen != g.menu.now || g.menu.ring_area != p.area || g.menu.solid <= 0.0 { return }
+    let k = if g.menu.style.motion { 1.0 - std.f32.exp(-26.0 * g.menu.dt) } else { 1.0 }
+    let (r, to) = (g.menu.ring, g.menu.ring_to)
+    r = Zone { x: r.x + (to.x - r.x) * k, y: r.y + (to.y - r.y) * k, w: r.w + (to.w - r.w) * k, h: r.h + (to.h - r.h) * k }
+    if std.f32.abs(r.x - to.x) + std.f32.abs(r.y - to.y) + std.f32.abs(r.w - to.w) + std.f32.abs(r.h - to.h) < 1.0 { r = to }
+    g.menu.ring = r
+    let e = g.menu.px(2.5)
+    g.width = std.f32.max(g.menu.px(2.0), 1.0)
+    g.dye(g.menu.style.accent)
+    g.rect_line(r.x + p.from_x - e, r.y + p.from_y - e, r.w + e * 2.0, r.h + e * 2.0, g.menu.px(g.menu.style.round) + e)
+}
+
+/// The bar at the side of what scrolls.
+fn Game.slide_bar(mut g: Game, a: u64) needs { Host } {
+    let q = g.menu.areas[a]
+    let most = q.most()
+    if most <= 0.0 { return }
+    let wide = g.menu.px(5.0)
+    let room = g.menu.px(6.0)
+    let high = q.own.h - room * 2.0
+    let long = std.f32.min(std.f32.max(high * q.own.h / q.all, g.menu.px(28.0)), high)
+    let id = (std.hash.mix64(q.id ^ 0xBA5) & 0xFFFFFFFFFFFFFFFE) | 2
+    if g.menu.held == id && high > long {
+        // The bar follows the mouse.
+        let goal = q.goal + (g.menu.y - g.menu.bar_y) * most / (high - long)
+        q.goal = std.f32.min(std.f32.max(goal, 0.0), most)
+        q.now = q.goal
+        g.menu.areas[a] = q
+    }
+    g.menu.bar_y = g.menu.y
+    let z = Zone { x: q.own.x + q.own.w - wide - g.menu.px(4.0), y: q.own.y + room + (high - long) * q.now / most, w: wide, h: long }
+    g.menu.knobs.push(Knob { id, tag: 0, kind: IS_BAR, area: 0, z: Zone { x: z.x - wide, w: wide * 3.0, ..z } })
+    let hot = g.menu.held == id || g.menu.hot == id
+    g.dye(g.menu.style.ink.with_alpha(if hot { 0.55 } else { 0.24 }))
+    g.round_rect(z.x, z.y, z.w, z.h, wide * 0.5)
+}
+
+/// The next parts stand side by side. Each number is the weight of one part: `[1.0, 2.0]` gives the second one two thirds.
+pub fn Game.row(mut g: Game, parts: [f32]) needs { Host } {
+    g.menu_ready()
+    let p = g.menu.piles.len() - 1
+    if g.menu.piles[p].left != 0 { g.menu.end_row(p) }
+    let n = least(parts.len(), 8)
+    for i in 0..n { g.menu.piles[p].parts[i] = if parts[i] > 0.0 { parts[i] } else { 0.001 } }
+    g.menu.piles[p].left = n.to_u32()
+    g.menu.piles[p].many = n.to_u32()
+    g.menu.piles[p].row_x = g.menu.piles[p].x
+    g.menu.piles[p].row_h = 0.0
+}
+/// Start a column inside of a row: the next parts stand under each other in it, until `end_column`.
+pub fn Game.begin_column(mut g: Game) needs { Host } {
+    g.menu_ready()
+    let p = g.menu.piles.len() - 1
+    let up = g.menu.piles[p]
+    let z = if up.left != 0 { g.menu.put_beside(p) } else { Zone { x: up.x, y: up.y, w: up.w, h: 0.0 } }
+    g.menu.piles.push(Pile { from_x: up.from_x, from_y: up.from_y, ..pile_at(up.area, z.x, z.y, z.w, up.gap) })
+}
+/// The column is complete.
+pub fn Game.end_column(mut g: Game) {
+    assert g.menu.piles.len() > 1
+    let c = g.menu.piles.pop() ?? pile_at(0, 0.0, 0.0, 0.0, 0.0)
+    let p = g.menu.piles.len() - 1
+    let high = std.f32.max(std.f32.max(c.low, if c.left != 0 { c.y + c.row_h } else { c.y - c.gap }) - (if g.menu.piles[p].left != 0 { g.menu.piles[p].y } else { g.menu.piles[p].y }), 0.0)
+    if g.menu.piles[p].left != 0 { g.menu.end_beside(p, high) } else { g.menu.piles[p].y += high + g.menu.piles[p].gap }
+}
+/// The next part stands in this rectangle of the picture, also outside of a menu: a button beside the map, a bar over the head of a foe.
+pub fn Game.at(mut g: Game, x: f32, y: f32, w: f32, h: f32) needs { Host } {
+    g.menu_ready()
+    let a = g.base.a
+    let left = std.f32.floor(g.base.x + x * a + 0.5)
+    let top = std.f32.floor(g.base.y + y * a + 0.5)
+    g.menu.next_z = .Some(Zone { x: left, y: top, w: std.f32.floor(w * a + 0.5), h: std.f32.floor(h * a + 0.5) })
+}
+/// An empty place for the game's own drawing: x, y, width and height in the units of the game. `height` is in the unit of menus.
+pub fn Game.blank(mut g: Game, height: f32) -> (f32, f32, f32, f32) needs { Host } {
+    g.menu_ready()
+    let z = g.menu.put(g.menu.px(height))
+    let k = 1.0 / g.base.a
+    ((z.x - g.base.x) * k, (z.y - g.base.y) * k, z.w * k, z.h * k)
+}
+/// More space before the next part.
+pub fn Game.space(mut g: Game, height: f32) needs { Host } {
+    g.menu_ready()
+    let p = g.menu.piles.len() - 1
+    if g.menu.piles[p].left != 0 { let _ = g.menu.put(1.0) } else { g.menu.piles[p].y += g.menu.px(height) }
+}
+/// A thin line between two groups of parts.
+pub fn Game.divider(mut g: Game) needs { Host } {
+    g.menu_ready()
+    let z = g.menu.put(g.menu.px(9.0))
+    if !g.menu.sees(z) { return }
+    let b = g.brush()
+    g.dye(g.menu.style.ink.with_alpha(0.11))
+    g.rect(z.x, std.f32.floor(z.y + z.h * 0.5), z.w, std.f32.max(g.menu.px(1.0), 1.0))
+    g.brush_back(b)
+}
+/// Whether a part without a use is in sight.
+@inline
+fn Menu.sees(m: Menu, z: Zone) -> bool {
+    let a = m.areas[m.piles[m.piles.len() - 1].area.to_u64()].z
+    m.solid > 0.0 && z.y + z.h > a.y && z.y < a.y + a.h
+}
+
+/// A small title over a group of parts.
+pub fn Game.heading(mut g: Game, text: str) needs { Host } {
+    g.menu_ready()
+    let z = g.menu.put(g.menu.px(28.0))
+    if !g.menu.sees(z) { return }
+    let b = g.brush()
+    g.words(text, Zone { y: z.y + g.menu.px(4.0), h: z.h - g.menu.px(4.0), ..z }, g.menu.px(g.menu.style.text * 0.82), .Left, g.menu.style.accent)
+    g.brush_back(b)
+}
+/// Text in as many lines as it needs.
+pub fn Game.label(mut g: Game, text: str) needs { Host } { g.label_as(text, .Left, g.menu.style.soft) }
+/// The same with its own place and colour.
+pub fn Game.label_as(mut g: Game, text: str, align: Align, c: Color) needs { Host } {
+    g.menu_ready()
+    let p = g.menu.piles.len() - 1
+    // How wide it will be decides how high it is.
+    let w = if g.menu.next_z is .Some(z) { z.w } else if g.menu.piles[p].left != 0 {
+        let keep = g.menu.piles[p]
+        let z = g.menu.put_beside(p)
+        g.menu.piles[p] = keep
+        z.w
+    } else { g.menu.piles[p].w }
+    let face = if g.menu.style.font is .Some(f) { f.face } else { 0 }
+    let b = g.brush()
+    g.font = Font { face, size: std.f32.max(g.menu.px(g.menu.style.text * 0.94), 1.0) }
+    let key = hash_of(text, two(w, g.font.size) ^ face.to_u64())
+    let high = g.menu.heights.get(key) ?? -1.0
+    if high < 0.0 {
+        high = std.f32.floor(g.text_height(text, w) + 1.0)
+        if g.menu.heights.len() > 512 { g.menu.heights.clear() }
+        let _ = g.menu.heights.insert(key, high)
+    }
+    // In a row it stands in the middle beside the buttons.
+    let tall = if g.menu.piles[p].left != 0 && g.menu.next_z is .None { std.f32.max(high, g.menu.px(g.menu.style.row)) } else { high }
+    let z = g.menu.put(tall)
+    if g.menu.sees(z) {
+        g.dye(c)
+        g.text_in(text, z.x, std.f32.floor(z.y + std.f32.max(z.h - high, 0.0) * 0.5), w, align)
+    }
+    g.brush_back(b)
+}
+/// An image in the middle of the menu, this high.
+pub fn Game.picture(mut g: Game, i: Image, height: f32) needs { Host } {
+    g.menu_ready()
+    let z = g.menu.put(g.menu.px(height))
+    if !g.menu.sees(z) { return }
+    let b = g.brush()
+    g.dye(Color { r: 1.0, g: 1.0, b: 1.0 })
+    g.fit_image(i, z)
+    g.brush_back(b)
+}
+/// Draw an image as large as it fits in a zone.
+fn Game.fit_image(mut g: Game, i: Image, z: Zone) needs { Host } {
+    if i.w < 1.0 || i.h < 1.0 { return }
+    let k = std.f32.min(z.w / i.w, z.h / i.h)
+    // Square pixels stay square.
+    if g.set.filter is .Sharp && k > 1.0 { k = std.f32.floor(k) }
+    g.place(i.anchored(0.0, 0.0), Place { x: std.f32.floor(z.x + (z.w - i.w * k) * 0.5), y: std.f32.floor(z.y + (z.h - i.h * k) * 0.5), sx: k, sy: k })
+}
+
+/// The ground of a part. Returns where it is: it gives way a little while it is held.
+fn Game.plate(mut g: Game, p: Part, on: bool, main: bool) -> Zone needs { Host } {
+    let z = p.z
+    let hot = g.menu.glide(p.id, if p.hot || p.focus { 1.0 } else { 0.0 }, 18.0)
+    let flash = g.menu.glide(p.id ^ 1, 0.0, 12.0)
+    let quiet = p.held && p.hot
+    if quiet {
+        let e = std.f32.max(g.menu.px(1.0), 1.0)
+        z = Zone { x: z.x + e, y: z.y + e, w: z.w - e * 2.0, h: z.h - e * 2.0 }
+    }
+    if g.menu.style.button_image is .Some(i) {
+        let s = g.menu.style
+        g.menu_patch(if main { Patch { tint: i.tint.mix(s.accent, 0.5), ..i } } else { i }, z, 1.0)
+        if hot > 0.0 { if s.button_hot_image is .Some(h) { g.menu_patch(h, z, hot) } }
+        return z
+    }
+    let (c, white) = if main { (g.menu.style.accent, 0.16 * hot + 0.4 * flash) } else if on { (g.menu.style.button_hot.mix(g.menu.style.accent.with_alpha(0.34), 0.75), 0.06 * hot + 0.3 * flash) } else { (g.menu.style.button.mix(g.menu.style.button_hot, hot), 0.3 * flash) }
+    if white > 0.0 { c = c.mix(Color { r: 1.0, g: 1.0, b: 1.0, a: std.f32.max(c.a, 0.3) }, white) }
+    if quiet { c = c.mix(Color { r: 0.0, g: 0.0, b: 0.0, a: c.a }, 0.14) }
+    g.dye(c)
+    g.round_rect(z.x, z.y, z.w, z.h, g.menu.px(g.menu.style.round))
+    z
+}
+fn tag_of(label: str) -> u64 { hash_of(label, 3) }
+
+/// A button. Returns true when the player pressed it.
+pub fn Game.button(mut g: Game, label: str) -> bool needs { Host } {
+    g.menu_ready()
+    let z = g.menu.put(g.menu.px(g.menu.style.row))
+    let p = g.menu.knob(z, tag_of(label), 0, false)
+    if p.seen {
+        let b = g.brush()
+        let rest = g.at_rest(p, label, 1)
+        if rest != DRAWN {
+            let z = g.plate(p, false, false)
+            let pad = g.menu.px(12.0)
+            g.words(label, Zone { x: z.x + pad, w: z.w - pad * 2.0, ..z }, g.menu.px(g.menu.style.text), .Center, g.menu.style.ink)
+            g.rested(rest, label)
+        }
+        g.brush_back(b)
+    }
+    p.hit
+}
+/// A button with more on it, such as the main button of a menu or a row of a list.
+pub fn Game.button_with(mut g: Game, label: str, i: Item) -> bool needs { Host } {
+    g.menu_ready()
+    let z = g.menu.put(g.menu.px(if i.height > 0.0 { i.height } else { g.menu.style.row }))
+    let p = g.menu.knob(z, tag_of(label), if i.main { IS_MAIN } else { 0 }, i.off)
+    if !p.seen { return p.hit }
+    let b = g.brush()
+    let rest = if i.picture is .Some(_) { DRAW } else {
+        g.at_rest(p, label, hash_of(i.note, 2) ^ (if i.main { 1 } else { 0 }) ^ (if i.on { 2 } else { 0 }) ^ (if i.off { 4 } else { 0 }) ^ (match i.align { .Left => 8, .Center => 16, .Right => 24 }))
+    }
+    if rest == DRAWN {
+        g.brush_back(b)
+        return p.hit
+    }
+    let solid = g.menu.solid
+    if i.off { g.menu.solid *= 0.42 }
+    let z = g.plate(p, i.on, i.main)
+    let pad = g.menu.px(14.0)
+    let ink = if i.main && g.menu.style.button_image is .None { g.menu.style.on_accent } else { g.menu.style.ink }
+    let in = Zone { x: z.x + pad, w: z.w - pad * 2.0, ..z }
+    if i.picture is .Some(q) {
+        let side = z.h - g.menu.px(14.0)
+        g.dye(Color { r: 1.0, g: 1.0, b: 1.0 })
+        g.fit_image(q, Zone { x: z.x + g.menu.px(9.0), y: z.y + (z.h - side) * 0.5, w: side, h: side })
+        let by = side + g.menu.px(6.0)
+        in.x += by
+        in.w -= if i.align is .Center && i.note.len() == 0 { by * 2.0 } else { by }
+    }
+    if i.note.len() > 0 {
+        let wide = std.f32.floor(in.w * 0.42)
+        g.words(i.note, Zone { x: in.x + in.w - wide, w: wide, ..in }, g.menu.px(g.menu.style.text * 0.88), .Right, if i.main { ink.with_alpha(0.75) } else { g.menu.style.soft })
+        in.w -= if i.align is .Center { 0.0 } else { wide + g.menu.px(8.0) }
+    }
+    g.words(label, in, g.menu.px(g.menu.style.text), i.align, ink)
+    g.menu.solid = solid
+    g.rested(rest, label)
+    g.brush_back(b)
+    p.hit
+}
+
+/// The label of a part with a value at its left, and the zone for the value.
+fn Game.with_label(mut g: Game, label: str, z: Zone) -> Zone needs { Host } {
+    let pad = g.menu.px(15.0)
+    if label.len() == 0 { return Zone { x: z.x + pad, w: z.w - pad * 2.0, ..z } }
+    let wide = std.f32.floor((z.w - pad * 2.0) * 0.44)
+    g.words(label, Zone { x: z.x + pad, w: wide - g.menu.px(8.0), ..z }, g.menu.px(g.menu.style.text), .Left, g.menu.style.ink)
+    Zone { x: z.x + pad + wide, w: z.w - pad * 2.0 - wide, ..z }
+}
+
+/// A switch. Returns true when the player changed it.
+pub fn Game.toggle(mut g: Game, label: str, mut on: bool) -> bool needs { Host } {
+    g.menu_ready()
+    let z = g.menu.put(g.menu.px(g.menu.style.row))
+    let p = g.menu.knob(z, tag_of(label), 0, false)
+    let own = p.id ^ (1 << 60)
+    if p.hit {
+        g.menu.start(own, if on { 1.0 } else { 0.0 })
+        on = !on
+    }
+    if p.seen {
+        let b = g.brush()
+        let rest = g.at_rest(p, label, if on { 3 } else { 4 })
+        if rest == DRAWN {
+            g.brush_back(b)
+            return p.hit
+        }
+        let z = g.plate(p, false, false)
+        let to = if on { 1.0 } else { 0.0 }
+        let at = g.menu.glide(own, to, 18.0)
+        let wide = g.menu.px(44.0)
+        let high = g.menu.px(24.0)
+        let pad = g.menu.px(15.0)
+        g.words(label, Zone { x: z.x + pad, w: z.w - pad * 3.0 - wide, ..z }, g.menu.px(g.menu.style.text), .Left, g.menu.style.ink)
+        let x = z.x + z.w - pad - wide
+        let y = std.f32.floor(z.y + (z.h - high) * 0.5)
+        g.dye(Color { r: 0.0, g: 0.0, b: 0.02, a: 0.42 }.mix(g.menu.style.accent, at))
+        g.round_rect(x, y, wide, high, high * 0.5)
+        g.dye(g.menu.style.ink.with_alpha(0.75).mix(g.menu.style.on_accent, at))
+        let r = high * 0.5 - g.menu.px(4.0)
+        g.circle(x + high * 0.5 + (wide - high) * at, y + high * 0.5, r)
+        g.rested(rest, label)
+        g.brush_back(b)
+    }
+    p.hit
+}
+
+/// A number as short text.
+fn number_text(v: f32, r: Range) -> str {
+    if r.unit.len() == 0 && r.from == 0.0 && r.to == 1.0 { return "${std.f32.round(v * 100.0).to_i32()}%" }
+    if (r.step >= 1.0 && r.step == std.f32.floor(r.step)) || (r.step == 0.0 && r.to - r.from >= 20.0) { return "${std.f32.round(v).to_i32()}${r.unit}" }
+    let t = std.f32.round(std.f32.abs(v) * 10.0).to_i32()
+    "${if v < 0.0 && t > 0 { "-" } else { "" }}${t / 10}.${t % 10}${r.unit}"
+}
+/// The number on the scale that is nearest.
+fn Range.near(r: Range, v: f32) -> f32 {
+    let (lo, hi) = (std.f32.min(r.from, r.to), std.f32.max(r.from, r.to))
+    let v = if r.step > 0.0 { lo + std.f32.round((v - lo) / r.step) * r.step } else { v }
+    if !(v > lo) { lo } else if v > hi { hi } else { v }
+}
+
+/// A slider for a number. Returns true in each frame in which the player changes it.
+pub fn Game.slider(mut g: Game, label: str, mut v: f32, r: Range) -> bool needs { Host } {
+    g.menu_ready()
+    let z = g.menu.put(g.menu.px(g.menu.style.row))
+    let p = g.menu.knob(z, tag_of(label), SIDEWAYS | PULLS, false)
+    let was = v
+    let all = r.to - r.from
+    let pad = g.menu.px(15.0)
+    let wide = if label.len() == 0 { 0.0 } else { std.f32.floor((z.w - pad * 2.0) * 0.44) }
+    let number = g.menu.px(56.0)
+    let x = z.x + pad + wide
+    let long = std.f32.max(z.x + z.w - pad - x - number, 1.0)
+    if p.held && g.menu.down { v = r.near(r.from + all * std.f32.min(std.f32.max((g.menu.x - x) / long, 0.0), 1.0)) }
+    if g.menu.side != 0 && p.id == g.menu.focus {
+        v = r.near(v + (if r.step > 0.0 { r.step } else { std.f32.abs(all) / 20.0 }) * g.menu.side.to_f32() * (if all < 0.0 { -1.0 } else { 1.0 }))
+        if v != was { g.menu_heard(HEARD_CHANGE) }
+    }
+    if p.seen {
+        let b = g.brush()
+        let rest = g.at_rest(p, label, std.hash.mix64(two(v, r.from)) ^ two(r.to, r.step) ^ hash_of(r.unit, 5))
+        if rest == DRAWN {
+            g.brush_back(b)
+            return v != was
+        }
+        // It does not give way: the hand is on the number.
+        let _ = g.plate(Part { held: false, ..p }, false, false)
+        if label.len() > 0 { g.words(label, Zone { x: z.x + pad, w: wide - g.menu.px(8.0), ..z }, g.menu.px(g.menu.style.text), .Left, g.menu.style.ink) }
+        let at = if all == 0.0 { 0.0 } else { std.f32.min(std.f32.max((v - r.from) / all, 0.0), 1.0) }
+        let high = g.menu.px(6.0)
+        let y = std.f32.floor(z.y + (z.h - high) * 0.5)
+        g.dye(Color { r: 0.0, g: 0.0, b: 0.02, a: 0.42 })
+        g.round_rect(x, y, long, high, high * 0.5)
+        g.dye(g.menu.style.accent)
+        g.round_rect(x, y, std.f32.max(long * at, high), high, high * 0.5)
+        let q = g.menu.glide(p.id, if p.hot || p.focus || p.held { 1.0 } else { 0.0 }, 18.0)
+        g.dye(g.menu.style.ink)
+        g.circle(x + long * at, y + high * 0.5, g.menu.px(8.0) + g.menu.k * 2.0 * q)
+        g.words(number_text(v, r), Zone { x: z.x + z.w - pad - number, w: number, ..z }, g.menu.px(g.menu.style.text * 0.88), .Right, g.menu.style.soft)
+        g.rested(rest, label)
+        g.brush_back(b)
+    }
+    v != was
+}
+
+/// A thin arrow to the left or to the right.
+fn Game.chevron(mut g: Game, x: f32, y: f32, way: f32) needs { Host } {
+    let r = g.menu.px(5.0)
+    g.width = std.f32.max(g.menu.px(2.0), 1.0)
+    g.line(x - way * r * 0.5, y - r, x + way * r * 0.5, y)
+    g.line(x + way * r * 0.5, y, x - way * r * 0.5, y + r)
+}
+
+/// One of several words. Returns true when the player took another one.
+pub fn Game.choice(mut g: Game, label: str, all: [str], mut at: u64) -> bool needs { Host } {
+    g.menu_ready()
+    let z = g.menu.put(g.menu.px(g.menu.style.row))
+    let n = all.len()
+    let p = g.menu.knob(z, tag_of(label), SIDEWAYS, n == 0)
+    if n == 0 { return false }
+    let was = at
+    if at >= n { at = n - 1 }
+    let pad = g.menu.px(15.0)
+    let wide = if label.len() == 0 { 0.0 } else { std.f32.floor((z.w - pad * 2.0) * 0.44) }
+    let in = Zone { x: z.x + pad + wide, w: z.w - pad * 2.0 - wide, ..z }
+    if p.hit {
+        // At the left arrow it goes back. Everywhere else it goes on.
+        at = if !g.menu.hit_by_keys && g.menu.x >= in.x - pad && g.menu.x < in.x + in.w * 0.35 { (at + n - 1) % n } else { (at + 1) % n }
+    }
+    if g.menu.side != 0 && p.id == g.menu.focus {
+        at = (at + (if g.menu.side > 0 { 1 } else { n - 1 })) % n
+        if at != was { g.menu_heard(HEARD_CHANGE) }
+    }
+    if p.seen {
+        let b = g.brush()
+        let rest = g.at_rest(p, label, hash_of(all[at], 6))
+        if rest == DRAWN {
+            g.brush_back(b)
+            return at != was
+        }
+        let _ = g.plate(p, false, false)
+        if label.len() > 0 { g.words(label, Zone { x: z.x + pad, w: wide - g.menu.px(8.0), ..z }, g.menu.px(g.menu.style.text), .Left, g.menu.style.ink) }
+        let side = g.menu.px(18.0)
+        g.words(all[at], Zone { x: in.x + side, w: in.w - side * 2.0, ..in }, g.menu.px(g.menu.style.text * 0.96), .Center, g.menu.style.ink)
+        g.dye(if p.hot || p.focus { g.menu.style.accent } else { g.menu.style.soft })
+        let y = std.f32.floor(z.y + z.h * 0.5)
+        g.chevron(in.x + g.menu.px(6.0), y, -1.0)
+        g.chevron(in.x + in.w - g.menu.px(6.0), y, 1.0)
+        g.rested(rest, label)
+        g.brush_back(b)
+    }
+    at != was
+}
+
+/// The pages of a menu, side by side. Q and E or the shoulder buttons of a gamepad go from page to page. Returns true when another one opens.
+pub fn Game.tabs(mut g: Game, all: [str], mut at: u64) -> bool needs { Host } {
+    g.menu_ready()
+    let z = g.menu.put(g.menu.px(g.menu.style.row))
+    let n = all.len()
+    let p = g.menu.knob(z, 0x7AB5, SIDEWAYS, n == 0)
+    if n == 0 { return false }
+    let was = at
+    if at >= n { at = n - 1 }
+    let e = g.menu.px(4.0)
+    let one = (z.w - e * 2.0) / n.to_f32()
+    if p.hit && !g.menu.hit_by_keys { at = least(std.f32.max((g.menu.x - z.x - e) / one, 0.0).to_u64(), n - 1) }
+    let step = if p.id == g.menu.focus && g.menu.side != 0 { g.menu.side } else { g.menu.tab }
+    g.menu.tab = 0
+    if step != 0 {
+        at = (at + (if step > 0 { 1 } else { n - 1 })) % n
+        if at != was { g.menu_heard(HEARD_CHANGE) }
+    }
+    let own = p.id ^ (1 << 60)
+    if at != was && was < n { g.menu.start(own, was.to_f32()) }
+    if p.seen {
+        let b = g.brush()
+        g.dye(g.menu.style.well)
+        let r = g.menu.px(g.menu.style.round)
+        g.round_rect(z.x, z.y, z.w, z.h, r)
+        let x = g.menu.glide(own, at.to_f32(), 20.0)
+        g.dye(g.menu.style.accent)
+        g.round_rect(std.f32.floor(z.x + e + one * x + 0.5), z.y + e, std.f32.floor(one), z.h - e * 2.0, r - e * 0.5)
+        for i in 0..n {
+            let there = std.f32.max(1.0 - std.f32.abs(i.to_f32() - x), 0.0)
+            g.words(all[i], Zone { x: std.f32.floor(z.x + e + one * i.to_f32()) + e, w: std.f32.floor(one) - e * 2.0, ..z }, g.menu.px(g.menu.style.text * 0.96), .Center, g.menu.style.soft.mix(g.menu.style.on_accent, there))
+        }
+        g.brush_back(b)
+    }
+    at != was
+}
+
+/// A bar for life, time or a download. `v` goes from 0 to 1.
+pub fn Game.bar(mut g: Game, label: str, v: f32, c: Color) needs { Host } {
+    g.menu_ready()
+    let z = g.menu.put(g.menu.px(if label.len() == 0 { 14.0 } else { 28.0 }))
+    if !g.menu.sees(z) { return }
+    let b = g.brush()
+    let in = z
+    if label.len() > 0 {
+        let wide = std.f32.floor(z.w * 0.36)
+        g.words(label, Zone { w: wide - g.menu.px(8.0), ..z }, g.menu.px(g.menu.style.text * 0.88), .Left, g.menu.style.soft)
+        let high = g.menu.px(12.0)
+        in = Zone { x: z.x + wide, y: std.f32.floor(z.y + (z.h - high) * 0.5), w: z.w - wide, h: high }
+    }
+    g.dye(g.menu.style.well.with_alpha(std.f32.max(g.menu.style.well.a, 0.45)))
+    g.round_rect(in.x, in.y, in.w, in.h, in.h * 0.5)
+    let v = if v > 0.0 { std.f32.min(v, 1.0) } else { 0.0 }
+    if v > 0.0 {
+        let e = std.f32.max(g.menu.px(2.0), 1.0)
+        let high = std.f32.max(in.h - e * 2.0, 1.0)
+        g.dye(c)
+        g.round_rect(in.x + e, in.y + e, std.f32.max((in.w - e * 2.0) * v, high), high, high * 0.5)
+        g.dye(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.22 })
+        g.round_rect(in.x + e * 2.0, in.y + e, std.f32.max((in.w - e * 2.0) * v - e * 2.0, 1.0), high * 0.4, high * 0.2)
+    }
+    g.brush_back(b)
+}
+
+/// Whether a key that writes acts now: when it goes down, and again while it stays down.
+fn Game.writes_now(mut g: Game, k: Key) -> bool {
+    if g.pressed(k) {
+        g.menu.again = k.code()
+        g.menu.again_left = 0.4
+        return true
+    }
+    if !g.down(k) || g.menu.again != k.code() { return false }
+    g.menu.again_left -= g.menu.dt
+    if g.menu.again_left > 0.0 { return false }
+    g.menu.again_left = 0.035
+    true
+}
+/// The byte where the character before this one starts, and where the next one starts.
+fn before(s: str, i: u64) -> u64 {
+    let i = least(i, s.len())
+    if i == 0 { return 0 }
+    i -= 1
+    while i > 0 && s.byte(i) & 0xC0 == 0x80 { i -= 1 }
+    i
+}
+fn after(s: str, i: u64) -> u64 {
+    if i >= s.len() { return s.len() }
+    let i = i + 1
+    while i < s.len() && s.byte(i) & 0xC0 == 0x80 { i += 1 }
+    i
+}
+fn characters(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if s.byte(i) & 0xC0 != 0x80 { n += 1 } }
+    n
+}
+/// Put text in at a place, at most so many characters in all. Without the marks for new lines.
+fn write_in(mut s: str, mut at: u64, more: str, most: u64) {
+    let have = characters(s)
+    let i: u64 = 0
+    while i < more.len() && have < most {
+        let end = after(more, i)
+        if more.byte(i) >= 32 && more.byte(i) != 127 {
+            s = "${s[0..at]}${more[i..end]}${s[at..s.len()]}"
+            at += end - i
+            have += 1
+        }
+        i = end
+    }
+}
+
+/// A field for text, such as a name or an address, with at most `most` characters. A press on it starts writing. Returns true when the player
+/// is done with Enter.
+pub fn Game.field(mut g: Game, label: str, mut s: str, most: u64) -> bool needs { Host } {
+    g.menu_ready()
+    let z = g.menu.put(g.menu.px(g.menu.style.row))
+    let p = g.menu.knob(z, tag_of(label), WRITES, false)
+    let done = false
+    if p.id == g.menu.edit {
+        g.menu.caret = least(g.menu.caret, s.len())
+        while g.menu.caret > 0 && g.menu.caret < s.len() && s.byte(g.menu.caret) & 0xC0 == 0x80 { g.menu.caret -= 1 }
+        let at = g.menu.caret
+        let was = at
+        if g.in.text.len() > 0 { write_in(mut s, mut at, g.in.text, most) }
+        let ctrl = g.down(.LeftCtrl) || g.down(.RightCtrl)
+        if ctrl && g.pressed(.V) { write_in(mut s, mut at, clipboard(), most) }
+        if g.writes_now(.Backspace) && at > 0 {
+            let from = if ctrl { 0 } else { before(s, at) }
+            s = "${s[0..from]}${s[at..s.len()]}"
+            at = from
+        }
+        if g.writes_now(.Delete) && at < s.len() { s = "${s[0..at]}${s[after(s, at)..s.len()]}" }
+        if g.writes_now(.Left) { at = before(s, at) }
+        if g.writes_now(.Right) { at = after(s, at) }
+        if g.pressed(.Home) { at = 0 }
+        if g.pressed(.End) { at = s.len() }
+        g.menu.caret = at
+        g.menu.blink = if at != was || g.in.text.len() > 0 { 0.0 } else { g.menu.blink + g.menu.dt }
+        if g.menu.edit_over {
+            done = g.menu.edit_enter
+            g.menu.edit = 0
+            g.menu.edit_over = false
+        }
+    } else if p.hit {
+        g.menu.edit = p.id
+        g.menu.edit_over = false
+        g.menu.edit_enter = false
+        g.menu.caret = s.len()
+        g.menu.blink = 0.0
+        g.menu.writes = true
+        // The keyboard of a phone then does not cover the field.
+        let density = std.f32.max(Sdl.density(g.window), 0.01)
+        Shim.type_at(g.window, (z.x / density).to_i32(), (z.y / density).to_i32(), (z.w / density).to_i32(), (z.h / density).to_i32())
+        g.type_text(true)
+    }
+    if p.seen {
+        let b = g.brush()
+        let _ = g.plate(Part { held: false, ..p }, false, false)
+        let pad = g.menu.px(15.0)
+        let in = g.with_label(label, z)
+        let e = g.menu.px(6.0)
+        let box = if label.len() == 0 { Zone { x: z.x + e, y: z.y + e, w: z.w - e * 2.0, h: z.h - e * 2.0 } } else { Zone { x: in.x - g.menu.px(4.0), y: z.y + e, w: in.w + pad + g.menu.px(4.0) - e, h: z.h - e * 2.0 } }
+        let writes = p.id == g.menu.edit
+        g.dye(Color { r: 0.0, g: 0.0, b: 0.02, a: 0.38 })
+        g.round_rect(box.x, box.y, box.w, box.h, g.menu.px(g.menu.style.round * 0.6))
+        let in = Zone { x: box.x + g.menu.px(10.0), w: box.w - g.menu.px(20.0), ..box }
+        if !writes { g.words(s, in, g.menu.px(g.menu.style.text), .Left, g.menu.style.ink) } else {
+            g.width = std.f32.max(g.menu.px(1.5), 1.0)
+            g.dye(g.menu.style.accent)
+            g.rect_line(box.x, box.y, box.w, box.h, g.menu.px(g.menu.style.round * 0.6))
+            g.written_text(s, in)
+        }
+        g.brush_back(b)
+    }
+    done
+}
+/// The text that the player writes now, with the place where the next letter goes. A long text moves so that this place is in sight.
+fn Game.written_text(mut g: Game, s: str, z: Zone) needs { Host } {
+    let face = if g.menu.style.font is .Some(f) { f.face } else { 0 }
+    g.font = Font { face, size: std.f32.max(g.menu.px(g.menu.style.text), 1.0) }
+    let left = g.text_width(s[0..g.menu.caret])
+    let long = g.text_width(s)
+    let by = if long <= z.w { 0.0 } else { std.f32.min(std.f32.max(left - z.w * 0.8, 0.0), long - z.w) }
+    let clips = by > 0.0 || long > z.w
+    let up = g.menu.areas[g.menu.piles[g.menu.piles.len() - 1].area.to_u64()]
+    if clips {
+        let c = z.both(up.z)
+        g.clip(c.x, c.y, c.w + 2.0, c.h)
+    }
+    g.dye(g.menu.style.ink)
+    let high = g.line_height()
+    let y = std.f32.floor(z.y + (z.h - high) * 0.5 + 0.5)
+    g.text(s, z.x - std.f32.floor(by), y)
+    if g.menu.blink % 1.1 < 0.65 {
+        g.dye(g.menu.style.accent)
+        g.rect(std.f32.floor(z.x + left - by), y, std.f32.max(g.menu.px(2.0), 1.0), high)
+    }
+    if clips { g.clip_again(up) }
+}
+/// Cut off what is outside of an area again, or nothing.
+fn Game.clip_again(mut g: Game, a: Area) needs { Host } { if a.id == 1 || a.most() <= 0.0 { g.no_clip() } else { g.clip(a.z.x, a.z.y, a.z.w, a.z.h) } }
+/// The text that the player copied, in this or in another program.
+fn clipboard() -> str needs { Host } {
+    let to: [u8; 1024] = [0; 1024]
+    let n = Shim.clipboard(mut to)
+    said(to, n)
+}
+
+/// Start a list that scrolls, this high. 0 takes the rest of a menu with a fixed height.
+pub fn Game.begin_list(mut g: Game, height: f32) needs { Host } {
+    g.menu_ready()
+    let i = g.menu.piles.len() - 1
+    let up = g.menu.piles[i].area.to_u64()
+    let h = if height > 0.0 { g.menu.px(height) } else {
+        let q = g.menu.areas[up].own
+        std.f32.max(q.y + q.h - g.menu.piles[i].y - (if g.menu.areas[up].most() > 0.0 { g.menu.areas[up].now } else { 0.0 }), g.menu.px(80.0))
+    }
+    let z = g.menu.put(h)
+    let id = g.menu.number(z, 0x1157)
+    let e = g.menu.px(6.0)
+    let a = g.menu.area(id)
+    g.menu.areas[a].seen = g.menu.now
+    g.menu.areas[a].own = z
+    g.menu.areas[a].z = z.both(if g.menu.areas[up].id == 1 { z } else { g.menu.areas[up].z })
+    let b = g.brush()
+    if g.menu.sees(z) {
+        g.dye(g.menu.style.well)
+        g.round_rect(z.x, z.y, z.w, z.h, g.menu.px(g.menu.style.round))
+    }
+    let c = g.menu.areas[a].z
+    g.clip(c.x, c.y, c.w, c.h)
+    g.brush_back(b)
+    let side = if g.menu.areas[a].most() > 0.0 { g.menu.px(10.0) } else { 0.0 }
+    g.menu.piles.push(pile_at(a.to_u32(), z.x + e, z.y + e - std.f32.floor(g.menu.areas[a].now + 0.5), z.w - e * 2.0 - side, g.menu.px(g.menu.style.gap * 0.5)))
+}
+/// The rows of a long list, `height` each. Draw only those from the first number up to the second one: the others are not in sight. A list
+/// with 100,000 rows then costs no more than a short one.
+pub fn Game.rows(mut g: Game, n: u64, height: f32) -> (u64, u64) needs { Host } {
+    g.menu_ready()
+    let i = g.menu.piles.len() - 1
+    let p = g.menu.piles[i]
+    let h = std.f32.max(g.menu.px(height), 1.0)
+    let step = (h + p.gap).to_f64()
+    let a = g.menu.areas[p.area.to_u64()].z
+    // Ten million rows of 40 pixels are more than a small number can count exactly, so this part has more digits.
+    let above = (a.y - p.y).to_f64()
+    let from = if above > step * 2.0 { (above / step).to_u64() - 1 } else { 0 }
+    let end = (std.f64.max(above + a.h.to_f64(), 0.0) / step).to_u64() + 2
+    let (from, end) = (least(from, n), least(end, n))
+    g.menu.piles[i].each = h
+    g.menu.piles[i].low = p.y + (n.to_f64() * step).to_f32() - p.gap
+    g.menu.piles[i].y = p.y + (from.to_f64() * step).to_f32()
+    (from, end)
+}
+/// The list is complete.
+pub fn Game.end_list(mut g: Game) needs { Host } {
+    assert g.menu.piles.len() > 1
+    let p = g.menu.piles.pop() ?? pile_at(0, 0.0, 0.0, 0.0, 0.0)
+    let a = p.area.to_u64()
+    let b = g.brush()
+    g.ring(p)
+    g.menu.areas[a].all = p.end() - p.from_y + g.menu.px(6.0) * 2.0
+    let up = g.menu.areas[g.menu.piles[g.menu.piles.len() - 1].area.to_u64()]
+    g.clip_again(up)
+    g.slide_bar(a)
+    g.brush_back(b)
+}
+
+/// Start a grid of cells, such as a bag. `bag` is its number, which `carried` tells. `size` is one cell in the unit of menus. 0 columns are as many as fit.
+pub fn Game.begin_cells(mut g: Game, bag: u32, columns: u64, size: f32) needs { Host } {
+    g.menu_ready()
+    let p = g.menu.piles[g.menu.piles.len() - 1]
+    let gap = g.menu.px(g.menu.style.gap * 0.7)
+    let want = std.f32.max(g.menu.px(size), 4.0)
+    let n = if columns > 0 { columns } else { std.num.max(((p.w + gap) / (want + gap)).to_u64(), 1) }
+    let one = std.f32.max(std.f32.min(want, std.f32.floor((p.w - gap * (n - 1).to_f32()) / n.to_f32())), 1.0)
+    let all = one * n.to_f32() + gap * (n - 1).to_f32()
+    g.menu.grid = Grid { on: true, bag, at: 0, columns: n, size: one, x: std.f32.floor(p.x + (p.w - all) * 0.5), y: p.y, gap }
+}
+/// The next cell of the grid. The player can carry its thing to another cell: ask `carried` where it went.
+pub fn Game.cell(mut g: Game, s: Slot) -> Cell needs { Host } {
+    assert g.menu.grid.on
+    let q = g.menu.grid
+    let i = q.at
+    g.menu.grid.at += 1
+    let (row, column) = (i / q.columns, i % q.columns)
+    let step = q.size + q.gap
+    let z = Zone { x: q.x + column.to_f32() * step, y: q.y + row.to_f32() * step, w: q.size, h: q.size }
+    let tag = (q.bag.to_u64() << 32) | i
+    let full = s.picture is .Some(_)
+    let p = g.menu.knob(z, tag, CARRIES | (if full { IS_FULL } else { 0 }), s.off)
+    let taken = g.menu.load.on && g.menu.load.tag == tag
+    if taken {
+        // The picture goes with the hand.
+        g.menu.load.picture = s.picture
+        g.menu.load.count = s.count
+        g.menu.load.tint = pack(s.tint)
+    }
+    let hot = p.hot || p.focus
+    if hot { g.menu.load_z = z }
+    if p.seen {
+        let b = g.brush()
+        let light = g.menu.glide(p.id, if hot { 1.0 } else { 0.0 }, 20.0)
+        let r = g.menu.px(g.menu.style.round * 0.7)
+        if g.menu.style.cell_image is .Some(i) { g.menu_patch(i, z, 1.0) } else {
+            g.dye(g.menu.style.well)
+            g.round_rect(z.x, z.y, z.w, z.h, r)
+        }
+        if s.ground.a > 0.0 { g.dye(s.ground); g.round_rect(z.x, z.y, z.w, z.h, r) }
+        if light > 0.0 { g.dye(g.menu.style.button_hot.with_alpha(g.menu.style.button_hot.a * light)); g.round_rect(z.x, z.y, z.w, z.h, r) }
+        if s.on || (g.menu.load.on && hot) {
+            g.width = std.f32.max(g.menu.px(2.0), 1.0)
+            g.dye(g.menu.style.accent.with_alpha(if s.on { 1.0 } else { 0.6 }))
+            g.rect_line(z.x, z.y, z.w, z.h, r)
+        }
+        if s.picture is .Some(i) { g.thing(i, Color { a: s.tint.a * (if taken || s.off { 0.28 } else { 1.0 }), ..s.tint }, if taken { 0 } else { s.count }, if s.bar >= 0.0 { Zone { h: z.h - g.menu.px(5.0), ..z } } else { z }) }
+        if s.bar >= 0.0 {
+            let e = g.menu.px(6.0)
+            let high = std.f32.max(g.menu.px(4.0), 2.0)
+            let v = std.f32.min(s.bar, 1.0)
+            g.dye(Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 })
+            g.round_rect(z.x + e, z.y + z.h - e - high * 0.5, z.w - e * 2.0, high, high * 0.5)
+            g.dye(Color { r: 0.93, g: 0.33, b: 0.27 }.mix(Color { r: 0.45, g: 0.85, b: 0.45 }, v))
+            g.round_rect(z.x + e, z.y + z.h - e - high * 0.5, std.f32.max((z.w - e * 2.0) * v, high), high, high * 0.5)
+        }
+        g.brush_back(b)
+    }
+    Cell { pressed: p.hit, second: p.id == g.menu.second, hot }
+}
+/// The picture of a thing in a cell, and how many there are.
+fn Game.thing(mut g: Game, i: Image, tint: Color, count: u32, z: Zone) needs { Host } {
+    let e = std.f32.floor(z.w * 0.13)
+    g.dye(tint)
+    g.fit_image(i, Zone { x: z.x + e, y: z.y + e, w: z.w - e * 2.0, h: z.w - e * 2.0 })
+    if count < 2 { return }
+    // The number and its shadow stay together, and nobody writes the number again.
+    let rest = g.at_rest(Part { id: 1, z, seen: true, hot: false, held: false, hit: false, focus: false }, "", count.to_u64() | (7 << 40))
+    if rest == DRAWN { return }
+    let size = std.f32.max(std.f32.floor(z.w * 0.27), 8.0)
+    let low = Zone { x: z.x + 2.0, y: z.y + z.h - size * 1.35, w: z.w - size * 0.3 - 2.0, h: size * 1.3 }
+    let n = "$count"
+    let by = std.f32.max(g.menu.px(1.0), 1.0)
+    g.words(n, Zone { x: low.x + by, y: low.y + by, ..low }, size, .Right, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.8 })
+    g.words(n, low, size, .Right, Color { r: 1.0, g: 1.0, b: 1.0 })
+    g.rested(rest, "")
+}
+/// The grid is complete.
+pub fn Game.end_cells(mut g: Game) {
+    assert g.menu.grid.on
+    let q = g.menu.grid
+    g.menu.grid.on = false
+    let rows = (q.at + q.columns - 1) / q.columns
+    let p = g.menu.piles.len() - 1
+    if rows > 0 { g.menu.piles[p].y = q.y + rows.to_f32() * (q.size + q.gap) - q.gap + g.menu.piles[p].gap }
+}
+/// What the player carried from one cell to another in this frame. The game moves the thing in its own list.
+pub fn Game.carried(g: Game) -> Option<Carried> { g.menu.carried }
+
+/// Show a short message at the top of the picture. It goes away after some seconds.
+pub fn Game.note(mut g: Game, text: str) { g.note_as(text, 3.0, g.menu.style.accent) }
+/// The same with its own time and colour.
+pub fn Game.note_as(mut g: Game, text: str, seconds: f32, c: Color) {
+    if text.len() == 0 { return }
+    // The same text again only stays longer.
+    for n in mut g.menu.notices { if n.text.eq(text) && n.left > 0.0 { n.left = seconds; return } }
+    if g.menu.notices.len() >= 5 { let _ = try g.menu.notices.remove(0) }
+    g.menu.notices.push(Notice { text: text.clone(), left: seconds, age: 0.0, color: c })
+}
+/// Text beside the mouse or beside the part that has the focus, for this frame: what a thing is.
+pub fn Game.tip(mut g: Game, text: str) { g.menu.tip = text.clone() }
+
+/// What lies over everything: the thing that the player carries, the tip and the messages.
+fn Game.menu_over(mut g: Game) needs { Host } {
+    let carries = g.menu.load.on && g.menu.live
+    if !carries && g.menu.tip.len() == 0 && g.menu.notices.len() == 0 { return }
+    g.menu_ready()
+    g.no_clip()
+    g.no_shader()
+    g.blend(.Alpha)
+    g.menu.solid = 1.0
+    let b = g.brush()
+    let by_mouse = g.menu.how is .Mouse | .Touch
+    if carries {
+        if g.menu.load.picture is .Some(i) {
+            let size = std.f32.max(g.menu.load_z.w, g.menu.px(40.0))
+            let z = if g.menu.load.by_hand { Zone { x: g.menu.x - size * 0.5, y: g.menu.y - size * (if g.menu.how is .Touch { 0.95 } else { 0.5 }), w: size, h: size } } else { Zone { x: g.menu.load_z.x + size * 0.14, y: g.menu.load_z.y - size * 0.3, w: size, h: size } }
+            g.shadow_of(Zone { x: z.x + size * 0.2, y: z.y + size * 0.3, w: size * 0.6, h: size * 0.6 }, 0.35, size * 0.2)
+            g.thing(i, unpack(g.menu.load.tint), g.menu.load.count, z)
+        }
+    } else if g.menu.tip.len() > 0 {
+        let text = std.mem.replace(mut g.menu.tip, "")
+        let size = g.menu.px(g.menu.style.text * 0.88)
+        g.font = Font { face: if g.menu.style.font is .Some(f) { f.face } else { 0 }, size: std.f32.max(size, 1.0) }
+        let pad = g.menu.px(11.0)
+        let w = std.f32.min(std.f32.floor(g.text_width(text)) + 2.0, g.menu.px(280.0))
+        let h = std.f32.floor(g.text_height(text, w) + 0.5)
+        let room = g.menu.room
+        let (x, y) = if by_mouse { (g.menu.x + g.menu.px(16.0), g.menu.y + g.menu.px(18.0)) } else { (g.menu.load_z.x, g.menu.load_z.y + g.menu.load_z.h + g.menu.px(8.0)) }
+        x = std.f32.floor(std.f32.max(std.f32.min(x, room.x + room.w - w - pad * 2.0), room.x))
+        if y + h + pad * 2.0 > room.y + room.h { y = (if by_mouse { g.menu.y } else { g.menu.load_z.y }) - h - pad * 2.0 - g.menu.px(8.0) }
+        y = std.f32.floor(y)
+        g.shadow_of(Zone { x, y, w: w + pad * 2.0, h: h + pad * 1.4 }, g.menu.style.shadow, g.menu.px(12.0))
+        g.dye(g.menu.style.card.with_alpha(0.98))
+        g.round_rect(x, y, w + pad * 2.0, h + pad * 1.4, g.menu.px(g.menu.style.round * 0.7))
+        g.width = std.f32.max(g.menu.px(1.0), 1.0)
+        g.dye(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.1 })
+        g.rect_line(x, y, w + pad * 2.0, h + pad * 1.4, g.menu.px(g.menu.style.round * 0.7))
+        g.dye(g.menu.style.ink)
+        g.text_in(text, x + pad, y + std.f32.floor(pad * 0.7), w + 1.0, .Left)
+    }
+    let y = g.menu.room.y + g.menu.px(18.0)
+    let i: u64 = 0
+    while i < g.menu.notices.len() {
+        g.menu.notices[i].left -= g.dt
+        g.menu.notices[i].age += g.dt
+        if g.menu.notices[i].left <= -0.25 {
+            let _ = try g.menu.notices.remove(i)
+            continue
+        }
+        let n = g.menu.notices[i].text.clone()
+        let (left, age, c) = (g.menu.notices[i].left, g.menu.notices[i].age, g.menu.notices[i].color)
+        let there = if g.menu.style.motion { std.f32.min(std.f32.min(age / 0.18, 1.0), std.f32.max(1.0 + left / 0.25, 0.0)) } else { 1.0 }
+        there = 1.0 - (1.0 - there) * (1.0 - there)
+        g.menu.solid = there
+        let size = std.f32.max(g.menu.px(g.menu.style.text * 0.96), 1.0)
+        g.font = Font { face: if g.menu.style.font is .Some(f) { f.face } else { 0 }, size }
+        let h = g.menu.px(40.0)
+        let dot = g.menu.px(4.0)
+        let w = std.f32.min(std.f32.floor(g.text_width(n)) + h + dot * 5.0, g.menu.room.w * 0.92)
+        let x = std.f32.floor(g.menu.room.x + (g.menu.room.w - w) * 0.5)
+        let top = std.f32.floor(y - (1.0 - there) * g.menu.px(16.0))
+        g.shadow_of(Zone { x, y: top, w, h }, g.menu.style.shadow, g.menu.px(16.0))
+        g.dye(g.menu.style.card.with_alpha(0.97))
+        g.round_rect(x, top, w, h, h * 0.5)
+        g.dye(c)
+        g.circle(x + h * 0.5 + dot * 0.5, top + h * 0.5, dot)
+        g.words(n, Zone { x: x + h * 0.5 + dot * 4.0, y: top, w: w - h - dot * 4.0, h }, size, .Left, g.menu.style.ink)
+        y += (h + g.menu.px(8.0)) * there
+        i += 1
+    }
+    g.menu.solid = 1.0
+    g.brush_back(b)
+}
+
+test "text changes at the place of the caret" {
+    let s: str = "blå"
+    let at = s.len()
+    assert at == 4 && before(s, at) == 2 && after(s, 2) == 4 && characters(s) == 3
+    write_in(mut s, mut at, "bær\n!", 20)
+    assert s.eq("blåbær!") && at == s.len()
+    at = 0
+    write_in(mut s, mut at, "12345", 9)
+    assert s.eq("12blåbær!") && at == 2
+    write_in(mut s, mut at, "x", 9)
+    assert s.eq("12blåbær!") && before("", 5) == 0 && after("", 5) == 0
+}
+test "sliders stay on their scale" {
+    let r = Range { from: 10.0, to: 20.0, step: 2.5, unit: " m" }
+    assert r.near(13.0) == 12.5 && r.near(99.0) == 20.0 && r.near(-5.0) == 10.0 && r.near(0.0 / 0.0) == 10.0
+    assert number_text(12.5, r).eq("12.5 m") && number_text(0.256, Range {}).eq("26%")
+    assert number_text(-0.5, Range { from: -1.0, step: 0.1 }).eq("-0.5") && number_text(90.0, Range { from: 60.0, to: 120.0, step: 1.0, unit: "°" }).eq("90°")
+    // A scale that goes down, and one without a length.
+    assert Range { from: 1.0, to: 0.0 }.near(3.0) == 1.0 && Range { from: 4.0, to: 4.0 }.near(3.0) == 4.0
+}
+test "strange numbers do not stop a menu" {
+    provide { Host } {
+        let g = try { open(Setup { vsync: false })? } catch { _ => return }
+        let nothing: [str] = []
+        let (at, v, s, on) = (99u64, 0.0f32 / 0.0, "x", false)
+        for size in [0.0f32, -5.0, 1.0, 1000000.0, 0.0 / 0.0] {
+            for f in 0..3u32 {
+                let _ = g.next()
+                g.at(size, size, size, size)
+                let _ = g.button("Free")
+                g.begin_menu("", Panel { width: size, height: size, margin: size, x: size, y: size, dim: size })
+                g.row([])
+                g.row([0.0, -1.0, 0.0])
+                let _ = g.button("")
+                let _ = g.button_with("A", Item { height: size })
+                let _ = g.slider("S", mut v, Range { from: size, to: 1.0, step: size })
+                let _ = g.choice("None", nothing, mut at)
+                let _ = g.choice("Far", ["a"], mut at)
+                let _ = g.tabs(nothing, mut at)
+                let _ = g.toggle("", mut on)
+                let _ = g.field("F", mut s, 0)
+                g.bar("B", size, hex(0xFFFFFF))
+                g.space(size)
+                let _ = g.blank(size)
+                g.begin_list(size)
+                let (from, end) = g.rows(0, size)
+                assert from == 0 && end == 0
+                g.end_list()
+                g.begin_list(200.0)
+                let (from, end) = g.rows(10000000, size)
+                assert from <= end && end <= 10000000
+                g.end_list()
+                g.begin_cells(0, 0, size)
+                g.end_cells()
+                g.begin_cells(1, 3, size)
+                let _ = g.cell(Slot { bar: size, count: 4000000000 })
+                g.end_cells()
+                g.end_menu()
+                g.note_as("n", size, hex(0xFFFFFF))
+                g.tip("A long text that goes over more than one line because it says so much about a thing")
+                at = 99
+            }
+        }
+        g.close()
+    }
+}

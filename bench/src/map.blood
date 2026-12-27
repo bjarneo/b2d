@@ -1,0 +1,55 @@
+/// What a map of 1000 by 1000 tiles costs: to load, to draw while the camera moves, and to find its walls.
+namespace bench.map
+
+const N: u32 = 1000
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "bench", width: 1920, height: 1080, filter: .Sharp, vsync: false })?
+        defer g.close()
+        std.sys.Stdio.write_out("${g.graphics()}\n")?
+        let bytes: Vec<u8> = []
+        for i in 0..128u32 * 128 { let k = i / 16 % 8 * 24 + i / 2048 * 6; for c in [k + 40, 220 - k, k + 20, 255] { bytes.push(c.to_u8()) } }
+        let m = b2d.TileMap.new(N, N, 16.0, 16.0)
+        let first = m.add_tiles(mut g, b2d.Pixels { w: 128, h: 128, bytes: move bytes }, 16, 16)
+        // Three layers: all of the ground, half of the walls, some things.
+        let (ground, walls, things) = (m.add_layer("ground"), m.add_layer("walls"), m.add_layer("things"))
+        let t = std.perf.now_ns()
+        for y in 0..N.to_i32() { for x in 0..N.to_i32() {
+            m.set_tile(ground, x, y, first + ((x * 7 + y * 3) % 8).to_u32())
+            if b2d.noise(x.to_f32() * 0.1, y.to_f32() * 0.1, 3) > 0.5 { m.set_tile(walls, x, y, first + 9) }
+            if (x * 31 + y * 17) % 23 == 0 { m.set_tile(things, x, y, first + 20) }
+        } }
+        std.sys.Stdio.write_out("make 3 layers with set_tile: ${(std.perf.now_ns() - t) / 1000000} ms\n")?
+        m.set_solid(first + 9, true)
+        let t = std.perf.now_ns()
+        let _ = m.is_solid(5, 5)
+        let found = std.perf.now_ns() - t
+        let t = std.perf.now_ns()
+        let boxes = m.boxes()
+        let solid: u64 = 0
+        for y in 0..N.to_i32() { for x in 0..N.to_i32() { if m.is_solid(x, y) { solid += 1 } } }
+        std.sys.Stdio.write_out("find the walls: ${found / 1000} us. Join $solid solid cells to ${boxes.len()} boxes: ${(std.perf.now_ns() - t) / 1000} us with the count\n")?
+        for (what, scale, speed) in [("stand still", 1.0f32, 0.0f32), ("the camera goes 16 pixels in each frame", 1.0, 16.0), ("the camera goes 200 pixels in each frame", 1.0, 200.0), ("all of the map in the picture", 0.0675, 0.0)] {
+            let calls: Vec<u64> = []
+            let whole: Vec<u64> = []
+            for f in 0..220u64 {
+                let from = std.perf.now_ns()
+                let _ = g.next()
+                g.push()
+                g.scale(scale, scale)
+                g.move_by(-(f.to_f32() * speed) % 12000.0, -(f.to_f32() * speed * 0.7) % 12000.0)
+                let t = std.perf.now_ns()
+                g.map(mut m)
+                if f >= 20 { calls.push(std.perf.now_ns() - t) }
+                g.pop()
+                if f >= 21 { whole.push(std.perf.now_ns() - from) }
+            }
+            calls.sort()
+            whole.sort()
+            let _ = g.next()
+            let s = g.stats()
+            std.sys.Stdio.write_out("$what: ${calls[100] / 1000} us in the middle, ${calls[190] / 1000} us in the 10 slowest of 200, ${calls[199] / 1000} us at worst, whole frame ${whole[99] / 1000} us, ${s.quads} quads in ${s.draws} draws\n")?
+        }
+    }
+}

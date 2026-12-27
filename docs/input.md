@@ -55,6 +55,58 @@ Buttons have the names of an Xbox controller. On other controllers, `.A` is the 
 
 You do not have to remove small wrong movements of a stick. b2d does that.
 
+## Own keys
+
+Give the actions of your game names, and let the player choose the keys. Then the game asks for "jump" and not for Space.
+
+```blood
+let can = b2d.Actions.new()
+let leap = can.add("Jump", [.Key(.Space), .Key(.W), .Pad(.A)])
+let left = can.add("Left", [.Key(.A), .Key(.Left), .StickLeft(.Left)])
+let right = can.add("Right", [.Key(.D), .Key(.Right), .StickRight(.Left)])
+let shoot = can.add("Shoot", [.Mouse(.Left), .Trigger(.Right)])
+while g.next() {
+    if g.begins(can, leap) { g.play(jump) }
+    if g.does(can, shoot) { score += 1 }
+    x += (g.much(can, right) - g.much(can, left)) * 300.0 * g.dt()
+}
+```
+
+| Question | Function |
+|---|---|
+| Does the player do it now? | `does` |
+| Did the player begin since the last frame? | `begins` |
+| Did the player stop since the last frame? | `ends` |
+| How much, from 0 to 1? | `much` |
+
+An action has at most two keys or mouse buttons, and two parts of a gamepad. `steer` makes a direction from four actions.
+
+A menu lets the player change them. Save the text, and read it at the next start:
+
+```blood
+let can = b2d.Actions.new()
+let leap = can.add("Jump", [.Key(.Space), .Pad(.A)])
+can.read(g.load("keys")? ?? "")
+while g.next() {
+    g.begin_menu("Keys", b2d.Panel { width: 660.0 })
+    if g.keys_page(mut can) { g.save("keys", can.text())? }
+    g.end_menu()
+}
+```
+
+If another action already has the key, the two change places. So no action is ever without one.
+
+For help texts, b2d knows the right name: the letter that stands on this keyboard, or the sign on this gamepad. It takes what the player used last.
+
+```blood
+let can = b2d.Actions.new()
+let leap = can.add("Jump", [.Key(.Space), .Pad(.A)])
+g.text("Press ${g.hint(mut can, leap)} to jump", 20.0, 20.0)
+let wide = g.draw_hint(mut can, leap, 20.0, 60.0, 32.0)
+```
+
+`draw_hint` draws the key or the button as a small picture. For two players, make two `Actions`, and give the second one `pad` 1.
+
 ## Touch screens
 
 The first finger on the screen is also the mouse, so `g.mouse()` and `g.mouse_pressed(.Left)` work with it.

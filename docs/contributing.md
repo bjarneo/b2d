@@ -24,6 +24,12 @@ sh tests/run.sh
 | `src/target.blood` | Canvases, clipping and the game's shaders |
 | `src/input.blood` | Keys, mouse and gamepads |
 | `src/touch.blood` | Fingers, and the controls on a touch screen |
+| `src/sprite.blood` | Sheets, clips, sprites, and helpers for movement |
+| `src/map.blood`, `tree.blood` | Maps of tiles, and the reader for their files in XML and JSON |
+| `src/path.blood` | Ways on a flat grid and in a world of blocks |
+| `src/night.blood`, `native/night.c` | The night: lamps, and walls that throw soft shadows |
+| `src/action.blood` | Actions with names, their keys, and the page to change them |
+| `src/menu.blood`, `widgets.blood` | Menus: focus, scrolling and places, and the parts that the player sees |
 | `src/sound.blood` | Sounds and music |
 | `src/physics.blood` | Worlds and bodies |
 | `src/solid3.blood`, `walker.blood`, `car.blood` | Physics in 3D: worlds and bodies, people who walk, and cars |

@@ -84,6 +84,18 @@ These work with every game, without a change to its code. Start the program with
 | `B2D_SHOT=60:frame.png` | Saves frame 60 as a picture, and stops. |
 | `B2D_FILM=600:film.y4m` | Saves the first 600 frames as a film, and stops. |
 | `B2D_SIZE=1920x1080` | Opens the window in this size. |
+| `B2D_KEYS="30:Down 40:Return"` | Plays the game: what happens in which frame. |
+
+`B2D_KEYS` takes the names of keys, and these words:
+
+| Word | What it does |
+|---|---|
+| `40:Return` | A key goes down in frame 40, and up two frames later. |
+| `40:+W 90:-W` | It stays down from frame 40 to frame 90. |
+| `40:'Ada'` | The player writes text. |
+| `40:@640,360 45:click` | The mouse moves there and clicks. `second` is the other button, and `wheel-1` turns the wheel. |
+| `40:touch@640,360` | A finger taps there. `+touch@`, `move@` and `-touch@` pull it. |
+| `40:pad:A 40:stick:1,0` | A button and the left stick of a gamepad. |
 
 A film has 60 frames in a second, also if the computer needs longer to draw them. The random numbers are the same each time. A film has no sound. The file is large, so send it to `ffmpeg`:
 

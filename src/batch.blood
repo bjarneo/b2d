@@ -241,6 +241,11 @@ pub fn Game.end_layer(mut g: Game) -> Layer needs { Host } {
     assert g.s.keeping
     let (ones, parts) = g.s.kept_all()
     g.pop()
+    Layer { at: g.keep_ones(move ones, move parts, g.base.scale, NOWHERE) }
+}
+/// Send quads to a buffer of their own. `to` is a free place in the list of layers, or `NOWHERE` for a new one. Returns the place.
+fn Game.keep_ones(mut g: Game, move ones: Vec<One>, move parts: Vec<Segment>, scale: f32, to: u64) -> u64 needs { Host } {
+    let ones = move ones
     let spaces: Vec<Space> = []
     let at: u64 = 0
     while at < ones.len() {
@@ -258,8 +263,13 @@ pub fn Game.end_layer(mut g: Game) -> Layer needs { Host } {
     Gl.buffer_empty(kind, ones.len() * SIZE + 80, 0, STATIC_DRAW)
     Gl.buffer_ones(kind, 0, ones.len() * SIZE, ones)
     Gl.bind_buffer(kind, g.s.buffer)
-    g.layers.push(Kept { buffer, n, scale: g.base.scale, parts: move parts, spaces: move spaces })
-    Layer { at: g.layers.len() - 1 }
+    let k = Kept { buffer, n, scale, parts: move parts, spaces: move spaces }
+    if to < g.layers.len() {
+        g.layers[to] = move k
+        return to
+    }
+    g.layers.push(move k)
+    g.layers.len() - 1
 }
 /// Give the memory of a layer back. Do not draw it after that.
 pub fn Game.free_layer(mut g: Game, l: Layer) needs { Host } {

@@ -1,0 +1,7 @@
+Package {
+    name: "menus"
+    src: "src"
+    entry: "menus.main"
+    caps: [.Stdio, .Env]
+    deps: [Dep { name: "b2d", allow_ffi: true, caps: [] }]
+}

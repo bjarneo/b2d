@@ -45,6 +45,13 @@ blood run floe.main -- join
 ```
 
 [Multiplayer](../docs/multiplayer.md) tells how it works.
+## A game with menus
+
+| Game | You play it with | What you learn |
+|---|---|---|
+| [prowl](prowl/src/main.blood) | WASD, Shift, or keys that you choose | Menus, own keys, a map from text, sprites with clips, guards that find ways, a night with lamps |
+
+A cat steals the jewels of a museum at night. The guards see what is in the light of their lamps, and they hear a cat that runs. Nobody sees a cat that sits still in a box.
 
 ## Ten games
 

@@ -5,6 +5,8 @@ root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('text', 'Text'), ('target', 'Canvases, clipping and shaders'),
          ('input', 'Input'), ('touch', 'Touch screens'), ('sound', 'Sound'), ('physics', 'Physics'), ('ear', 'Sound in 3D'), ('particles', 'Particles'), ('grains', '3D: particles'),
          ('space', '3D: points, turns and places'), ('scene', '3D: scenes, light and meshes'), ('light', '3D: lamps'), ('effects', '3D: effects'), ('water', '3D: water'), ('shape3', '3D: shapes'), ('coat', '3D: textures'),
+         ('input', 'Input'), ('touch', 'Touch screens'), ('sprite', 'Animation and movement'), ('map', 'Maps of tiles'), ('path', 'Find ways'), ('night', 'Light and dark'), ('action', 'Own keys'), ('widgets', 'Menus'), ('menu', 'Menus: look and place'), ('sound', 'Sound'), ('physics', 'Physics'), ('particles', 'Particles'),
+         ('space', '3D: points, turns and places'), ('scene', '3D: scenes, light and meshes'), ('shape3', '3D: shapes'), ('coat', '3D: textures'),
          ('ground', '3D: ground'), ('many', '3D: many things'), ('glb', '3D: files'), ('model', '3D: models and figures'),
          ('shadow', '3D: shadows'), ('weather', '3D: sky, snow and shaders'), ('trail', '3D: trails'), ('solid3', '3D: physics'), ('walker', '3D: walkers'), ('car', '3D: cars'),
          ('ground', '3D: ground'), ('many', '3D: many things'), ('draft', '3D: files'), ('tidy', '3D: the order of triangles'), ('model', '3D: models and figures'),

@@ -1,0 +1,330 @@
+/// A tree of tags from a file in XML, or from a map in JSON. Both give the same tree, so the rest of b2d knows only one kind of map.
+namespace b2d
+
+/// One tag: its name, its attributes, its text, and the tags in it.
+struct Tag {
+    name: str
+    attrs: Vec<(str, str)>
+    text: Vec<u8>
+    kids: Vec<u32>
+    /// The numbers of tiles that stand in the file as tags or as a list.
+    cells: Vec<u32>
+}
+/// All tags. The first one is around the whole file.
+struct Tree { tags: Vec<Tag> }
+fn a_tag(name: str) -> Tag { Tag { name: name.clone(), attrs: [], text: [], kids: [], cells: [] } }
+fn Tree.new() -> Tree { Tree { tags: [a_tag("")] } }
+/// Add a tag inside of another one. Returns its number.
+fn Tree.add(mut t: Tree, up: u32, name: str) -> u32 {
+    let i = t.tags.len().to_u32()
+    t.tags.push(a_tag(name))
+    t.tags[up.to_u64()].kids.push(i)
+    i
+}
+fn Tree.set(mut t: Tree, i: u32, key: str, value: str) { t.tags[i.to_u64()].attrs.push((key.clone(), value.clone())) }
+/// The value of an attribute, or nothing.
+fn Tree.get(t: Tree, i: u32, key: str) -> str {
+    for a in t.tags[i.to_u64()].attrs { if a.0.eq(key) { return a.1.clone() } }
+    ""
+}
+fn Tree.has(t: Tree, i: u32, key: str) -> bool {
+    for a in t.tags[i.to_u64()].attrs { if a.0.eq(key) { return true } }
+    false
+}
+/// An attribute as a number. Far too large numbers do not count.
+fn Tree.number(t: Tree, i: u32, key: str, other: f32) -> f32 {
+    let v = std.num.parse_f32(t.get(i, key).trim()) ?? other
+    if v > -16777216.0 && v < 16777216.0 { v } else { other }
+}
+fn Tree.whole(t: Tree, i: u32, key: str, other: u32) -> u32 { std.num.parse_u32(t.get(i, key).trim()) ?? other }
+fn Tree.is_a(t: Tree, i: u32, name: str) -> bool { t.tags[i.to_u64()].name.eq(name) }
+/// The first tag with this name in another one.
+fn Tree.kid(t: Tree, i: u32, name: str) -> Option<u32> {
+    for k in t.tags[i.to_u64()].kids { if t.tags[k.to_u64()].name.eq(name) { return .Some(k) } }
+    .None
+}
+fn Tree.text(t: Tree, i: u32) -> str { std.text.from_utf8_lossy(t.tags[i.to_u64()].text) }
+
+/// A file cannot hold more levels or tags than this. Real ones have far less.
+const TREE_DEEP: u64 = 64
+const TREE_MOST: u64 = 4000000
+
+/// Read a tree from the bytes of a file. The first letter tells its kind.
+fn tree_of(b: [u8]) -> Option<Tree> {
+    let i: u64 = 0
+    // Some programs put three bytes before the text.
+    if b.len() >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF { i = 3 }
+    while i < b.len() && b[i] <= 32 { i += 1 }
+    if i >= b.len() { return .None }
+    if b[i] == '<' { return xml_tree(b, i) }
+    let t = Tree.new()
+    let d = try { std.json.Doc.parse_bytes(b[i..b.len()])? } catch { _ => return .None }
+    let r = d.root()
+    if !r.is_object() { return .None }
+    let name: str = if r.get("tilewidth") is .Some(_) && r.get("layers") is .Some(_) { "map" } else { "tileset" }
+    let top = t.add(0, name)
+    if !t.take_json(top, r, 0) { return .None }
+    .Some(move t)
+}
+
+// XML.
+
+@inline fn is_name(c: u8) -> bool { c > 32 && c != '=' && c != '>' && c != '/' && c != '<' && c != '"' && c != '\'' }
+/// Whether this text stands here.
+fn stands(b: [u8], i: u64, what: str) -> bool {
+    if i + what.len() > b.len() { return false }
+    for k in 0..what.len() { if b[i + k] != what.byte(k) { return false } }
+    true
+}
+/// The place after the next `what`, or the end.
+fn past(b: [u8], from: u64, what: str) -> u64 {
+    let i = from
+    while i < b.len() {
+        if b[i] == what.byte(0) && stands(b, i, what) { return i + what.len() }
+        i += 1
+    }
+    b.len()
+}
+/// Text with its `&amp;` and `&#10;` as real characters, at the end of `to`.
+fn plain_text(b: [u8], from: u64, end: u64, mut to: Vec<u8>) {
+    let i = from
+    while i < end {
+        if b[i] != '&' {
+            to.push(b[i])
+            i += 1
+            continue
+        }
+        let stop = i + 1
+        while stop < end && stop < i + 12 && b[stop] != ';' { stop += 1 }
+        if stop >= end || b[stop] != ';' { to.push('&'); i += 1; continue }
+        let word = std.text.from_utf8_lossy(b[i + 1..stop])
+        let c: u32 = if word.eq("amp") { 38 } else if word.eq("lt") { 60 } else if word.eq("gt") { 62 } else if word.eq("quot") { 34 } else if word.eq("apos") { 39 } else if word.starts_with("#x") || word.starts_with("#X") {
+            std.num.min(std.num.max(std.num.parse_i64_radix(word[2..word.len()], 16) ?? 0xFFFD, 0), 0x10FFFF).to_u32()
+        } else if word.starts_with("#") { least(std.num.parse_u64(word[1..word.len()]) ?? 0xFFFD, 0x10FFFF).to_u32() } else { 0 }
+        if c == 0 || (c >= 0xD800 && c < 0xE000) { to.push('&'); i += 1; continue }
+        if c < 0x80 { to.push(c.to_u8()) } else if c < 0x800 {
+            to.push((0xC0 | (c >> 6)).to_u8())
+            to.push((0x80 | (c & 63)).to_u8())
+        } else if c < 0x10000 {
+            to.push((0xE0 | (c >> 12)).to_u8())
+            to.push((0x80 | ((c >> 6) & 63)).to_u8())
+            to.push((0x80 | (c & 63)).to_u8())
+        } else {
+            to.push((0xF0 | (c >> 18)).to_u8())
+            to.push((0x80 | ((c >> 12) & 63)).to_u8())
+            to.push((0x80 | ((c >> 6) & 63)).to_u8())
+            to.push((0x80 | (c & 63)).to_u8())
+        }
+        i = stop + 1
+    }
+}
+fn xml_tree(b: [u8], from: u64) -> Option<Tree> {
+    let t = Tree.new()
+    let open: Vec<u32> = [0]
+    let i = from
+    while i < b.len() {
+        let up = open[open.len() - 1]
+        if b[i] != '<' {
+            let end = i
+            let empty = true
+            while end < b.len() && b[end] != '<' { if b[end] > 32 { empty = false } ; end += 1 }
+            if !empty && up != 0 {
+                // The space around a long list of tiles says nothing, but the space in a text does.
+                let text = std.mem.take(mut t.tags[up.to_u64()].text)
+                plain_text(b, i, end, mut text)
+                t.tags[up.to_u64()].text = move text
+            }
+            i = end
+            continue
+        }
+        if stands(b, i, "<!--") { i = past(b, i + 4, "-->"); continue }
+        if stands(b, i, "<![CDATA[") {
+            let end = past(b, i + 9, "]]>")
+            if up != 0 { for k in i + 9..(if end >= i + 12 { end - 3 } else { end }) { t.tags[up.to_u64()].text.push(b[k]) } }
+            i = end
+            continue
+        }
+        if stands(b, i, "<?") || stands(b, i, "<!") { i = past(b, i + 2, ">"); continue }
+        if stands(b, i, "</") {
+            if open.len() < 2 { return .None }
+            let _ = open.pop() ?? 0
+            i = past(b, i + 2, ">")
+            continue
+        }
+        i += 1
+        let start = i
+        while i < b.len() && is_name(b[i]) { i += 1 }
+        if i == start || t.tags.len() > TREE_MOST { return .None }
+        // A map can have a million tags for its tiles. They are only numbers.
+        if up != 0 && i - start == 4 && stands(b, start, "tile") && (t.is_a(up, "data") || t.is_a(up, "chunk")) {
+            let end = past(b, i, ">")
+            let gid: u64 = 0
+            while i < end && b[i] != '"' && b[i] != '\'' { i += 1 }
+            i += 1
+            while i < end && b[i] >= '0' && b[i] <= '9' && gid <= 0xFFFFFFFF { gid = gid * 10 + (b[i] - '0').to_u64(); i += 1 }
+            t.tags[up.to_u64()].cells.push(least(gid, 0xFFFFFFFF).to_u32())
+            i = end
+            continue
+        }
+        let tag = t.add(up, std.text.from_utf8_lossy(b[start..i]))
+        loop {
+            while i < b.len() && b[i] <= 32 { i += 1 }
+            if i >= b.len() { return .None }
+            if b[i] == '>' {
+                if open.len() >= TREE_DEEP { return .None }
+                open.push(tag)
+                i += 1
+                break
+            }
+            if b[i] == '/' { i = past(b, i, ">"); break }
+            let a = i
+            while i < b.len() && is_name(b[i]) { i += 1 }
+            let end = i
+            while i < b.len() && b[i] <= 32 { i += 1 }
+            if end == a || i >= b.len() || b[i] != '=' { return .None }
+            i += 1
+            while i < b.len() && b[i] <= 32 { i += 1 }
+            if i >= b.len() || (b[i] != '"' && b[i] != '\'') { return .None }
+            let quote = b[i]
+            let v = i + 1
+            i = v
+            while i < b.len() && b[i] != quote { i += 1 }
+            if i >= b.len() { return .None }
+            let value: Vec<u8> = []
+            plain_text(b, v, i, mut value)
+            t.set(tag, std.text.from_utf8_lossy(b[a..end]), std.text.from_utf8_lossy(value))
+            i += 1
+        }
+    }
+    // The end of the file is missing.
+    if open.len() != 1 || t.tags.len() < 2 { return .None }
+    .Some(move t)
+}
+
+// JSON. A map in JSON has the same words as in XML, but some stand at other places.
+
+/// The points of a line as one text.
+fn points_text(n: std.json.DocNode) -> str {
+    let s: str = ""
+    let e = n.elems()
+    while e.next(n) is .Some(p) {
+        if s.len() > 0 { s.push(" ") }
+        s.push("${number_at(p, "x", 0.0)},${number_at(p, "y", 0.0)}")
+    }
+    s
+}
+fn short_text(n: std.json.DocNode) -> str {
+    if n.is_str() { return n.as_str() ?? "" }
+    if n.is_bool() { return if n.as_bool() ?? false { "1" } else { "0" } }
+    if n.as_i64() is .Some(v) { return "$v" }
+    if n.as_f64() is .Some(v) { return "$v" }
+    ""
+}
+/// Take the fields of an object into a tag. Returns false if they are too deep.
+fn Tree.take_json(mut t: Tree, tag: u32, n: std.json.DocNode, deep: u64) -> bool {
+    if deep > TREE_DEEP || t.tags.len() > TREE_MOST { return false }
+    let e = n.fields()
+    while e.next(n) is .Some(f) {
+        let key = f.key_str()
+        let v = f.value
+        if !v.is_array() && !v.is_object() {
+            if (key.eq("ellipse") || key.eq("point")) && t.is_a(tag, "object") {
+                if v.as_bool() ?? false { let _ = t.add(tag, key) }
+            } else if key.eq("image") {
+                if v.as_str() is .Some(s) {
+                    let i = t.add(tag, "image")
+                    t.set(i, "source", s)
+                    t.set(i, "trans", text_at(n, "transparentcolor"))
+                }
+            } else if key.eq("data") {
+                let d = t.add(tag, "data")
+                t.set(d, "encoding", "base64")
+                t.set(d, "compression", text_at(n, "compression"))
+                t.tags[d.to_u64()].text = std.bytes.of_str(v.as_str() ?? "")
+            } else { t.set(tag, key, short_text(v)) }
+            continue
+        }
+        if key.eq("data") {
+            let d = t.add(tag, "data")
+            let q = v.elems()
+            while q.next(v) is .Some(c) { t.tags[d.to_u64()].cells.push(if c.as_u64() is .Some(x) { least(x, 0xFFFFFFFF).to_u32() } else { 0 }) }
+        } else if key.eq("polygon") || key.eq("polyline") {
+            let p = t.add(tag, key)
+            t.set(p, "points", points_text(v))
+        } else if key.eq("text") {
+            let x = t.add(tag, "text")
+            t.tags[x.to_u64()].text = std.bytes.of_str(text_at(v, "text"))
+        } else if key.eq("objectgroup") || key.eq("tileoffset") {
+            let g = t.add(tag, key)
+            if !t.take_json(g, v, deep + 1) { return false }
+        } else if key.eq("properties") {
+            let all = t.add(tag, "properties")
+            let q = v.elems()
+            while q.next(v) is .Some(p) {
+                let one = t.add(all, "property")
+                t.set(one, "name", text_at(p, "name"))
+                t.set(one, "type", text_at(p, "type"))
+                if p.get("value") is .Some(x) {
+                    if x.is_object() { if !t.take_values(one, x, deep + 1) { return false } } else { t.set(one, "value", short_text(x)) }
+                }
+            }
+        } else if v.is_array() {
+            // A list of things: the word for one of them is shorter.
+            let q = v.elems()
+            while q.next(v) is .Some(x) {
+                if !x.is_object() { continue }
+                let kind = text_at(x, "type")
+                let name: str = if key.eq("layers") {
+                    if kind.eq("tilelayer") { "layer" } else if kind.eq("group") || kind.eq("objectgroup") || kind.eq("imagelayer") { kind } else { continue }
+                } else if key.eq("objects") { "object" } else if key.eq("tilesets") { "tileset" } else if key.eq("tiles") { "tile" } else if key.eq("animation") { "frame" } else if key.eq("chunks") { "chunk" } else { continue }
+                let up = if name.eq("frame") { t.kid(tag, "animation") ?? t.add(tag, "animation") } else if name.eq("chunk") {
+                    // The chunks tell nothing about how they are written: the layer does.
+                    if t.kid(tag, "data") is .Some(d) { d } else {
+                        let d = t.add(tag, "data")
+                        t.set(d, "encoding", "base64")
+                        t.set(d, "compression", text_at(n, "compression"))
+                        d
+                    }
+                } else { tag }
+                let one = t.add(up, name)
+                if name.eq("chunk") {
+                    for k in ["x", "y", "width", "height"] { t.set(one, k, "${number_at(x, k, 0.0).to_i32()}") }
+                    if x.get("data") is .Some(c) {
+                        if c.is_str() { t.tags[one.to_u64()].text = std.bytes.of_str(c.as_str() ?? "") } else {
+                            let w = c.elems()
+                            while w.next(c) is .Some(g) { t.tags[one.to_u64()].cells.push(if g.as_u64() is .Some(x) { least(x, 0xFFFFFFFF).to_u32() } else { 0 }) }
+                        }
+                    }
+                } else if !t.take_json(one, x, deep + 1) { return false }
+            }
+        }
+    }
+    true
+}
+/// The fields of a value that is a class: they become properties in a property.
+fn Tree.take_values(mut t: Tree, tag: u32, n: std.json.DocNode, deep: u64) -> bool {
+    if deep > TREE_DEEP { return false }
+    let all = t.add(tag, "properties")
+    let e = n.fields()
+    while e.next(n) is .Some(f) {
+        let one = t.add(all, "property")
+        t.set(one, "name", f.key_str())
+        if f.value.is_object() { if !t.take_values(one, f.value, deep + 1) { return false } } else { t.set(one, "value", short_text(f.value)) }
+    }
+    true
+}
+
+test "a tree from XML" {
+    let .Some(t) = tree_of(std.bytes.of_str("<?xml version=\"1.0\"?>\n<!DOCTYPE x>\n<!-- <a> -->\n<map width=\"3\" name='a &amp; b &#229;'>\n <layer><data encoding=\"csv\">\n1,2,\n3</data></layer>\n <data><tile gid=\"7\"/><tile/><tile gid='4294967295' /></data><![CDATA[<x>]]></map>")) else { assert false; return }
+    let .Some(m) = t.kid(0, "map") else { assert false; return }
+    assert t.number(m, "width", 0.0) == 3.0 && t.get(m, "name").eq("a & b å") && t.get(m, "no").eq("") && t.text(m).eq("<x>")
+    let .Some(d) = t.kid(m, "data") else { assert false; return }
+    assert t.tags[d.to_u64()].cells == [7, 0, 4294967295]
+    assert t.tags.len() == 5
+}
+test "broken trees are no trees" {
+    for s in ["", "  ", "<", "<a", "<a b", "<a b=", "<a b=\"", "<a b=\"1\"", "<a>", "</a>", "<a><b></a>", "<a b=1/>", "{", "[1,2]", "{\"a\":", "<!-- ", "<![CDATA[", "x"] { assert tree_of(std.bytes.of_str(s)) is .None }
+    assert tree_of(std.bytes.of_str("<a/>")) is .Some(_) && tree_of(std.bytes.of_str("<a b='&bad; & &#xZZ;'/>")) is .Some(_)
+    // Too deep.
+    assert tree_of(std.bytes.of_str("<a>".repeat(100))) is .None
+}

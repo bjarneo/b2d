@@ -1,0 +1,43 @@
+/// What animated sprites cost: 100,000 that play clips, and movement helpers.
+namespace bench.sprite
+
+const N: u64 = 100000
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "bench", width: 1920, height: 1080, vsync: false })?
+        defer g.close()
+        std.sys.Stdio.write_out("${g.graphics()}\n")?
+        let sheet = b2d.Sheet.new(g.make_image(64, 64, Vec.filled<u8>(16384, 200)), 16.0, 16.0)
+        let clips = [sheet.add("walk", 0, 7, 0.1, .Always), sheet.add("jump", 8, 11, 0.07, .Always), sheet.add("breathe", 12, 15, 0.2, .BackAndForth)]
+        let all: Vec<b2d.Sprite> = []
+        let springs: Vec<b2d.Spring> = []
+        for i in 0..N {
+            let p = sheet.sprite(clips[i % 3])
+            let _ = p.step(sheet, (i % 97).to_f32() * 0.01)
+            p.mirror = i % 2 == 0
+            all.push(p)
+            let s = b2d.Spring.new(0.0, 2.0, 0.4)
+            s.goal = 100.0
+            springs.push(s)
+        }
+        for k in 0..4u64 {
+            // The third round has events.
+            let bit = if k == 2 { sheet.mark(clips[0], 3, "step") } else { 0 }
+            let times: Vec<u64> = []
+            let steps: u64 = 0
+            for f in 0..120u32 {
+                let _ = g.next()
+                let t = std.perf.now_ns()
+                match k {
+                    0 | 2 => for i in 0..N { if all[i].step(sheet, 0.016) & bit != 0 { steps += 1 } }
+                    1 => for i in 0..N { g.sprite(sheet, all[i], (i % 1900).to_f32(), (i / 1900).to_f32() * 20.0) }
+                    _ => for i in 0..N { let _ = springs[i].step(0.016) }
+                }
+                if f >= 20 { times.push(std.perf.now_ns() - t) }
+            }
+            times.sort()
+            std.sys.Stdio.write_out("${["step", "draw", "step with an event", "spring"][k]}: ${(times[50] / (N / 1000)).to_f64() / 1000.0} ns each in the middle, $steps events\n")?
+        }
+    }
+}
