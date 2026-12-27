@@ -8,6 +8,8 @@ pub struct Shadows {
     at: Option<V3> = .None
     /// How far shadows go from there to each side. A small part has sharper shadows.
     reach: f32 = 30.0
+    /// Shadows with less detail go on to this distance from the camera: b2d makes one or two larger maps for them. 0 is only the part above.
+    far: f32 = 0.0
     /// The size of the shadow map in pixels: 512, 1024 or 2048.
     size: u32 = 1024
     /// Soft edges. They cost three more looks at the map for each pixel.
@@ -16,29 +18,67 @@ pub struct Shadows {
     dark: f32 = 1.0
 }
 
-/// The shadow map on the graphics card, and how the world lies in it.
+/// Shadow maps on the graphics card: some layers of the same size.
+@derive(Copy)
+struct Layers3 { texture: u32 = 0, fbo: u32 = 0, size: u32 = 0, n: u32 = 0 }
+/// How the world lies in the maps of the sun.
 struct Map3 {
-    fbo: u32 = 0
-    texture: u32 = 0
-    size: u32 = 0
     soft: bool = false
     to_map: Mat4 = Mat4 { m: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+    /// From the first map to the larger ones.
+    scale: [[f32; 4]; 2] = [[0.0; 4]; 2]
+    shift: [[f32; 4]; 2] = [[0.0; 4]; 2]
     numbers: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
 }
 
 /// Let the sun throw shadows in this scene. Call it before the first mesh, and after `sun`.
 pub fn Game.shadows(mut g: Game, how: Shadows) {
     assert g.stage.open && g.stage.orders.len() == 0 && how.reach > 0.0 && how.size >= 16 && how.size <= 8192
+    if g.stage.shadows is .None { g.stage.sunny = 0 }
     g.stage.shadows = .Some(how)
     g.stage.map.soft = how.soft
     let c = g.stage.camera
-    let middle = how.at ?? c.eye.plus(c.target.sub(c.eye).unit(), how.reach * 0.8)
-    let (to_map, clip) = sun_matrix(g.stage.sun.way, middle, how.reach, how.size)
-    g.stage.map.to_map = to_map
-    g.stage.view.map = clip.sight().walls8()
-    g.stage.view.shadows = 1
+    let way = c.target.sub(c.eye).unit()
+    let more: u64 = if how.far <= how.reach * 1.8 { 0 } else if how.far <= how.reach * 7.0 { 1 } else { 2 }
+    let step = if more == 0 { 1.0 } else { std.f32.pow(how.far * 0.56 / how.reach, 1.0 / more.to_f32()) }
+    let reach = how.reach
+    let first = Mat4.none()
+    for i in 0..more + 1 {
+        // The middle of a larger map is farther away, so that it does not repeat the smaller one.
+        let middle = if i == 0 { how.at ?? c.eye.plus(way, reach * 0.8) } else { c.eye.plus(way, reach * 0.75) }
+        let (to_map, clip) = sun_matrix(g.stage.sun.way, middle, reach, how.size)
+        if i == 0 {
+            first = to_map
+            g.stage.map.to_map = to_map
+        } else {
+            // Both have the same sides, so one of them is the other one, larger and moved.
+            let (scale, shift) = ([0.0f32; 4], [0.0f32; 4])
+            for k in 0..3u64 {
+                // The largest number of a row tells how much larger it is.
+                let best: u64 = 0
+                for a in 1..3u64 { if std.f32.abs(first.m[a * 4 + k]) > std.f32.abs(first.m[best * 4 + k]) { best = a } }
+                scale[k] = to_map.m[best * 4 + k] / first.m[best * 4 + k]
+                shift[k] = to_map.m[12 + k] - first.m[12 + k] * scale[k]
+            }
+            // The pixels of a larger map are larger, so a surface needs more room to its own shadow.
+            shift[2] -= reach * 2.0 / how.size.to_f32() * 1.5 / (reach * 1.5 + 30.0) * 0.5
+            g.stage.map.scale[i - 1] = scale
+            g.stage.map.shift[i - 1] = shift
+        }
+        g.stage.add_view(clip, false, i.to_u32())
+        reach *= step
+    }
     let texel = how.reach * 2.0 / how.size.to_f32()
-    g.stage.map.numbers = [std.f32.min(std.f32.max(how.dark, 0.0), 1.0), 1.0 / how.size.to_f32(), texel * 1.5, 0.0]
+    g.stage.map.numbers = [std.f32.min(std.f32.max(how.dark, 0.0), 1.0), 1.0 / how.size.to_f32(), texel * 1.5, more.to_f32() + 1.0]
+}
+/// One more view of the scene that needs a shadow map.
+fn Stage.add_view(mut s: Stage, clip: Mat4, lamp: bool, layer: u32) {
+    let k = s.view.maps
+    assert k.to_u64() < VIEWS
+    s.view.map[k.to_u64()] = clip.sight().walls8()
+    s.view.maps = k + 1
+    s.casts.push(Cast3 { clip, lamp, layer })
+    if !lamp { s.sunny |= 2 << k }
 }
 /// The matrix from the world to the shadow map, from 0 to 1 on each side, and the same from -1 to 1.
 /// The map moves in steps of whole pixels. Without that, the edges of all shadows would swim when the camera moves.
@@ -57,33 +97,51 @@ fn sun_matrix(way: V3, middle: V3, reach: f32, size: u32) -> (Mat4, Mat4) {
     (clip.then(half), clip)
 }
 
-/// Draw everything that throws a shadow into the shadow map: the first `n` batches.
-fn Game.draw_map(mut g: Game, n: u64) needs { Host } {
-    let .Some(how) = g.stage.shadows else { return }
-    if g.stage.map.size != how.size { g.make_map(how.size) }
+/// Draw everything that throws a shadow into the shadow maps. Their batches start at `first`, and their matrices at `at` in this buffer.
+fn Game.draw_maps(mut g: Game, first: u64, buffer: u32, at: u64) needs { Host } {
+    let (suns, lamps) = (0u32, 0u32)
+    for c in g.stage.casts { if c.lamp { lamps += 1 } else { suns += 1 } }
     if g.clipped { Gl.disable(0x0C11) }
     // Nothing is in the picture yet, so the chip can forget it and start again after the map.
     let window = g.target.fbo == 0
     let fresh = g.s.es && g.stage.wiped_at == g.s.draws && g.stage.draws == 0 && !g.clipped
     if fresh { Gl.forget(0x8D40, if g.stage.clean { 2 } else { 1 }, if window { [0x1800u32, 0x1801] } else { [0x8CE0, 0x8D00] }) }
-    Gl.bind_fbo(0x8D40, g.stage.map.fbo)
-    Gl.viewport(0, 0, how.size.to_i32(), how.size.to_i32())
+    if g.stage.shadows is .Some(how) { if g.stage.sun_map.size != how.size || g.stage.sun_map.n < suns { g.stage.sun_map.make(how.size, suns) } }
+    if lamps > g.stage.lamp_map.n || (lamps > 0 && g.stage.lamp_map.size != LAMP_MAP) { g.stage.lamp_map.make(LAMP_MAP, lamps) }
     Gl.disable(0x0BE2)
     Gl.enable(DEPTH_TEST)
     Gl.depth_func(0x0203)
-    Gl.clear(0x100)
     Gl.enable(CULL)
     // Push the shadows a little into the things that throw them, so that a surface does not throw one on itself.
     Gl.enable(LIFT)
     Gl.lift(1.5, 3.0)
     g.stage.know_nothing()
-    for i in 0..n { g.draw_batch(g.stage.batches[i], 0) }
+    let next = first
+    for k in 0..g.stage.casts.len() {
+        let c = g.stage.casts[k]
+        let to = if c.lamp { g.stage.lamp_map } else { g.stage.sun_map }
+        Gl.bind_fbo(0x8D40, to.fbo)
+        Gl.fbo_layer(0x8D40, 0x8D00, to.texture, 0, c.layer.to_i32())
+        Gl.viewport(0, 0, to.size.to_i32(), to.size.to_i32())
+        Gl.clear(0x100)
+        Gl.buffer_range(UNIFORM, 4, buffer, at + k * 256, 64)
+        while next < g.stage.batches.len() && g.stage.batches[next].map.to_u64() == k + 1 {
+            g.draw_batch(g.stage.batches[next], 0)
+            next += 1
+        }
+    }
     Gl.disable(LIFT)
     Gl.disable(CULL)
     Gl.disable(DEPTH_TEST)
     Gl.enable(0x0BE2)
-    Gl.unit(TEXTURE_0 + 18)
-    Gl.bind_texture(TEXTURE, g.stage.map.texture)
+    if suns > 0 {
+        Gl.unit(TEXTURE_0 + 18)
+        Gl.bind_texture(TEXTURES, g.stage.sun_map.texture)
+    }
+    if lamps > 0 {
+        Gl.unit(TEXTURE_0 + 20)
+        Gl.bind_texture(TEXTURES, g.stage.lamp_map.texture)
+    }
     Gl.bind_fbo(0x8D40, g.target.fbo)
     Gl.viewport(0, 0, g.target.w, g.target.h)
     Gl.use_program(g.program)
@@ -95,27 +153,28 @@ fn Game.draw_map(mut g: Game, n: u64) needs { Host } {
     }
     if g.clipped { Gl.enable(0x0C11) }
 }
-fn Game.make_map(mut g: Game, size: u32) needs { Host } {
-    if g.stage.map.size != 0 {
-        Gl.delete_fbos(1, [g.stage.map.fbo])
-        Gl.delete_textures(1, [g.stage.map.texture])
+fn Layers3.make(mut l: Layers3, size: u32, n: u32) needs { Host } {
+    if l.size != 0 {
+        Gl.delete_fbos(1, [l.fbo])
+        Gl.delete_textures(1, [l.texture])
     }
-    g.stage.map.size = size
-    Gl.new_textures(1, mut g.stage.map.texture)
-    edit_texture(g.stage.map.texture)
-    Gl.tex_storage(TEXTURE, 1, 0x81A5, size.to_i32(), size.to_i32())
+    l.size = size
+    l.n = n
+    Gl.new_textures(1, mut l.texture)
+    Gl.unit(TEXTURE_0 + 18)
+    Gl.bind_texture(TEXTURES, l.texture)
+    Gl.tex_storage3(TEXTURES, 1, 0x81A5, size.to_i32(), size.to_i32(), n.to_i32())
     // The chip compares the depth itself, and mixes the four answers around a point.
-    Gl.tex_param(TEXTURE, 0x884C, 0x884E)
-    Gl.tex_param(TEXTURE, 0x884D, 0x0203)
-    Gl.tex_param(TEXTURE, 0x2801, 0x2601)
-    Gl.tex_param(TEXTURE, 0x2800, 0x2601)
-    Gl.tex_param(TEXTURE, 0x2802, 0x812F)
-    Gl.tex_param(TEXTURE, 0x2803, 0x812F)
-    Gl.new_fbos(1, mut g.stage.map.fbo)
-    Gl.bind_fbo(0x8D40, g.stage.map.fbo)
-    Gl.fbo_tex(0x8D40, 0x8D00, TEXTURE, g.stage.map.texture, 0)
+    Gl.tex_param(TEXTURES, 0x884C, 0x884E)
+    Gl.tex_param(TEXTURES, 0x884D, 0x0203)
+    Gl.tex_param(TEXTURES, 0x2801, 0x2601)
+    Gl.tex_param(TEXTURES, 0x2800, 0x2601)
+    Gl.tex_param(TEXTURES, 0x2802, 0x812F)
+    Gl.tex_param(TEXTURES, 0x2803, 0x812F)
+    Gl.new_fbos(1, mut l.fbo)
+    Gl.bind_fbo(0x8D40, l.fbo)
+    Gl.fbo_layer(0x8D40, 0x8D00, l.texture, 0, 0)
     Gl.draw_buffers(1, [0])
-    Gl.bind_fbo(0x8D40, g.target.fbo)
 }
 
 /// A soft dark mark on the ground, such as the shadow below a figure. It costs almost nothing.

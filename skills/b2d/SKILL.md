@@ -87,7 +87,8 @@ while g.next() {
 ```
 
 - In 3D, y goes up and the front of a thing is +z. Angles are radians.
-- Call `g.sun`, `g.fog`, `g.shadows` and `g.lamp` after `begin_3d` and before the first mesh.
+- Call `g.sun`, `g.fog`, `g.shadows` and `g.lamp` after `begin_3d` and before the first mesh. `g.effects` can come at any place before `end_3d`.
+- `g.effects(b2d.Effects {})` adds halos, dark corners and smooth edges. `Look { rough: 0.3, metal: 1.0 }` is a real surface, and `g.water` is a lake.
 - Make meshes, copies, ground and models before the loop. For ground, use `b2d.Heights` and `g.make_ground`: `heights.height(x, z)` keeps a thing on it.
 - Trees and rocks: `g.make_copies` one time, then `g.copies`. Things that move: `g.meshes`. Smoke: `g.sprites`.
 - A figure: `g.load_model`, one `m.stance()` for each figure, then `s.play(m, clip, time, k)` and `g.figure(m, s, place)`.

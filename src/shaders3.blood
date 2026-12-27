@@ -9,6 +9,8 @@ precision highp float;
 precision highp int;
 precision mediump sampler2D;
 precision mediump sampler2DShadow;
+precision highp sampler2DArrayShadow;
+precision highp usampler3D;
 "
 
 /// What a program can have. The game asks for the first ones with `Look`, and the scene for the others.
@@ -35,13 +37,25 @@ const WITH_SKY: u64 = 65536
 const WITHOUT_FOG: u64 = 131072
 /// Pictures that look at the camera. The vertex shader turns them.
 const WITH_SPOTS: u64 = 262144
+/// A real surface: how rough it is and how much metal, in place of `gloss` and `glitter`. Then its images.
+const WITH_REAL: u64 = 524288
+const WITH_BUMPS: u64 = 1048576
+const WITH_SURFACE: u64 = 2097152
+const WITH_SHINE: u64 = 4194304
+/// It fades in front of other things.
+const WITH_SOFT: u64 = 8388608
+const WITH_WATER: u64 = 16777216
+/// The lamps come from cells, and the sun has more than one map.
+const WITH_CELLS: u64 = 33554432
+const WITH_MORE_MAPS: u64 = 67108864
 /// The shader of the game is in the bits from here on.
 const OWN_AT: u64 = 32
 
 /// The names of these bits in the text of the shaders.
-const NAMES3: [(u64, str); 17] = [
+const NAMES3: [(u64, str); 25] = [
     (1, "BONES"), (2, "IMAGE"), (4, "HOLES"), (8, "ADD"), (16, "CLEAR"), (32, "FINE"), (64, "GLITTER"), (128, "BACK"), (512, "FLAKES"), (65536, "SKY")
     (1024, "FOG"), (2048, "MIST"), (4096, "LAMPS"), (8192, "MAP"), (16384, "SOFT_MAP"), (32768, "ONLY_DEPTH"), (262144, "SPOTS")
+    (524288, "REAL"), (1048576, "BUMPS"), (2097152, "SURFACE"), (4194304, "SHINE"), (8388608, "SOFT"), (16777216, "WATER"), (33554432, "CELLS"), (67108864, "MORE_MAPS")
 ]
 
 /// The numbers of a scene. They are the same for everything in it, so nothing has to change between two draws.
@@ -61,13 +75,20 @@ const SCENE3: str = "layout(std140, binding = 2) uniform Scene {
     highp vec4 lamp_at[4];  // The place, and 1 / its reach, squared.
     highp vec4 lamp_light[4];
     highp mat4 to_map;      // From the world to the shadow map.
-    highp vec4 map;         // How dark, 1 / the size of the map, and a small step away from the surface.
+    highp vec4 map;         // How dark, 1 / the size of the map, and a small step away from the surface. Then how many maps there are.
+    highp vec4 map_scale[2]; // From the first map to the larger ones.
+    highp vec4 map_shift[2];
+    highp vec4 sky_top;     // The sky for things that reflect it.
+    highp vec4 sky_side;
+    highp vec4 screen;      // Where the picture starts, and 1 / its size.
+    highp vec4 lens;        // From the depth buffer to a distance. Then how far the edges are from the middle, 1 unit away.
+    highp vec4 cells;       // Where the cells of the lamps start, and how many of them it takes until the distance is twice as large.
 };
 "
 
 /// Light that both shaders can work out.
 const LIGHT3: str = "
-#ifdef LAMPS
+#if defined(LAMPS) && !defined(CELLS)
 vec3 b2d_lamps(vec3 at, vec3 n) {
     vec3 all = vec3(0.0);
     for (int i = 0; i < 4; i++) {
@@ -81,12 +102,14 @@ vec3 b2d_lamps(vec3 at, vec3 n) {
 // The light of the sky and of the ground, and that of the sun.
 void b2d_light(vec3 at, vec3 n, vec4 look, out vec3 shade, out vec3 sunny) {
     shade = mix(ground_light.rgb, sky_light.rgb, n.y * 0.5 + 0.5);
-#ifdef LAMPS
+#if defined(LAMPS) && !defined(CELLS)
     shade += b2d_lamps(at, n);
 #endif
-    shade = mix(shade, vec3(1.0), look.x);
+    // The glow is a quarter of what the game says. Above 1, it is brighter than white.
+    float glow = look.x * 4.0, all = min(glow, 1.0);
+    shade = mix(shade, vec3(max(glow, 1.0)), all);
     float k = clamp((dot(n, sun_way.xyz) + sun_way.w) / (1.0 + sun_way.w), 0.0, 1.0);
-    sunny = sun_light.rgb * (k * (1.0 - look.x));
+    sunny = sun_light.rgb * (k * (1.0 - all));
 }
 vec3 b2d_rim(vec3 n, vec3 to_eye, vec4 look) {
     float k = 1.0 - max(dot(n, to_eye), 0.0);
@@ -142,6 +165,9 @@ out mediump float in_mist;
 #endif
 #elif defined(HOLES)
 out highp vec2 uv;
+#endif
+#ifdef ONLY_DEPTH
+layout(std140, binding = 4) uniform Cast { highp mat4 to_cast; };
 #endif
 #ifdef SKY
 void main() {
@@ -200,6 +226,8 @@ void main() {
 #if !defined(ONLY_DEPTH) || defined(HOLES)
 #ifdef BONES
     uv = v_uv;
+#elif defined(WATER)
+    uv = i_part.xy;
 #else
     uv = i_part.xy + v_uv * (i_part.zw - i_part.xy);
 #endif
@@ -231,7 +259,11 @@ void main() {
 #endif
 #ifdef PLACES
     at = place;
+#ifdef WATER
+    normal = vec3(i_part.zw, 0.0);
+#else
     normal = n;
+#endif
     look_of = i_look;
 #endif
 #ifdef MIST
@@ -239,9 +271,9 @@ void main() {
 #endif
 #endif
 #ifdef ONLY_DEPTH
-    vec3 on_map = (to_map * vec4(place, 1.0)).xyz * 2.0 - 1.0;
-    // Something above the map still throws its shadow.
-    gl_Position = vec4(on_map.xy, max(on_map.z, -1.0), 1.0);
+    gl_Position = to_cast * vec4(place, 1.0);
+    // Something above the map of the sun still throws its shadow.
+    if (to_cast[3][3] > 0.5) gl_Position.z = max(gl_Position.z, -1.0);
 #else
     gl_Position = to_screen * vec4(place, 1.0);
 #endif
@@ -266,18 +298,34 @@ in highp vec3 on_map;
 #ifndef FINE
 in mediump vec3 sunny;
 #endif
-layout(binding = 18) uniform highp sampler2DShadow b2d_map;
+layout(binding = 18) uniform highp sampler2DArrayShadow b2d_map;
 // How much of the sun gets here.
 mediump float b2d_sun() {
-    vec2 from_middle = abs(on_map.xy - 0.5);
-    float edge = clamp((max(from_middle.x, from_middle.y) - 0.42) * 12.5, 0.0, 1.0);
+    highp vec3 p = on_map;
+    float layer = 0.0;
+    vec2 from_middle = abs(p.xy - 0.5);
+    float out_there = max(from_middle.x, from_middle.y);
+#ifdef MORE_MAPS
+    // The first map that has this place, and a small part of the next one at its edge.
+    for (int i = 0; i < 2 && layer + 1.5 < map.w; i++) {
+        if (out_there < 0.485) break;
+        p = on_map * map_scale[i].xyz + map_shift[i].xyz;
+        layer += 1.0;
+        from_middle = abs(p.xy - 0.5);
+        out_there = max(from_middle.x, from_middle.y);
+    }
+#endif
+    float edge = clamp((out_there - 0.42) * 12.5, 0.0, 1.0);
+#ifdef MORE_MAPS
+    if (layer + 1.5 < map.w) edge = 0.0;
+#endif
 #ifdef SOFT_MAP
     // Four soft looks beside each other make an edge of two pixels of the map, without a pattern.
     vec2 d = vec2(map.y * 0.75, -map.y * 0.75);
-    float k = texture(b2d_map, on_map + vec3(d.xx, 0.0)) + texture(b2d_map, on_map + vec3(d.yy, 0.0)) + texture(b2d_map, on_map + vec3(d.xy, 0.0)) + texture(b2d_map, on_map + vec3(d.yx, 0.0));
+    float k = texture(b2d_map, vec4(p.xy + d.xx, layer, p.z)) + texture(b2d_map, vec4(p.xy + d.yy, layer, p.z)) + texture(b2d_map, vec4(p.xy + d.xy, layer, p.z)) + texture(b2d_map, vec4(p.xy + d.yx, layer, p.z));
     k *= 0.25;
 #else
-    float k = texture(b2d_map, on_map);
+    float k = texture(b2d_map, vec4(p.xy, layer, p.z));
 #endif
     return 1.0 - (1.0 - k) * (1.0 - edge) * map.x;
 }
@@ -309,6 +357,83 @@ mediump float b2d_glitter(highp float far, vec3 to_eye) {
 #ifdef OWN_PIXEL
 vec4 b2d_own(vec4 c);
 #endif
+#if defined(REAL) || defined(WATER)
+// The sky as a surface shows it that is so rough.
+vec3 b2d_mirror(vec3 r, float rough) {
+    float h = clamp(r.y * 1.5, 0.0, 1.0), wide = 0.08 + rough * 0.7;
+    return mix(ground_light.rgb, mix(sky_side.rgb, sky_top.rgb, h * (2.0 - h)), smoothstep(-wide, wide, r.y));
+}
+// What a surface throws back of the light from one direction.
+vec3 b2d_shine(vec3 n, vec3 v, vec3 l, float rough, vec3 base) {
+    vec3 h = normalize(l + v);
+    float nl = max(dot(n, l), 0.0), nv = max(dot(n, v), 0.001), nh = max(dot(n, h), 0.0), vh = max(dot(v, h), 0.0);
+    float a = rough * rough, a2 = a * a, d = nh * nh * (a2 - 1.0) + 1.0, k = a * 0.5;
+    float f = 1.0 - vh, f2 = f * f;
+    return (base + (1.0 - base) * (f2 * f2 * f)) * min(a2 / max(d * d, 1e-6) * nl / (4.0 * (nl * (1.0 - k) + k) * (nv * (1.0 - k) + k)), 24.0);
+}
+#endif
+#ifdef BUMPS
+layout(binding = 22) uniform mediump sampler2D b2d_bumps;
+vec3 b2d_bump(vec3 n) {
+    vec3 t = texture(b2d_bumps, uv).xyz * 2.0 - 1.0;
+    highp vec3 x = dFdx(at), y = dFdy(at), a = cross(y, n), b = cross(n, x);
+    highp vec2 u = dFdx(uv), v = dFdy(uv);
+    highp vec3 along = a * u.x + b * v.x, down = a * u.y + b * v.y;
+    highp float k = right.w * inversesqrt(max(max(dot(along, along), dot(down, down)), 1e-20));
+    return normalize(along * (t.x * k) - down * (t.y * k) + n * max(t.z, 0.05));
+}
+#endif
+#ifdef SURFACE
+layout(binding = 23) uniform mediump sampler2D b2d_surface;
+#endif
+#ifdef SHINE
+layout(binding = 24) uniform mediump sampler2D b2d_shining;
+#endif
+#if defined(SOFT) || defined(WATER)
+layout(binding = 26) uniform highp sampler2D b2d_behind;
+highp float b2d_far(vec2 on) { return lens.y / (lens.x + 1.0 - 2.0 * textureLod(b2d_behind, on, 0.0).r); }
+#endif
+#ifdef CELLS
+layout(std140, binding = 5) uniform Lamps { highp vec4 l_at[128]; highp vec4 l_light[128]; highp vec4 l_way[128]; highp mat4 l_map[16]; };
+layout(binding = 20) uniform highp sampler2DArrayShadow b2d_lamp_map;
+layout(binding = 21) uniform highp usampler3D b2d_cells;
+float b2d_lamp_shadow(int layer, vec3 to, vec3 n) {
+    if (layer >= 100) {
+        // A lamp that shines to all sides has six maps.
+        vec3 a = abs(to);
+        layer += (a.x >= a.y && a.x >= a.z ? (to.x < 0.0 ? 0 : 1) : a.y >= a.z ? (to.y < 0.0 ? 2 : 3) : (to.z < 0.0 ? 4 : 5)) - 100;
+    }
+    highp vec4 p = l_map[layer] * vec4(at + n * (0.01 + length(to) * 0.008), 1.0);
+    p.xyz /= p.w;
+    const vec2 d = vec2(0.0012, -0.0012);
+    float z = float(layer);
+    return 0.25 * (texture(b2d_lamp_map, vec4(p.xy + d.xx, z, p.z)) + texture(b2d_lamp_map, vec4(p.xy + d.yy, z, p.z)) + texture(b2d_lamp_map, vec4(p.xy + d.xy, z, p.z)) + texture(b2d_lamp_map, vec4(p.xy + d.yx, z, p.z)));
+}
+// The light of all lamps that reach this cell, and what the surface throws back of them.
+void b2d_near_lamps(highp float far, vec3 n, vec3 v, float rough, vec3 base, inout vec3 shade, inout vec3 more) {
+    ivec3 cell = ivec3((gl_FragCoord.xy - screen.xy) * screen.zw * vec2(16.0, 9.0), clamp(log2(far / cells.x) * cells.y, 0.0, 23.0));
+    uvec4 bits = texelFetch(b2d_cells, cell, 0);
+    for (int w = 0; w < 4; w++) {
+        for (uint b = bits[w]; b != 0u; b &= b - 1u) {
+            int i = w * 32 + findLSB(b), layer = int(l_light[i].w);
+            highp vec3 to = l_at[i].xyz - at;
+            highp float near = dot(to, to);
+            float k = max(1.0 - near * l_at[i].w, 0.0);
+            vec3 l = to * inversesqrt(max(near, 1e-6));
+            float cone = clamp(-dot(l_way[i].xyz, l) - l_way[i].w, 0.0, 1.0), side = dot(n, l);
+            k *= k * cone * cone;
+            // Without a shadow, a little light goes around the edges of things.
+            side = layer < 0 && l_way[i].w < 0.0 ? max(side * 0.8 + 0.2, 0.0) : max(side, 0.0);
+            if (k * side <= 0.001) continue;
+            if (layer >= 0) k *= b2d_lamp_shadow(layer, to, n);
+            shade += l_light[i].rgb * (k * side);
+#ifdef REAL
+            more += l_light[i].rgb * k * b2d_shine(n, v, l, rough, base);
+#endif
+        }
+    }
+}
+#endif
 #ifdef SKY
 void main() {
     vec3 way = normalize(at);
@@ -321,6 +446,8 @@ void main() {
     c += sun_light.rgb * ((glow * 0.12 + wide * 0.22 + smoothstep(0.99955, 0.9998, s)) * uv.y);
     result = vec4(c, 1.0);
 }
+#elif defined(WATER)
+WATER_MAIN
 #else
 void main() {
     mediump vec4 c = vec4(1.0);
@@ -338,20 +465,56 @@ void main() {
 #ifdef MAP
     sun_here = b2d_sun();
 #endif
+    highp float far = 1.0 / gl_FragCoord.w;
 #ifdef FINE
-    vec3 n = normalize(normal), shade, sun;
+    vec3 n = normalize(normal), shade, sun, more = vec3(0.0);
+#ifdef BUMPS
+    n = b2d_bump(n);
+#endif
+    float rough = 1.0;
+    vec3 base = vec3(0.0);
+#ifdef REAL
+    float metal = look_of.w;
+    rough = 1.0 - look_of.z;
+#ifdef SURFACE
+    vec3 made_of = texture(b2d_surface, uv).rgb;
+    rough *= made_of.g;
+    metal *= made_of.b;
+#endif
+    rough = clamp(rough, 0.05, 1.0);
+    base = mix(vec3(0.04), c.rgb * tone.rgb, metal);
+    c.rgb *= 1.0 - metal;
+#endif
     b2d_light(at, n, look_of, shade, sun);
+#ifdef CELLS
+    b2d_near_lamps(far, n, to_eye, rough, base, shade, more);
+#endif
+#ifdef REAL
+    more += sun_light.rgb * b2d_shine(n, to_eye, sun_way.xyz, rough, base) * sun_here;
+    // How much of the sky it shows: more of it at a flat angle.
+    vec4 r = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+    float flat_on = min(r.x * r.x, exp2(-9.28 * max(dot(n, to_eye), 0.0))) * r.x + r.y;
+    vec2 k = vec2(-1.04, 1.04) * flat_on + r.zw;
+    more += b2d_mirror(reflect(-to_eye, n), rough) * (base * k.x + k.y);
+    more += b2d_rim(n, to_eye, look_of);
+#else
     // The light that a smooth surface throws back.
     float gloss = max(dot(n, normalize(sun_way.xyz + to_eye)), 0.0);
     gloss *= gloss; gloss *= gloss; gloss *= gloss; gloss *= gloss; gloss *= gloss;
-    vec3 more = b2d_rim(n, to_eye, look_of) + sun_light.rgb * (gloss * look_of.z * sun_here * step(0.0, dot(n, sun_way.xyz)));
+    more += b2d_rim(n, to_eye, look_of) + sun_light.rgb * (gloss * look_of.z * sun_here * step(0.0, dot(n, sun_way.xyz)));
+#endif
     c = vec4(c.rgb * tone.rgb * (shade + sun * sun_here) + more * c.a, c.a) * vec4(vec3(tone.a), tone.a);
 #elif defined(MAP)
     c = vec4(c.rgb * (tone.rgb + sunny * sun_here), c.a * tone.a);
 #else
     c *= tone;
 #endif
-    highp float far = 1.0 / gl_FragCoord.w;
+#ifdef SHINE
+    c.rgb += texture(b2d_shining, uv).rgb * 1.5;
+#endif
+#ifdef SOFT
+    c *= clamp((b2d_far(gl_FragCoord.xy * screen.zw) - far) / (look_of.w * 8.0), 0.0, 1.0);
+#endif
 #ifdef GLITTER
     c.rgb += sun_light.rgb * (b2d_glitter(far, to_eye) * look_of.w * sun_here);
 #endif

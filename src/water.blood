@@ -1,0 +1,139 @@
+/// Water: waves, what lies below it, and what it reflects.
+namespace b2d
+
+/// A lake, a river or a sea. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Water {
+    /// The middle of its surface, and how large it is.
+    at: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    wide: f32 = 400.0
+    long: f32 = 400.0
+    /// The colour of what lies just below the surface, and of deep water.
+    color: Color = Color { r: 0.55, g: 0.85, b: 0.85, a: 1.0 }
+    deep: Color = Color { r: 0.02, g: 0.16, b: 0.24, a: 1.0 }
+    /// How far you see into it.
+    clear: f32 = 5.0
+    /// How high its waves are: 0 is a mirror, and 1 is a storm. Then how long they are, and how quickly they move.
+    waves: f32 = 0.25
+    length: f32 = 6.0
+    speed: f32 = 1.0
+    /// How wide the foam is where the water meets something.
+    foam: f32 = 0.35
+}
+/// Draw water. It shows the things of this scene that are below it, and reflects those above it. b2d then draws the scene into a picture of its own first.
+pub fn Game.water(mut g: Game, w: Water) needs { Host } {
+    assert g.stage.open && w.clear > 0.0 && w.length > 0.0
+    g.stage.behind = true
+    let mesh = g.stage.flat_square
+    if mesh is .None {
+        let t = Shape3 {}
+        for (x, z) in [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] { let _ = t.point(corner(v3(x, 0.0, z), UP, 0.0, 0.0, WHITE)) }
+        t.face(0, 2, 1)
+        t.face(0, 3, 2)
+        mesh = .Some(g.make_mesh(t, Look {}))
+        g.stage.flat_square = mesh
+    }
+    let .Some(m) = mesh else { return }
+    let box = Box3 { middle: w.at, half: v3(w.wide * 0.5, 0.01, w.long * 0.5) }
+    if Shim.sees(g.stage.view, box) & IN_PICTURE == 0 { return }
+    let first = g.stage.records.len().to_u32()
+    let skin = Skin { color: pack(Color { a: 1.0, ..w.color }), look: pack(Color { a: std.f32.min(w.foam * 0.25, 1.0), ..w.deep }), part0: whole(w.clear / 64.0, 1.0, 65535.0) | (whole(w.waves / 4.0, 1.0, 65535.0) << 16), part1: whole(w.length / 64.0, 1.0, 65535.0) | (whole(w.speed / 8.0, 1.0, 65535.0) << 16) }
+    g.stage.records.push(Record { xx: w.wide, xw: w.at.x, yy: 1.0, yw: w.at.y, zz: w.long, zw: w.at.z, skin, ..NO_RECORD })
+    let state = WITH_WATER | WITH_CLEAR | WITH_BACK | (if g.stage.sunny != 0 { WITH_MAP } else { 0 })
+    g.stage.orders.push(Order { kind: g.stage.kind_of(state, 0, NO_MORE), mesh: m.at, source: 0, first, n: 1, far: 1.0e20, page: 0, map: 0 })
+}
+
+/// The program for the pixels of water. It stands in `PIXEL3`.
+const WATER_PIXEL3: str = "
+layout(binding = 25) uniform mediump sampler2D b2d_scene;
+// Waves from many sides. Each one pulls the next ones along, so that they get sharp tops. Returns the slope, and the height.
+vec3 b2d_waves(vec2 p, float time, float far) {
+    float size = 1.0, span = 1.0, sum = 0.0, angle = 0.0;
+    vec3 to = vec3(0.0);
+    for (int i = 0; i < 11; i++) {
+        vec2 way = vec2(sin(angle), cos(angle));
+        float x = dot(way, p) * span + time * (1.0 + float(i) * 0.12), h = exp(sin(x) - 1.0), s = h * cos(x);
+        // Small waves far away would flicker.
+        float k = size / (1.0 + far * span * 0.012);
+        to += vec3(way * (s * k * span), h * k);
+        p -= way * s * size * 0.4;
+        sum += size;
+        angle += 1232.4;
+        size *= 0.80;
+        span *= 1.20;
+    }
+    return to / sum;
+}
+void main() {
+    float clear = uv.x * 64.0, high = uv.y * 4.0, span = normal.x * 64.0, speed = normal.y * 8.0, foam = look_of.a * 4.0;
+    highp vec3 to_eye = eye.xyz - at;
+    highp float way = length(to_eye), far = 1.0 / gl_FragCoord.w;
+    to_eye /= way;
+    float turn = 6.2832 / span;
+    vec3 w = b2d_waves(at.xz * turn, eye.w * speed * 1.2, far);
+    vec3 n = normalize(vec3(-w.x * high, 0.55, -w.y * high));
+    float side = to_eye.y < 0.0 ? -1.0 : 1.0;
+    n *= side;
+    // What lies below, a little moved by the waves.
+    vec2 on = gl_FragCoord.xy * screen.zw;
+    float stretch = way / far, below = max(b2d_far(on) - far, 0.0) * stretch;
+    vec2 moved = on + n.xz * (0.05 * clamp(below, 0.0, 1.5) / (1.0 + far * 0.08));
+    float there = b2d_far(moved) - far;
+    if (there <= 0.0) { moved = on; there = below / stretch; }
+    there = max(there, 0.0) * stretch;
+    float thick = 1.0 - exp(-there / clear);
+    vec3 c = textureLod(b2d_scene, moved, 0.0).rgb * mix(vec3(1.0), tone.rgb, clamp(there / clear * 2.0, 0.0, 1.0));
+    float sun_here = 1.0;
+#ifdef MAP
+    sun_here = b2d_sun();
+#endif
+    vec3 light = sky_light.rgb + sun_light.rgb * (max(sun_way.y, 0.0) * mix(0.55, 1.0, sun_here));
+    c = mix(c, look_of.rgb * light, thick);
+    // What it reflects: first look for it in the picture, then take the sky.
+    vec3 r = reflect(-to_eye, n);
+    if (side > 0.0) r.y = abs(r.y);
+    vec3 back = b2d_mirror(r, 0.1);
+    highp float stride = 0.25 + far * 0.03, went = stride;
+    for (int i = 0; i < 20; i++) {
+        highp vec4 p = to_screen * vec4(at + r * went, 1.0);
+        if (p.w <= 0.0) break;
+        vec2 q = p.xy / p.w * 0.5 + 0.5;
+        if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) break;
+        highp float hit = p.w - b2d_far(q);
+        if (hit > 0.0) {
+            if (hit < stride * 2.5) {
+                // Go back in half steps to the edge of the thing.
+                highp float a = went - stride, b = went;
+                for (int k = 0; k < 5; k++) {
+                    highp float m = (a + b) * 0.5;
+                    p = to_screen * vec4(at + r * m, 1.0);
+                    q = p.xy / p.w * 0.5 + 0.5;
+                    if (p.w > b2d_far(q)) b = m; else a = m;
+                }
+                vec2 edge = smoothstep(vec2(0.0), vec2(0.12), q) * smoothstep(vec2(0.0), vec2(0.12), 1.0 - q);
+                back = mix(back, textureLod(b2d_scene, q, 0.0).rgb, edge.x * edge.y);
+            }
+            break;
+        }
+        stride *= 1.28;
+        went += stride;
+    }
+    float f = 1.0 - max(dot(n, to_eye), 0.0);
+    f = 0.02 + 0.98 * f * f * f * f * f;
+    c = mix(c, back, f) + sun_light.rgb * b2d_shine(n, to_eye, sun_way.xyz, 0.12, vec3(0.02)) * (sun_here * 2.0);
+    // Foam where it meets something, and on the tops of high waves.
+    float white = foam > 0.0 ? clamp(1.0 - there / foam * (0.45 + 1.1 * w.z), 0.0, 1.0) : 0.0;
+    white = smoothstep(0.15, 0.6, white * (0.5 + w.z * 1.6));
+    white = max(white, smoothstep(0.62, 0.85, w.z * (0.35 + high * 0.65)) * 0.5);
+    c = mix(c, light, white * 0.85);
+#ifdef FOG
+    float fade = clamp((far - fog.x) * fog.y, 0.0, 1.0);
+    fade = fade * fade * (3.0 - 2.0 * fade) * fog.z;
+#ifdef MIST
+    fade = 1.0 - (1.0 - fade) * (1.0 - clamp(in_mist, 0.0, 1.0) * clamp(far * mist.z, 0.0, 1.0));
+#endif
+    c = mix(c, fog_color.rgb, fade);
+#endif
+    result = vec4(c, 1.0);
+}
+"

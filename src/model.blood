@@ -299,7 +299,7 @@ fn Stage.dress(mut s: Stage, m: Model, to: Mat4) needs { Host } {
         let first = k.first.to_u64()
         let n = k.n.to_u64()
         let d = Dressed { base: 0, page: 0, far: 0.0, reach: 0.0, seen: 0 }
-        d.seen = Shim.skeleton(s.view, to, m.bones[first..first + n], s.limbs, m.thick, mut d.far, mut d.reach) & (IN_PICTURE | IN_MAP)
+        d.seen = Shim.skeleton(s.view, to, m.bones[first..first + n], s.limbs, m.thick, mut d.far, mut d.reach)
         if d.seen != 0 {
             // A skeleton lies on one page.
             if s.pulls.len() % PAGE_SIZE + n * 12 > PAGE * 12 { while s.pulls.len() % PAGE_SIZE != 0 { s.pulls.push(0.0) } }

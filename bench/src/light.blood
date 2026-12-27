@@ -1,0 +1,69 @@
+/// What lamps, real surfaces, water and effects cost: the time of the processor for one scene, and that of a whole frame with the graphics card.
+namespace bench.light
+
+const NAMES: [str; 12] = [
+    "a town without extras", "with shadows near the camera", "with shadows up to 300 units", "with 4 simple lamps", "with 100 lamps", "with 4 torches that throw shadows", "with 2 lamps that throw shadows to all sides"
+    "with real surfaces", "with effects: only the picture of its own", "with effects: smooth edges and tone", "with effects: all of them", "with water and all effects"
+]
+struct Town { floor: b2d.Mesh, plain: b2d.Mesh, real: b2d.Mesh, places: Vec<b2d.Place3> }
+
+fn town(mut g: b2d.Game) -> Town needs { b2d.Host } {
+    let r = b2d.Random.new(7)
+    let places: Vec<b2d.Place3> = []
+    for _ in 0..2000u32 { places.push(b2d.Place3 { at: b2d.v3(r.range(-120.0, 120.0), 0.0, r.range(-220.0, 10.0)), stretch: b2d.v3(r.range(1.0, 4.0), r.range(1.0, 9.0), r.range(1.0, 4.0)) }) }
+    let house = b2d.Shape3 {}
+    house.add(b2d.Shape3.box(1.0, 1.0, 1.0), b2d.Place3 { at: b2d.v3(0.0, 0.5, 0.0) })
+    Town {
+        floor: g.make_mesh(b2d.Shape3.plane(400.0, 400.0, 8), b2d.Look { color: b2d.hex(0x7A8088), shadow: false })
+        plain: g.make_mesh(house, b2d.Look { color: b2d.hex(0xC8B8A0) })
+        real: g.make_mesh(house, b2d.Look { color: b2d.hex(0xC8B8A0), rough: 0.3, metal: 0.5 })
+        places: move places
+    }
+}
+fn draw(mut g: b2d.Game, t: Town, k: u64) needs { b2d.Host } {
+    g.begin_3d(b2d.Camera3 { eye: b2d.v3(0.0, 9.0, 14.0), target: b2d.v3(0.0, 2.0, -20.0), far: 500.0 })
+    if k == 1 || k >= 7 { g.shadows(b2d.Shadows { size: 2048 }) }
+    if k == 2 { g.shadows(b2d.Shadows { size: 2048, far: 300.0 }) }
+    if k == 3 { for i in 0..4u32 { g.lamp(b2d.Lamp { at: b2d.v3(i.to_f32() * 8.0 - 12.0, 3.0, -10.0), reach: 14.0 }) } }
+    if k == 4 { for i in 0..100u32 { g.lamp(b2d.Lamp { at: b2d.v3((i % 10).to_f32() * 12.0 - 54.0, 3.0, (i / 10).to_f32() * -14.0), reach: 12.0 }) } }
+    if k == 5 { for i in 0..4u32 { g.lamp(b2d.Lamp { at: b2d.v3(i.to_f32() * 8.0 - 12.0, 5.0, 0.0), way: .Some(b2d.v3(0.0, -0.3, -1.0)), reach: 40.0, shadow: true }) } }
+    if k == 6 { for i in 0..2u32 { g.lamp(b2d.Lamp { at: b2d.v3(i.to_f32() * 16.0 - 8.0, 6.0, -12.0), reach: 25.0, shadow: true }) } }
+    if k == 8 { g.effects(b2d.Effects { halo: 0.0, corners: 0.0, smooth: false }) }
+    if k == 9 { g.effects(b2d.Effects { halo: 0.0, corners: 0.0 }) }
+    if k >= 10 { g.effects(b2d.Effects {}) }
+    g.sky(b2d.Sky {})
+    g.mesh(t.floor, b2d.Place3 {})
+    g.meshes(if k == 7 { t.real } else { t.plain }, t.places)
+    if k == 11 { g.water(b2d.Water { at: b2d.v3(0.0, 0.6, 0.0) }) }
+    g.end_3d()
+}
+fn middle(mut all: Vec<f64>) -> f64 {
+    all.sort_by { a, b => a.cmp(b) }
+    if all.len() == 0 { 0.0 } else { all[all.len() / 2] }
+}
+fn short(v: f64) -> str { "${(v * 10.0 + 0.5).to_u64().to_f64() / 10.0}" }
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "bench", width: 1920, height: 1080, vsync: false, depth: true })?
+        defer g.close()
+        std.sys.Stdio.write_out("${g.graphics()}\n")?
+        let t = town(mut g)
+        for k in 0..NAMES.len() {
+            for _ in 0..20u32 { let _ = g.next(); draw(mut g, t, k) }
+            g.finish()
+            let (times, frames): (Vec<f64>, Vec<f64>) = ([], [])
+            for _ in 0..400u32 {
+                let _ = g.next()
+                let from = std.perf.now_ns()
+                draw(mut g, t, k)
+                times.push((std.perf.now_ns() - from).to_f64() / 1000.0)
+                g.finish()
+                frames.push((std.perf.now_ns() - from).to_f64() / 1000.0)
+            }
+            let _ = g.next()
+            let s = g.stats()
+            std.sys.Stdio.write_out("${NAMES[k]}: ${short(middle(mut times))} us, a frame in ${short(middle(mut frames))} us, ${s.triangles} triangles in ${s.draws_3d} draws\n")?
+        }
+    }
+}

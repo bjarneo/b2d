@@ -95,7 +95,25 @@ This is the time for one scene at 1920x1080 with OpenGL 4.5, on a Ryzen 5 2600X 
 
 OpenGL ES 3.1 needs about the same time. The number of triangles is less than all copies have, because b2d skips copies outside the picture.
 
+This is what the extras cost, for a town with 2,000 houses on the same computer. A scene pays only for what it uses.
+
+| The town | Processor | Whole frame |
+|---|---|---|
+| Without extras | 0.03 ms | 0.11 ms |
+| Shadows near the camera | 0.07 ms | 0.19 ms |
+| Shadows up to 300 units away | 0.12 ms | 0.30 ms |
+| 4 simple lamps | 0.03 ms | 0.10 ms |
+| 100 lamps | 0.06 ms | 0.32 ms |
+| 4 torches that throw shadows | 0.13 ms | 0.35 ms |
+| 2 lamps that throw shadows to all sides | 0.23 ms | 0.49 ms |
+| Shadows, and all houses with a real surface | 0.07 ms | 0.21 ms |
+| Shadows and effects: smooth edges and tone | 0.09 ms | 0.28 ms |
+| Shadows and all effects | 0.21 ms | 0.63 ms |
+| Shadows, all effects and water | 0.24 ms | 0.76 ms |
+
 These things keep a scene quick on a handheld:
+
+- **Leave out `effects` and `water` at first.** They look at each pixel some more times. Add them when the rest is quick enough.
 
 - **Give the window `depth: true`.** Without it, b2d draws the scene into a canvas and copies it to the window.
 - **Use few looks.** All meshes with the same image and the same kind of look are one draw, if the graphics chip can take a list of orders. Colours, glow and tints can be different.
@@ -117,6 +135,7 @@ These programs measure your own computer. Close other programs first.
 - `blood run bench.world.main --release` prints the time of whole frames with 200,000 things.
 - `blood run bench.million.main --release` draws one million things, and prints the time of each frame.
 - `blood run bench.scene.main --release` prints the time of 14 scenes in 3D. A number after `--` runs only that scene.
+- `blood run bench.light.main --release` prints what lamps, surfaces, water and effects cost.
 - `python3 tools/speed.py OLD NEW` builds two versions of b2d and compares these scenes.
 
 The graphics card works at the same time as your code. So `work` can be small while the card is still busy. To measure both, draw some hundred frames, call `g.finish()`, and divide the time by the number of frames.

@@ -44,19 +44,16 @@ pub fn Game.meshes(mut g: Game, m: Mesh, places: [Place3]) needs { Host } {
         return
     }
     if h.n == 0 || places.len() == 0 { return }
-    let got: [u32; 2] = [0, 0]
-    let near: f32 = 0.0
-    Shim.crowd(g.stage.view, places, h.box, h.dress.cast != NO_KIND, mut got, mut near)
-    if got[0] > 0 {
-        let (source, at) = g.stage.room_for(got[0].to_u64() * RECORD, RECORD)
-        Shim.crowd_lay(g.stage.address, places, h.dress.skin, 0, got[0].to_u64())
-        let far = if h.dress.through { near } else { std.f32.max(near - h.box.reach(), 0.0) }
-        g.stage.orders.push(Order { kind: if g.stage.view.shadows != 0 { h.dress.kind_map } else { h.dress.kind }, mesh: m.at, source, first: (at / RECORD).to_u32(), n: got[0], far, page: 0 })
-    }
-    if got[1] > 0 {
-        let (source, at) = g.stage.room_for(got[1].to_u64() * RECORD, RECORD)
-        Shim.crowd_lay(g.stage.address, places, h.dress.skin, 1, got[1].to_u64())
-        g.stage.casts.push(Order { kind: h.dress.cast, mesh: m.at, source, first: (at / RECORD).to_u32(), n: got[1], far: near, page: 0 })
+    for which in 0..g.stage.view.maps + 1 {
+        if which > 0 && h.dress.cast == NO_KIND { break }
+        let near: f32 = 0.0
+        let n = Shim.crowd(g.stage.view, which, places, h.box, mut near)
+        if n == 0 { continue }
+        let (source, at) = g.stage.room_for(n.to_u64() * RECORD, RECORD)
+        Shim.crowd_lay(g.stage.address, places, h.dress.skin, n.to_u64())
+        let far = if h.dress.through || which > 0 { near } else { std.f32.max(near - h.box.reach(), 0.0) }
+        let kind = if which > 0 { h.dress.cast } else if g.stage.sunny != 0 { h.dress.kind_map } else { h.dress.kind }
+        g.stage.orders.push(Order { kind, mesh: m.at, source, first: (at / RECORD).to_u32(), n, far, page: 0, map: which })
     }
 }
 
@@ -161,8 +158,7 @@ pub fn Game.copies(mut g: Game, c: Copies) needs { Host } {
         // The forms of one part.
         let end = i + 1
         while end < c.forms.len() && c.forms[end].part == c.forms[i].part { end += 1 }
-        g.stage.walk(c, i, end, false)
-        if g.stage.view.shadows != 0 { g.stage.walk(c, i, end, true) }
+        for which in 0..g.stage.view.maps + 1 { g.stage.walk(c, i, end, which) }
         i = end
     }
 }
@@ -171,28 +167,29 @@ fn Copies.form_at(c: Copies, from: u64, end: u64, far: f32) -> u64 {
     for i in from..end { if far >= c.forms[i].from && far < c.forms[i].until { return i } }
     end
 }
-/// Find the copies that the picture shows, or those that throw a shadow.
-fn Stage.walk(mut s: Stage, c: Copies, from: u64, end: u64, map: bool) needs { Host } {
-    let (some, all) = if map { (IN_MAP, ALL_IN_MAP) } else { (IN_PICTURE, ALL_IN_PICTURE) }
+/// Find the copies that one view shows: 0 is the camera, and the others are shadow maps.
+fn Stage.walk(mut s: Stage, c: Copies, from: u64, end: u64, which: u32) needs { Host } {
+    if which > 0 {
+        let any = false
+        for i in from..end { if c.forms[i].dress.cast != NO_KIND { any = true } }
+        if !any { return }
+    }
     let eye = s.view.eye
     let i: u64 = 0
     while i < c.twigs.len() {
         let t = c.twigs[i]
-        let seen = Shim.sees(s.view, t.box)
-        if seen & some == 0 { i = t.next.to_u64(); continue }
+        let inside = Shim.holds(s.view, which, t.box)
+        if inside == 0 { i = t.next.to_u64(); continue }
         let last = t.next.to_u64() == i + 1
         let near = t.box.far(eye)
         let f = c.form_at(from, end, near)
         let far = t.box.farthest(eye)
         let same = f == c.form_at(from, end, far) && (f < end || near >= c.forms[end - 1].until)
         if same && f == end { i = t.next.to_u64(); continue }
-        if same && (last || (seen & all != 0 && t.n <= TAKE)) {
+        if same && (last || (inside == 2 && t.n <= TAKE)) {
             let form = c.forms[f]
-            let kind = if map { form.dress.cast } else if seen & IN_MAP != 0 { form.dress.kind_map } else { form.dress.kind }
-            if kind != NO_KIND {
-                let o = Order { kind, mesh: form.mesh, source: c.buffer, first: form.first + t.first, n: t.n, far: if form.dress.through { far } else { near }, page: 0 }
-                if map { join_order(mut s.casts, o) } else { join_order(mut s.orders, o) }
-            }
+            let kind = if which > 0 { form.dress.cast } else if s.sunny != 0 && Shim.sees(s.view, t.box) & s.sunny != 0 { form.dress.kind_map } else { form.dress.kind }
+            if kind != NO_KIND { s.join_order(Order { kind, mesh: form.mesh, source: c.buffer, first: form.first + t.first, n: t.n, far: if form.dress.through { far } else { near }, page: 0, map: which }) }
             i = t.next.to_u64()
             continue
         }
@@ -203,30 +200,29 @@ fn Stage.walk(mut s: Stage, c: Copies, from: u64, end: u64, map: bool) needs { H
                 let f = c.form_at(from, end, p.at.far(eye))
                 if f == end { continue }
                 let form = c.forms[f]
-                let seen = Shim.put_matrix(s.view, form.at.join(p.matrix()), p.tint, s.meshes[form.mesh.to_u64()].box, form.dress.skin, mut s.out) & if map { IN_MAP } else { IN_PICTURE | IN_MAP }
-                if seen & some == 0 || (map && form.dress.cast == NO_KIND) { continue }
+                let seen = Shim.put_matrix(s.view, form.at.join(p.matrix()), p.tint, s.meshes[form.mesh.to_u64()].box, form.dress.skin, mut s.out)
+                let kind = if which > 0 { form.dress.cast } else if seen & s.sunny != 0 { form.dress.kind_map } else { form.dress.kind }
+                if seen & (1 << which) == 0 || kind == NO_KIND { continue }
                 let first = s.records.len().to_u32()
                 s.records.push(s.out.r)
-                let kind = if map { form.dress.cast } else if seen & IN_MAP != 0 { form.dress.kind_map } else { form.dress.kind }
-                let o = Order { kind, mesh: form.mesh, source: 0, first, n: 1, far: s.out.far, page: 0 }
-                if map { s.casts.push(o) } else { s.orders.push(o) }
+                s.orders.push(Order { kind, mesh: form.mesh, source: 0, first, n: 1, far: s.out.far, page: 0, map: which })
             }
         }
         i += 1
     }
 }
 /// Add an order, or make the last one longer when both lie side by side.
-fn join_order(mut all: Vec<Order>, o: Order) {
-    let n = all.len()
+fn Stage.join_order(mut s: Stage, o: Order) {
+    let n = s.orders.len()
     if n > 0 {
-        let a = all[n - 1]
-        if a.kind == o.kind && a.source == o.source && a.mesh == o.mesh && a.first + a.n == o.first && a.n + o.n <= TAKE {
-            all[n - 1].n += o.n
-            all[n - 1].far = std.f32.min(a.far, o.far)
+        let a = s.orders[n - 1]
+        if a.kind == o.kind && a.source == o.source && a.mesh == o.mesh && a.map == o.map && a.first + a.n == o.first && a.n + o.n <= TAKE {
+            s.orders[n - 1].n += o.n
+            s.orders[n - 1].far = std.f32.min(a.far, o.far)
             return
         }
     }
-    all.push(o)
+    s.orders.push(o)
 }
 
 /// A picture in the world that always looks at the camera.
@@ -267,8 +263,9 @@ pub fn Game.sprites(mut g: Game, look: Look, how: Facing, spots: [Spot3]) needs 
     Shim.fill_records(g.stage.address, [Record { xx: wide, xy: ox, xz: oy, xw: if how is .Upright { 1.0 } else { 0.0 }, skin: look.skin(), ..NO_RECORD }], RECORD)
     Shim.spots3_lay(g.stage.address + RECORD, spots, n)
     let state = Look { both_sides: false, ..look }.state() | WITH_SPOTS
+    if look.soft > 0.0 { g.stage.behind = true }
     let image = match look.image { .Some(i) => i.t.id, .None => 0u32 }
-    g.stage.orders.push(Order { kind: g.stage.kind_of(state, image), mesh: mesh.at, source, first: (at + RECORD).to_u32(), n: n.to_u32(), far: if state & THROUGH == 0 { std.f32.max(low, 0.0) } else { (low + high) * 0.5 }, page: at.to_u32() })
+    g.stage.orders.push(Order { kind: g.stage.kind_of(state, image, NO_MORE), mesh: mesh.at, source, first: (at + RECORD).to_u32(), n: n.to_u32(), far: if state & THROUGH == 0 { std.f32.max(low, 0.0) } else { (low + high) * 0.5 }, page: at.to_u32(), map: 0 })
 }
 /// The mesh of a picture: a square from 0 to 1. Its light is that of the ground below it.
 fn Game.square(mut g: Game) -> Mesh needs { Host } {

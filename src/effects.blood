@@ -1,0 +1,425 @@
+/// What happens to the picture of a scene before you see it: halos around bright things, soft shadows in corners, smooth edges and the tone.
+namespace b2d
+
+/// Effects for the picture of a scene. Leave out what is fine as it is.
+/// The scene then has light that is brighter than white, so the sun on metal and a lamp with `glow: 3.0` stay bright.
+@derive(Copy)
+pub struct Effects {
+    /// The halo around what is brighter than white. 0 is none.
+    halo: f32 = 0.35
+    /// Dark corners: a soft shadow where two things meet. 0 is none, and 1 is strong.
+    corners: f32 = 0.6
+    /// How far such a shadow goes, in the world.
+    corners_reach: f32 = 0.8
+    /// Smooth the edges of things. The `samples` of the window do not work for a scene with effects.
+    smooth: bool = true
+    /// The tone: how bright, how much contrast, and how much colour. 1 changes nothing.
+    bright: f32 = 1.0
+    contrast: f32 = 1.0
+    vivid: f32 = 1.0
+    /// How dark the picture gets at its edges.
+    frame: f32 = 0.0
+}
+/// Use effects for this scene. Call it between `begin_3d` and `end_3d`.
+/// b2d draws the scene into a picture of its own first. That costs memory, and time on a small graphics chip.
+pub fn Game.effects(mut g: Game, e: Effects) {
+    assert g.stage.open
+    g.stage.effects = .Some(e)
+}
+
+/// The pictures that a scene with effects needs.
+struct Post3 {
+    w: i32 = 0
+    h: i32 = 0
+    /// The scene and its depth. Then a copy of both, for water and soft smoke.
+    scene: u32 = 0
+    depth: u32 = 0
+    fbo: u32 = 0
+    behind: u32 = 0
+    behind_depth: u32 = 0
+    behind_fbo: u32 = 0
+    /// The scene without its depth, for a pass that reads the depth.
+    flat_fbo: u32 = 0
+    /// Two pictures of half the size for the dark corners.
+    dark: [u32; 2] = [0; 2]
+    dark_fbo: [u32; 2] = [0; 2]
+    /// Smaller and smaller pictures for the halo.
+    glow: [u32; 6] = [0; 6]
+    glow_fbo: [u32; 6] = [0; 6]
+    steps: u64 = 0
+    /// The chip cannot draw numbers above 1.
+    small: bool = false
+    /// The programs, and an empty vertex array.
+    corner: u32 = 0
+    blur: u32 = 0
+    darken: u32 = 0
+    smaller: u32 = 0
+    larger: u32 = 0
+    last: u32 = 0
+    vao: u32 = 0
+}
+const HALO_STEPS: u64 = 6
+
+/// A texture for a pass, and a canvas for it.
+fn make_layer(form: u32, w: i32, h: i32, soft: bool, mut texture: u32, mut fbo: u32) needs { Host } {
+    Gl.new_textures(1, mut texture)
+    Gl.unit(TEXTURE_0 + 27)
+    Gl.bind_texture(TEXTURE, texture)
+    Gl.tex_storage(TEXTURE, 1, form, w, h)
+    let how = if soft { 0x2601 } else { 0x2600 }
+    Gl.tex_param(TEXTURE, 0x2801, how)
+    Gl.tex_param(TEXTURE, 0x2800, how)
+    Gl.tex_param(TEXTURE, 0x2802, 0x812F)
+    Gl.tex_param(TEXTURE, 0x2803, 0x812F)
+    if fbo == 0 { Gl.new_fbos(1, mut fbo) }
+    Gl.bind_fbo(0x8D40, fbo)
+    Gl.fbo_tex(0x8D40, if form == 0x81A6 { 0x8D00 } else { 0x8CE0 }, TEXTURE, texture, 0)
+}
+/// Get the pictures ready for this size.
+fn Game.post_size(mut g: Game, w: i32, h: i32) needs { Host } {
+    if g.stage.post.w == w && g.stage.post.h == h { return }
+    g.stage.post.forget()
+    g.stage.post.w = w
+    g.stage.post.h = h
+    // Numbers above 1 need 16 bits. A chip that cannot draw them gets 8 bits.
+    make_layer(0x881A, w, h, true, mut g.stage.post.scene, mut g.stage.post.fbo)
+    if Gl.fbo_state(0x8D40) != 0x8CD5 {
+        Gl.delete_textures(1, [g.stage.post.scene])
+        make_layer(0x8058, w, h, true, mut g.stage.post.scene, mut g.stage.post.fbo)
+        g.stage.post.small = true
+    }
+    make_layer(0x81A6, w, h, false, mut g.stage.post.depth, mut g.stage.post.fbo)
+    Gl.new_fbos(1, mut g.stage.post.flat_fbo)
+    Gl.bind_fbo(0x8D40, g.stage.post.flat_fbo)
+    Gl.fbo_tex(0x8D40, 0x8CE0, TEXTURE, g.stage.post.scene, 0)
+}
+fn Post3.forget(mut p: Post3) needs { Host } {
+    if p.w == 0 { return }
+    Gl.delete_textures(4, [p.scene, p.depth, p.behind, p.behind_depth])
+    Gl.delete_textures(2, p.dark)
+    Gl.delete_textures(6, p.glow)
+    Gl.delete_fbos(3, [p.fbo, p.behind_fbo, p.flat_fbo])
+    Gl.delete_fbos(2, p.dark_fbo)
+    Gl.delete_fbos(6, p.glow_fbo)
+    p = Post3 { corner: p.corner, blur: p.blur, darken: p.darken, smaller: p.smaller, larger: p.larger, last: p.last, vao: p.vao }
+}
+/// A pass over a whole picture.
+fn Game.pass(mut g: Game, program: u32, fbo: u32, w: i32, h: i32, numbers: [f32; 16]) needs { Host } {
+    Gl.bind_fbo(0x8D40, fbo)
+    Gl.viewport(0, 0, w, h)
+    Gl.use_program(program)
+    Gl.uniform4s(program, 0, 4, numbers)
+    Gl.draw_many(4, 0, 3, 1)
+}
+fn use_texture(unit: u32, texture: u32) needs { Host } {
+    Gl.unit(TEXTURE_0 + unit)
+    Gl.bind_texture(TEXTURE, texture)
+}
+
+/// Draw the scene with everything that it asks for. `solids` and `all` count the batches of the camera.
+fn Game.draw_with_effects(mut g: Game, solids: u64, all: u64) needs { Host } {
+    let (x, y, w, h, _) = g.view_3d()
+    if w <= 0 || h <= 0 { return }
+    g.post_size(w, h)
+    let e = g.stage.effects ?? Effects { halo: 0.0, corners: 0.0, smooth: true }
+    if g.stage.post.vao == 0 { Gl.new_vaos(1, mut g.stage.post.vao) }
+    if g.clipped { Gl.disable(0x0C11) }
+    let on_canvas = g.target.fbo != 0
+    Gl.bind_fbo(0x8D40, g.stage.post.fbo)
+    Gl.viewport(0, 0, w, h)
+    Gl.clear_color(0.0, 0.0, 0.0, 0.0)
+    Gl.clear(0x4100)
+    let kinds = g.stage.scene_kinds()
+    g.start_draws(false)
+    for i in 0..solids { g.draw_batch(g.stage.batches[i], kinds) }
+    g.stop_draws()
+    if e.corners > 0.0 { g.dark_corners(e, w, h) }
+    if g.stage.behind {
+        if g.stage.post.behind == 0 {
+            make_layer(if g.stage.post.small { 0x8058 } else { 0x881A }, w, h, true, mut g.stage.post.behind, mut g.stage.post.behind_fbo)
+            make_layer(0x81A6, w, h, false, mut g.stage.post.behind_depth, mut g.stage.post.behind_fbo)
+        }
+        Gl.bind_fbo(0x8CA8, g.stage.post.fbo)
+        Gl.bind_fbo(0x8CA9, g.stage.post.behind_fbo)
+        Gl.blit(0, 0, w, h, 0, 0, w, h, 0x4100, 0x2600)
+        use_texture(25, g.stage.post.behind)
+        use_texture(26, g.stage.post.behind_depth)
+    }
+    if all > solids {
+        Gl.bind_fbo(0x8D40, g.stage.post.fbo)
+        Gl.viewport(0, 0, w, h)
+        g.start_draws(false)
+        for i in solids..all { g.draw_batch(g.stage.batches[i], kinds) }
+        g.stop_draws()
+    }
+    if g.s.es {
+        Gl.bind_fbo(0x8D40, g.stage.post.fbo)
+        Gl.forget(0x8D40, 1, [0x8D00])
+    }
+    Gl.disable(0x0BE2)
+    Gl.bind_vao(g.stage.post.vao)
+    if e.halo > 0.0 { g.halo(w, h) }
+    // The last pass brings the picture to the target.
+    if g.stage.post.last == 0 { g.stage.post.last = post_program(g.s.es, LAST_PASS) }
+    if g.clipped { Gl.enable(0x0C11) }
+    Gl.enable(0x0BE2)
+    Gl.blend_func(1, 0x0303)
+    use_texture(27, g.stage.post.scene)
+    use_texture(28, if e.halo > 0.0 { g.stage.post.glow[0] } else { 0 })
+    Gl.bind_fbo(0x8D40, g.target.fbo)
+    Gl.viewport(x, y, w, h)
+    Gl.use_program(g.stage.post.last)
+    Gl.uniform4s(g.stage.post.last, 0, 3, [
+        1.0 / w.to_f32(), 1.0 / h.to_f32(), if e.smooth { 1.0 } else { 0.0 }, e.halo * 0.5
+        e.bright, e.contrast, e.vivid, e.frame
+        if on_canvas { -1.0 } else { 1.0 }, 0.0, 0.0, 0.0
+    ])
+    Gl.draw_many(4, 0, 3, 1)
+    let blend = g.s.blend
+    g.s.blend_with(blend)
+    Gl.use_program(g.program)
+    Gl.bind_vao(g.s.vao)
+    Gl.viewport(0, 0, g.target.w, g.target.h)
+}
+
+/// Soft shadows where two things meet. The depth of the picture tells how much of the sky each place sees.
+fn Game.dark_corners(mut g: Game, e: Effects, w: i32, h: i32) needs { Host } {
+    let (hw, hh) = ((w + 1) / 2, (h + 1) / 2)
+    if g.stage.post.dark[0] == 0 {
+        for i in 0..2u64 {
+            let (t, f) = (0u32, 0u32)
+            // 8 bits for the shadow, and 16 for the distance in two parts.
+            make_layer(0x8058, hw, hh, false, mut t, mut f)
+            g.stage.post.dark[i] = t
+            g.stage.post.dark_fbo[i] = f
+        }
+    }
+    if g.stage.post.corner == 0 {
+        g.stage.post.corner = post_program(g.s.es, CORNERS_PASS)
+        g.stage.post.blur = post_program(g.s.es, BLUR_PASS)
+        g.stage.post.darken = post_program(g.s.es, DARKEN_PASS)
+    }
+    let c = g.stage.camera
+    let f = g.stage.fog ?? Fog { start: 1.0e9, end: 2.0e9 }
+    let lens = [(c.far + c.near) / (c.far - c.near), 2.0 * c.far * c.near / (c.far - c.near)]
+    let (_, _, _, _, tall) = g.view_3d()
+    let k = std.f32.tan(c.fov * 0.5) / tall
+    // The shadows end where the distance has no more steps.
+    let numbers = [lens[0], lens[1], k * w.to_f32(), k * h.to_f32(), e.corners_reach, e.corners, 1.0 / hw.to_f32(), 1.0 / hh.to_f32(), f.start, 1.0 / std.f32.max(f.end - f.start, 0.001), f.most, 0.0, 1.0 / w.to_f32(), 1.0 / h.to_f32(), 0.0, 0.0]
+    Gl.disable(0x0BE2)
+    Gl.bind_vao(g.stage.post.vao)
+    use_texture(27, g.stage.post.depth)
+    g.pass(g.stage.post.corner, g.stage.post.dark_fbo[0], hw, hh, numbers)
+    // Two passes make it soft, and stop at the edges of things.
+    numbers[14] = 1.0
+    use_texture(28, g.stage.post.dark[0])
+    g.pass(g.stage.post.blur, g.stage.post.dark_fbo[1], hw, hh, numbers)
+    numbers[14] = 0.0
+    numbers[15] = 1.0
+    use_texture(28, g.stage.post.dark[1])
+    g.pass(g.stage.post.blur, g.stage.post.dark_fbo[0], hw, hh, numbers)
+    // Times the picture.
+    Gl.enable(0x0BE2)
+    Gl.blend_func(0, 0x0300)
+    use_texture(28, g.stage.post.dark[0])
+    g.pass(g.stage.post.darken, g.stage.post.flat_fbo, w, h, numbers)
+    Gl.blend_func(1, 0x0303)
+    Gl.bind_vao(g.s.vao)
+}
+
+/// The halo: bright things in smaller and smaller pictures, and back again.
+fn Game.halo(mut g: Game, w: i32, h: i32) needs { Host } {
+    if g.stage.post.glow[0] == 0 {
+        let (a, b) = (w, h)
+        g.stage.post.steps = 0
+        for i in 0..HALO_STEPS {
+            a = (a + 1) / 2
+            b = (b + 1) / 2
+            if i > 0 && (a < 4 || b < 4) { break }
+            let (t, f) = (0u32, 0u32)
+            make_layer(if g.stage.post.small { 0x8058 } else { 0x8C3A }, a, b, true, mut t, mut f)
+            g.stage.post.glow[i] = t
+            g.stage.post.glow_fbo[i] = f
+            g.stage.post.steps += 1
+        }
+    }
+    if g.stage.post.smaller == 0 {
+        g.stage.post.smaller = post_program(g.s.es, SMALLER_PASS)
+        g.stage.post.larger = post_program(g.s.es, LARGER_PASS)
+    }
+    let n = g.stage.post.steps
+    let numbers: [f32; 16] = [0.0; 16]
+    for i in 0..n {
+        let (a, b) = (part_size(w, i), part_size(h, i))
+        numbers[0] = 1.0 / a.to_f32()
+        numbers[1] = 1.0 / b.to_f32()
+        numbers[2] = if i == 0 { 1.0 } else { 0.0 }
+        use_texture(27, if i == 0 { g.stage.post.scene } else { g.stage.post.glow[i - 1] })
+        g.pass(g.stage.post.smaller, g.stage.post.glow_fbo[i], part_size(w, i + 1), part_size(h, i + 1), numbers)
+    }
+    // Each larger picture gets the next smaller one on top.
+    Gl.enable(0x0BE2)
+    Gl.blend_func(1, 1)
+    let i = n - 1
+    while i > 0 {
+        numbers[0] = 1.0 / part_size(w, i + 1).to_f32()
+        numbers[1] = 1.0 / part_size(h, i + 1).to_f32()
+        use_texture(27, g.stage.post.glow[i])
+        g.pass(g.stage.post.larger, g.stage.post.glow_fbo[i - 1], part_size(w, i), part_size(h, i), numbers)
+        i -= 1
+    }
+}
+/// The size of a side after so many halves.
+fn part_size(n: i32, times: u64) -> i32 {
+    let to = n
+    for _ in 0..times { to = (to + 1) / 2 }
+    to
+}
+
+fn post_program(es: bool, pixel: str) -> u32 needs { Host } {
+    let head: str = if es { HEAD3_ES.clone() } else { HEAD3_45.clone() }
+    try { build_program("${head}${POST_VERTEX}", "${head}${POST_HEAD}${pixel}")? } catch {
+        e => {
+            Shim.say(std.bytes.of_str("a program for effects: $e"))
+            0
+        }
+    }
+}
+const POST_VERTEX: str = "
+out highp vec2 on;
+void main() {
+    vec2 p = vec2(float((gl_VertexID & 1) << 2) - 1.0, float((gl_VertexID & 2) << 1) - 1.0);
+    on = p * 0.5 + 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+"
+const POST_HEAD: str = "
+layout(location = 0) uniform highp vec4 k[4];
+layout(binding = 27) uniform highp sampler2D b2d_from;
+layout(binding = 28) uniform highp sampler2D b2d_more;
+in highp vec2 on;
+layout(location = 0) out mediump vec4 result;
+"
+/// How much of the sky a place sees. It looks at 12 places around it, in a spiral that turns from pixel to pixel.
+const CORNERS_PASS: str = "
+highp float far(vec2 p) { return k[0].y / (k[0].x + 1.0 - 2.0 * textureLod(b2d_from, p, 0.0).r); }
+highp vec3 place(vec2 p) { highp float d = far(p); return vec3((p * 2.0 - 1.0) * k[0].zw * d, -d); }
+void main() {
+    highp float raw = textureLod(b2d_from, on, 0.0).r;
+    if (raw >= 1.0) { result = vec4(1.0); return; }
+    highp vec3 p = place(on);
+    vec2 s = k[3].xy;
+    // The side of the surface, from the neighbours that lie nearest in depth.
+    highp vec3 r = place(on + vec2(s.x, 0.0)) - p, l = p - place(on - vec2(s.x, 0.0)), u = place(on + vec2(0.0, s.y)) - p, d = p - place(on - vec2(0.0, s.y));
+    vec3 n = normalize(cross(abs(r.z) < abs(l.z) ? r : l, abs(u.z) < abs(d.z) ? u : d));
+    float reach = k[1].x, turn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2832;
+    vec2 wide = min(vec2(reach) / (k[0].zw * -p.z * 2.0), vec2(0.2));
+    float sum = 0.0, r2 = reach * reach;
+    for (int i = 0; i < 12; i++) {
+        float a = turn + float(i) * 2.399963, m = sqrt((float(i) + 0.5) / 12.0);
+        highp vec3 v = place(on + vec2(cos(a), sin(a)) * wide * m) - p;
+        highp float vv = dot(v, v), f = max(1.0 - vv / r2, 0.0);
+        sum += f * f * max(dot(v, n) - 0.012 * -p.z * 0.25 - 0.01 * reach, 0.0) / (sqrt(vv) + 0.02 * reach);
+    }
+    float open = clamp(1.0 - sum * k[1].y * 2.6 / 12.0, 0.0, 1.0);
+    // The fog lies over the shadows too.
+    float fog = clamp((-p.z - k[2].x) * k[2].y, 0.0, 1.0) * k[2].z;
+    open = mix(open, 1.0, max(fog, smoothstep(180.0, 250.0, -p.z)));
+    float at = clamp(-p.z / 256.0, 0.0, 0.999) * 255.0;
+    result = vec4(open, floor(at) / 255.0, fract(at), 1.0);
+}
+"
+const BLUR_PASS: str = "
+float deep(vec4 v) { return v.g * 255.0 + v.b; }
+void main() {
+    vec4 c = textureLod(b2d_more, on, 0.0);
+    float sum = c.r * 1.5, all = 1.5, d = deep(c), sharp = 3.0 / (0.02 + d * 0.06);
+    for (int i = -3; i <= 3; i++) {
+        if (i == 0) continue;
+        vec4 v = textureLod(b2d_more, on + k[3].zw * k[1].zw * float(i), 0.0);
+        float w = max(1.0 - abs(deep(v) - d) * sharp, 0.0);
+        sum += v.r * w;
+        all += w;
+    }
+    result = vec4(sum / all, c.gba);
+}
+"
+const DARKEN_PASS: str = "
+float deep(vec4 v) { return v.g * 255.0 + v.b; }
+void main() {
+    highp float raw = textureLod(b2d_from, on, 0.0).r;
+    if (raw >= 1.0) discard;
+    // Of the four small pixels around this one, those at the same distance count.
+    float d = k[0].y / (k[0].x + 1.0 - 2.0 * raw) / 256.0 * 255.0, sum = 0.0, all = 0.0001;
+    vec2 p = on / k[1].zw - 0.5, f = fract(p);
+    p = (floor(p) + 0.5) * k[1].zw;
+    for (int i = 0; i < 4; i++) {
+        vec2 q = vec2(float(i & 1), float(i >> 1));
+        vec4 v = textureLod(b2d_more, p + q * k[1].zw, 0.0);
+        vec2 m = mix(1.0 - f, f, q);
+        float w = (m.x * m.y + 0.01) / (0.02 + abs(deep(v) - d));
+        sum += v.r * w;
+        all += w;
+    }
+    result = vec4(vec3(sum / all), 1.0);
+}
+"
+/// Half the size, from five places. The first one keeps only what is bright.
+const SMALLER_PASS: str = "
+vec3 one(vec2 p) {
+    vec3 c = min(textureLod(b2d_from, p, 0.0).rgb, vec3(24.0));
+    if (k[0].z > 0.5) {
+        float m = max(c.r, max(c.g, c.b));
+        // A single bright pixel must not flicker.
+        c *= smoothstep(0.85, 1.5, m) / (1.0 + m * 0.25);
+    }
+    return c;
+}
+void main() {
+    vec2 s = k[0].xy;
+    result = vec4((one(on) * 4.0 + one(on - s) + one(on + s) + one(on + vec2(s.x, -s.y)) + one(on + vec2(-s.x, s.y))) / 8.0, 1.0);
+}
+"
+const LARGER_PASS: str = "
+vec3 one(vec2 p) { return textureLod(b2d_from, p, 0.0).rgb; }
+void main() {
+    vec2 s = k[0].xy * 0.5;
+    vec3 c = one(on + vec2(-s.x * 2.0, 0.0)) + one(on + vec2(s.x * 2.0, 0.0)) + one(on + vec2(0.0, s.y * 2.0)) + one(on + vec2(0.0, -s.y * 2.0));
+    c += 2.0 * (one(on + vec2(-s.x, s.y)) + one(on + s) + one(on - s) + one(on + vec2(s.x, -s.y)));
+    result = vec4(c / 12.0, 1.0);
+}
+"
+/// The tone, and smooth edges: where the light changes quickly, it mixes along the edge.
+const LAST_PASS: str = "
+vec3 tone(vec3 c) {
+    c *= k[1].x;
+    // Colours up to 0.85 stay as they are. Brighter ones come nearer and nearer to white, without a step.
+    vec3 over = max(c - 0.85, 0.0);
+    return min(c, 0.85) + 0.15 * (1.0 - exp(-over / 0.15));
+}
+vec4 look(vec2 p) { vec4 c = textureLod(b2d_from, p, 0.0); return vec4(tone(c.rgb), c.a); }
+float light(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+void main() {
+    vec2 p = vec2(on.x, k[2].x < 0.0 ? 1.0 - on.y : on.y), s = k[0].xy;
+    vec4 c = look(p);
+    if (k[0].z > 0.5) {
+        float m = light(c.rgb), nw = light(look(p - s).rgb), se = light(look(p + s).rgb), ne = light(look(p + vec2(s.x, -s.y)).rgb), sw = light(look(p + vec2(-s.x, s.y)).rgb);
+        float low = min(m, min(min(nw, ne), min(sw, se))), high = max(m, max(max(nw, ne), max(sw, se)));
+        if (high - low > max(0.03, high * 0.1)) {
+            vec2 way = vec2((sw + se) - (nw + ne), (nw + sw) - (ne + se));
+            way = clamp(way / (min(abs(way.x), abs(way.y)) + max((nw + ne + sw + se) * 0.03125, 0.0078)), -8.0, 8.0) * s;
+            vec4 a = 0.5 * (look(p - way / 6.0) + look(p + way / 6.0));
+            vec4 b = a * 0.5 + 0.25 * (look(p - way * 0.5) + look(p + way * 0.5));
+            float l = light(b.rgb);
+            c = l < low || l > high ? a : b;
+        }
+    }
+    if (k[0].w > 0.0) c.rgb += (1.0 - c.rgb * 0.6) * textureLod(b2d_more, p, 0.0).rgb * k[0].w;
+    c.rgb = (c.rgb - 0.5 * c.a) * k[1].y + 0.5 * c.a;
+    c.rgb = max(mix(vec3(light(c.rgb)), c.rgb, k[1].z), 0.0);
+    if (k[1].w > 0.0) { vec2 q = on - 0.5; c.rgb *= 1.0 - k[1].w * smoothstep(0.15, 0.75, dot(q, q) * 1.6); }
+    // Half a step of noise hides the edges between two colours of a sky.
+    float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+    result = vec4(c.rgb + grain * c.a / 255.0, c.a);
+}
+"

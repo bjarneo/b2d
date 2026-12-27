@@ -1,0 +1,260 @@
+/// Lamps, real surfaces, water and effects: draws a small scene for each and looks at the brightness of places in it.
+namespace lights
+
+fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("${text}\n") }
+
+const W: f32 = 960.0
+const H: f32 = 540.0
+
+struct Seen { p: b2d.Pixels }
+/// The brightness at a place, from 0 to 1: the middle of 25 pixels.
+fn Seen.light(s: Seen, x: f32, y: f32) -> f32 {
+    let sum: f32 = 0.0
+    let k = s.p.w.to_f32() / W
+    for i in 0..5u64 { for j in 0..5u64 {
+        let at = (((y * k).to_u64() + i - 2) * s.p.w.to_u64() + (x * k).to_u64() + j - 2) * 4
+        sum += (s.p.bytes[at].to_f32() + s.p.bytes[at + 1].to_f32() + s.p.bytes[at + 2].to_f32()) / 765.0
+    } }
+    sum / 25.0
+}
+/// The colour at a place, from 0 to 1.
+fn Seen.color(s: Seen, x: f32, y: f32) -> [f32; 3] {
+    let k = s.p.w.to_f32() / W
+    let at = ((y * k).to_u64() * s.p.w.to_u64() + (x * k).to_u64()) * 4
+    [s.p.bytes[at].to_f32() / 255.0, s.p.bytes[at + 1].to_f32() / 255.0, s.p.bytes[at + 2].to_f32() / 255.0]
+}
+/// Where a point of the world is in the picture.
+fn on(g: b2d.Game, c: b2d.Camera3, x: f32, y: f32, z: f32) -> (f32, f32) {
+    let (a, b, _) = g.to_screen(c, b2d.v3(x, y, z)) ?? (W * 0.5, H * 0.5, 1.0)
+    (a, b)
+}
+const FROM_ABOVE: b2d.Camera3 = b2d.Camera3 { eye: b2d.V3 { x: 0.0, y: 9.0, z: 11.0 }, target: b2d.V3 {} }
+const HIGH_ABOVE: b2d.Camera3 = b2d.Camera3 { eye: b2d.V3 { x: 0.0, y: 14.0, z: 16.0 }, target: b2d.V3 {} }
+const AT_CORNER: b2d.Camera3 = b2d.Camera3 { eye: b2d.V3 { x: 3.0, y: 4.0, z: 8.0 }, target: b2d.V3 { x: 0.0, y: 0.6, z: 0.0 } }
+const AT_SHORE: b2d.Camera3 = b2d.Camera3 { eye: b2d.V3 { x: 0.0, y: 3.5, z: 13.0 }, target: b2d.V3 { x: 0.0, y: 0.8, z: 0.0 } }
+
+struct Kit { floor: b2d.Mesh, ball: b2d.Mesh, box: b2d.Mesh, gold: b2d.Mesh, brick: b2d.Mesh, glow: b2d.Mesh, dot: b2d.Image }
+
+/// Bricks: how high each point is, and from that the normal map.
+fn brick_height(x: u64, y: u64) -> f32 {
+    let row = y / 16
+    let u = (x + (row % 2) * 16) % 32
+    let v = y % 16
+    let edge = std.num.min(std.num.min(u, 31 - u), std.num.min(v, 15 - v))
+    if edge == 0 { 0.0 } else if edge == 1 { 0.7 } else { 1.0 }
+}
+fn kit(mut g: b2d.Game) -> Kit needs { b2d.Host } {
+    let (color, bumps): (Vec<u8>, Vec<u8>) = ([], [])
+    for y in 0..64u64 { for x in 0..64u64 {
+        let h = brick_height(x, y)
+        let dx = (brick_height((x + 1) % 64, y) - brick_height((x + 63) % 64, y)) * 0.8
+        let dy = (brick_height(x, (y + 1) % 64) - brick_height(x, (y + 63) % 64)) * 0.8
+        let n = b2d.v3(-dx, dy, 1.0).unit()
+        for v in [n.x, n.y, n.z] { bumps.push(((v * 0.5 + 0.5) * 255.0).to_u8()) }
+        bumps.push(255)
+        let c: [u8; 4] = if h > 0.5 { [170, 84, 60, 255] } else { [150, 145, 138, 255] }
+        for v in c { color.push(v) }
+    } }
+    let image = g.make_texture(64, 64, move color, b2d.Coat {})
+    let normals = g.make_texture(64, 64, move bumps, b2d.Coat {})
+    let dots: Vec<u8> = []
+    for y in 0..32u32 { for x in 0..32u32 {
+        let (a, b) = ((x.to_f32() - 15.5) / 16.0, (y.to_f32() - 15.5) / 16.0)
+        let k = std.f32.max(1.0 - (a * a + b * b), 0.0)
+        for v in [255.0f32, 255.0, 255.0, k * k * 255.0] { dots.push(v.to_u8()) }
+    } }
+    Kit {
+        floor: g.make_mesh(b2d.Shape3.plane(60.0, 60.0, 1), b2d.Look { color: b2d.hex(0x9AA0A6) })
+        ball: g.make_mesh(b2d.Shape3.ball(1.0, 40), b2d.Look { color: b2d.hex(0xC03A30), rough: 0.25 })
+        box: g.make_mesh(b2d.Shape3.box(1.0, 1.0, 1.0), b2d.Look { color: b2d.hex(0xD8D4C8) })
+        gold: g.make_mesh(b2d.Shape3.ball(1.0, 40), b2d.Look { color: b2d.hex(0xFFC860), metal: 1.0, rough: 0.2 })
+        brick: g.make_mesh(b2d.Shape3.box(4.0, 4.0, 0.5), b2d.Look { image: .Some(image), bumps: .Some(normals), rough: 0.7 })
+        glow: g.make_mesh(b2d.Shape3.ball(0.35, 20), b2d.Look { color: b2d.hex(0x60D0FF), glow: 3.0, shadow: false })
+        dot: g.make_image(32, 32, move dots).centered()
+    }
+}
+const NIGHT: b2d.Sun = b2d.Sun { way: b2d.V3 { x: 0.3, y: 0.8, z: 0.5 }, color: b2d.Color { r: 0.05, g: 0.06, b: 0.1, a: 1.0 }, sky: b2d.Color { r: 0.08, g: 0.09, b: 0.14, a: 1.0 }, ground: b2d.Color { r: 0.05, g: 0.05, b: 0.07, a: 1.0 } }
+
+/// A torch that throws the shadow of a box, and a lamp in the middle of four boxes.
+fn torch(mut g: b2d.Game, k: Kit, shadow: bool) needs { b2d.Host } {
+    g.begin_3d(FROM_ABOVE)
+    g.sun(NIGHT)
+    g.lamp(b2d.Lamp { at: b2d.v3(-9.0, 3.0, 0.0), way: .Some(b2d.v3(1.0, -0.42, 0.0)), wide: 0.45, reach: 16.0, color: b2d.hex(0xFFF0D0), shadow })
+    g.lamp(b2d.Lamp { at: b2d.v3(5.0, 1.0, 0.0), reach: 9.0, color: b2d.hex(0xFF8040), shadow })
+    g.mesh(k.floor, b2d.Place3 {})
+    g.mesh(k.box, b2d.Place3 { at: b2d.v3(-4.0, 0.75, 0.0), size: 1.5 })
+    for (x, z) in [(1.8f32, 0.0f32), (-1.8, 0.0), (0.0, 1.8), (0.0, -1.8)] { g.mesh(k.box, b2d.Place3 { at: b2d.v3(5.0 + x, 0.5, z) }) }
+    g.end_3d()
+}
+fn torches(mut g: b2d.Game, k: Kit) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let light: [[f32; 4]; 2] = [[0.0; 4]; 2]
+    for i in 0..2u64 {
+        for _ in 0..2u32 { let _ = g.next(); torch(mut g, k, i == 1) }
+        let s = shot(mut g, if i == 0 { "lamps" } else { "lamp-shadows" })?
+        // Behind the box in the light of the torch, beside the box, behind a box of the lamp, and between two of them.
+        for (n, p) in [(0u64, on(g, FROM_ABOVE, -2.2, 0.0, 0.0)), (1, on(g, FROM_ABOVE, -4.0, 0.0, 1.6)), (2, on(g, FROM_ABOVE, 7.9, 0.0, 0.0)), (3, on(g, FROM_ABOVE, 6.4, 0.0, 1.4))] { light[i][n] = s.light(p.0, p.1) }
+    }
+    let (a, b) = (light[0], light[1])
+    say("lamps: ${a[0]} ${a[1]} ${a[2]} ${a[3]}, with shadows ${b[0]} ${b[1]} ${b[2]} ${b[3]}")
+    assert a[0] > 0.2 && b[0] < a[0] * 0.55
+    // A lamp with shadows does not shine around edges, so the ground beside it gets a little less.
+    assert std.f32.abs(a[1] - b[1]) < 0.03 && b[3] <= a[3] + 0.01 && a[3] - b[3] < 0.06
+    assert a[2] > 0.13 && b[2] < a[2] * 0.6
+    say("lamps: ok")
+}
+/// Six colours that are easy to tell apart.
+fn bright(i: u32) -> b2d.Color { b2d.hex([0xFF5050u32, 0xFFB040, 0xA0FF50, 0x50FFC0, 0x60A0FF, 0xE070FF][(i % 6).to_u64()]) }
+/// A hundred lamps over a floor: each one lights its own place.
+fn many(mut g: b2d.Game, k: Kit) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    for _ in 0..2u32 {
+        let _ = g.next()
+        g.begin_3d(HIGH_ABOVE)
+        g.sun(NIGHT)
+        for i in 0..100u32 { g.lamp(b2d.Lamp { at: b2d.v3((i % 10).to_f32() * 3.0 - 13.5, 0.6, (i / 10).to_f32() * 3.0 - 13.5), reach: 2.0, color: bright(i) }) }
+        g.mesh(k.floor, b2d.Place3 {})
+        for i in 0..81u32 { g.mesh(k.ball, b2d.Place3 { at: b2d.v3((i % 9).to_f32() * 3.0 - 12.0, 0.4, (i / 9).to_f32() * 3.0 - 12.0), size: 0.4 }) }
+        g.end_3d()
+    }
+    let s = shot(mut g, "many-lamps")?
+    for i in 0..100u32 {
+        let (x, z) = ((i % 10).to_f32() * 3.0 - 13.5, (i / 10).to_f32() * 3.0 - 13.5)
+        let (a, b) = on(g, HIGH_ABOVE, x, 0.0, z)
+        if a < 10.0 || a > W - 10.0 || b < 10.0 || b > H - 10.0 { continue }
+        if s.light(a, b) < 0.28 { say("lamp ${i} at ${a} ${b}: ${s.light(a, b)}") }
+        assert s.light(a, b) > 0.28
+    }
+    say("many lamps: ok")
+}
+/// Balls from smooth to rough, red paint and gold, and a wall with bumps.
+fn surfaces(mut g: b2d.Game, k: Kit) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    for _ in 0..2u32 {
+        let _ = g.next()
+        g.begin_3d(b2d.Camera3 { eye: b2d.v3(0.0, 3.0, 11.0), target: b2d.v3(0.0, 1.2, 0.0) })
+        g.sun(b2d.Sun { way: b2d.v3(0.6, 0.7, 0.8), color: b2d.hex(0xE8D8C0) })
+        g.shadows(b2d.Shadows { reach: 14.0, size: 2048 })
+        g.effects(b2d.Effects {})
+        g.sky(b2d.Sky {})
+        g.mesh(k.floor, b2d.Place3 {})
+        for i in 0..5u32 {
+            let (x, rough) = (i.to_f32() * 2.3 - 4.6, 0.08 + i.to_f32() * 0.2)
+            g.mesh_as(k.ball, b2d.Place3 { at: b2d.v3(x, 1.0, 1.5) }, b2d.Look { color: b2d.hex(0xC03A30), rough })
+            g.mesh_as(k.gold, b2d.Place3 { at: b2d.v3(x, 3.2, -0.5) }, b2d.Look { color: b2d.hex(0xFFC860), metal: 1.0, rough })
+        }
+        g.mesh(k.brick, b2d.Place3 { at: b2d.v3(-7.0, 2.0, -1.0), turn: b2d.Turn.angles(0.5, 0.0, 0.0) })
+        g.mesh(k.brick, b2d.Place3 { at: b2d.v3(7.0, 2.0, -1.0), turn: b2d.Turn.angles(-0.5, 0.0, 0.0) })
+        g.end_3d()
+    }
+    let _ = shot(mut g, "surfaces")?
+    say("surfaces: ok")
+}
+/// The same corner with and without effects. Soft shadows make the place where two things meet darker, and leave the open floor.
+fn corners(mut g: b2d.Game, k: Kit) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let light: [[f32; 3]; 2] = [[0.0; 3]; 2]
+    for i in 0..2u64 {
+        for _ in 0..2u32 {
+            let _ = g.next()
+            g.begin_3d(AT_CORNER)
+            if i == 1 { g.effects(b2d.Effects {}) }
+            g.mesh(k.floor, b2d.Place3 {})
+            for (x, y, z) in [(0.0f32, 0.5f32, 0.0f32), (1.0, 0.5, 0.0), (0.0, 1.5, 0.0), (0.0, 0.5, 1.0), (-2.5, 0.5, 1.5)] { g.mesh(k.box, b2d.Place3 { at: b2d.v3(x, y, z) }) }
+            g.mesh(k.glow, b2d.Place3 { at: b2d.v3(3.0, 1.0, 1.0) })
+            g.end_3d()
+        }
+        let s = shot(mut g, if i == 0 { "no-effects" } else { "effects" })?
+        for (n, p) in [(0u64, on(g, AT_CORNER, 0.62, 0.0, 0.62)), (1, on(g, AT_CORNER, 5.0, 0.0, -4.0)), (2, on(g, AT_CORNER, 3.0, 1.5, 1.0))] { light[i][n] = s.light(p.0, p.1) }
+    }
+    let (a, b) = (light[0], light[1])
+    say("effects: a corner ${a[0]} to ${b[0]}, the open floor ${a[1]} to ${b[1]}, beside a light ${a[2]} to ${b[2]}")
+    assert b[0] < a[0] * 0.92 && std.f32.abs(a[1] - b[1]) < 0.02 && b[2] > a[2] + 0.02
+    say("effects: ok")
+}
+fn sum(c: [f32; 3]) -> f32 { c[0] + c[1] + c[2] }
+/// A pool with a wall behind it: the water shows the ground near the shore, and the wall upside down.
+fn water(mut g: b2d.Game, k: Kit) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    // The light of three places: a red block below the water, the picture of a white block in a mirror, and smoke at the ground.
+    let light: [[[f32; 3]; 3]; 3] = [[[0.0; 3]; 3]; 3]
+    for i in 0..3u64 {
+        for _ in 0..2u32 {
+            let _ = g.next()
+            g.begin_3d(AT_SHORE)
+            g.sun(b2d.Sun { way: b2d.v3(0.5, 0.6, -0.7) })
+            g.effects(b2d.Effects { corners: 0.0, halo: 0.0, smooth: false })
+            g.sky(b2d.Sky { sun: 0.0 })
+            g.mesh(k.floor, b2d.Place3 { at: b2d.v3(0.0, -1.2, 0.0) })
+            g.mesh_as(k.box, b2d.Place3 { at: b2d.v3(-3.0, -0.8, 5.0), size: 1.4 }, b2d.Look { color: b2d.hex(0xFF2010), glow: 1.0 })
+            g.mesh_as(k.box, b2d.Place3 { at: b2d.v3(2.0, 1.5, -6.0), size: 3.0 }, b2d.Look { glow: 1.0 })
+            // Without water, then as clear as glass and flat, then so dark that you see nothing below it.
+            if i > 0 { g.water(b2d.Water { waves: 0.0, foam: 0.0, clear: if i == 1 { 40.0 } else { 0.1 }, color: b2d.hex(0xFFFFFF), deep: b2d.hex(0x000000) }) }
+            g.end_3d()
+        }
+        let s = shot(mut g, ["shore", "clear-water", "dark-water"][i])?
+        // The white block ends at y = 3, 6 units behind the middle. Its picture ends at y = -3.
+        for (n, p) in [(0u64, on(g, AT_SHORE, -3.0, -0.1, 5.0)), (1, on(g, AT_SHORE, 2.0, -1.5, -6.0)), (2, on(g, AT_SHORE, 6.0, -1.5, -6.0))] { light[i][n] = s.color(p.0, p.1) }
+    }
+    let (dry, clear, dark) = (light[0], light[1], light[2])
+    say("water: below it ${clear[0][0]}, in dark water ${dark[0][0]}. The mirror ${sum(dark[1])}, and beside it ${sum(dark[2])}")
+    // Red comes through clear water, and not through dark water.
+    assert dry[0][0] > 0.9 && clear[0][0] > 0.7 && clear[0][0] > clear[0][1] * 1.6 && dark[0][0] < 0.4
+    // A flat angle shows the white block in the water, and beside it only the sky.
+    assert sum(dark[1]) > sum(dark[2]) + 0.1
+    say("water: ok")
+}
+/// Smoke that goes into the ground: with `soft`, it has no hard edge there.
+fn smoke(mut g: b2d.Game, k: Kit) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let light: [[f32; 2]; 2] = [[0.0; 2]; 2]
+    for i in 0..2u64 {
+        for _ in 0..2u32 {
+            let _ = g.next()
+            g.begin_3d(AT_CORNER)
+            g.effects(b2d.Effects { corners: 0.0, halo: 0.0, smooth: false })
+            g.mesh_as(k.floor, b2d.Place3 {}, b2d.Look { color: b2d.hex(0x202020), glow: 1.0 })
+            g.sprites(b2d.Look { image: .Some(k.dot), cover: .Clear, soft: i.to_f32() * 1.5, glow: 1.0 }, .Camera, [b2d.Spot3 { at: b2d.v3(0.0, 0.0, 0.0), size: 3.0 }])
+            g.end_3d()
+        }
+        let s = shot(mut g, if i == 0 { "smoke-hard" } else { "smoke-soft" })?
+        // Directly over the ground, and high above it.
+        for (n, p) in [(0u64, on(g, AT_CORNER, 0.0, 0.08, 0.0)), (1, on(g, AT_CORNER, 0.0, 0.9, 0.0))] { light[i][n] = s.light(p.0, p.1) }
+    }
+    say("smoke: at the ground ${light[0][0]} to ${light[1][0]}, above ${light[0][1]} to ${light[1][1]}")
+    assert light[0][0] > 0.8 && light[1][0] < 0.35 && light[1][1] > light[1][0] + 0.15
+    say("smoke: ok")
+}
+/// All of it together, only to look at.
+fn lake(mut g: b2d.Game, k: Kit) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    for _ in 0..2u32 {
+        let _ = g.next()
+        g.begin_3d(AT_SHORE)
+        g.sun(b2d.Sun { way: b2d.v3(0.5, 0.6, -0.7) })
+        g.shadows(b2d.Shadows { reach: 16.0, far: 60.0 })
+        g.effects(b2d.Effects {})
+        g.sky(b2d.Sky {})
+        g.mesh(k.floor, b2d.Place3 { at: b2d.v3(0.0, -1.2, 0.0), turn: b2d.Turn.angles(0.0, 0.06, 0.0) })
+        for i in 0..4u32 { g.mesh(k.brick, b2d.Place3 { at: b2d.v3(i.to_f32() * 5.0 - 7.5, 1.5, -4.0) }) }
+        g.mesh(k.box, b2d.Place3 { at: b2d.v3(-3.0, 0.2, 3.0), size: 1.6, turn: b2d.Turn.angles(0.5, 0.2, 0.1) })
+        g.mesh(k.gold, b2d.Place3 { at: b2d.v3(3.0, 0.3, 2.0) })
+        g.water(b2d.Water { waves: 0.12, length: 5.0 })
+        g.sprites(b2d.Look { image: .Some(k.dot), cover: .Clear, soft: 1.0, glow: 1.0, color: b2d.Color { r: 1.0, g: 1.0, b: 1.0, a: 0.6 } }, .Camera, [b2d.Spot3 { at: b2d.v3(-7.0, 0.0, 1.0), size: 4.0 }])
+        g.end_3d()
+    }
+    let _ = shot(mut g, "lake")?
+    say("lake: ok")
+}
+fn shot(mut g: b2d.Game, name: str) -> Seen needs { b2d.Host } fails { b2d.Error } {
+    g.screenshot("lights-${name}.png")?
+    Seen { p: b2d.read_pixels("lights-${name}.png")? }
+}
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Lights", width: 960, height: 540, depth: true, background: b2d.hex(0x10131A) })?
+        defer g.close()
+        let k = kit(mut g)
+        torches(mut g, k)?
+        many(mut g, k)?
+        surfaces(mut g, k)?
+        corners(mut g, k)?
+        water(mut g, k)?
+        smoke(mut g, k)?
+        lake(mut g, k)?
+        say("lights ok")
+    }
+}

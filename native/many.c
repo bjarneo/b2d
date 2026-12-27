@@ -18,7 +18,9 @@ typedef float V4 __attribute__((vector_size(16)));
 
 /* These are the same in src/scene.blood. The six walls of a view have two more that let everything through. */
 typedef struct { float x[8], y[8], z[8], w[8]; } Walls;
-typedef struct { Walls picture, map; float eye[3]; unsigned shadows; } View;
+/* The view of the camera, and the first `maps` of the others: each shadow map has one. */
+#define MAPS 24
+typedef struct { Walls picture, map[MAPS]; float eye[3]; unsigned maps; } View;
 typedef struct { float v[12]; } Place;
 typedef struct { unsigned color, look, part0, part1; } Skin;
 typedef struct { float at[3], size, angle; unsigned tint; } Spot3;
@@ -76,25 +78,24 @@ static unsigned *list(int k, unsigned long n) {
 	return lists[k];
 }
 
-/* Which copies the camera sees (`got[0]`), and which ones the shadow map needs (`got[1]`). b2d_crowd_lay then writes their records. */
-void b2d_crowd(const View *v, const Place *p, unsigned long n, const float *box, int casts, unsigned got[2], float *near) {
-	unsigned *a = list(0, n + 8), *b = 0;
-	float low = 1e30f, none = 1e30f;
-	got[0] = got[1] = 0;
-	if (!a || !n) return;
-	got[0] = BEST(sift, &v->picture, v->eye, p, 0, n, box, a, &low);
+/* How many copies one view sees: 0 is the camera, and the others are shadow maps. b2d_crowd_lay then writes their records. */
+unsigned b2d_crowd(const View *v, unsigned which, const Place *p, unsigned long n, const float *box, float *near) {
+	unsigned *a = list(0, n + 8), got;
+	float low = 1e30f;
+	if (!a || !n || which > v->maps) return 0;
+	got = BEST(sift, which ? &v->map[which - 1] : &v->picture, v->eye, p, 0, n, box, a, &low);
 	*near = low < 1e30f ? sqrtf(low) : 0;
-	if (v->shadows && casts && (b = list(1, n + 8))) got[1] = BEST(sift, &v->map, v->eye, p, 0, n, box, b, &none);
+	return got;
 }
-void b2d_crowd_lay(unsigned long to, const Place *p, unsigned long n, const Skin *s, int which, unsigned long many) {
+void b2d_crowd_lay(unsigned long to, const Place *p, unsigned long n, const Skin *s, unsigned long many) {
 	(void)n;
-	BEST(lay, (float *)to, p, lists[which], many, s, 1);
+	BEST(lay, (float *)to, p, lists[0], many, s, 1);
 #ifdef __x86_64__
 	_mm_sfence();
 #endif
 }
 
-/* The bits of what a box touches: 1 is the picture, 2 is the shadow map. 4 and 8 say that all of it is inside. */
+/* 0: the box is outside of these walls. 1: a part of it is inside. 2: all of it is. */
 static unsigned touches(const Walls *w, const float *c, const float *h) {
 	F8 x, y, z, d;
 	memcpy(&x, w->x, 32); memcpy(&y, w->y, 32); memcpy(&z, w->z, 32); memcpy(&d, w->w, 32);
@@ -105,12 +106,16 @@ static unsigned touches(const Walls *w, const float *c, const float *h) {
 	memcpy(a, &out, 32);
 	memcpy(b, &cut, 32);
 	if (a[0] | a[1] | a[2] | a[3]) return 0;
-	return b[0] | b[1] | b[2] | b[3] ? 1 : 5;
+	return b[0] | b[1] | b[2] | b[3] ? 1 : 2;
 }
+/* Which views see a box: bit 0 is the camera, and bit 1 is the first shadow map. */
 unsigned b2d_sees(const View *v, const float *box) {
-	unsigned k = touches(&v->picture, box, box + 3);
-	return v->shadows ? k | touches(&v->map, box, box + 3) << 1 : k;
+	unsigned to = touches(&v->picture, box, box + 3) != 0;
+	for (unsigned k = 0; k < v->maps; k++) if (touches(&v->map[k], box, box + 3)) to |= 2u << k;
+	return to;
 }
+/* How much of a box one view sees, as `touches` says. */
+unsigned b2d_holds(const View *v, unsigned which, const float *box) { return touches(which ? &v->map[which - 1] : &v->picture, box, box + 3); }
 
 /* One copy with its matrix, row by row. Returns what it matters for, as b2d_sees does. */
 static unsigned seen_by(const Walls *w, const float *r, const float *c, const float *h) {
@@ -127,7 +132,7 @@ static unsigned judge(const View *v, const float *box, Put *o) {
 	float c[3], ax, ay, az;
 	for (int i = 0; i < 3; i++) c[i] = r[i * 4] * m[0] + r[i * 4 + 1] * m[1] + r[i * 4 + 2] * m[2] + r[i * 4 + 3];
 	unsigned seen = seen_by(&v->picture, r, c, h);
-	if (v->shadows) seen |= seen_by(&v->map, r, c, h) << 1;
+	for (unsigned k = 0; k < v->maps; k++) seen |= seen_by(&v->map[k], r, c, h) << (k + 1);
 	if (!seen) return 0;
 	ax = c[0] - v->eye[0]; ay = c[1] - v->eye[1]; az = c[2] - v->eye[2];
 	o->far = sqrtf(ax * ax + ay * ay + az * az);

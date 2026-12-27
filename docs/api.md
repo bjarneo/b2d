@@ -1004,14 +1004,6 @@ struct Fog {
     deep: f32 = 60.0
 }
 
-/// A light at a place, such as a street lamp.
-struct Lamp {
-    at: V3
-    color: Color = Color { r: 1.0, g: 0.8, b: 0.5, a: 1.0 }
-    /// Its light ends this far away.
-    reach: f32 = 10.0
-}
-
 /// How a mesh goes over what is behind it.
 enum Cover {
     /// It hides everything. This is the quickest way.
@@ -1032,7 +1024,7 @@ struct Look {
     cover: Cover = .Solid
     /// Show also the back of its triangles: leaves, flags.
     both_sides: bool = false
-    /// How much it shines by itself: 1 needs no light.
+    /// How much it shines by itself: 1 needs no light. More than 1, up to 4, is a light with a halo when the scene has `effects`.
     glow: f32 = 0.0
     /// Light on its edges, to lift a figure from the background.
     rim: f32 = 0.0
@@ -1040,6 +1032,19 @@ struct Look {
     gloss: f32 = 0.0
     /// Grains that sparkle in the sun, such as snow.
     glitter: f32 = 0.0
+    /// How rough its surface is: 1 is chalk, 0.5 is painted wood, and 0.1 is wet or polished. Below 1, it throws back the sun, lamps and the sky.
+    rough: f32 = 1.0
+    /// How much of it is metal: 0 or 1, and a number between them for rust or dust.
+    metal: f32 = 0.0
+    /// An image with small bumps, as Blender and other programs make them: a normal map. Like the next two, it lies on the mesh as `image` does.
+    bumps: Option<Image> = .None
+    /// An image that says how rough (green) and how much metal (blue) each part is, times `rough` and `metal`.
+    surface: Option<Image> = .None
+    /// An image of what shines by itself: windows at night, lava.
+    shine: Option<Image> = .None
+    /// A thing with the cover `Clear` or `Add` fades when it is so near in front of another one: smoke has no hard edge at the ground then.
+    /// It needs `g.effects`.
+    soft: f32 = 0.0
     /// Work out the light for each pixel, and not only for each corner. It costs more.
     fine: bool = false
     /// It lies on the ground, such as a trail: never let the ground hide it.
@@ -1085,9 +1090,6 @@ fn Game.sun(mut g: Game, s: Sun)
 /// The fog of this scene.
 fn Game.fog(mut g: Game, f: Fog)
 
-/// Put a lamp into this scene. The first four count.
-fn Game.lamp(mut g: Game, l: Lamp)
-
 /// Draw a mesh at a place, as it looks since `make_mesh`.
 fn Game.mesh(mut g: Game, m: Mesh, p: Place3)
 
@@ -1096,6 +1098,81 @@ fn Game.mesh_as(mut g: Game, m: Mesh, p: Place3, look: Look)
 
 /// Show the scene. After it, you draw in 2D again.
 fn Game.end_3d(mut g: Game)
+```
+
+## 3D: lamps
+
+```text
+/// A lamp in the scene. Leave out what is fine as it is.
+struct Lamp {
+    at: V3
+    color: Color = Color { r: 1.0, g: 0.8, b: 0.5, a: 1.0 }
+    /// Its light ends this far away.
+    reach: f32 = 10.0
+    /// Where it shines. Without it, the lamp shines to all sides.
+    way: Option<V3> = .None
+    /// The angle from the middle of its light to the edge, in radians. Only for a lamp with a `way`.
+    wide: f32 = 0.5
+    /// It throws shadows. A lamp with a `way` needs one more view of the scene for that, and one without it needs six.
+    shadow: bool = false
+}
+
+/// Add a lamp to this scene. There can be 128 of them. Call it before the first mesh.
+/// Up to four simple lamps cost almost nothing. With more of them, or with a `way` or a `shadow`, b2d works out the light for each pixel.
+fn Game.lamp(mut g: Game, l: Lamp)
+```
+
+## 3D: effects
+
+```text
+/// Effects for the picture of a scene. Leave out what is fine as it is.
+/// The scene then has light that is brighter than white, so the sun on metal and a lamp with `glow: 3.0` stay bright.
+struct Effects {
+    /// The halo around what is brighter than white. 0 is none.
+    halo: f32 = 0.35
+    /// Dark corners: a soft shadow where two things meet. 0 is none, and 1 is strong.
+    corners: f32 = 0.6
+    /// How far such a shadow goes, in the world.
+    corners_reach: f32 = 0.8
+    /// Smooth the edges of things. The `samples` of the window do not work for a scene with effects.
+    smooth: bool = true
+    /// The tone: how bright, how much contrast, and how much colour. 1 changes nothing.
+    bright: f32 = 1.0
+    contrast: f32 = 1.0
+    vivid: f32 = 1.0
+    /// How dark the picture gets at its edges.
+    frame: f32 = 0.0
+}
+
+/// Use effects for this scene. Call it between `begin_3d` and `end_3d`.
+/// b2d draws the scene into a picture of its own first. That costs memory, and time on a small graphics chip.
+fn Game.effects(mut g: Game, e: Effects)
+```
+
+## 3D: water
+
+```text
+/// A lake, a river or a sea. Leave out what is fine as it is.
+struct Water {
+    /// The middle of its surface, and how large it is.
+    at: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    wide: f32 = 400.0
+    long: f32 = 400.0
+    /// The colour of what lies just below the surface, and of deep water.
+    color: Color = Color { r: 0.55, g: 0.85, b: 0.85, a: 1.0 }
+    deep: Color = Color { r: 0.02, g: 0.16, b: 0.24, a: 1.0 }
+    /// How far you see into it.
+    clear: f32 = 5.0
+    /// How high its waves are: 0 is a mirror, and 1 is a storm. Then how long they are, and how quickly they move.
+    waves: f32 = 0.25
+    length: f32 = 6.0
+    speed: f32 = 1.0
+    /// How wide the foam is where the water meets something.
+    foam: f32 = 0.35
+}
+
+/// Draw water. It shows the things of this scene that are below it, and reflects those above it. b2d then draws the scene into a picture of its own first.
+fn Game.water(mut g: Game, w: Water)
 ```
 
 ## 3D: shapes
@@ -1448,6 +1525,8 @@ struct Shadows {
     at: Option<V3> = .None
     /// How far shadows go from there to each side. A small part has sharper shadows.
     reach: f32 = 30.0
+    /// Shadows with less detail go on to this distance from the camera: b2d makes one or two larger maps for them. 0 is only the part above.
+    far: f32 = 0.0
     /// The size of the shadow map in pixels: 512, 1024 or 2048.
     size: u32 = 1024
     /// Soft edges. They cost three more looks at the map for each pixel.

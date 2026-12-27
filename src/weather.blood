@@ -30,7 +30,9 @@ pub fn Game.sky(mut g: Game, s: Sky) needs { Host } {
     let (x, y, z) = (q.apply(V3 { x: 1.0 }).mul(k * w.to_f32() / tall), q.apply(UP).mul(k * h.to_f32() / tall), q.apply(V3 { z: -1.0 }))
     let first = g.stage.records.len().to_u32()
     g.stage.records.push(Record { xx: x.x, xy: x.y, xz: x.z, xw: 1.0 / std.f32.max(s.high, 0.01), yx: y.x, yy: y.y, yz: y.z, yw: s.sun, zx: z.x, zy: z.y, zz: z.z, zw: 0.0, skin: Skin { color: pack(s.horizon), look: pack(s.top), part0: 0, part1: 0 } })
-    g.stage.orders.push(Order { kind: g.stage.kind_of(WITH_SKY, 0), mesh: mesh.at, source: 0, first, n: 1, far: 1.0e30, page: 0 })
+    g.stage.orders.push(Order { kind: g.stage.kind_of(WITH_SKY, 0, NO_MORE), mesh: mesh.at, source: 0, first, n: 1, far: 1.0e30, page: 0, map: 0 })
+    g.stage.sky_top = s.top
+    g.stage.sky_side = s.horizon
 }
 
 /// Snow or rain that falls everywhere around the camera. Leave out what is fine as it is.
@@ -91,7 +93,7 @@ pub fn Game.snow(mut g: Game, s: Snow) needs { Host } {
     g.stage.records.push(Record { xx: from.x - std.f32.floor(from.x), xy: from.y - std.f32.floor(from.y), xz: from.z - std.f32.floor(from.z), xw: s.room, yx: middle.x, yy: middle.y, yz: middle.z, yw: s.size, zx: line.x, zy: line.y, zz: line.z, zw: 0.0, skin: look.skin() })
     let image = g.soft_dot().t.id
     // It is the nearest thing in the picture.
-    g.stage.orders.push(Order { kind: g.stage.kind_of(look.state() | WITH_FLAKES | WITH_BACK, image), mesh: m.at, source: 0, first, n: 1, far: 0.0, page: 0 })
+    g.stage.orders.push(Order { kind: g.stage.kind_of(look.state() | WITH_FLAKES | WITH_BACK, image, NO_MORE), mesh: m.at, source: 0, first, n: 1, far: 0.0, page: 0, map: 0 })
 }
 
 /// A shader of the game for meshes. Put it into a `Look`.
