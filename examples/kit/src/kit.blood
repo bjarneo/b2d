@@ -112,7 +112,7 @@ pub fn Bloom.show(b: Bloom, mut g: b2d.Game, strong: f32) needs { b2d.Host } {
 }
 
 /// Text in this size, but never too small to read on a small screen.
-pub fn font(mut g: b2d.Game, size: f32) { g.font_size(std.f32.max(size, 13.0 / g.pixels())) }
+pub fn font(mut g: b2d.Game, size: f32) { g.font_size(std.f32.max(size, g.readable())) }
 
 /// Who plays: the game itself, until somebody touches a key, the mouse or a gamepad.
 @derive(Copy)
@@ -150,15 +150,14 @@ pub fn Seat.look(mut s: Seat, mut g: b2d.Game) -> bool needs { b2d.Host } {
     here
 }
 
-/// The help for the keys or for the gamepad, and how to begin.
-pub fn Seat.help(s: Seat, g: b2d.Game, keys: str, pad: str) -> str {
-    let with_pad = g.has_pad(0)
-    let how = if with_pad { pad } else { keys }
-    if s.taken { how.clone() } else { "${how}   ·   Press ${if with_pad { "A" } else { "Space" }} to play" }
+/// The help for the keys, for the gamepad or for the fingers, and how to begin.
+pub fn Seat.help(s: Seat, g: b2d.Game, keys: str, pad: str, touch: str) -> str {
+    let (how, start) = if g.has_touch() { (touch.clone(), "Tap") } else if g.has_pad(0) { (pad.clone(), "Press A") } else { (keys.clone(), "Press Space") }
+    if s.taken { how } else { "${how}   ·   ${start} to play" }
 }
 
 /// The name of the game and its keys. They go away after some seconds.
-pub fn Seat.sign(s: Seat, mut g: b2d.Game, name: str, keys: str, pad: str, ink: b2d.Color) needs { b2d.Host } {
+pub fn Seat.sign(s: Seat, mut g: b2d.Game, name: str, keys: str, pad: str, touch: str, ink: b2d.Color) needs { b2d.Host } {
     let k = if s.paused { 1.0 } else { std.f32.min(1.0, std.f32.max(0.0, 5.0 - s.shown)) }
     if k <= 0.0 { return }
     let w = g.width()
@@ -170,9 +169,9 @@ pub fn Seat.sign(s: Seat, mut g: b2d.Game, name: str, keys: str, pad: str, ink: 
         g.text_in(name, 0.0, y - 12.0, w, .Center)
     }
     font(mut g, 16.0)
-    let help = s.help(g, keys, pad)
+    let help = s.help(g, keys, pad, touch)
     let long = g.text_width(help) + 40.0
-    let high = std.f32.max(16.0, 13.0 / g.pixels()) * 1.7
+    let high = std.f32.max(16.0, g.readable()) * 1.7
     g.color(b2d.hex(0x04040F).with_alpha(k * 0.5))
     g.round_rect((w - long) * 0.5, y + 36.0 - high * 0.13, long, high, high * 0.5)
     g.color(ink.with_alpha(k * 0.9))
@@ -190,7 +189,7 @@ pub fn Seat.rest(s: Seat, mut g: b2d.Game) needs { b2d.Host } {
     g.font_size(64.0 * u)
     g.text_in("Paused", 0.0, h * 0.5 - 70.0 * u, w, .Center)
     font(mut g, 18.0 * u)
-    g.text_in(if g.has_pad(0) { "Start goes on   ·   Select and Start end the game" } else { "P goes on   ·   Escape ends the game" }, 0.0, h * 0.5 + 24.0 * u, w, .Center)
+    g.text_in(if g.has_touch() { "The button at the top goes on   ·   Back ends the game" } else if g.has_pad(0) { "Start goes on   ·   Select and Start end the game" } else { "P goes on   ·   Escape ends the game" }, 0.0, h * 0.5 + 24.0 * u, w, .Center)
 }
 
 /// The turn from one angle to another, the short way.

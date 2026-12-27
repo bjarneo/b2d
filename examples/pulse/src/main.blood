@@ -179,6 +179,18 @@ fn Show.step(mut s: Show, mut g: b2d.Game, taken: bool) -> bool needs { b2d.Host
         let pad = [b2d.PadButton.Left, b2d.PadButton.Up, b2d.PadButton.X, b2d.PadButton.B][i]
         if taken && (g.pressed(KEYS[i]) || g.pad_pressed(0, pad)) { let _ = s.hit(mut g, i.to_u32()) }
     }
+    // A finger hits the lane that is nearest to it.
+    if taken {
+        for f in g.fingers() {
+            if !f.pressed || f.y < H * 0.35 { continue }
+            let (best, far) = (0u32, 9999.0f32)
+            for i in 0..4u32 {
+                let (x, _, _) = spot(i.to_f32() - 1.5, 0.0)
+                if std.f32.abs(f.x - x) < far { far = std.f32.abs(f.x - x); best = i }
+            }
+            let _ = s.hit(mut g, best)
+        }
+    }
     for i in 0..s.notes.len() {
         let n = s.notes[i]
         if n.state != 0 { continue }
@@ -265,9 +277,9 @@ fn Show.draw(s: Show, mut g: b2d.Game, white: b2d.Image, glow: b2d.Image, soft: 
         g.line_width(3.0 + thump * 2.0 + down * 4.0)
         g.rect_line(x - 62.0, y - 16.0, 124.0, 32.0, 16.0)
         if !soft { 
-            let small = std.f32.max(17.0, 13.0 / g.pixels())
+            let small = std.f32.max(17.0, g.readable())
             g.font_size(small)
-            g.text_in(if g.has_pad(0) { PAD_NAMES[i.to_u64()] } else { NAMES[i.to_u64()] }, x - 40.0, y - small * 0.62, 80.0, .Center)
+            g.text_in(if g.has_touch() { "" } else if g.has_pad(0) { PAD_NAMES[i.to_u64()] } else { NAMES[i.to_u64()] }, x - 40.0, y - small * 0.62, 80.0, .Center)
         }
     }
     // The last notes first, so that near ones lie on top.
@@ -322,6 +334,7 @@ fn draw_sky(mut g: b2d.Game, white: b2d.Image, t: f32) needs { b2d.Host } {
 pub fn main() fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "Pulse", fit: .Scale { width: W, height: H }, background: b2d.hex(0x0B0524) })?
+        g.touch_pad(b2d.TouchPad { left_stick: false })
         defer g.close()
         let white = g.make_image(4, 4, Vec.filled<u8>(64, 255)).part(1.0, 1.0, 2.0, 2.0)
         let glow = kit.glow(mut g)
@@ -383,7 +396,7 @@ pub fn main() fails { b2d.Error } {
                 g.font_size(34.0)
                 g.text_in("PULSE", 0.0, 520.0, W, .Center)
             }
-            seat.sign(mut g, "", "D  F  J  K hit the notes  ·  Enter starts again", "Left  Up  X  B hit the notes  ·  Y starts again", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "", "D  F  J  K hit the notes  ·  Enter starts again", "Left  Up  X  B hit the notes  ·  Y starts again", "Touch the four lanes to hit the notes", b2d.hex(0xFFFFFF))
         }
     }
 }

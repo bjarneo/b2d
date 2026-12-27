@@ -423,6 +423,7 @@ fn draw_back(mut g: b2d.Game, white: b2d.Image, glow: b2d.Image) needs { b2d.Hos
 pub fn main() fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "Gems", fit: .Scale { width: W, height: H } })?
+        g.touch_pad(b2d.TouchPad { left_stick: false })
         defer g.close()
         let white = g.make_image(4, 4, Vec.filled<u8>(64, 255)).part(1.0, 1.0, 2.0, 2.0)
         let glow = kit.glow(mut g)
@@ -441,7 +442,7 @@ pub fn main() fails { b2d.Error } {
         }
 
         while g.next() {
-            if seat.look(mut g) || (b.clock <= 0.0 && (g.pressed(.Space) || g.pad_pressed(0, .A))) { b = Board.new(mut g) }
+            if seat.look(mut g) || (b.clock <= 0.0 && (g.pressed(.Space) || g.pad_pressed(0, .A) || (g.has_touch() && b.idle > 1.0 && g.mouse_pressed(.Left)))) { b = Board.new(mut g) }
             let heard = if seat.paused { 0 } else { b.step(mut g, seat.taken, mut out, mut stars) }
             if heard & 1 != 0 { g.play(slide) }
             if heard & 2 != 0 { let pitch = std.f32.pow(1.12, std.f32.min(8.0, b.chain.to_f32() - 1.0)); g.play_with(ring, b2d.Play { pitch }) }
@@ -484,11 +485,11 @@ pub fn main() fails { b2d.Error } {
                 g.round_rect(80.0, 542.0, 14.0 + 362.0 * b.clock / 90.0, 14.0, 7.0)
                 g.color(b2d.hex(0xC9B8FF))
                 kit.font(mut g, 18.0)
-                g.text(if b.clock > 0.0 { "Best ${best}" } else { "Time is up. ${if g.has_pad(0) { "A" } else { "Space" }} starts again.   Best ${best}" }, 78.0, 574.0)
+                g.text(if b.clock > 0.0 { "Best ${best}" } else { "Time is up. ${if g.has_touch() { "A tap" } else if g.has_pad(0) { "A" } else { "Space" }} starts again.   Best ${best}" }, 78.0, 574.0)
             } else {
                 g.color(b2d.hex(0xC9B8FF))
                 kit.font(mut g, 18.0)
-                g.text(if g.has_pad(0) { "Take a gem with A, then move it.\nPress A to play." } else { "Swap two gems with the mouse, or with\nthe arrow keys and Space.\nPress Space to play." }, 78.0, 544.0)
+                g.text(if g.has_touch() { "Move a gem with a finger.\nTap to play." } else if g.has_pad(0) { "Take a gem with A, then move it.\nPress A to play." } else { "Swap two gems with the mouse, or with\nthe arrow keys and Space.\nPress Space to play." }, 78.0, 544.0)
             }
             seat.rest(mut g)
         }

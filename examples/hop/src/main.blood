@@ -497,6 +497,7 @@ fn Level.draw(l: Level, mut g: b2d.Game, fox: [b2d.Image; 4], slime: b2d.Image) 
 pub fn main() fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "Hop", fit: .Scale { width: W, height: H }, filter: .Sharp, background: b2d.hex(0x000000) })?
+        g.touch_pad(b2d.TouchPad { arrows: true, buttons: [.A] })
         defer g.close()
         // The world goes on a small canvas. b2d makes it large with square pixels.
         let screen = g.make_canvas(320, 180)
@@ -541,7 +542,7 @@ pub fn main() fails { b2d.Error } {
                 g.color(b2d.hex(0xFFFFFF))
                 g.text_in("HOP", 0.0, 149.0, W, .Center)
                 g.font_size(6.5)
-                g.text_in(seat.help(g, "Arrow keys and Space", "Left and Right  ·  A jumps"), 0.0, 161.0, W, .Center)
+                g.text_in(seat.help(g, "Arrow keys and Space", "Left and Right  ·  A jumps", "Left and Right  ·  A jumps"), 0.0, 161.0, W, .Center)
             }
             seat.rest(mut g)
         }

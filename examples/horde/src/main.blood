@@ -636,6 +636,7 @@ fn Night.draw_cards(mut n: Night, mut g: b2d.Game) needs { b2d.Host } {
 pub fn main() fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "Horde", fit: .Scale { width: W, height: H } })?
+        g.touch_pad(b2d.TouchPad {})
         defer g.close()
         let glow = kit.glow(mut g)
         let white = g.make_image(4, 4, Vec.filled<u8>(64, 255)).part(1.0, 1.0, 2.0, 2.0)
@@ -665,7 +666,7 @@ pub fn main() fails { b2d.Error } {
             let s = g.stats()
             g.color(b2d.hex(0x04040F).with_alpha(0.6))
             g.rect(0.0, 0.0, W, 10.0)
-            let small = std.f32.max(14.0, 13.0 / g.pixels())
+            let small = std.f32.max(14.0, g.readable())
             g.round_rect(20.0, 22.0, 236.0 + (small - 14.0) * 16.0, 46.0 + small * 3.0, 12.0)
             g.color(b2d.hex(0x4FE3FF))
             g.rect(0.0, 0.0, W * n.xp, 8.0)
@@ -686,7 +687,7 @@ pub fn main() fails { b2d.Error } {
                 g.font_size(60.0)
                 g.text_in("The night won", 0.0, 220.0, W, .Center)
             }
-            seat.sign(mut g, "HORDE", "WASD to walk  ·  the weapons shoot by themselves", "Walk  ·  the weapons shoot by themselves", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "HORDE", "WASD to walk  ·  the weapons shoot by themselves", "Walk  ·  the weapons shoot by themselves", "The left thumb walks  ·  the weapons shoot by themselves", b2d.hex(0xFFFFFF))
         }
     }
 }

@@ -82,6 +82,7 @@ pub linear struct Game {
     priv audio: Audio
     priv dice: Random
     priv in: Input
+    priv glass: Glass
     priv set: Setup
     priv base: Mat
     priv window: u64
@@ -131,12 +132,18 @@ const WHITE: u32 = 0xFFFFFFFF
 pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let packed = Shim.pack()
     if packed != 0 { Shim.stop(packed - 1) }
+    Shim.begin()
     // SDL_INIT_VIDEO and GAMEPAD.
     if !Sdl.init(0x2020) { fail .NoWindow { why: sdl_error() } }
     // SDL_WINDOW_OPENGL and HIGH_PIXEL_DENSITY.
     let flags: u64 = 0x2002
     if set.resizable { flags |= 0x20 }
     if set.fullscreen { flags |= 1 }
+    if Shim.phone() {
+        // A phone gives the whole screen, and its long side to a wide game.
+        flags = 0x2003
+        Shim.turn_with(set.width >= set.height)
+    }
     Shim.size(mut set.width, mut set.height)
     // B2D_GL=es or B2D_GL=45 asks for one of them. Without it, b2d takes the first that works.
     let want = Shim.want_gl()
@@ -166,10 +173,12 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let even = film > 0 || shot.len() > 0
     let seed = if even { 1 } else { Sdl.ticks() ^ context }
     let g = Game {
-        s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], clouds: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), set: move set
+        s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], clouds: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), glass: Glass.new(), set: move set
         window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, clipped: false, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
         work: 0.0, took: 0.0, most: 0.0, frames: 0, shot: move shot, shot_frame, film, film_w, film_h, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
+    g.glass.phone = Shim.phone()
+    g.glass.used = g.glass.phone
     g.measure()
     g.begin()
     if g.s.es { g.white = .Some(g.make_image(1, 1, Vec.filled<u8>(4, 255))) }
@@ -295,6 +304,8 @@ fn Game.measure(mut g: Game) needs { Host } {
         .Window => {
             let k = Sdl.density(g.window)
             base.a = if k > 0.0 { k } else { 1.0 }
+            // The pixels of a phone are very small. There the game sees at least the size that it asked for.
+            if g.glass.phone { base.a = std.f32.max(std.f32.min(pw / g.set.width.to_f32(), ph / g.set.height.to_f32()), 0.01) }
             g.w = pw / base.a
             g.h = ph / base.a
         }
@@ -309,6 +320,7 @@ fn Game.measure(mut g: Game) needs { Host } {
     base.d = base.a
     base.scale = base.a
     g.base = base
+    g.glass.measure(g.window)
     g.aim(Target { fbo: 0, w: g.pw, h: g.ph })
 }
 
@@ -360,6 +372,10 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
     if g.started {
         g.s.submit()
         g.wipe_bars()
+        if g.has_glass() {
+            g.draw_glass()
+            g.s.submit()
+        }
         g.work = (Sdl.ticks() - g.then).to_f64() / 1000000.0
         if g.most > 0.0 && !g.even {
             // The display can add a short wait of its own, so this one ends a little early.
@@ -429,6 +445,9 @@ pub fn Game.quit(mut g: Game) { g.open = false }
 /// How many pixels of the screen one unit of the game has. On a small screen it is less than 1:
 /// text of 14 / g.pixels() is always 14 pixels high.
 @inline pub fn Game.pixels(g: Game) -> f32 { g.base.a }
+/// The smallest size of text that people can read on this screen: 13 pixels on a monitor. The pixels of a phone
+/// are much smaller, so there it is the same size in the hand.
+pub fn Game.readable(g: Game) -> f32 { (if g.glass.phone { 12.0 * g.glass.u } else { 13.0 }) / g.base.a }
 
 /// What the last frame cost.
 @derive(Copy, Show)

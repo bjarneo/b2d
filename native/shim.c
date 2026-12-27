@@ -71,6 +71,9 @@ void b2d_send(const char *room, unsigned long at, unsigned long n) {
 /* B2D_GL=es or B2D_GL=45 asks for one kind of OpenGL. */
 int b2d_want_gl(void) {
 	const char *s = SDL_getenv("B2D_GL");
+#ifdef __ANDROID__
+	return 31;
+#endif
 	return !s ? 0 : strcmp(s, "es") == 0 ? 31 : strcmp(s, "45") == 0 ? 45 : 0;
 }
 
@@ -134,7 +137,7 @@ int b2d_file_save(const char *path, unsigned long n, const char *data, unsigned 
 
 /* What b2d needs to know of an event. */
 typedef struct { unsigned kind, code, down, which; float x, y, dx, dy; unsigned char text[32]; } Event;
-enum { NOTHING, QUIT, KEY, BUTTON, MOTION, WHEEL, SIZED, FOCUS, PAD, AXIS, PAD_ADDED, PAD_GONE, TEXT };
+enum { NOTHING, QUIT, KEY, BUTTON, MOTION, WHEEL, SIZED, FOCUS, PAD, AXIS, PAD_ADDED, PAD_GONE, TEXT, FINGER };
 
 int b2d_poll(Event *to) {
 	SDL_Event e;
@@ -144,13 +147,19 @@ int b2d_poll(Event *to) {
 	case SDL_EVENT_QUIT: to->kind = QUIT; break;
 	case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
 		if (e.key.repeat) break;
-		*to = (Event){ KEY, e.key.scancode, e.key.down, 0 }; break;
+		/* The button Back of a phone is Escape. */
+		*to = (Event){ KEY, e.key.scancode == SDL_SCANCODE_AC_BACK ? SDL_SCANCODE_ESCAPE : e.key.scancode, e.key.down, 0 }; break;
 	case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP:
 		*to = (Event){ BUTTON, e.button.button, e.button.down, 0, e.button.x, e.button.y }; break;
 	case SDL_EVENT_MOUSE_MOTION:
 		*to = (Event){ MOTION, 0, 0, 0, e.motion.x, e.motion.y, e.motion.xrel, e.motion.yrel }; break;
 	case SDL_EVENT_MOUSE_WHEEL: *to = (Event){ WHEEL, 0, 0, 0, e.wheel.x, e.wheel.y }; break;
-	case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: to->kind = SIZED; break;
+	/* A finger moves, comes or goes: 0, 1 or 2. The place is a part of the window, from 0 to 1. */
+	case SDL_EVENT_FINGER_MOTION: case SDL_EVENT_FINGER_DOWN: case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED:
+		*to = (Event){ FINGER, e.type == SDL_EVENT_FINGER_MOTION ? 0 : e.type == SDL_EVENT_FINGER_DOWN ? 1 : 2, 0, (unsigned)e.tfinger.fingerID, e.tfinger.x, e.tfinger.y }; break;
+	case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: case SDL_EVENT_WINDOW_SAFE_AREA_CHANGED: to->kind = SIZED; break;
+	/* The system took the graphics card away, and all images with it. The game has to start again. */
+	case SDL_EVENT_RENDER_DEVICE_RESET: SDL_Log("b2d: the system took the graphics away"); to->kind = QUIT; break;
 	case SDL_EVENT_WINDOW_FOCUS_GAINED: *to = (Event){ FOCUS, 0, 1 }; break;
 	case SDL_EVENT_WINDOW_FOCUS_LOST: *to = (Event){ FOCUS, 0, 0 }; break;
 	case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:

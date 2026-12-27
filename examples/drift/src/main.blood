@@ -361,7 +361,7 @@ fn Race.draw_signs(r: Race, mut g: b2d.Game) needs { b2d.Host } {
     let n = r.place_of(0)
     let white = b2d.hex(0xFFFFFF)
     // Small text grows on a small screen, and the plates grow with it.
-    let small = std.f32.max(18.0, 13.0 / g.pixels())
+    let small = std.f32.max(18.0, g.readable())
     g.color(b2d.hex(0x10182A).with_alpha(0.62))
     g.round_rect(22.0, 20.0, 116.0 + small * 6.0, 92.0, 16.0)
     g.round_rect(W - 236.0, 20.0, 214.0, 168.0, 16.0)
@@ -377,7 +377,7 @@ fn Race.draw_signs(r: Race, mut g: b2d.Game) needs { b2d.Host } {
     let cents = ((t - std.f32.floor(t)) * 10.0).to_u32()
     g.text("${t.to_u32()}.${cents} s", 122.0, 40.0 + small * 1.45)
     g.font_size(36.0)
-    g.text_in("${(std.f32.hypot(c.vx, c.vy) * 0.36).to_u32()}", W - 206.0, H - 84.0, 174.0 - std.f32.max(15.0, 13.0 / g.pixels()) * 2.7, .Right)
+    g.text_in("${(std.f32.hypot(c.vx, c.vy) * 0.36).to_u32()}", W - 206.0, H - 84.0, 174.0 - std.f32.max(15.0, g.readable()) * 2.7, .Right)
     kit.font(mut g, 15.0)
     g.text_in("km/h", W - 206.0, H - 47.0 - small * 0.83, 172.0, .Right)
     g.text_in("Drift ${r.shown.to_u32()}", W - 236.0, 177.0 - small * 0.83, 214.0, .Center)
@@ -427,6 +427,7 @@ fn Race.draw_signs(r: Race, mut g: b2d.Game) needs { b2d.Host } {
 pub fn main() fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "Drift", fit: .Scale { width: W, height: H } })?
+        g.touch_pad(b2d.TouchPad { buttons: [.A, .B, .X] })
         defer g.close()
         let white = g.make_image(4, 4, Vec.filled<u8>(64, 255)).part(1.0, 1.0, 2.0, 2.0)
         let glow = kit.glow(mut g)
@@ -458,7 +459,7 @@ pub fn main() fails { b2d.Error } {
             r.draw(mut g, white, glow, smoke, skid)
             g.reset()
             r.draw_signs(mut g)
-            seat.sign(mut g, "DRIFT", "Arrow keys drive  ·  Space is the handbrake", "A is gas  ·  B is the brake  ·  X is the handbrake", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "DRIFT", "Arrow keys drive  ·  Space is the handbrake", "A is gas  ·  B is the brake  ·  X is the handbrake", "A is gas  ·  B is the brake  ·  X is the handbrake", b2d.hex(0xFFFFFF))
         }
     }
 }

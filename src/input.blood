@@ -63,16 +63,21 @@ fn Game.listen(mut g: Game) needs { Host } {
     g.in.wheel_y = 0.0
     g.in.text = ""
     for p in mut g.in.pads { for b in mut p.buttons { b &= 1 } }
+    g.glass.turn()
     let e = Event { kind: 0, code: 0, down: 0, which: 0, x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, text: [0; 32] }
     while Shim.poll(mut e) {
         let i = e.code.to_u64()
         match e.kind {
             1 => g.open = false
-            2 => { if i < 512 { g.in.keys[i] = change(g.in.keys[i], e.down != 0) } }
+            2 => {
+                if i < 512 { g.in.keys[i] = change(g.in.keys[i], e.down != 0) }
+                if !g.glass.phone { g.leave_glass() }
+            }
             3 => { if i < 8 { g.in.buttons[i] = change(g.in.buttons[i], e.down != 0) } }
             4 => {
                 g.in.x = e.x
                 g.in.y = e.y
+                if !g.glass.phone { g.leave_glass() }
                 g.in.dx += e.dx
                 g.in.dy += e.dy
             }
@@ -84,26 +89,36 @@ fn Game.listen(mut g: Game) needs { Host } {
             // Without the keyboard, no key stays down.
             7 => { if e.down == 0 { for k in mut g.in.keys { if k & 1 != 0 { k = 4 } } } }
             8 => {
+                g.leave_glass()
                 let p = g.in.pad(e.which)
                 if p < 4 && i < 32 { g.in.pads[p].buttons[i] = change(g.in.pads[p].buttons[i], e.down != 0) }
             }
             9 => {
+                // A stick at rest trembles a little.
+                if std.f32.abs(e.x) > 0.35 { g.leave_glass() }
                 let p = g.in.pad(e.which)
                 if p < 4 && i < 8 { g.in.pads[p].axes[i] = e.x }
             }
             10 => {
-                // A new gamepad takes the first free place.
+                // A new gamepad takes the first free place. The controls on the screen are not in its way.
+                if g.in.pads[0].id == TOUCH_ID { g.in.pads[0] = NO_PAD }
                 let p = g.in.pad(0)
                 if p < 4 && g.in.pad(e.which) == 4 { g.in.pads[p].id = e.which }
             }
             11 => {
                 let p = g.in.pad(e.which)
                 if p < 4 { g.in.pads[p] = NO_PAD }
+                if p == 0 && g.glass.phone { g.glass.used = true }
             }
             12 => g.in.text = "${g.in.text}${said(e.text, i)}"
+            13 => {
+                g.glass.used = true
+                g.glass.change(e.which, e.code, e.x * g.pw.to_f32(), e.y * g.ph.to_f32(), g.has_glass())
+            }
             _ => {}
         }
     }
+    g.feel(std.f32.max(Sdl.density(g.window), 0.01))
 }
 
 /// The place of the gamepad that SDL gave this number, or 4.
@@ -192,9 +207,11 @@ pub fn Game.trigger(g: Game, p: u64, side: Side) -> f32 {
     let i: u64 = if side is .Left { 4 } else { 5 }
     if p < 4 { g.in.pads[p].axes[i] } else { 0.0 }
  }
-/// Shake a gamepad for a time in seconds.
+/// Shake a gamepad for a time in seconds. With the controls of `touch_pad`, the phone itself shakes.
 pub fn Game.rumble(mut g: Game, p: u64, strength: f32, seconds: f32) needs { Host } {
-    if g.has_pad(p) { let _ = Shim.rumble(g.in.pads[p].id, unit(strength), unit(strength), (std.f32.max(seconds, 0.0) * 1000.0).to_u32()) }
+    if !g.has_pad(p) { return }
+    if p == 0 && g.has_glass() { let _ = Shim.shake(unit(strength), (std.f32.max(seconds, 0.0) * 1000.0).to_u32()) }
+    else { let _ = Shim.rumble(g.in.pads[p].id, unit(strength), unit(strength), (std.f32.max(seconds, 0.0) * 1000.0).to_u32()) }
 }
 fn unit(x: f32) -> f32 { std.f32.min(std.f32.max(x, 0.0), 1.0) }
 

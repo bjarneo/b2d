@@ -341,6 +341,7 @@ fn Ride.draw_truck(r: Ride, mut g: b2d.Game, w: b2d.World, glow: b2d.Image, at: 
 pub fn main() fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "Dunes", fit: .Scale { width: W, height: H } })?
+        g.touch_pad(b2d.TouchPad { arrows: true, buttons: [.A, .B] })
         defer g.close()
         let w = b2d.World.open(0.0, 900.0)
         defer w.close()
@@ -419,7 +420,7 @@ pub fn main() fails { b2d.Error } {
                 g.font_size(56.0)
                 g.text_in(if r.fuel <= 0.0 { "No fuel" } else { "Turned over" }, 0.0, 240.0, W, .Center)
             }
-            seat.sign(mut g, "DUNES", "Up is gas  ·  Down is the brake  ·  Left and Right lean", "A is gas  ·  B is the brake  ·  Left and Right lean", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "DUNES", "Up is gas  ·  Down is the brake  ·  Left and Right lean", "A is gas  ·  B is the brake  ·  Left and Right lean", "A is gas  ·  B is the brake  ·  Left and Right lean", b2d.hex(0xFFFFFF))
         }
     }
 }

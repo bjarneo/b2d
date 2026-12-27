@@ -531,6 +531,7 @@ fn Siege.draw(s: Siege, mut g: b2d.Game, w: b2d.World, fire: b2d.Particles) need
 pub fn main() fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "Siege", fit: .Scale { width: W, height: H } })?
+        g.touch_pad(b2d.TouchPad { left_stick: false })
         defer g.close()
         let w = b2d.World.open(0.0, PULL)
         defer w.close()
@@ -571,7 +572,7 @@ pub fn main() fails { b2d.Error } {
             g.reset()
 
             g.color(b2d.hex(0x1E1426).with_alpha(0.55))
-            g.round_rect(20.0, 18.0, 216.0 * std.f32.max(1.0, 0.92 / g.pixels()) + 20.0, 74.0, 14.0)
+            g.round_rect(20.0, 18.0, 216.0 * std.f32.max(1.0, g.readable() / 14.1) + 20.0, 74.0, 14.0)
             g.color(b2d.hex(0xFFFFFF))
             g.font_size(28.0)
             g.text("${s.score}", 38.0, 24.0)
@@ -584,7 +585,7 @@ pub fn main() fails { b2d.Error } {
                     g.text_in(if s.slimes.len() == 0 { "The castle is yours!" } else { "They still stand" }, 3.0 - k.to_f32() * 3.0, 253.0 - k.to_f32() * 3.0, W, .Center)
                 }
             }
-            seat.sign(mut g, "SIEGE", "Hold the mouse to load, let go to shoot  ·  click again in the air", "Up and Down aim  ·  hold A to load, let go to shoot  ·  A again in the air", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "SIEGE", "Hold the mouse to load, let go to shoot  ·  click again in the air", "Up and Down aim  ·  hold A to load, let go to shoot  ·  A again in the air", "Hold a finger on the target to load, let go to shoot  ·  tap again in the air", b2d.hex(0xFFFFFF))
         }
     }
 }

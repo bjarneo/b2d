@@ -6,6 +6,7 @@
 /shapes.png
 *.b2d
 *.png
+!/assets/icon.png
 /tone.*
 /pic
 /snd

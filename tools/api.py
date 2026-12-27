@@ -3,7 +3,7 @@
 import os, re
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('text', 'Text'), ('target', 'Canvases, clipping and shaders'),
-         ('input', 'Input'), ('sound', 'Sound'), ('physics', 'Physics'), ('particles', 'Particles'),
+         ('input', 'Input'), ('touch', 'Touch screens'), ('sound', 'Sound'), ('physics', 'Physics'), ('particles', 'Particles'),
          ('random', 'Random numbers'), ('save', 'Saved files'), ('host', 'Files and errors')]
 HIDDEN = re.compile(r'Raw[A-Z]|struct (Moved|Drawn|Event)\b|extern service')
 out = ['# Function reference', '', 'Every public name in b2d. `tools/api.py` writes this page from the source.', '',

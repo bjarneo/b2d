@@ -501,6 +501,7 @@ fn Cave.draw_bright(c: Cave, mut g: b2d.Game, glow: b2d.Image) needs { b2d.Host 
 pub fn main() fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "Cavern", fit: .Scale { width: W, height: H }, background: b2d.hex(0x000000) })?
+        g.touch_pad(b2d.TouchPad { right_stick: true })
         defer g.close()
         let glow = kit.glow(mut g)
         // The light has its own picture, in half the size. Then it goes over the cave like coloured glass.
@@ -562,7 +563,7 @@ pub fn main() fails { b2d.Error } {
                 g.color(b2d.hex(0x000000).with_alpha(std.f32.min(1.0, dark)))
                 g.rect(0.0, 0.0, W, H)
             }
-            seat.sign(mut g, "CAVERN", "WASD to walk  ·  the mouse throws light", "Walk  ·  A throws light", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "CAVERN", "WASD to walk  ·  the mouse throws light", "Walk  ·  A throws light", "The left thumb walks  ·  the right thumb throws light", b2d.hex(0xFFFFFF))
         }
     }
 }

@@ -112,7 +112,7 @@ fn Pond.step(mut p: Pond, mut g: b2d.Game, taken: bool) -> u32 needs { b2d.Host 
             if taken {
                 if g.mouse_down(.Left) { let m = g.mouse(); mx = m.x - f.x; my = m.y - f.y }
                 if std.f32.hypot(mx, my) > 0.2 { want = std.f32.atan2(my, mx) } else { fast = 46.0 }
-                if g.down(.Space) || g.pad_down(0, .A) { fast *= 1.5 }
+                if g.down(.Space) || g.pad_down(0, .A) || g.fingers().len() > 1 { fast *= 1.5 }
             } else {
                 // Go for the best bite, and away from the large ones.
                 let (best, bx, by) = (0.0f32, W / 2.0, H / 2.0)
@@ -433,6 +433,7 @@ vec4 pixel(vec4 color, vec2 uv) {
 pub fn main() fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "Koi", fit: .Scale { width: W, height: H } })?
+        g.touch_pad(b2d.TouchPad { left_stick: false })
         defer g.close()
         // As sharp as the screen needs, but no more: the water is the most work for the graphics card.
         let sharp = std.f32.max(0.5, std.f32.min(1.5, g.pixels()))
@@ -482,7 +483,7 @@ pub fn main() fails { b2d.Error } {
                 g.font_size(54.0)
                 g.text_in("A larger fish was hungry", 0.0, 310.0, W, .Center)
             }
-            seat.sign(mut g, "KOI", "Arrow keys or the mouse to swim  ·  Space is a sprint", "Swim  ·  A is a sprint", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "KOI", "Arrow keys or the mouse to swim  ·  Space is a sprint", "Swim  ·  A is a sprint", "Hold a finger where you want to swim  ·  a second finger is a sprint", b2d.hex(0xFFFFFF))
         }
     }
 }

@@ -8,9 +8,9 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["exit", "SDL_*", "b2d_*", "gl*"]
-        linux: Link {
+        common: Link {
             c_sources: [
-                "native/shim.c", "native/files.c", "native/vera.c", "native/physics.c"
+                "native/shim.c", "native/files.c", "native/android.c", "native/vera.c", "native/physics.c"
                 "vendor/box2d/src/aabb.c"
                 "vendor/box2d/src/arena_allocator.c"
                 "vendor/box2d/src/bitset.c"

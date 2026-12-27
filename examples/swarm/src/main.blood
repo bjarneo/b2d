@@ -419,6 +419,7 @@ fn Field.draw_life(f: Field, mut g: b2d.Game) needs { b2d.Host } {
 pub fn main() fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "Swarm", fit: .Scale { width: W, height: H }, background: b2d.hex(0x04040F) })?
+        g.touch_pad(b2d.TouchPad { right_stick: true, buttons: [.B] })
         defer g.close()
         let bloom = kit.Bloom.new(mut g, W, H, 0.25)?
         let shoot = kit.tone(mut g, kit.Tone { from: 900.0, to: 220.0, long: 0.09, hard: 0.5, volume: 0.12 })
@@ -469,7 +470,7 @@ pub fn main() fails { b2d.Error } {
                 g.font_size(64.0)
                 g.text_in("GAME OVER", 0.0, 290.0, W, .Center)
             }
-            seat.sign(mut g, "SWARM", "WASD move  ·  mouse aims and shoots  ·  Space is a bomb", "Move  ·  A shoots  ·  B is a bomb", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "SWARM", "WASD move  ·  mouse aims and shoots  ·  Space is a bomb", "Move  ·  A shoots  ·  B is a bomb", "The left thumb moves  ·  the right thumb aims and shoots  ·  B is a bomb", b2d.hex(0xFFFFFF))
         }
     }
 }
