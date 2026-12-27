@@ -43,16 +43,18 @@ void b2d_mesh_put(unsigned buffer, const Vertex *v, unsigned long n, const Pull 
 	if (own) { glBufferData(0x8F37, (long)size, own, usage); SDL_free(own); }
 	else glUnmapBuffer(0x8F37);
 }
-/* The triangles of a mesh, in 16 bits when that is enough. Returns the kind of the numbers for OpenGL. */
+/* The triangles of a mesh, in 16 bits when that is enough. Returns the kind of the numbers for OpenGL.
+   The buffer gets its memory as GL_ELEMENT_ARRAY_BUFFER, so bind a vertex array of the 3D part before. The driver of a Mali chip
+   remembers the smallest and the largest number only for such a buffer. For any other one, it reads all numbers again for each draw. */
 unsigned b2d_mesh_order(unsigned buffer, const unsigned *order, unsigned long n, unsigned long points, unsigned usage) {
 	unsigned short *small;
-	glBindBuffer(0x8F37, buffer);
+	glBindBuffer(0x8893, buffer);
 	if (points > 65535 || !(small = SDL_malloc(n * 2 + 2))) {
-		glBufferData(0x8F37, (long)n * 4, order, usage);
+		glBufferData(0x8893, (long)n * 4, order, usage);
 		return 0x1405;
 	}
 	for (unsigned long i = 0; i < n; i++) small[i] = (unsigned short)order[i];
-	glBufferData(0x8F37, (long)n * 2, small, usage);
+	glBufferData(0x8893, (long)n * 2, small, usage);
 	SDL_free(small);
 	return 0x1403;
 }

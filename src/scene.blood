@@ -320,7 +320,11 @@ fn Game.fill_mesh(mut g: Game, m: Mesh, s: Shape3, pulls: [Pull], usage: u32) ne
     let h = g.stage.meshes[m.at.to_u64()]
     for i in s.order { assert i.to_u64() < s.points.len() }
     Shim.mesh_put(h.points, s.points, pulls, usage)
+    // The vertex array keeps the last index buffer that somebody binds.
+    Gl.bind_vao(g.stage.vao)
     h.kind = Shim.mesh_order(h.order, s.order, s.points.len(), usage)
+    Gl.bind_vao(g.s.vao)
+    g.stage.now_mesh = 0xFFFFFFFF
     h.first = s.points.len() * 12
     h.n = s.order.len().to_u32()
     h.box = s.bounds()
