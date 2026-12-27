@@ -27,6 +27,10 @@ struct Setup {
     vsync: bool = true
     resizable: bool = true
     fullscreen: bool = false
+    /// Give the window a depth buffer. A game that draws 3D on the window is quicker with it. A 2D game does not need it.
+    depth: bool = false
+    /// Smooth the edges of meshes on the window: 4 is good, and 0 is off. It works only with `depth`.
+    samples: i32 = 0
 }
 
 /// How the picture fits the window.
@@ -104,6 +108,9 @@ struct Stats {
     work: f32
     /// The milliseconds from the picture before it to this one.
     took: f32
+    /// The triangles of all scenes in 3D, and their orders to the graphics card. `quads` and `draws` do not count them.
+    triangles: u64
+    draws_3d: u64
 }
 
 /// What the last frame cost.
@@ -806,6 +813,740 @@ fn Game.particles(mut g: Game, p: Particles)
 fn Game.particles_as(mut g: Game, p: Particles, i: Image)
 ```
 
+## 3D: points, turns and places
+
+```text
+/// A point in space, or a direction.
+struct V3 { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 }
+
+/// A point from its three numbers.
+fn v3(x: f32, y: f32, z: f32) -> V3
+
+/// The sum of two points.
+fn V3.add(a: V3, b: V3) -> V3
+
+/// The way from `b` to this point.
+fn V3.sub(a: V3, b: V3) -> V3
+
+/// This point, `k` times as far away from the middle of the world.
+fn V3.mul(a: V3, k: f32) -> V3
+
+/// This point and `k` times another one: `at.plus(speed, dt)`.
+fn V3.plus(a: V3, b: V3, k: f32) -> V3
+
+/// How much two directions go the same way. For directions of length 1, it is the cosine of the angle between them.
+fn V3.dot(a: V3, b: V3) -> f32
+
+/// The direction that stands on both of these: the thumb of the right hand, when its fingers go from `a` to `b`.
+fn V3.cross(a: V3, b: V3) -> V3
+
+/// How long it is.
+fn V3.len(a: V3) -> f32
+
+/// How far it is to another point.
+fn V3.far(a: V3, b: V3) -> f32
+
+/// The same direction with length 1. A direction without length stays as it is.
+fn V3.unit(a: V3) -> V3
+
+/// A point between this one (0) and another (1).
+fn V3.mix(a: V3, b: V3, k: f32) -> V3
+
+/// How a thing is turned. It is a quaternion: four numbers that work well for turns in space.
+/// `b2d.Turn {}` does not turn at all.
+struct Turn { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, w: f32 = 1.0 }
+
+/// A turn by an angle around a direction. When the direction comes to you, it goes against the clock.
+fn Turn.around(axis: V3, angle: f32) -> Turn
+
+/// A turn from three angles: `yaw` turns to the left, `pitch` turns the front down, and `roll` leans to the right.
+/// The front of a thing is where z goes. First comes the roll, then the pitch, then the yaw.
+fn Turn.angles(yaw: f32, pitch: f32, roll: f32) -> Turn
+
+/// The turn that brings the front of a thing, which is where z goes, to `front`, with its head as near to `up` as it can be.
+fn Turn.facing(front: V3, up: V3) -> Turn
+
+/// The turn that brings the direction `a` to the direction `b` on the shortest way.
+fn Turn.between(a: V3, b: V3) -> Turn
+
+/// First this turn, then another one.
+fn Turn.then(a: Turn, b: Turn) -> Turn
+
+/// The turn that takes this one back.
+fn Turn.back(a: Turn) -> Turn
+
+/// Turn a point or a direction.
+fn Turn.apply(a: Turn, v: V3) -> V3
+
+/// The same turn with length 1. Many turns after each other lose a little of it.
+fn Turn.unit(a: Turn) -> Turn
+
+/// A turn between this one (0) and another (1), on the short way.
+fn Turn.mix(a: Turn, b: Turn, k: f32) -> Turn
+
+/// How large the turn is, in radians: 0 to half a turn.
+fn Turn.angle(a: Turn) -> f32
+
+/// Where a thing is, how it is turned and how large it is. Leave out what is fine as it is.
+struct Place3 {
+    at: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    turn: Turn = Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    /// Its size against the mesh.
+    size: f32 = 1.0
+    /// Its size on each of its sides, for a box that is wider than high.
+    stretch: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }
+    /// Its colour, from `Color.bits`. White leaves the mesh as it is.
+    tint: u32 = 0xFFFFFFFF
+}
+
+/// The matrix that brings a thing to this place.
+fn Place3.matrix(p: Place3) -> Mat4
+
+/// A matrix with four rows and four columns. The numbers lie column by column, as OpenGL wants them.
+struct Mat4 { m: [f32; 16] }
+
+/// The matrix that changes nothing.
+fn Mat4.none() -> Mat4
+
+/// First this matrix, then another one.
+fn Mat4.then(a: Mat4, b: Mat4) -> Mat4
+
+/// Where a point goes.
+fn Mat4.point(a: Mat4, v: V3) -> V3
+
+/// Where a direction goes: the place of the matrix does not count.
+fn Mat4.arrow(a: Mat4, v: V3) -> V3
+
+/// The place of the matrix: where the point (0, 0, 0) goes.
+fn Mat4.at(a: Mat4) -> V3
+
+/// Where a point goes with a matrix that makes far things small. The last number is how far the point is in front of the camera.
+fn Mat4.project(a: Mat4, v: V3) -> (V3, f32)
+
+/// The matrix that takes this one back. A matrix that makes everything flat has none, and gives `none`.
+fn Mat4.inverse(a: Mat4) -> Mat4
+
+/// The matrix of a camera at `eye` that looks at `target`.
+fn Mat4.look(eye: V3, target: V3, up: V3) -> Mat4
+
+/// The matrix of a lens: `fov` is the angle that it sees from the bottom to the top, and `wide` is its width against its height.
+/// It sees things from `near` to `far`.
+fn Mat4.lens(fov: f32, wide: f32, near: f32, far: f32) -> Mat4
+
+/// The matrix of a lens that shows near and far things in the same size: `w` and `h` are what it sees.
+fn Mat4.flat(w: f32, h: f32, near: f32, far: f32) -> Mat4
+
+/// A box around something: its middle, and how far it goes to each side.
+struct Box3 { middle: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }, half: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 } }
+
+/// The box between two corners.
+fn Box3.of(low: V3, high: V3) -> Box3
+
+/// How far its corners are from its middle.
+fn Box3.reach(r: Box3) -> f32
+
+/// A box around this one after a matrix.
+fn Box3.moved(r: Box3, m: Mat4) -> Box3
+
+/// A line from a point into a direction, for `hit`.
+struct Ray { from: V3, way: V3 }
+
+/// What a ray hits first: the point, the direction that stands on the surface there, and how far away it is.
+struct Hit { at: V3, normal: V3, far: f32 }
+```
+
+## 3D: scenes, light and meshes
+
+```text
+/// Where you look from in 3D. Leave out what is fine as it is.
+struct Camera3 {
+    /// Where the camera is.
+    eye: V3 = V3 { x: 0.0, y: 2.0, z: 8.0 }
+    /// The point that goes to the middle of the picture.
+    target: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The way to the top of the picture. Lean it to roll the camera.
+    up: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// The angle that it sees from the bottom to the top of the picture, in radians.
+    fov: f32 = 1.0
+    /// It sees nothing that is nearer than this. Do not make it smaller than you need: far things then get wrong edges.
+    near: f32 = 0.25
+    /// It sees nothing that is farther than this.
+    far: f32 = 1000.0
+}
+
+/// The light of the day.
+struct Sun {
+    /// The way to the sun.
+    way: V3 = V3 { x: 0.45, y: 0.8, z: 0.4 }
+    color: Color = Color { r: 0.76, g: 0.7, b: 0.58, a: 1.0 }
+    /// What comes from the sky, also in the shade: blue makes soft blue shadows. Together, both can be more than white.
+    sky: Color = Color { r: 0.38, g: 0.44, b: 0.55, a: 1.0 }
+    /// What comes back from the ground, for sides that look down.
+    ground: Color = Color { r: 0.27, g: 0.25, b: 0.24, a: 1.0 }
+    /// How far the light goes around things: 0 is a stone, 0.5 is snow or a cloud.
+    soft: f32 = 0.0
+    /// The light on the edges of figures that have a `rim` in their `Look`.
+    rim: Color = Color { r: 0.7, g: 0.85, b: 1.0, a: 1.0 }
+}
+
+/// Air that hides far things. Give it the colour of the sky at the horizon.
+struct Fog {
+    color: Color = Color { r: 0.75, g: 0.82, b: 0.9, a: 1.0 }
+    /// It starts this far away, and is complete at `end`.
+    start: f32 = 40.0
+    end: f32 = 400.0
+    /// How thick it gets at `end`: with 0.8, a part of a far mountain stays.
+    most: f32 = 1.0
+    /// Mist that lies in valleys: complete below `low`, and nothing above `high`. The same number for both is no mist.
+    low: f32 = 0.0
+    high: f32 = 0.0
+    /// How far you see into the mist.
+    deep: f32 = 60.0
+}
+
+/// A light at a place, such as a street lamp.
+struct Lamp {
+    at: V3
+    color: Color = Color { r: 1.0, g: 0.8, b: 0.5, a: 1.0 }
+    /// Its light ends this far away.
+    reach: f32 = 10.0
+}
+
+/// How a mesh goes over what is behind it.
+enum Cover {
+    /// It hides everything. This is the quickest way.
+    Solid
+    /// The empty parts of its image are holes: leaves, fences. It costs more than `Solid` on a small graphics chip.
+    Holes
+    /// You see through it as far as its colour and its image say: glass, smoke, marks on the ground.
+    Clear
+    /// Light on light: fire and glow.
+    Add
+}
+
+/// How a mesh looks. Leave out what is fine as it is.
+struct Look {
+    color: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// The image around it. `make_texture` makes one that repeats.
+    image: Option<Image> = .None
+    cover: Cover = .Solid
+    /// Show also the back of its triangles: leaves, flags.
+    both_sides: bool = false
+    /// How much it shines by itself: 1 needs no light.
+    glow: f32 = 0.0
+    /// Light on its edges, to lift a figure from the background.
+    rim: f32 = 0.0
+    /// How much it throws the sun back, such as ice. It needs `fine`.
+    gloss: f32 = 0.0
+    /// Grains that sparkle in the sun, such as snow.
+    glitter: f32 = 0.0
+    /// Work out the light for each pixel, and not only for each corner. It costs more.
+    fine: bool = false
+    /// It lies on the ground, such as a trail: never let the ground hide it.
+    on_ground: bool = false
+    /// It throws a shadow, when the scene has `shadows`.
+    shadow: bool = true
+    /// Fog hides it when it is far away. Turn this off for a far mountain that goes with the camera.
+    fog: bool = true
+    /// A shader of the game, from `make_shader_3d`.
+    shader: Option<Shader3> = .None
+}
+
+/// A mesh on the graphics card. It is small, so copy it freely.
+struct Mesh { .. }
+
+/// Bring a shape to the graphics card. Do this before the loop. `look` is how it looks when you draw it with `mesh`.
+fn Game.make_mesh(mut g: Game, s: Shape3, look: Look) -> Mesh
+
+/// Give a mesh another shape, such as a trail that grows. This is quick enough for each frame.
+fn Game.change_mesh(mut g: Game, m: Mesh, s: Shape3)
+
+/// Give the memory of a mesh back. After that, it draws nothing.
+fn Game.free_mesh(mut g: Game, m: Mesh)
+
+/// The box around a mesh.
+fn Game.mesh_box(g: Game, m: Mesh) -> Box3
+
+/// Start a scene in 3D. Everything until `end_3d` belongs to it. It starts with a plain sun, without fog and without lamps.
+/// What you draw in 2D before it lies behind it, and what you draw after `end_3d` lies on top.
+fn Game.begin_3d(mut g: Game, c: Camera3)
+
+/// Where a point of the world is in the picture, in the units of 2D, and how far away it is. A point behind the camera has no place.
+/// It works at any time, for names over figures and for arrows at the edge.
+fn Game.to_screen(g: Game, c: Camera3, at: V3) -> Option<(f32, f32, f32)>
+
+/// The ray from the camera through a point of the picture, such as the mouse. `Heights.hit` and `Shape3.hit` say what it meets.
+fn Game.ray(g: Game, c: Camera3, x: f32, y: f32) -> Ray
+
+/// The sun of this scene, and the light that comes from the sky and from the ground. Set it before the first mesh.
+fn Game.sun(mut g: Game, s: Sun)
+
+/// The fog of this scene.
+fn Game.fog(mut g: Game, f: Fog)
+
+/// Put a lamp into this scene. The first four count.
+fn Game.lamp(mut g: Game, l: Lamp)
+
+/// Draw a mesh at a place, as it looks since `make_mesh`.
+fn Game.mesh(mut g: Game, m: Mesh, p: Place3)
+
+/// Draw a mesh at a place with another look.
+fn Game.mesh_as(mut g: Game, m: Mesh, p: Place3, look: Look)
+
+/// Show the scene. After it, you draw in 2D again.
+fn Game.end_3d(mut g: Game)
+```
+
+## 3D: shapes
+
+```text
+/// One corner of a mesh. Leave out what is fine as it is.
+struct Vertex {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+    /// The direction that stands on the surface. The light needs it.
+    nx: f32 = 0.0
+    ny: f32 = 1.0
+    nz: f32 = 0.0
+    /// The point of the image that goes here: (0, 0) is its top left, (1, 1) its bottom right.
+    u: f32 = 0.0
+    v: f32 = 0.0
+    /// Its colour, from `Color.bits`. White leaves the image as it is.
+    color: u32 = 0xFFFFFFFF
+}
+
+/// Where the corner is.
+fn Vertex.at(v: Vertex) -> V3
+
+/// The direction that stands on the surface.
+fn Vertex.normal(v: Vertex) -> V3
+
+/// A corner from points: where it is, and the direction that stands on the surface.
+fn corner(at: V3, normal: V3, u: f32, v: f32, color: u32) -> Vertex
+
+/// A shape in the memory of the game. `make_mesh` brings it to the graphics card.
+/// The front of a triangle is the side where its corners go against the clock.
+struct Shape3 {
+    points: Vec<Vertex> = []
+    /// Three numbers for each triangle: places in `points`.
+    order: Vec<u32> = []
+}
+
+/// Add a corner, and get its number for `face`.
+fn Shape3.point(mut s: Shape3, v: Vertex) -> u32
+
+/// Add a triangle between three corners. Seen from its front, they go against the clock.
+fn Shape3.face(mut s: Shape3, a: u32, b: u32, c: u32)
+
+/// Add a flat surface between four points. Seen from its front, they go against the clock, from the bottom left.
+fn Shape3.quad(mut s: Shape3, a: V3, b: V3, c: V3, d: V3, color: u32)
+
+/// Add a flat triangle between three points. Seen from its front, they go against the clock.
+fn Shape3.triangle(mut s: Shape3, a: V3, b: V3, c: V3, color: u32)
+
+/// A box of this width, height and depth around (0, 0, 0).
+fn Shape3.box(w: f32, h: f32, d: f32) -> Shape3
+
+/// A ball around (0, 0, 0). `parts` is how many sides it has around: 12 is good for small ones.
+fn Shape3.ball(r: f32, parts: u32) -> Shape3
+
+/// A cylinder around (0, 0, 0) with one radius at the bottom and one at the top. With 0 at the top, it is a cone.
+fn Shape3.cylinder(bottom: f32, top: f32, h: f32, parts: u32) -> Shape3
+
+/// Flat ground of this width and depth around (0, 0, 0), in `parts` by `parts` pieces. The image goes over it one time.
+fn Shape3.plane(w: f32, d: f32, parts: u32) -> Shape3
+
+/// The same shape in another colour.
+fn Shape3.painted(move s: Shape3, c: Color) -> Shape3
+
+/// The same shape at another place: moved, turned or stretched.
+fn Shape3.placed(s: Shape3, p: Place3) -> Shape3
+
+/// Add another shape to this one, at a place. The tint of the place multiplies its colours.
+fn Shape3.add(mut s: Shape3, other: Shape3, p: Place3)
+
+/// Work out the directions of the surface again, from the triangles around each corner. Triangles that share a corner look round there.
+fn Shape3.smooth(mut s: Shape3)
+
+/// The box around the shape.
+fn Shape3.bounds(s: Shape3) -> Box3
+
+/// Where a ray hits a shape first, when the shape is at this place.
+fn Shape3.hit(s: Shape3, p: Place3, r: Ray) -> Option<Hit>
+```
+
+## 3D: textures
+
+```text
+/// How a texture covers a mesh. Leave out what is fine as it is.
+struct Coat {
+    /// It starts again at its edges, such as snow or bricks. Without this, its edges go on for ever.
+    repeat: bool = true
+    /// Square pixels, as pixel art wants.
+    sharp: bool = false
+    /// How clean it stays when you look along it, from 1 to 16. More costs more, and a chip can have a smaller limit.
+    slant: f32 = 4.0
+    /// It has empty parts, and its look has the cover `Holes`: leaves, fences. This keeps thin parts visible from far away.
+    holes: bool = false
+}
+
+/// Load a texture for meshes from an image file.
+fn Game.load_texture(mut g: Game, path: str, how: Coat) -> Image fails
+
+/// A texture for meshes from its pixels: 4 bytes each, red, green, blue and alpha.
+fn Game.make_texture(mut g: Game, w: u32, h: u32, move pixels: Vec<u8>, how: Coat) -> Image
+```
+
+## 3D: ground
+
+```text
+/// A grid of heights. The game writes into it, asks it for heights, and `make_ground` shows it.
+struct Heights {
+    /// How many points it has in the direction of x, and in the direction of z.
+    w: u32
+    d: u32
+    /// How far it is from one point to the next.
+    cell: f32
+    /// Where its first point is.
+    x: f32
+    z: f32
+    /// The height of each point, row by row: the point (i, j) is number `j * w + i`.
+    at: Vec<f32>
+    /// The colour of each point, from `Color.bits`.
+    colors: Vec<u32>
+}
+
+/// Flat ground with `w` by `d` points, and with its middle at (0, 0).
+fn Heights.new(w: u32, d: u32, cell: f32) -> Heights
+
+/// Give each point its height: `heights.fill { x, z => b2d.noise(x * 0.1, z * 0.1, 7) * 5.0 }`.
+fn Heights.fill(mut h: Heights, f: (f32, f32) -> f32)
+
+/// Give each point its colour. The function gets the point and the direction that stands on the ground.
+fn Heights.paint(mut h: Heights, f: (V3, V3) -> Color)
+
+/// The point (i, j) of the grid.
+fn Heights.point(h: Heights, i: u32, j: u32) -> V3
+
+/// The direction that stands on the ground at the point (i, j) of the grid.
+fn Heights.lean(h: Heights, i: u32, j: u32) -> V3
+
+/// The height of the ground at a place. It is the height that you see: a thing at this height stands on the ground.
+fn Heights.height(h: Heights, x: f32, z: f32) -> f32
+
+/// The direction that stands on the ground at a place. It changes softly from place to place.
+fn Heights.normal(h: Heights, x: f32, z: f32) -> V3
+
+/// Whether a place lies over the grid.
+fn Heights.has(h: Heights, x: f32, z: f32) -> bool
+
+/// Where a ray hits the ground first, up to `far` away.
+fn Heights.hit(h: Heights, r: Ray, far: f32) -> Option<Hit>
+
+/// A part of the ground as a shape: `n` by `m` cells from the point (i, j). With a `step` of 2, it takes only every second point.
+/// `tile` is how much ground the image covers. `skirt` lets a wall hang down from the edges, so that no gap shows beside a part with another step.
+fn Heights.shape(h: Heights, i: u32, j: u32, n: u32, m: u32, step: u32, tile: f32, skirt: f32) -> Shape3
+
+/// How to show ground. Leave out what is fine as it is.
+struct Tiles {
+    /// How much ground the image of the look covers.
+    tile: f32 = 4.0
+    /// The ground is in pieces of this many cells, and b2d skips pieces that are not in the picture.
+    piece: u32 = 32
+    /// Farther away than this, four pieces join to one with a quarter of their triangles. At each double distance, four of those join again.
+    fine: f32 = 120.0
+}
+
+/// Ground on the graphics card. `g.ground` draws it.
+struct Ground { .. }
+
+/// Bring a grid of heights to the graphics card.
+fn Game.make_ground(mut g: Game, h: Heights, look: Look, how: Tiles) -> Ground
+
+/// Draw the ground.
+fn Game.ground(mut g: Game, ground: Ground)
+
+/// Give the memory of the ground back.
+fn Game.free_ground(mut g: Game, move ground: Ground)
+```
+
+## 3D: many things
+
+```text
+/// What b2d shows instead of a mesh that is far away.
+struct Far {
+    /// A mesh with fewer triangles, or none.
+    mesh: Option<Mesh> = .None
+    /// It takes the place of the mesh from this distance on.
+    from: f32 = 60.0
+    /// Nothing is there from this distance on. 0 is no limit.
+    end: f32 = 0.0
+}
+
+/// Tell b2d what to show when a mesh is far away. The simpler mesh can have a simpler one again.
+/// Do this before `make_copies`.
+fn Game.far(mut g: Game, m: Mesh, how: Far)
+
+/// Draw a mesh at many places, all in one order to the graphics card. For things that stay where they are, `make_copies` costs less.
+fn Game.meshes(mut g: Game, m: Mesh, places: [Place3])
+
+/// Copies of a mesh that stay where they are, such as trees. Put them into a `Copies` once, and draw all of them with `g.copies`.
+struct Copies { .. }
+
+/// Get many copies of a mesh ready.
+fn Game.make_copies(g: Game, m: Mesh, places: [Place3]) -> Copies
+
+/// How many copies there are.
+fn Copies.len(c: Copies) -> u64
+
+/// Draw all copies that are in the picture.
+fn Game.copies(mut g: Game, c: Copies)
+
+/// A picture in the world that always looks at the camera.
+struct Spot3 {
+    /// Where the anchor of the image goes: `image.anchored(0.5, 1.0)` stands on this point.
+    at: V3
+    /// Its height. The width follows from the image.
+    size: f32 = 1.0
+    /// Clockwise, in radians.
+    angle: f32 = 0.0
+    tint: u32 = 0xFFFFFFFF
+}
+
+/// How to show pictures that look at the camera.
+enum Facing {
+    /// Always the front, from each side and from above: snow, sparks, smoke.
+    Camera
+    /// It turns to the camera, but it stays upright: far trees, people at the edge of the road.
+    Upright
+}
+
+/// Draw many pictures that look at the camera, all in one order to the graphics card. `look` needs an image.
+/// Without `Solid` and `Holes`, the far ones come first.
+fn Game.sprites(mut g: Game, look: Look, how: Facing, spots: [Spot3])
+```
+
+## 3D: files
+
+```text
+/// Another colour for a material of a file, such as the jacket of one rider.
+struct Dye {
+    /// The name of the material, as Blender shows it.
+    name: str
+    color: Color
+}
+
+/// Read all triangles of a `.glb` file as one shape, at rest. A game can add it to another shape, or let a ray hit it.
+fn load_shape(path: str) -> Shape3 fails
+```
+
+## 3D: models and figures
+
+```text
+/// A model on the graphics card. `g.model` draws it at rest, and `g.figure` draws it in a stance.
+struct Model { .. }
+
+/// A movement of a model, such as a walk. It is small, so copy it freely.
+struct Clip {
+    /// How long it is, in seconds.
+    length: f32
+}
+
+/// How a figure stands in one moment. Make it once for each figure with `stance`, and change it in each frame.
+struct Stance { .. }
+
+/// Load a `.glb` file, for example from Blender. `look` is for all of it: its colour goes over the colours of the file.
+/// An image, holes and glow come from the file.
+fn Game.load_model(mut g: Game, path: str, look: Look) -> Model fails
+
+/// The same as `load_model`, with other colours for materials: `[b2d.Dye { name: "jacket", color: b2d.hex(0x2060E0) }]`.
+fn Game.load_dyed(mut g: Game, path: str, look: Look, dyes: [Dye]) -> Model fails
+
+/// Make a model from the bytes of a `.glb` file. The name is for the message when the file is broken.
+fn Game.make_model(mut g: Game, name: str, move bytes: Vec<u8>, look: Look) -> Model fails
+
+/// The clip with this name, as Blender shows it.
+fn Model.clip(m: Model, name: str) -> Option<Clip>
+
+/// The names of all clips.
+fn Model.clips(m: Model) -> Vec<str>
+
+/// The number of the bone or the part with this name.
+fn Model.bone(m: Model, name: str) -> Option<u32>
+
+/// The names of all bones and parts. Their places in the list are their numbers.
+fn Model.bones(m: Model) -> Vec<str>
+
+/// The model as it is in the file, ready to move.
+fn Model.stance(m: Model) -> Stance
+
+/// Go back to how the model is in the file.
+fn Stance.rest(mut s: Stance, m: Model)
+
+/// Go to another stance: 0 is no change, and 1 is the other one.
+fn Stance.mix(mut s: Stance, other: Stance, k: f32)
+
+/// Go to a moment of a clip. `k` says how far: 1 is only the clip, and 0.5 is half way between the stance before and the clip.
+/// A clip starts again at its end. For a clip that runs one time, use `std.f32.min(time, clip.length)`.
+fn Stance.play(mut s: Stance, m: Model, c: Clip, time: f32, k: f32)
+
+/// The same as `play`, but only for one bone and everything that hangs on it, such as an arm that waves while the figure walks.
+fn Stance.play_on(mut s: Stance, m: Model, bone: u32, c: Clip, time: f32, k: f32)
+
+/// Turn a bone by hand, on top of what the clip does. The turn is in the directions of the model: x is its left side, y is up and z is its front.
+/// Everything that hangs on the bone follows.
+fn Stance.turn(mut s: Stance, m: Model, bone: u32, t: Turn)
+
+/// Turn a bone around its own directions: in files from Blender, y goes along the bone.
+fn Stance.twist(mut s: Stance, bone: u32, t: Turn)
+
+/// Move a bone by hand, in the directions of the model.
+fn Stance.move_by(mut s: Stance, m: Model, bone: u32, by: V3)
+
+/// Make a bone and everything that hangs on it larger or smaller.
+fn Stance.scale(mut s: Stance, bone: u32, k: f32)
+
+/// Where a bone starts, in the space of the model.
+fn Stance.bone_at(s: Stance, m: Model, bone: u32) -> V3
+
+/// Bring the end of a leg or an arm to a point in the space of the model, such as a hand to a board. `bone` is the foot or the hand.
+/// The two bones above it turn for that, and the knee or the elbow goes to the side of `knee`.
+fn Stance.reach(mut s: Stance, m: Model, bone: u32, to: V3, knee: V3)
+
+/// Where something goes that a figure at `p` holds with a bone, such as a board at a foot. When the model is at rest, the thing looks in the same direction as the model.
+fn Stance.hold(s: Stance, m: Model, bone: u32, p: Place3) -> Place3
+
+/// Draw a model as it is in the file.
+fn Game.model(mut g: Game, m: Model, p: Place3)
+
+/// Draw a model in a stance.
+fn Game.figure(mut g: Game, m: Model, s: Stance, p: Place3)
+
+/// Get many copies of a model ready that do not move, such as houses or trees.
+fn Game.copies_of(g: Game, m: Model, places: [Place3]) -> Copies
+
+/// Tell b2d what to show when a model is far away: a model with the same parts and fewer triangles, or nothing.
+fn Game.far_model(mut g: Game, m: Model, other: Option<Model>, from: f32, end: f32)
+```
+
+## 3D: shadows
+
+```text
+/// Real shadows from the sun, for a part of the world. Leave out what is fine as it is.
+struct Shadows {
+    /// The middle of the part with shadows. Without it, the part lies in front of the camera.
+    at: Option<V3> = .None
+    /// How far shadows go from there to each side. A small part has sharper shadows.
+    reach: f32 = 30.0
+    /// The size of the shadow map in pixels: 512, 1024 or 2048.
+    size: u32 = 1024
+    /// Soft edges. They cost three more looks at the map for each pixel.
+    soft: bool = true
+    /// How much of the sun a shadow takes away.
+    dark: f32 = 1.0
+}
+
+/// Let the sun throw shadows in this scene. Call it before the first mesh, and after `sun`.
+fn Game.shadows(mut g: Game, how: Shadows)
+
+/// A soft dark mark on the ground, such as the shadow below a figure. It costs almost nothing.
+struct Shade {
+    /// The point on the ground.
+    at: V3
+    /// The direction that stands on the ground there: `heights.normal(x, z)`.
+    normal: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// How wide it is, and how long.
+    wide: f32 = 1.0
+    long: f32 = 1.0
+    /// The direction of its long side.
+    way: V3 = V3 { x: 0.0, y: 0.0, z: 1.0 }
+    color: Color = Color { r: 0.10, g: 0.14, b: 0.26, a: 0.55 }
+}
+
+/// Draw a soft dark mark on the ground. All marks of a scene are one draw.
+fn Game.shade(mut g: Game, s: Shade)
+
+/// A white dot with a soft edge, for `sprites`: sparks, glow, snow.
+fn Game.soft_dot(mut g: Game) -> Image
+```
+
+## 3D: sky, snow and shaders
+
+```text
+/// A sky behind a scene. Leave out what is fine as it is.
+struct Sky {
+    /// The colour above you.
+    top: Color = Color { r: 0.16, g: 0.38, b: 0.72, a: 1.0 }
+    /// The colour at the horizon and below it. Use the colour of the fog.
+    horizon: Color = Color { r: 0.75, g: 0.82, b: 0.9, a: 1.0 }
+    /// How high the colour of the horizon goes: 1 is up to the top.
+    high: f32 = 0.6
+    /// How bright the sun and the light around it are. 0 is no sun.
+    sun: f32 = 1.0
+}
+
+/// Draw a sky. It is behind everything in the scene, and it costs only the pixels that nothing else covers.
+fn Game.sky(mut g: Game, s: Sky)
+
+/// Snow or rain that falls everywhere around the camera. Leave out what is fine as it is.
+struct Snow {
+    /// How many flakes are around the camera.
+    amount: u32 = 800
+    /// They fill a box of this size, which goes with the camera.
+    room: f32 = 24.0
+    /// The size of a flake.
+    size: f32 = 0.06
+    /// Where they move in one second.
+    fall: V3 = V3 { x: 0.6, y: -1.6, z: 0.3 }
+    /// How the camera moves in one second. Flakes become lines when it is quick.
+    speed: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    color: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.9 }
+}
+
+/// Let it snow. All flakes are one draw, and the graphics card moves them.
+fn Game.snow(mut g: Game, s: Snow)
+
+/// A shader of the game for meshes. Put it into a `Look`.
+struct Shader3 { .. }
+
+/// Make a shader for meshes from GLSL. It has two parts, and an empty text leaves a part out.
+///
+/// `vec3 bend(vec3 place, vec3 base, vec2 uv)` moves the corners: `place` is a corner in the world, and `base` is where the mesh stands. Use it for flags and trees in the wind.
+///
+/// `vec4 pixel(vec4 color, vec2 uv)` returns the colour of a pixel. It gets the colour with light and shadow, and fog comes after it.
+/// This part can use `here`, the place in the world, `facing`, the direction of the surface, and `look(uv)`, which reads the image.
+///
+/// Both can use `value(0)` to `value(31)`, the numbers that the game sets, `seconds` and `camera`.
+fn Game.make_shader_3d(mut g: Game, bend: str, pixel: str) -> Shader3 fails
+
+/// Give a shader for meshes four numbers, which it reads as `value(i)`. All meshes of a scene see the last numbers before `end_3d`.
+fn Game.shader_value_3d(mut g: Game, s: Shader3, i: u32, x: f32, y: f32, z: f32, w: f32)
+```
+
+## 3D: trails
+
+```text
+/// A track that grows behind a thing. The old end goes away when it is longer than it may be.
+struct Trail { .. }
+
+/// Make a trail that is `wide` and at most `long`. Its image goes from the left to the right side of the trail, and repeats along it.
+fn Game.make_trail(mut g: Game, wide: f32, long: f32, look: Look) -> Trail
+
+/// Let the trail go on to a point on the ground. `normal` stands on the ground there, and `much` says how strong the track is: 0 is nothing, and 1 is all of it.
+/// Call it in each frame. b2d keeps a point after each step that is as long as the trail is wide.
+fn Trail.add(mut t: Trail, at: V3, normal: V3, much: f32)
+
+/// End the track here, such as before a jump. The next `add` starts a new one.
+fn Trail.lift(mut t: Trail)
+
+/// Remove the whole track.
+fn Trail.clear(mut t: Trail)
+
+/// Draw a trail.
+fn Game.trail(mut g: Game, mut t: Trail)
+```
+
 ## Random numbers
 
 ```text
@@ -864,6 +1605,8 @@ enum Error {
     NoFile { path: str }
     /// The file is not in a format that b2d reads.
     BadFile { path: str }
+    /// The model cannot be used, and why.
+    BadModel { path: str, why: str }
     /// The shader has a mistake: the message of the graphics driver.
     BadShader { why: str }
 }

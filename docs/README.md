@@ -10,8 +10,9 @@ Start with [Get started](getting-started.md). After that, read the pages in any 
 4. [Input](input.md): keys, the mouse, gamepads and fingers.
 5. [Sound](sound.md): sounds and music.
 6. [Physics](physics.md): things that fall, hit and join.
-7. [More tools](tools.md): particles, random numbers, saved files, pictures and films.
-8. [Examples](../examples/README.md): ten games, and what each one shows.
+7. [3D](3d.md): scenes, ground, models, light and shadows.
+8. [More tools](tools.md): particles, random numbers, saved files, pictures and films.
+9. [Examples](../examples/README.md): ten games, and what each one shows.
 
 ## Finish
 

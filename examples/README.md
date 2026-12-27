@@ -20,6 +20,15 @@ You can also play them without the compiler. Each [release](https://github.com/b
 | [hello](hello/src/main.blood) | The window, the loop and the keys, in 25 lines. |
 | [tumble](tumble/src/main.blood) | Physics and particles, in 70 lines. |
 | [orbs](orbs/src/main.blood) | Thousands of things that move. |
+| [hello3d](hello3d/src/main.blood) | A scene in 3D with a tree, a ball and shadows, in 30 lines. |
+
+## In 3D
+
+| Example | You play it with | What you learn |
+|---|---|---|
+| [snow3d](snow3d/src/main.blood) | Left, Right, Down, Space | Ground from heights, 990 trees, a figure with a skeleton, shadows, a trail, snow in the air |
+
+`snow3d` reads the model `data/rider.glb`. [`art/rider.py`](snow3d/art/rider.py) makes it with Blender. Start the game from the folder of b2d, so that it finds the file.
 
 ## Ten games
 

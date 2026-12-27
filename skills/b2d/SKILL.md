@@ -71,6 +71,29 @@ Then `blood pkg lock` one time, and `blood run`.
 - Ground, walls and other things that do not change: draw them between `g.begin_layer()` and `g.end_layer()` before the loop, then call `g.layer(ground)` in each frame.
 - Look up names in [docs/api.md](../../docs/api.md). Do not guess them.
 
+## 3D
+
+A scene goes between `g.begin_3d(camera)` and `g.end_3d()`. 2D before it is the background, and 2D after it is the HUD. Open the window with `depth: true, samples: 4`.
+
+```blood
+let tree = g.make_mesh(b2d.Shape3.cylinder(1.0, 0.0, 3.0, 10), b2d.Look { color: b2d.hex(0x2F6B3A) })
+while g.next() {
+    g.begin_3d(b2d.Camera3 { eye: b2d.v3(0.0, 4.0, 9.0), target: b2d.v3(0.0, 1.0, 0.0) })
+    g.fog(b2d.Fog { start: 20.0, end: 200.0 })
+    g.shadows(b2d.Shadows { reach: 20.0 })
+    g.mesh(tree, b2d.Place3 { at: b2d.v3(0.0, 1.5, 0.0) })
+    g.end_3d()
+}
+```
+
+- In 3D, y goes up and the front of a thing is +z. Angles are radians.
+- Call `g.sun`, `g.fog`, `g.shadows` and `g.lamp` after `begin_3d` and before the first mesh.
+- Make meshes, copies, ground and models before the loop. For ground, use `b2d.Heights` and `g.make_ground`: `heights.height(x, z)` keeps a thing on it.
+- Trees and rocks: `g.make_copies` one time, then `g.copies`. Things that move: `g.meshes`. Smoke: `g.sprites`.
+- A figure: `g.load_model`, one `m.stance()` for each figure, then `s.play(m, clip, time, k)` and `g.figure(m, s, place)`.
+- `g.stats()` has `triangles` and `draws_3d`. For a handheld, stay near 40,000 triangles and 60 draws.
+- All of it is in [docs/3d.md](../../docs/3d.md). [snow3d](../../examples/snow3d/src/main.blood) is a complete example.
+
 ## Test your work
 
 You cannot see the window, so take a picture and look at it:
@@ -115,6 +138,6 @@ python3 tools/android.py mygame.main --files art --id org.example.mygame -o myga
 
 ## Read more
 
-- [Drawing](../../docs/drawing.md), [input](../../docs/input.md), [sound](../../docs/sound.md), [physics](../../docs/physics.md), [more tools](../../docs/tools.md)
+- [Drawing](../../docs/drawing.md), [input](../../docs/input.md), [sound](../../docs/sound.md), [physics](../../docs/physics.md), [3D](../../docs/3d.md), [more tools](../../docs/tools.md)
 - [Solve problems](../../docs/troubleshooting.md)
 - Complete games: [examples](../../examples/README.md). Read the one that is nearest to what you make.

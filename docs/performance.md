@@ -76,6 +76,35 @@ On a handheld, the graphics chip is often the limit, and not the processor. Thes
 - Draw an expensive picture into a small canvas, and draw it again only in every second frame.
 - Open music with [`prepare_music`](sound.md) before it must start.
 
+## Scenes in 3D
+
+`g.stats()` has `triangles` and `draws_3d` of all scenes in the last frame, with the shadow map.
+
+This is the work of the processor for one scene, on an Intel Core Ultra with OpenGL ES 3.1:
+
+| Scene | Triangles | Draws | Time |
+|---|---|---|---|
+| 60 different meshes with fog and one texture | 38,880 | 60 | 0.021 ms |
+| 1,000 copies that move: `g.meshes` | 19,104 | 1 | 0.045 ms |
+| 1,000 copies that stay: `g.copies` | 22,464 | 1 | 0.014 ms |
+| 1,000 pictures that look at the camera: `g.sprites` | 1,708 | 1 | 0.073 ms |
+
+With OpenGL 4.5, these scenes need 0.012 to 0.048 ms. The number of triangles is less than all copies have, because b2d skips copies outside the picture.
+
+These things keep a scene quick on a handheld:
+
+- **Give the window `depth: true`.** Without it, b2d draws the scene into a canvas and copies it to the window.
+- **Use few meshes and looks.** Copies with the same mesh and the same look are one draw. A tint for each copy costs nothing.
+- **Put colours into the corners** with `painted`. Ten parts with ten colours are then one mesh.
+- **Use `g.far`** for trees and rocks. A tree that is 20 pixels high needs 50 triangles and not 500.
+- **Set `Look { shadow: false }`** for ground and for far things. Each thing with a shadow is drawn two times.
+- **Use a small shadow map.** On 640x480, a `size` of 1024 with a `reach` of 24 looks the same as a larger one.
+- **Keep `fine` for a few things.** It works out the light for each pixel. `gloss` needs it.
+- **Prefer `Solid` to `Holes`.** A chip that draws in tiles cannot skip hidden pixels early when a mesh has holes.
+- **Keep `Clear` things small.** Large clouds of smoke near the camera colour the same pixels many times.
+
+b2d compiles a program when a scene uses a combination of looks for the first time. Draw one frame with everything before the game starts, so that this does not stop the game later.
+
 ## Compare
 
 These programs measure your own computer. Close other programs first.
@@ -83,6 +112,7 @@ These programs measure your own computer. Close other programs first.
 - `blood run bench.main --release` prints the time of each drawing function, without the graphics card.
 - `blood run bench.world.main --release` prints the time of whole frames with 200,000 things.
 - `blood run bench.million.main --release` draws one million things, and prints the time of each frame.
+- `blood run bench.scene.main --release` prints the time of six scenes in 3D.
 
 The graphics card works at the same time as your code. So `work` can be small while the card is still busy. To measure both, draw some hundred frames, call `g.finish()`, and divide the time by the number of frames.
 

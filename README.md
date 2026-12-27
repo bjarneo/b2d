@@ -79,6 +79,7 @@ New here? Read [hello](examples/hello/src/main.blood) first, then [tumble](examp
 | **[Drawing](docs/drawing.md)** | Circles, boxes, lines, arcs and polygons with smooth edges in every size. Images, sheets, crowds, layers, blend modes, a camera. |
 | **[Text](docs/drawing.md#text)** | Sharp in every zoom. A font is included. |
 | **[Canvases and shaders](docs/drawing.md#canvases)** | Draw on an image. Change each pixel with a few lines of GLSL. |
+| **[3D](docs/3d.md)** | Scenes with light, fog and shadows. Ground from heights, models with bones from Blender, thousands of trees, snow. |
 | **[Physics](docs/physics.md)** | Bodies, joints, sensors, rays and groups. Box2D is inside. |
 | **[Sound](docs/sound.md)** | WAV, Ogg Vorbis, MP3, or numbers from your code. Loops, music that crossfades, and the echo of a room. |
 | **[Input](docs/input.md)** | Keyboard, mouse, up to four gamepads, and fingers. b2d draws a stick and buttons on a touch screen. |

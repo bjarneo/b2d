@@ -8,9 +8,10 @@ out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export XDG_DATA_HOME="$out/data"
 blood test b2d
 for t in pictures crowds shaders space sounds world files; do blood build $t.main --lto thin -o "$out/$t"; done
-games='hello orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d'
+games='hello orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d'
 for e in $games; do blood build $e.main --lto thin -o "$out/$e"; done
 cd "$out"
+cp "$rider" .
 mkdir -p art/deep
 ffmpeg -loglevel error -f lavfi -i sine=frequency=440:duration=0.7 -ar 44100 tone.wav
 ffmpeg -loglevel error -i tone.wav tone.ogg
