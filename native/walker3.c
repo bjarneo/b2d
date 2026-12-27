@@ -21,7 +21,7 @@ struct Walker {
 	/* What it wants. */
 	b3Vec3 wish;
 	float jump;
-	int fly;
+	int fly, thrown;
 	/* Where it is. */
 	b3Vec3 p, v;
 	b3Quat turn;
@@ -30,12 +30,13 @@ struct Walker {
 	b3Vec3 normal;
 	float left; /* the time since it left the ground */
 	float sag;  /* how much the picture is behind after a step */
+	float dazed; /* for so long after a blow it cannot hold itself */
 	/* What this step brings. */
 	b3Vec3 next, next_v, next_normal;
 	b3Quat next_turn;
 	int next_ground;
 	unsigned next_floor;
-	float next_left, next_sag, fell;
+	float next_left, next_sag, next_dazed, fell;
 	int n_blows;
 	struct { unsigned at; b3Vec3 point, blow; int wake; } blows[8];
 };
@@ -345,6 +346,7 @@ typedef struct {
 	Walker *w;
 	b3Vec3 floor_v; /* of what it stands on */
 	b3Vec3 was;     /* where it began, carried by the floor */
+	b3Vec3 crowd;   /* how other walkers push it */
 } Go;
 
 static Line body_line(const Walker *w, b3Vec3 p, float lift) {
@@ -376,7 +378,10 @@ static float blow(Go *g, Thing3 *t, const Gap *gap) {
 		w->blows[w->n_blows].blow = b3MulSV(-(push + hit), gap->n);
 		w->blows[w->n_blows++].wake = 1;
 	}
-	if (hit > 0) w->next_v = b3MulAdd(w->next_v, hit / w->mass, gap->n);
+	if (hit > 0) {
+		w->next_v = b3MulAdd(w->next_v, hit / w->mass, gap->n);
+		w->next_dazed = b3MaxFloat(w->next_dazed, b3MinFloat(0.05f * hit / w->mass, 0.5f));
+	}
 	return b3MinFloat(body - (push + hit) * t->light, 0) ;
 }
 static inline int feather(const Go *g, const Thing3 *t) { return t->light * g->w->mass > 25; }
@@ -423,6 +428,25 @@ static int on_flat(const Gap *gaps, int n, const Gap *g) {
 	return 0;
 }
 
+/* Walkers that are in each other go apart, each a part of the way. */
+static b3Vec3 crowd(const Go *g) {
+	const Walker *w = g->w;
+	b3Vec3 out = b3Vec3_zero;
+	float n;
+	for (int k = 0; k < g->all.n; k++) {
+		const Thing3 *t = g->all.all + k;
+		float dx, dz, far, over;
+		if (t->kind != OTHER || t->a.y > g->was.y + w->h - 0.05f || t->a.y + t->h < g->was.y + 0.05f) continue;
+		dx = g->was.x - t->a.x, dz = g->was.z - t->a.z, far = sqrtf(dx * dx + dz * dz), over = w->r + t->r - far;
+		if (over <= 0) continue;
+		if (far > 1e-4f) out.x += dx / far * over, out.z += dz / far * over;
+		else out.x += t->open ? over : -over;
+	}
+	out = b3MulSV(0.3f, out);
+	n = b3Length(out);
+	return n > 0.1f ? b3MulSV(0.1f / n, out) : out;
+}
+
 /* Go to a place while standing on the ground: only walls count, and they push to the side. */
 static b3Vec3 go_flat(Go *g, Walls *walls, b3Vec3 to) {
 	Walker *w = g->w;
@@ -467,7 +491,7 @@ static b3Vec3 go_flat(Go *g, Walls *walls, b3Vec3 to) {
 				float dx = g->was.x - t->a.x, dz = g->was.z - t->a.z, far = sqrtf(dx * dx + dz * dz), room;
 				if (far > 1e-4f) out = (b3Vec3){ dx / far, 0, dz / far };
 				room = far - w->r - t->r;
-				need = b3Dot(out, g->was) - (room > 0 ? room * 0.5f : room * 0.25f);
+				need = b3MinFloat(b3Dot(out, g->was) - b3MaxFloat(room, 0) * 0.5f, b3Dot(out, b3Add(g->was, g->crowd)));
 				if (b3Dot(out, x) >= need - 1e-5f) continue;
 				add_wall(walls, out, need, 0);
 				wrong = 1;
@@ -581,7 +605,8 @@ static b3Vec3 go_free(Go *g, Walls *walls, b3Vec3 to) {
 			Gap f = gaps[i];
 			float speed = 0, need = b3Dot(f.n, x) + b3MinFloat(w->r - f.d, 2 * w->r);
 			if (!f.flat && t->kind == SIDE && on_flat(gaps, n, &f)) continue;
-			if (t->kind == OTHER) need = b3Dot(f.n, x) + (w->r - f.d) * 0.25f;
+			/* Two that meet in the air: they stop each other, and go apart slowly. */
+			if (t->kind == OTHER) need = b3Dot(f.n, x) + b3MinFloat((w->r - f.d) * 0.3f, 0.1f);
 			else if (t->light > 0) {
 				speed = blow(g, t, &f);
 				if (feather(g, t)) continue;
@@ -614,6 +639,7 @@ static void walk(Space *s, Walker *w, float dt) {
 	w->next_turn = w->turn;
 	w->next_sag = w->sag * (1 - b3MinFloat(12 * dt, 1));
 	if (fabsf(w->next_sag) < 0.0005f) w->next_sag = 0;
+	w->next_dazed = b3MaxFloat(w->dazed - dt, 0);
 	w->next_floor = NOBODY;
 	w->next_normal = (b3Vec3){ 0, 1, 0 };
 
@@ -634,7 +660,7 @@ static void walk(Space *s, Walker *w, float dt) {
 		}
 	}
 	if (w->jump > 0) v.y = b3MaxFloat(v.y, g.floor_v.y) + w->jump;
-	if (ground && v.y - g.floor_v.y > 0.3f) ground = 0, down = 0;
+	if (w->jump > 0 || w->thrown) ground = 0, down = 0;
 
 	/* The speed that it gets. */
 	if (w->fly) v = toward(v, wish, w->grip * dt);
@@ -647,7 +673,7 @@ static void walk(Space *s, Walker *w, float dt) {
 				if (shape != B3_NULL_INDEX) friction = s->world->shapes.data[shape].material.friction;
 			} else if (t) friction = t->is_blocks ? ((BlockWorld *)t->grid)->s.friction : friction;
 			want.x += g.floor_v.x, want.z += g.floor_v.z;
-			flat = toward(flat, want, w->grip * dt * b3ClampFloat(friction / 0.4f, 0.03f, 1));
+			flat = toward(flat, want, (w->dazed > 0 ? b3MinFloat(w->grip, 10) : w->grip) * dt * b3ClampFloat(friction / 0.4f, 0.03f, 1));
 			v = (b3Vec3){ flat.x, g.floor_v.y, flat.z };
 		} else {
 			if (want.x != 0 || want.z != 0) flat = toward(flat, want, w->air * dt);
@@ -678,7 +704,8 @@ static void walk(Space *s, Walker *w, float dt) {
 			Walls walls = { .n = 0 };
 			b3Vec3 from = x, step = b3MulSV(dt / (float)parts, own);
 			g.was = from;
-			x = go_flat(&g, &walls, b3Add(from, step));
+			g.crowd = crowd(&g);
+			x = go_flat(&g, &walls, b3Add(b3Add(from, step), g.crowd));
 			/* A blow of a body can change the speed. */
 			own.x += w->next_v.x - v.x, own.z += w->next_v.z - v.z, v = w->next_v;
 			held = stand(&g, x, w->step, w->step, 0, own, &y, &lean, &floor, &friction);
@@ -769,8 +796,8 @@ static void take(Space *s, Walker *w, float dt) {
 		if (o->serial) b3Body_ApplyLinearImpulse(o->id, w->blows[k].blow, w->blows[k].point, w->blows[k].wake);
 	}
 	if (w->next_ground && !w->ground && w->fell > 0.5f) b2d_hear(s, w->at, w->next_floor, w->next, w->next_normal, w->fell);
-	w->p = w->next, w->v = w->next_v, w->turn = w->next_turn, w->ground = w->next_ground, w->floor = w->next_floor, w->normal = w->next_normal, w->left = w->next_left, w->sag = w->next_sag;
-	w->jump = 0;
+	w->p = w->next, w->v = w->next_v, w->turn = w->next_turn, w->ground = w->next_ground, w->floor = w->next_floor, w->normal = w->next_normal, w->left = w->next_left, w->sag = w->next_sag, w->dazed = w->next_dazed;
+	w->jump = 0, w->thrown = 0;
 	(void)t;
 	(void)dt;
 }
@@ -816,7 +843,13 @@ void b2d_walker_to(Space *s, int i, Place to) {
 	put(s, s->walkers + i, to.at);
 }
 b3Vec3 b2d_walker_speed(Space *s, int i) { return s->walkers[i].v; }
-void b2d_walker_set_speed(Space *s, int i, b3Vec3 v) { s->walkers[i].v = v; }
+void b2d_walker_set_speed(Space *s, int i, b3Vec3 v) {
+	Walker *w = s->walkers + i;
+	float x = v.x - w->v.x, z = v.z - w->v.z, change = sqrtf(x * x + z * z);
+	if (v.y > w->v.y + 0.3f) w->thrown = 1;
+	if (change > 1) w->dazed = b3MaxFloat(w->dazed, b3MinFloat(0.05f * change, 0.5f));
+	w->v = v;
+}
 
 typedef struct { float radius, height, step, slope, mass, grip, air, strength, gravity; unsigned group, hits; } How;
 
@@ -905,11 +938,11 @@ int b2d_walker_height(unsigned w, unsigned at, float height) {
 }
 
 /* All that a walker needs to go on from here, for a game that goes back in time. */
-typedef struct { b3Vec3 at, speed; b3Quat turn; b3Vec3 normal; float left, sag; unsigned ground, floor; } State;
+typedef struct { b3Vec3 at, speed; b3Quat turn; b3Vec3 normal; float left, sag, dazed; unsigned ground, floor; } State;
 int b2d_walker_state(unsigned w, unsigned at, State *to) {
 	Walker *k = walker(w, at);
 	if (!k) return 0;
-	*to = (State){ k->p, k->v, k->turn, k->normal, k->left, k->sag, (unsigned)k->ground, k->floor };
+	*to = (State){ k->p, k->v, k->turn, k->normal, k->left, k->sag, k->dazed, (unsigned)k->ground, k->floor };
 	return 1;
 }
 void b2d_walker_set_state(unsigned w, unsigned at, const State *from) {
@@ -918,7 +951,7 @@ void b2d_walker_set_state(unsigned w, unsigned at, const State *from) {
 	if (!k || !fine3(from->at) || !fine3(from->speed) || !fine3(from->normal)) return;
 	put(s, k, bound3(from->at, FAR3));
 	k->v = bound3(from->speed, 400), k->turn = turn_of(from->turn), k->normal = from->normal;
-	k->left = bound(from->left, 0, 1000), k->sag = bound(from->sag, -2, 2);
+	k->left = bound(from->left, 0, 1000), k->sag = bound(from->sag, -2, 2), k->dazed = bound(from->dazed, 0, 1);
 	k->ground = from->ground != 0, k->floor = from->floor < (unsigned)s->n_things ? from->floor : NOBODY;
 }
 /* One step of this walker alone. The rest of the world stands still. */

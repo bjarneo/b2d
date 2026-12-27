@@ -48,6 +48,7 @@ void b2d_spread(Space *s, void (*job)(void *, int, int), int n, int grain, void 
 
 /* The world */
 
+static void quiet(const char *text) { (void)text; }
 unsigned b2d_solid_world(const b3Vec3 *gravity, int cores) {
 	b3WorldDef d = b3DefaultWorldDef();
 	unsigned w = 0;
@@ -56,6 +57,7 @@ unsigned b2d_solid_world(const b3Vec3 *gravity, int cores) {
 	if (w == B3_MAX_WORLDS) return NOBODY;
 	s = spaces + w;
 	memset(s, 0, sizeof *s);
+	b3SetLogFcn(quiet);
 	s->gravity = d.gravity = bound3(*gravity, 1000);
 	d.workerCount = (uint32_t)b3ClampInt(cores, 1, B3_MAX_WORKERS);
 	/* Box3D measures the speed of a hit only for its own list of hits. b2d takes it from the contact, and the list stays empty. */
@@ -617,6 +619,39 @@ static void hear_all(Space *s) {
 	for (int i = 0; i < c.endCount; i++) PART(c.endEvents[i].shapeIdA, c.endEvents[i].shapeIdB);
 	for (int i = 0; i < e.endCount; i++) PART(e.endEvents[i].sensorShapeId, e.endEvents[i].visitorShapeId);
 }
+/* The solver could not hold a body, such as one between joints that pull against each other. It forgets their pull and goes on. */
+static void heal(Space *s, Thing *t) {
+	b3World *w = s->world;
+	b3Body *b = w->bodies.data + t->id.index1 - 1;
+	for (int key = b->headContactKey; key != B3_NULL_INDEX;) {
+		b3Contact *c = w->contacts.data + (key >> 1);
+		key = c->edges[key & 1].nextKey;
+		for (int i = 0; i < c->manifoldCount; i++) {
+			b3Manifold *m = c->manifolds + i;
+			m->frictionImpulse = m->rollingImpulse = b3Vec3_zero, m->twistImpulse = 0;
+			for (int k = 0; k < m->pointCount; k++) m->points[k].normalImpulse = m->points[k].totalNormalImpulse = m->points[k].normalVelocity = 0;
+		}
+	}
+	for (int key = b->headJointKey; key != B3_NULL_INDEX;) {
+		b3Joint *j = w->joints.data + (key >> 1);
+		b3JointSim *q = b3GetJointSim(w, j);
+		key = j->edges[key & 1].nextKey;
+		if (q->type == b3_weldJoint) q->weldJoint.linearImpulse = q->weldJoint.angularImpulse = b3Vec3_zero;
+		if (q->type == b3_distanceJoint) q->distanceJoint.impulse = q->distanceJoint.lowerImpulse = q->distanceJoint.upperImpulse = q->distanceJoint.motorImpulse = 0;
+		if (q->type == b3_sphericalJoint) {
+			b3SphericalJoint *k = &q->sphericalJoint;
+			k->linearImpulse = k->springImpulse = k->motorImpulse = b3Vec3_zero, k->lowerTwistImpulse = k->upperTwistImpulse = k->swingImpulse = 0;
+		}
+		if (q->type == b3_revoluteJoint) {
+			b3RevoluteJoint *k = &q->revoluteJoint;
+			k->linearImpulse = b3Vec3_zero, k->perpImpulse = (b3Vec2){ 0, 0 }, k->springImpulse = k->motorImpulse = k->lowerImpulse = k->upperImpulse = 0;
+		}
+		if (q->type == b3_prismaticJoint) {
+			b3PrismaticJoint *k = &q->prismaticJoint;
+			k->angularImpulse = b3Vec3_zero, k->perpImpulse = (b3Vec2){ 0, 0 }, k->springImpulse = k->motorImpulse = k->lowerImpulse = k->upperImpulse = 0;
+		}
+	}
+}
 /* One step of the world. The places of all bodies that moved go into the list of the game. */
 void b2d_solid_step(unsigned w, float dt, Pose *poses, unsigned long n) {
 	Space *s = b2d_space(w);
@@ -648,6 +683,7 @@ void b2d_solid_step(unsigned w, float dt, Pose *poses, unsigned long n) {
 		const b3BodyMoveEvent *m = e.moveEvents + i;
 		unsigned at = (unsigned)(uintptr_t)m->userData;
 		if (at >= n) continue;
+		if (m->broken) heal(s, s->things + at);
 		s->moved[s->n_moved++] = at;
 		poses[at].now = (Place){ m->transform.p, m->transform.q };
 		/* What falls out of the world stops there. */
@@ -962,6 +998,15 @@ static b3Quat frame_of(b3Vec3 axis, int slide) {
 	b3Vec3 a = fine(n) && n > 1e-6f ? b3MulSV(1 / n, axis) : (b3Vec3){ 0, 1, 0 };
 	return b3ComputeQuatBetweenUnitVectors(slide ? (b3Vec3){ 1, 0, 0 } : (b3Vec3){ 0, 0, 1 }, a);
 }
+/* Whether a point is near enough to a body to hold it there. The solver takes the third power of this, and that must not be too large. */
+static int holds(const Thing *t, b3Vec3 at) {
+	b3Matrix3 i;
+	float least, far = b3DistanceSquared(at, b3Body_GetWorldCenter(t->id));
+	if (t->kind != FREE3) return 1;
+	i = b3Body_GetLocalRotationalInertia(t->id);
+	least = b3MinFloat(b3MinFloat(i.cx.x, i.cy.y), i.cz.z);
+	return far < 1e10f * least;
+}
 typedef struct { unsigned kind; b3Vec3 at, axis; float low, high, stiff; } Join;
 /* 0 one body, 1 a ball, 2 a hinge, 3 a slide, 4 a rope, 5 a rod, 6 a spring. */
 unsigned long b2d_solid_join(unsigned w, unsigned a, unsigned b, const Join *j) {
@@ -972,6 +1017,7 @@ unsigned long b2d_solid_join(unsigned w, unsigned a, unsigned b, const Join *j) 
 	int limited = j->low < j->high;
 	float stiff = bound(j->stiff, 0, 1e9f);
 	if (!p || !q || p == q || p->walker >= 0 || q->walker >= 0 || (p->kind != FREE3 && q->kind != FREE3)) return 0;
+	if (j->kind < 4 && (!fine3(j->at) || !holds(p, bound3(j->at, FAR3)) || !holds(q, bound3(j->at, FAR3)))) return 0;
 	x = b3Body_GetTransform(p->id), y = b3Body_GetTransform(q->id);
 	f = (b3Transform){ bound3(j->at, FAR3), frame_of(j->axis, j->kind == 3) };
 	one = b3InvMulTransforms(x, f), two = b3InvMulTransforms(y, f);

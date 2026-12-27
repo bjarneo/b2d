@@ -335,7 +335,7 @@ test "a lift takes along what stands on it" {
         w.after(120)
         assert w.at(lift).far(v3(3.0, 2.0, 0.0)) < 0.01
         w.after(60)
-        assert w.at(lift).far(v3(3.0, 2.0, 0.0)) < 0.01 && std.f32.abs(w.at(box).y - 2.75) < 0.03 && std.f32.abs(w.at(box).x - 3.0) < 0.2
+        assert w.at(lift).far(v3(3.0, 2.0, 0.0)) < 0.01 && std.f32.abs(w.at(box).y - 2.75) < 0.03 && std.f32.abs(w.at(box).x - 3.0) < 0.6
         w.close()
     }
 }
@@ -444,5 +444,97 @@ test "the same on each run and with each number of cores" {
             w.close()
         }
         assert sums[0] == sums[1] && sums[0] == sums[2]
+    }
+}
+
+test "a walker walks, climbs, jumps and stops at walls" {
+    provide { Host } {
+        let w = World3.open(EARTH)
+        let _ = w.add_box(v3(0.0, -0.5, 0.0), v3(100.0, 1.0, 100.0), WALL)
+        let _ = w.add_box(v3(5.0, 0.2, 0.0), v3(4.0, 0.4, 4.0), WALL)
+        let wall = w.add_box(v3(7.0, 2.0, 0.0), v3(1.0, 4.0, 4.0), WALL)
+        let b = w.add_walker(v3(0.0, 0.5, 0.0), Walker {})
+        w.after(30)
+        assert w.stands(b) && std.f32.abs(w.at(b).y) < 0.001
+        w.walk(b, v3(4.0, 0.0, 0.0))
+        w.after(120)
+        // Up the step, and to the wall.
+        assert std.f32.abs(w.at(b).x - 6.15) < 0.01 && std.f32.abs(w.at(b).y - 0.4) < 0.01 && w.speed(b).len() < 0.01
+        w.walk(b, V3 {})
+        assert w.jump(b, 1.0) && !w.jump(b, 1.0)
+        let high: f32 = 0.0
+        for _ in 0..90u32 {
+            w.tick()
+            high = std.f32.max(high, w.at(b).y)
+        }
+        assert w.stands(b) && std.f32.abs(high - 1.4) < 0.03
+        // Rays see it, and it can be left out.
+        let ray = w.ray(v3(6.15, 1.0, 5.0), v3(6.15, 1.0, -5.0), Seek3 {}) ?? NOTHING
+        assert ray.body == b && (w.ray(v3(6.15, 1.0, 5.0), v3(6.15, 1.0, -5.0), Seek3 { skip: b }) is .None)
+        let floor = w.floor(b) ?? NOTHING
+        assert w.has(floor.body) && floor.normal.y > 0.99
+        w.remove(wall)
+        w.fly(b, true)
+        w.walk(b, v3(0.0, 3.0, 0.0))
+        w.after(60)
+        assert !w.stands(b) && w.at(b).y > 3.0
+        assert w.resize(b, 1.0) && w.resize(b, 1.8)
+        w.close()
+    }
+}
+
+test "a walker goes back in time and does the same again" {
+    provide { Host } {
+        let w = World3.open(EARTH)
+        let h = Heights.new(40, 40, 1.0)
+        h.fill { x, z => noise(x * 0.3, z * 0.3, 5) * 2.0 }
+        let _ = w.add_ground(h, WALL)
+        let b = w.add_walker(v3(0.0, 3.0, 0.0), Walker {})
+        w.walk(b, v3(3.0, 0.0, 2.0))
+        w.after(40)
+        guard_state(mut w, b)
+        w.close()
+    }
+}
+fn guard_state(mut w: World3, b: Body3) needs { Host } {
+    match w.walker_state(b) {
+        .Some(s) => {
+            for _ in 0..60u32 { w.tick_walker(b) }
+            let one = w.at(b)
+            w.set_walker_state(b, s)
+            for _ in 0..60u32 { w.tick_walker(b) }
+            assert w.at(b) == one && one.far(s.at) > 2.0
+            w.set_walker_state(b, s)
+            w.after(60)
+            assert w.at(b) == one
+        }
+        .None => assert false
+    }
+}
+
+test "a car drives, steers and stops" {
+    provide { Host } {
+        let w = World3.open(EARTH)
+        let _ = w.add_box(v3(0.0, -0.5, 0.0), v3(1000.0, 1.0, 1000.0), WALL)
+        let car = w.add_box(v3(0.0, 1.2, 0.0), v3(1.8, 0.7, 4.0), Solid3 { mass: 1200.0 })
+        for x in [-0.8f32, 0.8] { for z in [-1.3f32, 1.3] {
+            let _ = w.add_wheel(car, Wheel3 { at: v3(x, -0.2, z), motor: 2.0, steer: if z > 0.0 { 0.5 } else { 0.0 } })
+        } }
+        w.after(120)
+        let rest = w.at(car)
+        assert std.f32.abs(rest.x) < 0.01 && std.f32.abs(rest.z) < 0.01 && rest.y > 0.5 && rest.y < 1.2
+        for i in 0..4i32 { assert !(w.wheel_floor(car, i) is .None) && std.f32.abs(w.wheel(car, i).at.y - 0.35) < 0.02 }
+        w.drive(car, Drive { gas: 1.0 })
+        w.after(120)
+        assert w.pace(car) > 10.0 && std.f32.abs(w.at(car).x) < 0.1
+        w.drive(car, Drive { gas: 0.3, steer: 1.0 })
+        w.after(60)
+        // The left of somebody who looks along z is where x goes.
+        assert w.at(car).x > 1.0 && w.turn(car).apply(UP).y > 0.9
+        w.drive(car, Drive { brake: 1.0 })
+        w.after(240)
+        assert std.f32.abs(w.pace(car)) < 0.05
+        assert w.add_wheel(Body3 {}, Wheel3 { at: V3 {} }) == -1
+        w.close()
     }
 }

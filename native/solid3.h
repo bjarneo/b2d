@@ -4,6 +4,7 @@
 #include "../vendor/box3d/src/physics_world.h"
 #include "../vendor/box3d/src/body.h"
 #include "../vendor/box3d/src/contact.h"
+#include "../vendor/box3d/src/joint.h"
 #include "../vendor/box3d/src/broad_phase.h"
 #include "box3d/box3d.h"
 #include <stdlib.h>

@@ -21,6 +21,7 @@
 #include "shape.h"
 #include "solver_set.h"
 
+#include <float.h>
 #include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -70,6 +71,8 @@ static void b3IntegrateVelocitiesTask( b3SolverBlock block, b3StepContext* conte
 
 	b3Vec3 gravity = context->world->gravity;
 	float h = context->h;
+	float maxLinearSpeed = context->maxLinearVelocity;
+	float maxAngularSpeed = B3_MAX_ROTATION * context->inv_dt;
 
 	for ( int i = block.startIndex; i < block.startIndex + block.count; ++i )
 	{
@@ -103,6 +106,17 @@ static void b3IntegrateVelocitiesTask( b3SolverBlock block, b3StepContext* conte
 
 		b3Vec3 angularVelocityDelta = b3MulSV( h, b3MulMV( sim->invInertiaWorld, sim->torque ) );
 		w = b3MulAdd( angularVelocityDelta, angularDamping, w );
+
+		// Changed for b2d: speeds that are out of all bounds come back here, before the iterations below make numbers that are none.
+		float vv = b3Dot( v, v ), ww = b3Dot( w, w );
+		if ( !( vv <= maxLinearSpeed * maxLinearSpeed ) )
+		{
+			v = vv < FLT_MAX ? b3MulSV( maxLinearSpeed / sqrtf( vv ), v ) : b3Vec3_zero;
+		}
+		if ( !( ww <= maxAngularSpeed * maxAngularSpeed ) )
+		{
+			w = ww < FLT_MAX ? b3MulSV( maxAngularSpeed / sqrtf( ww ), w ) : b3Vec3_zero;
+		}
 
 		// Gyroscopic torque by solving this nonlinear equation using Newton-Raphson.
 		// I * (w2 - w1) + h * cross(w2, I * w2) = 0
@@ -721,6 +735,18 @@ static void b3FinalizeBodiesTask( int startIndex, int endIndex, int workerIndex,
 		{
 			const char* name = b3FindNameWithDefault( &world->names, bodies[sim->bodyId].nameId, "NULL" );
 			b3Log( "unstable: %s", name );
+
+			// Changed for b2d: go on from the last good place. Without this, the numbers that are none go into the trees.
+			state->linearVelocity = b3Vec3_zero;
+			state->angularVelocity = b3Vec3_zero;
+			state->deltaPosition = b3Vec3_zero;
+			state->deltaRotation = b3Quat_identity;
+			v = w = localOmega = localDeltaRotation = b3Vec3_zero;
+			moveEvents[simIndex].broken = true;
+		}
+		else
+		{
+			moveEvents[simIndex].broken = false;
 		}
 
 		B3_ASSERT( b3IsValidVec3( v ) );

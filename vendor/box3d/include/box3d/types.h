@@ -1478,6 +1478,9 @@ typedef struct b3BodyMoveEvent
 
 	/// Did the body fall asleep this time step?
 	bool fellAsleep;
+
+	/// Changed for b2d: the solver gave a speed that is no number. The body stands still at its last place.
+	bool broken;
 } b3BodyMoveEvent;
 
 /// Body events are buffered in the world and are available
