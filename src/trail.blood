@@ -1,0 +1,136 @@
+/// Trails on the ground: tracks in the snow, skid marks, a path of light.
+namespace b2d
+
+/// A track that grows behind a thing. The old end goes away when it is longer than it may be.
+pub struct Trail {
+    priv wide: f32
+    priv look: Look
+    priv parts: Vec<Track3>
+    priv most: u64
+    /// The part that grows, and whether the next point starts a new piece.
+    priv now: u64
+    priv lifted: bool
+    priv along: f32
+}
+/// A part of a trail with its own mesh, so that a new point changes only the last part.
+struct Track3 { mesh: Mesh, marks: Vec<Mark3>, changed: bool }
+@derive(Copy)
+struct Mark3 { at: V3, normal: V3, side: V3, along: f32, much: f32, starts: bool }
+const MARKS: u64 = 96
+
+/// Make a trail that is `wide` and at most `long`. Its image goes from the left to the right side of the trail, and repeats along it.
+pub fn Game.make_trail(mut g: Game, wide: f32, long: f32, look: Look) -> Trail needs { Host } {
+    assert wide > 0.0 && long > 0.0
+    let most = (long / (wide * MARKS.to_f32())).to_u64() + 2
+    let parts: Vec<Track3> = []
+    for _ in 0..most { parts.push(Track3 { mesh: g.make_mesh(Shape3 {}, Look { shadow: false, ..look }), marks: [], changed: false }) }
+    Trail { wide, look, parts: move parts, most, now: 0, lifted: true, along: 0.0 }
+}
+/// Let the trail go on to a point on the ground. `normal` stands on the ground there, and `much` says how strong the track is: 0 is nothing, and 1 is all of it.
+/// Call it in each frame. b2d keeps a point after each step that is as long as the trail is wide.
+pub fn Trail.add(mut t: Trail, at: V3, normal: V3, much: f32) {
+    let n = t.parts[t.now].marks.len()
+    if t.lifted || n == 0 {
+        t.push(Mark3 { at, normal, side: V3 {}, along: t.along, much, starts: true })
+        t.push(Mark3 { at, normal, side: V3 {}, along: t.along, much, starts: false })
+        t.lifted = false
+        return
+    }
+    // The last point goes with the thing until it is far enough away from the one before it.
+    let last = t.parts[t.now].marks[n - 1]
+    let before = if n > 1 { t.parts[t.now].marks[n - 2] } else { last }
+    let far = at.far(before.at)
+    if far > t.wide * 20.0 {
+        // It jumped to another place.
+        t.lifted = true
+        t.add(at, normal, much)
+        return
+    }
+    let way = at.sub(before.at)
+    let side = if way.len() > 0.0001 { way.cross(normal).unit().mul(t.wide * 0.5) } else { last.side }
+    if before.side.len() == 0.0 { t.parts[t.now].marks[n - 2].side = side }
+    t.parts[t.now].marks[n - 1] = Mark3 { at, normal, side, along: before.along + far, much, starts: false }
+    t.parts[t.now].changed = true
+    if far >= t.wide {
+        t.along = before.along + far
+        t.push(Mark3 { at, normal, side, along: t.along, much, starts: false })
+    }
+}
+fn Trail.push(mut t: Trail, m: Mark3) {
+    let n = t.parts[t.now].marks.len()
+    if n >= MARKS {
+        // The next part starts where this one ends, and takes the place of the oldest one.
+        let last = t.parts[t.now].marks[n - 1]
+        t.now = (t.now + 1) % t.most
+        t.parts[t.now].marks.clear()
+        if !m.starts { t.parts[t.now].marks.push(Mark3 { starts: true, ..last }) }
+    }
+    t.parts[t.now].marks.push(m)
+    t.parts[t.now].changed = true
+}
+/// End the track here, such as before a jump. The next `add` starts a new one.
+pub fn Trail.lift(mut t: Trail) { t.lifted = true }
+/// Remove the whole track.
+pub fn Trail.clear(mut t: Trail) {
+    t.lifted = true
+    for i in 0..t.parts.len() {
+        t.parts[i].marks.clear()
+        t.parts[i].changed = true
+    }
+}
+/// The part as triangles: two corners for each point.
+fn Trail.shape(t: Trail, i: u64) -> Shape3 {
+    let s = Shape3 {}
+    let n = t.parts[i].marks.len()
+    for k in 0..n {
+        let m = t.parts[i].marks[k]
+        let color = (whole(m.much, 1.0, 255.0) << 24) | 0xFFFFFF
+        let v = m.along / t.wide
+        let _ = s.point(corner(m.at.sub(m.side).plus(m.normal, 0.01), m.normal, 0.0, v, color))
+        let _ = s.point(corner(m.at.add(m.side).plus(m.normal, 0.01), m.normal, 1.0, v, color))
+        if k > 0 && !m.starts {
+            let a = (k * 2).to_u32()
+            s.face(a - 2, a - 1, a + 1)
+            s.face(a - 2, a + 1, a)
+        }
+    }
+    s
+}
+/// Draw a trail.
+pub fn Game.trail(mut g: Game, mut t: Trail) needs { Host } {
+    assert g.stage.open
+    for i in 0..t.parts.len() {
+        if t.parts[i].changed {
+            t.parts[i].changed = false
+            g.change_mesh(t.parts[i].mesh, t.shape(i))
+        }
+        g.mesh(t.parts[i].mesh, Place3 {})
+    }
+}
+
+test "a trail grows, jumps and forgets" {
+    let parts: Vec<Track3> = []
+    for _ in 0..3u32 { parts.push(Track3 { mesh: Mesh { at: 0 }, marks: [], changed: false }) }
+    let t = Trail { wide: 0.5, look: Look {}, parts: move parts, most: 3, now: 0, lifted: true, along: 0.0 }
+    for i in 0..41u32 { t.add(v3(0.0, 0.0, i.to_f32() * -0.1), UP, 1.0) }
+    let s = t.shape(0)
+    // It goes from 0 to -4, and it is half a unit wide. The front of each triangle is above.
+    let b = s.bounds()
+    assert close(b.half.z, 2.0) && close(b.half.x, 0.25) && s.points.len() < 24
+    for i in 0..s.order.len() / 3 {
+        let (p, q, r) = (s.points[s.order[i * 3].to_u64()].at(), s.points[s.order[i * 3 + 1].to_u64()].at(), s.points[s.order[i * 3 + 2].to_u64()].at())
+        assert q.sub(p).cross(r.sub(p)).y >= 0.0
+    }
+    // A jump leaves a hole.
+    t.lift()
+    for i in 0..11u32 { t.add(v3(0.0, 0.0, -8.0 - i.to_f32() * 0.1), UP, 1.0) }
+    let long = 0.0f32
+    let u = t.shape(0)
+    for i in 0..u.order.len() / 3 { long = std.f32.max(long, u.points[u.order[i * 3].to_u64()].at().far(u.points[u.order[i * 3 + 2].to_u64()].at())) }
+    assert long < 1.0
+    // It never has more than its parts, and each part starts where the one before it ends.
+    for i in 0..4000u32 { t.add(v3(i.to_f32() * 0.2, 0.0, 0.0), UP, 1.0) }
+    for i in 0..3u64 { assert t.parts[i].marks.len() <= 96 }
+    let before = (t.now + 2) % 3
+    assert near3(t.parts[t.now].marks[0].at, t.parts[before].marks[t.parts[before].marks.len() - 1].at)
+}
