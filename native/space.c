@@ -19,12 +19,23 @@ static unsigned tenth(float v) {
 	return (unsigned)(int)(k * 511.0f + (k < 0 ? -0.5f : 0.5f)) & 1023;
 }
 
+/* Pack positions into `pos_out` (12 B each) and attributes into `attr_out` (16 or 24 B each). */
+static void pack_vertices(char *pos_out, char *attr_out, const Vertex *v, unsigned long n, const Pull *p, unsigned long pulls) {
+	unsigned long step = pulls ? 24 : 16;
+	for (unsigned long i = 0; i < n; i++) memcpy(pos_out + i * 12, v[i].at, 12);
+	for (unsigned long i = 0; i < n; i++) {
+		unsigned one[6] = { tenth(v[i].normal[0]) | tenth(v[i].normal[1]) << 10 | tenth(v[i].normal[2]) << 20, v[i].color };
+		memcpy(one + 2, v[i].uv, 8);
+		if (pulls) { one[4] = p[i].bones; one[5] = p[i].pull; }
+		memcpy(attr_out + i * step, one, step);
+	}
+}
+
 /* Fill the buffer of a mesh: first all places, then the rest. The chip reads the places alone to find out what is in the picture.
    The buffer gets new memory, so the graphics card can still draw the old corners. */
 void b2d_mesh_put(unsigned buffer, const Vertex *v, unsigned long n, const Pull *p, unsigned long pulls, unsigned usage) {
 	unsigned long step = pulls ? 24 : 16, size = n * (12 + step);
 	char *own = 0, *to;
-	unsigned *rest;
 	/* GL_COPY_WRITE_BUFFER: no drawing uses this place. */
 	glBindBuffer(0x8F37, buffer);
 	glBufferData(0x8F37, (long)size, 0, usage);
@@ -33,14 +44,7 @@ void b2d_mesh_put(unsigned buffer, const Vertex *v, unsigned long n, const Pull 
 	to = glMapBufferRange(0x8F37, 0, (long)size, 0xA);
 	if (!to) to = own = SDL_malloc(size);
 	if (!to) return;
-	for (unsigned long i = 0; i < n; i++) memcpy(to + i * 12, v[i].at, 12);
-	rest = (unsigned *)(to + n * 12);
-	for (unsigned long i = 0; i < n; i++) {
-		unsigned one[6] = { tenth(v[i].normal[0]) | tenth(v[i].normal[1]) << 10 | tenth(v[i].normal[2]) << 20, v[i].color };
-		memcpy(one + 2, v[i].uv, 8);
-		if (pulls) { one[4] = p[i].bones; one[5] = p[i].pull; }
-		memcpy((char *)rest + i * step, one, step);
-	}
+	pack_vertices(to, to + n * 12, v, n, p, pulls);
 	if (own) { glBufferData(0x8F37, (long)size, own, usage); SDL_free(own); }
 	else glUnmapBuffer(0x8F37);
 }
@@ -96,13 +100,7 @@ void b2d_mesh_add(unsigned points, unsigned long room, unsigned long base, const
 	unsigned long step = pulls ? 24 : 16;
 	char *own = n ? SDL_malloc(n * (12 + step)) : 0, *rest = own + n * 12;
 	if (!own) return;
-	for (unsigned long i = 0; i < n; i++) {
-		unsigned one[6] = { tenth(v[i].normal[0]) | tenth(v[i].normal[1]) << 10 | tenth(v[i].normal[2]) << 20, v[i].color };
-		memcpy(own + i * 12, v[i].at, 12);
-		memcpy(one + 2, v[i].uv, 8);
-		if (pulls) { one[4] = p[i].bones; one[5] = p[i].pull; }
-		memcpy(rest + i * step, one, step);
-	}
+	pack_vertices(own, rest, v, n, p, pulls);
 	glBindBuffer(0x8F37, points);
 	glBufferSubData(0x8F37, (long)(base * 12), (long)(n * 12), own);
 	glBufferSubData(0x8F37, (long)(room * 12 + base * step), (long)(n * step), rest);

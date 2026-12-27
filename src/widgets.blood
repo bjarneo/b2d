@@ -479,7 +479,7 @@ pub fn Game.end_column(mut g: Game) {
     assert g.menu.piles.len() > 1
     let c = g.menu.piles.pop() ?? pile_at(0, 0.0, 0.0, 0.0, 0.0)
     let p = g.menu.piles.len() - 1
-    let high = std.f32.max(std.f32.max(c.low, if c.left != 0 { c.y + c.row_h } else { c.y - c.gap }) - (if g.menu.piles[p].left != 0 { g.menu.piles[p].y } else { g.menu.piles[p].y }), 0.0)
+    let high = std.f32.max(std.f32.max(c.low, if c.left != 0 { c.y + c.row_h } else { c.y - c.gap }) - g.menu.piles[p].y, 0.0)
     if g.menu.piles[p].left != 0 { g.menu.end_beside(p, high) } else { g.menu.piles[p].y += high + g.menu.piles[p].gap }
 }
 /// The next part stands in this rectangle of the picture, also outside of a menu: a button beside the map, a bar over the head of a foe.

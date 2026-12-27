@@ -76,7 +76,7 @@ unsigned long b2d_file(const char *path, unsigned long n, unsigned long *size) {
 	if (data && !got) {
 		/* A file of the system, such as /proc/meminfo, does not tell its size. */
 		SDL_IOStream *from = SDL_IOFromFile(name, "rb");
-		size_t room = 0, n = 0;
+		size_t room = 0, chunk = 0;
 		char *all = 0;
 		while (from) {
 			if (room - got < 4096) {
@@ -84,9 +84,9 @@ unsigned long b2d_file(const char *path, unsigned long n, unsigned long *size) {
 				if (!more) break;
 				all = more;
 			}
-			n = SDL_ReadIO(from, all + got, room - got);
-			if (!n) break;
-			got += n;
+			chunk = SDL_ReadIO(from, all + got, room - got);
+			if (!chunk) break;
+			got += chunk;
 		}
 		if (from) SDL_CloseIO(from);
 		if (got) { SDL_free(data); data = all; } else SDL_free(all);

@@ -154,11 +154,10 @@ static void roll(Space *s, Car *c, float dt) {
 		k->high = b3MulAdd(k->point, 0.7f * b3Dot(b3Sub(m, k->point), up), up);
 		{
 			/* A spring that holds its part of the body, and more when it is in all the way. */
-			float part = mass / (float)c->n, omega = 2 * B3_PI * h->hertz, was = k->in, in = b3MinFloat(best, h->travel), over = b3MaxFloat(best - h->travel, 0);
+			float part = mass / (float)c->n, omega = 2 * B3_PI * h->hertz, in = b3MinFloat(best, h->travel), over = b3MaxFloat(best - h->travel, 0);
 			b3Vec3 arm = b3Sub(k->point, m), pv = b3Sub(b3Add(v, b3Cross(w, arm)), k->floor_v);
 			float quick = b3Dot(pv, up), force = part * omega * omega * in - 2 * h->damping * part * omega * quick;
 			if (over > 0) force += part * b3MinFloat(over / dt, 5) / dt * 0.5f + b3MaxFloat(-quick, 0) * part / dt * 0.5f;
-			(void)was;
 			k->in = in;
 			k->load = b3MaxFloat(force, 0) * dt;
 		}
@@ -199,13 +198,14 @@ static void roll(Space *s, Car *c, float dt) {
 		pv = b3Sub(b3Add(v, b3Cross(w, arm)), k->floor_v);
 		along = b3ClampFloat(k->along - k->want - b3Dot(pv, k->ahead) * weight(im, ii, arm, k->ahead), -k->most_along, k->most_along) + k->want;
 		if (k->most_along == 0) along = k->want;
-		long_ = b3MaxFloat(hold * hold - (across / b3MaxFloat(k->how.side, 0.01f)) * (across / b3MaxFloat(k->how.side, 0.01f)) * 0.8f, 0);
-		long_ = sqrtf(long_);
+		float slip = across / b3MaxFloat(k->how.side, 0.01f);
+		long_ = sqrtf(b3MaxFloat(hold * hold - slip * slip * 0.8f, 0));
 		along = b3ClampFloat(along, -long_, long_);
 		push = b3MulSV(along - k->along, k->ahead);
 		v = b3MulAdd(v, im, push), w = b3Add(w, b3MulMV(ii, b3Cross(arm, push)));
 		k->across = across, k->along = along;
 	}
+	float inv_dt = 1.0f / dt;
 	for (int i = 0; i < c->n; i++) {
 		Wheel *k = c->wheels + i;
 		const How *h = &k->how;
@@ -213,13 +213,13 @@ static void roll(Space *s, Car *c, float dt) {
 			b3Vec3 low = b3MulAdd(b3MulSV(k->load, up), k->along, k->ahead), side = b3MulSV(k->across, k->right), pv;
 			Thing *o = s->things + k->floor;
 			float speed;
-			b3Body_ApplyForce(t->id, b3MulSV(1 / dt, low), k->point, false);
-			b3Body_ApplyForce(t->id, b3MulSV(1 / dt, side), k->high, false);
+			b3Body_ApplyForce(t->id, b3MulSV(inv_dt, low), k->point, false);
+			b3Body_ApplyForce(t->id, b3MulSV(inv_dt, side), k->high, false);
 			/* What it drives on gets the same push the other way, but never more than it can take. */
 			if (o->kind == FREE3) {
 				b3Vec3 back = b3Neg(b3Add(low, side));
 				float most = 4 * b3Body_GetMass(o->id) * 9.81f * dt, n = b3Length(back);
-				b3Body_ApplyForce(o->id, b3MulSV((n > most ? most / n : 1) / dt, back), k->point, true);
+				b3Body_ApplyForce(o->id, b3MulSV((n > most ? most / n : 1) * inv_dt, back), k->point, true);
 			}
 			pv = b3Sub(b3Add(v, b3Cross(w, b3Sub(k->point, m))), k->floor_v);
 			speed = b3Dot(pv, k->ahead) / h->radius;

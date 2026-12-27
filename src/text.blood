@@ -83,20 +83,23 @@ fn Type.new() -> Type {
 fn Type.clear_places(mut t: Type) {
     for i in 0..t.place_keys.len() { t.place_keys[i] = 0 }
 }
+fn Type.reindex_places(mut t: Type) {
+    let mask = t.place_keys.len() - 1
+    for i in 0..t.written.len() {
+        let wk = t.written[i].key
+        let s = wk & mask
+        while t.place_keys[s] != 0 && t.place_keys[s] != wk { s = (s + 1) & mask }
+        t.place_keys[s] = wk
+        t.place_vals[s] = i.to_u32()
+    }
+}
 fn Type.put_place(mut t: Type, key: u64, val: u32) {
     let cap = t.place_keys.len()
     if (t.written.len() + 1) * 2 >= cap {
         let next = cap * 2
         t.place_keys = Vec.filled<u64>(next, 0)
         t.place_vals = Vec.filled<u32>(next, 0)
-        let mask = next - 1
-        for i in 0..t.written.len() {
-            let wk = t.written[i].key
-            let s = wk & mask
-            while t.place_keys[s] != 0 && t.place_keys[s] != wk { s = (s + 1) & mask }
-            t.place_keys[s] = wk
-            t.place_vals[s] = i.to_u32()
-        }
+        t.reindex_places()
     }
     let mask = t.place_keys.len() - 1
     let s = key & mask
@@ -410,14 +413,7 @@ fn Type.next_frame(mut t: Type) {
     }
     t.written.truncate(kept)
     t.clear_places()
-    let mask = t.place_keys.len() - 1
-    for i in 0..kept {
-        let wk = t.written[i].key
-        let s = wk & mask
-        while t.place_keys[s] != 0 && t.place_keys[s] != wk { s = (s + 1) & mask }
-        t.place_keys[s] = wk
-        t.place_vals[s] = i.to_u32()
-    }
+    t.reindex_places()
 }
 
 /// Draw text. The point is its top left. `\n` starts a new line.

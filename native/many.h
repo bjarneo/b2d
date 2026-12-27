@@ -267,7 +267,9 @@ static unsigned IN(spots)(const Walls *w, const float *eye, const float *way, co
 	const F8 ex = ALL(eye[0]), ey = ALL(eye[1]), ez = ALL(eye[2]);
 	const F8 vx = ALL(way[0]), vy = ALL(way[1]), vz = ALL(way[2]);
 	const F8 nreach = ALL(-reach);
+#ifdef WIDE
 	F8 vmin = ALL(1e30f), vmax = ALL(-1e30f);
+#endif
 	for (unsigned long i = 0; i < n; i += 8) {
 		int full = i + 8 <= n;
 		const float *at[8];

@@ -630,7 +630,7 @@ fn Page.new() -> Page { Page { bytes: [], w: SHEET_WIDE, h: 0, x: 0, y: 0, row: 
 /// Copy one tile, with its border, for tile number `to`.
 fn Page.add(mut p: Page, mut m: TileMap, mut g: Game, from: Pixels, x: u32, y: u32, w: u32, h: u32, to: u32) needs { Host } {
     let (bw, bh) = (w + BORDER * 2, h + BORDER * 2)
-    if bh > 16000 || bw > 16000 { return }
+    if w == 0 || h == 0 || bh > 16000 || bw > 16000 { return }
     if bw > p.w {
         p.done(mut m, mut g)
         p.w = bw

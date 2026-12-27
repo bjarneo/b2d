@@ -214,6 +214,18 @@ pub fn Sprite.start(mut p: Sprite, s: Sheet, c: ClipId) {
     p.round = 0
     if c.i.to_u64() < s.reels.len() { p.shot = s.order[s.reels[c.i.to_u64()].from.to_u64()] }
 }
+@inline
+fn fire_cues(s: Sheet, r: Reel, was: f32, t: f32) -> u32 {
+    if r.cue_n == 0 { return 0 }
+    let first = was == 0.0
+    let events: u32 = 0
+    let cf = r.cue_from.to_u64()
+    for q in cf..cf + r.cue_n.to_u64() {
+        let start = s.cues[q].start
+        if (start > was && start <= t) || (first && start == 0.0) { events |= s.cues[q].bit }
+    }
+    events
+}
 /// Go on by `dt` seconds. Returns the bits of the events that came, see `Sheet.mark`. The event of the first picture comes when the clip
 /// has started or starts again.
 @inline
@@ -242,30 +254,14 @@ pub fn Sprite.step(mut p: Sprite, s: Sheet, dt: f32) -> u32 {
             while at + 1 < n && s.until[from + at] <= t { at += 1 }
             p.at = if at < 65535 { at.to_u16() } else { 65535 }
             p.shot = s.order[from + at]
-            if r.cue_n == 0 { return 0 }
-            let first = was == 0.0
-            let events: u32 = 0
-            let cf = r.cue_from.to_u64()
-            for q in cf..cf + r.cue_n.to_u64() {
-                let start = s.cues[q].start
-                if (start > was && start <= t) || (first && start == 0.0) { events |= s.cues[q].bit }
-            }
-            return events
+            return fire_cues(s, r, was, t)
         }
         // Fallback when `p.time` was modified externally behind `p.at`.
         at = 0
         while at + 1 < n && s.until[from + at] <= t { at += 1 }
         p.at = if at < 65535 { at.to_u16() } else { 65535 }
         p.shot = s.order[from + at]
-        if r.cue_n == 0 { return 0 }
-        let first = was == 0.0
-        let events: u32 = 0
-        let cf = r.cue_from.to_u64()
-        for q in cf..cf + r.cue_n.to_u64() {
-            let start = s.cues[q].start
-            if (start > was && start <= t) || (first && start == 0.0) { events |= s.cues[q].bit }
-        }
-        return events
+        return fire_cues(s, r, was, t)
     }
     // Wrapped around or reached the end of the clip.
     p.step_wrap(s, r, was, t)
