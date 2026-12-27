@@ -197,3 +197,46 @@ int b2d_shake(float strength, unsigned ms) {
 	}
 	return it && SDL_PlayHapticRumble(it, strength, ms);
 }
+
+/* Wi-Fi of a phone sleeps between packets, and it throws away what goes to all devices. While a game uses the network,
+   these two locks stop that. Without the permission of `tools/android.py --lan` this does nothing. */
+void b2d_net_awake(int on) {
+#ifdef __ANDROID__
+	static jobject locks[2];
+	JNIEnv *j = (JNIEnv *)SDL_GetAndroidJNIEnv();
+	jobject activity;
+	if (!j || (*j)->PushLocalFrame(j, 32) < 0) return;
+	activity = (jobject)SDL_GetAndroidActivity();
+	if (activity && !locks[0]) {
+		jstring wifi = (*j)->NewStringUTF(j, "wifi"), name = (*j)->NewStringUTF(j, "b2d");
+		jobject app = get(j, activity, "getApplicationContext", "()Landroid/content/Context;"), manager = 0;
+		jmethodID service = app ? (*j)->GetMethodID(j, (*j)->GetObjectClass(j, app), "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;") : 0;
+		if (service) manager = (*j)->CallObjectMethod(j, app, service, wifi);
+		if (manager && !(*j)->ExceptionCheck(j)) {
+			jclass kind = (*j)->GetObjectClass(j, manager);
+			jmethodID all = (*j)->GetMethodID(j, kind, "createMulticastLock", "(Ljava/lang/String;)Landroid/net/wifi/WifiManager$MulticastLock;");
+			jmethodID quick = (*j)->GetMethodID(j, kind, "createWifiLock", "(ILjava/lang/String;)Landroid/net/wifi/WifiManager$WifiLock;");
+			jobject a = all ? (*j)->CallObjectMethod(j, manager, all, name) : 0;
+			/* 4 is the mode for games, from Android 10 on. 3 is the older one. */
+			jobject b = quick && !(*j)->ExceptionCheck(j) ? (*j)->CallObjectMethod(j, manager, quick, SDL_GetAndroidSDKVersion() >= 29 ? 4 : 3, name) : 0;
+			if (!(*j)->ExceptionCheck(j)) {
+				if (a) locks[0] = (*j)->NewGlobalRef(j, a);
+				if (b) locks[1] = (*j)->NewGlobalRef(j, b);
+			}
+		}
+		if ((*j)->ExceptionCheck(j)) (*j)->ExceptionClear(j);
+	}
+	for (int i = 0; i < 2; i++) {
+		jmethodID m = locks[i] ? (*j)->GetMethodID(j, (*j)->GetObjectClass(j, locks[i]), on ? "acquire" : "release", "()V") : 0;
+		if (m) (*j)->CallVoidMethod(j, locks[i], m);
+		if ((*j)->ExceptionCheck(j)) {
+			(*j)->ExceptionClear(j);
+			SDL_Log("b2d: the Wi-Fi of this phone can sleep, because the app has no permission. Make it with --lan");
+			break;
+		}
+	}
+	(*j)->PopLocalFrame(j, 0);
+#else
+	(void)on;
+#endif
+}
