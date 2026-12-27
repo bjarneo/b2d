@@ -2,21 +2,29 @@
 import Base from '../layouts/Base.astro';
 import Header from '../components/Header.astro';
 import Stage from '../components/Stage.astro';
+import Get from '../components/Get.astro';
 import Loop from '../components/Loop.astro';
+import Depth from '../components/Depth.astro';
+import Together from '../components/Together.astro';
 import Speed from '../components/Speed.astro';
 import Inside from '../components/Inside.astro';
 import Start from '../components/Start.astro';
+import Footer from '../components/Footer.astro';
 ---
 <Base>
-  <a href="#code" class="fixed top-3 left-3 z-60 -translate-y-24 bg-white px-4 py-2 font-bold text-ink focus:translate-y-0">Skip the games</a>
-  <Header />
+  <a href="#get" class="fixed top-3 left-3 z-60 -translate-y-24 bg-white px-4 py-2 font-bold text-ink focus:translate-y-0">Skip the films</a>
+  <Header front />
   <main>
     <Stage />
+    <Get />
     <Loop />
+    <Depth />
+    <Together />
     <Speed />
     <Inside />
     <Start />
   </main>
+  <Footer />
 </Base>
 <script>
   import '../scripts/copy';

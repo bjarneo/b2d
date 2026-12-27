@@ -1,0 +1,30 @@
+---
+import Command from './Command.astro';
+import { base, docs } from '../data/links';
+---
+<section id="together" class="chamfer relative z-14 bg-snow pt-28 pb-36 text-ink md:pt-40 md:pb-56">
+  <div class="gutter grid items-end gap-x-16 gap-y-8 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+    <h2 class="display max-w-[13ch] text-huge">Two computers, one sheet of ice</h2>
+    <p class="max-w-[46ch] text-xl leading-snug font-medium lg:pb-2">People on the same network find each other, on Linux and on Android. Nobody needs a server or an account. When the host leaves, another player takes over, and the game goes on.</p>
+  </div>
+  <div class="relative mt-12 md:mt-16">
+    <video data-reel="floe-two" data-tall="floe-tall" poster={`${base}/media/floe-two.jpg`} class="aspect-[8/9] w-full bg-[#0c2f3a] object-cover md:aspect-[3.2]" muted playsinline loop preload="none" aria-label="One game of Floe on two computers: the same penguins slide on the same ice"></video>
+    <p class="plate absolute top-[calc(50%-3.1rem)] left-[6vw] px-5 py-2 text-base font-semibold text-white md:top-auto md:-bottom-5 md:text-lg">Kelp is the host</p>
+    <p class="plate absolute -bottom-5 left-[6vw] px-5 py-2 text-base font-semibold text-white md:left-[53%] md:text-lg">Tuva has joined</p>
+  </div>
+  <div class="gutter mt-20 grid items-start gap-x-16 gap-y-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+    <div>
+      <p class="max-w-[42ch] text-xl leading-snug font-medium">This is Floe, for two to eight people. Your own game can have 64.</p>
+      <p class="mt-5"><a href={`${docs}/multiplayer.md`} class="font-semibold underline decoration-2 underline-offset-4 hover:text-red">Make a game for more people</a></p>
+    </div>
+    <div class="grid min-w-0 gap-4">
+      <h3 class="text-2xl font-bold italic">Try it in two terminals</h3>
+      <Command text="blood run floe.main -- host" />
+      <Command text="blood run floe.main -- join" />
+    </div>
+  </div>
+</section>
+
+<script>
+  import '../scripts/reel';
+</script>

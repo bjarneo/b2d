@@ -47,7 +47,7 @@ There are no callbacks, no scene files and no hidden state. Your loop is the gam
 
 Each one is a single file, and they share a small [kit](examples/kit/src/kit.blood). None of them has an image or a sound file: the code draws every picture and makes every sound. Leave a game alone, and it plays itself.
 
-**[Get the games](https://bjarneo.github.io/b2d/#get)** for Linux and Android. You need no compiler for that.
+**[Get the games](https://bjarneo.github.io/b2d/games/)** for Linux and Android. You need no compiler for that.
 
 <table>
   <tr>

@@ -1,21 +1,27 @@
 ---
 import Icon from './Icon.astro';
 import Logo from './Logo.astro';
-import { repo, docs } from '../data/links';
+import { repo, docs, base } from '../data/links';
+/** The front page shows its mark only after the film. */
+interface Props { front?: boolean }
+const { front } = Astro.props;
+const home = `${base}/`;
 const links = [
-  ['Games', '#games'],
-  ['Code', '#code'],
-  ['Speed', '#speed'],
+  ['Code', `${home}#code`],
+  ['3D', `${home}#depth`],
+  ['Multiplayer', `${home}#together`],
+  ['Speed', `${home}#speed`],
   ['Docs', `${docs}/README.md`],
 ];
 ---
-<header data-header class="pointer-events-none fixed inset-x-0 top-0 z-50 flex items-center justify-between gutter pt-4 transition-transform duration-300 ease-out focus-within:translate-y-0! data-away:-translate-y-24 md:pt-5">
-  <a href="#top" data-mark class="plate pointer-events-auto block -translate-y-24 px-3 py-2.5 text-white opacity-0 md:px-4 transition duration-300 ease-out data-on:translate-y-0 data-on:opacity-100 focus-visible:translate-y-0 focus-visible:opacity-100" aria-label="b2d, to the top">
+<header data-header class:list={[!front && '[--plate:var(--color-coal)]', 'pointer-events-none fixed inset-x-0 top-0 z-50 flex items-center justify-between gutter pt-4 transition-transform duration-300 ease-out focus-within:translate-y-0! data-away:-translate-y-24 md:pt-5']}>
+  <a href={front ? '#top' : home} data-mark data-on={front ? undefined : ''} class="plate pointer-events-auto block -translate-y-24 px-3 py-2.5 text-white opacity-0 md:px-4 transition duration-300 ease-out data-on:translate-y-0 data-on:opacity-100 focus-visible:translate-y-0 focus-visible:opacity-100" aria-label={front ? 'b2d, to the top' : 'b2d, the front page'}>
     <Logo class="h-4.5 w-auto md:h-5" />
   </a>
   <nav aria-label="Main" class="plate pointer-events-auto flex items-center gap-1 px-1 text-[0.9375rem] md:px-3 font-semibold text-white">
-    {links.map(([name, href]) => <a href={href} class="hidden px-3 py-2.5 hover:text-sun md:block">{name}</a>)}
-    <a href="#start" class="px-2.5 py-2.5 hover:text-sun md:px-3">Install</a>
+    <a href={`${home}games/`} aria-current={front ? undefined : 'page'} class="px-2.5 py-2.5 hover:text-sun aria-[current]:text-sun md:px-3">Games</a>
+    {links.map(([name, href]) => <a href={href} class="hidden px-3 py-2.5 hover:text-sun lg:block">{name}</a>)}
+    <a href={`${home}#start`} class="hidden px-3 py-2.5 hover:text-sun md:block">Install</a>
     <a href={repo} class="px-2.5 py-2.5 hover:text-sun md:px-3">GitHub</a>
     <button type="button" data-motion class="group p-2.5 hover:text-sun" aria-pressed="false" aria-label="Stop all movement" title="Stop all movement">
       <span class="group-aria-pressed:hidden"><Icon name="pause" class="size-4" /></span>

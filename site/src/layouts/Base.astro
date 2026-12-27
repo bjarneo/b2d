@@ -4,9 +4,14 @@ import '@fontsource-variable/saira/standard-italic.css';
 import '@fontsource-variable/martian-mono/standard.css';
 import '../styles/global.css';
 import { base } from '../data/links';
-const title = 'b2d: a fast 2D game engine for Linux and Android';
-const text = 'Open a window. Loop. Draw. b2d is a fast, open 2D game engine for Linux and Android, with ten complete games to play and to read.';
-const url = new URL(`${base}/`, Astro.site);
+/** `path` is the place of the page. The front page has none, and shows a picture at once. */
+interface Props { title?: string; text?: string; path?: string }
+const {
+  title = 'b2d: a fast game engine for 2D and 3D, on Linux and Android',
+  text = 'Open a window. Loop. Draw. b2d is a fast, open game engine for 2D and 3D, on Linux and Android, with multiplayer and games to play and to read.',
+  path = '',
+} = Astro.props;
+const url = new URL(`${base}/${path}`, Astro.site);
 ---
 <!doctype html>
 <html lang="en">
@@ -27,7 +32,7 @@ const url = new URL(`${base}/`, Astro.site);
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="The letters b2d, cut out of red, with a game inside them" />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="preload" as="image" href={`${base}/media/swarm.jpg`} fetchpriority="high" />
+    {!path && <link rel="preload" as="image" href={`${base}/media/swarm.jpg`} fetchpriority="high" />}
   </head>
   <body class="bg-ink text-white font-sans text-lg leading-relaxed">
     <slot />

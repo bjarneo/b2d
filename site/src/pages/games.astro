@@ -1,0 +1,72 @@
+---
+import Base from '../layouts/Base.astro';
+import Header from '../components/Header.astro';
+import Footer from '../components/Footer.astro';
+import Command from '../components/Command.astro';
+import Icon from '../components/Icon.astro';
+import { games } from '../data/games';
+import { base, docs } from '../data/links';
+const kinds = [['linux', 'Linux', 'Linux on a PC'], ['arm', 'Linux ARM', 'Linux on 64-bit ARM'], ['android', 'Android', 'Android']] as const;
+---
+<Base title="Games made with b2d, for Linux and Android" text="Free games for Linux and Android, all made with the engine b2d. Each game is one file: get it and play." path="games/">
+  <a href="#list" class="fixed top-3 left-3 z-60 -translate-y-24 bg-white px-4 py-2 font-bold text-ink focus:translate-y-0">Go to the list</a>
+  <Header />
+  <main>
+    <section id="top" class="gutter bg-red pt-32 pb-28 text-ink md:pt-44 md:pb-40">
+      <h1 class="display text-[clamp(5rem,21vw,21rem)] leading-[0.8]!">Games</h1>
+      <div class="mt-8 flex flex-wrap items-end justify-between gap-x-16 gap-y-6 md:mt-12">
+        <p class="max-w-[44ch] text-xl leading-snug font-semibold md:text-2xl">All of them are free, for Linux and for Android. You need no compiler and no account. Each game is one file.</p>
+        <a href="#how" class="py-2 text-lg font-bold underline decoration-3 underline-offset-6 hover:text-white">How to start a game</a>
+      </div>
+    </section>
+
+    <section id="list" aria-label="All games" class="chamfer relative z-10 bg-ink pt-16 pb-36 md:pt-28 md:pb-56">
+      <ul>
+        {games.map((g) => (
+          <li id={g.id} data-row style={`--g:${g.ink}`} class="group/row scroll-mt-20 pb-10 md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,1.9fr)] md:items-center md:pb-1.5">
+            <div class="relative aspect-video overflow-hidden bg-coal [clip-path:polygon(0_0,100%_0,86%_100%,0_100%)]">
+              <img src={`${base}/media/${g.id}.jpg`} srcset={g.code && `${base}/media/${g.id}-small.jpg 480w, ${base}/media/${g.id}.jpg 1600w`} sizes="(min-width: 48rem) 35vw, 100vw" alt="" loading="lazy" class="absolute inset-0 size-full object-cover" />
+              <video data-film={g.id} class="absolute inset-0 size-full object-cover opacity-0 transition-opacity duration-300 group-data-on/row:opacity-100" muted playsinline loop preload="none" aria-hidden="true" tabindex="-1"></video>
+            </div>
+            <div class="gutter pt-4 md:py-4 md:pl-[2.5vw] lg:grid lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center lg:gap-x-10">
+              <div class="min-w-0">
+                <h2 class="display text-[clamp(2.75rem,4.7vw,5rem)] leading-none! text-(--g)">{g.name}</h2>
+                <p class="mt-2 max-w-[44ch] text-lg leading-snug font-medium md:text-xl">{g.line}</p>
+                <p class="mt-2 text-base leading-snug text-fog">You play it with: {g.keys}.{g.code && <> <a href={g.code} class="font-semibold whitespace-nowrap text-white underline decoration-2 underline-offset-4 hover:text-(--g)">Read the code, {g.lines} lines <Icon name="out" class="inline size-3.5" /></a></>}</p>
+              </div>
+              <p class="mt-5 flex flex-wrap gap-x-4 gap-y-3 pl-2 text-base md:gap-x-5 font-bold whitespace-nowrap text-ink lg:mt-0 lg:flex-col lg:items-end">
+                {kinds.map(([kind, name, long]) => g[kind] && <a href={g[kind]} aria-label={`${g.name} for ${long}`} class="plate flex items-center gap-2 px-4 py-2 md:px-5 hover:[--plate:#fff] lg:w-38" style="--plate:var(--g)"><Icon name="down" class="size-4 max-md:hidden" />{name}</a>)}
+              </p>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+
+    <section id="how" class="chamfer relative z-20 bg-snow pt-28 pb-28 text-ink md:pt-40 md:pb-40">
+      <div class="gutter">
+        <h2 class="display text-huge">How to start a game</h2>
+        <div class="mt-12 grid gap-x-16 gap-y-12 md:mt-16 lg:grid-cols-2">
+          <div class="min-w-0">
+            <h3 class="text-2xl font-bold italic">On Linux</h3>
+            <p class="mt-1.5 mb-4 max-w-[52ch] font-medium">Allow the file to run, and start it.</p>
+            <Command text={'chmod +x swarm-x86_64.b2d\n./swarm-x86_64.b2d'} />
+            <p class="mt-6 mb-4 max-w-[52ch] font-medium">A game needs SDL 3, FreeType, libvorbis and mpg123, and a graphics driver with OpenGL 4.5 or OpenGL ES 3.1. This gets the libraries on Arch Linux:</p>
+            <Command text="sudo pacman -S --needed sdl3 freetype2 libvorbis mpg123 libglvnd" />
+          </div>
+          <div>
+            <h3 class="text-2xl font-bold italic">On Android 9 or later</h3>
+            <p class="mt-1.5 max-w-[52ch] font-medium">Get the file with your phone and open it. Android first asks if you allow an app that is not from a shop. Then a stick and buttons are on the screen, or you connect a gamepad.</p>
+            <h3 class="mt-10 text-2xl font-bold italic">Make one yourself</h3>
+            <p class="mt-1.5 max-w-[52ch] font-medium">Most of these games are one file of code, so you can read them and change them. <a href={`${docs}/getting-started.md`} class="font-semibold underline decoration-2 underline-offset-4 hover:text-red">Make your first game</a>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <Footer />
+</Base>
+<script>
+  import '../scripts/copy';
+  import '../scripts/list';
+</script>

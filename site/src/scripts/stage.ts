@@ -2,6 +2,7 @@
 // Scrolling flies through the letters. Then you choose a game, or they play by themselves.
 import { b, two, d, W, H, type Ring } from '../data/logo';
 import { games } from '../data/games';
+import { film, picture } from './films';
 import { centred, moving, onMotion, watch } from './motion';
 
 const $ = <T extends Element = HTMLElement>(q: string, from: ParentNode = document) => from.querySelector<T>(q)!;
@@ -16,7 +17,6 @@ const tiles = [...document.querySelectorAll<HTMLButtonElement>('[data-tiles] but
 const films = [...document.querySelectorAll<HTMLVideoElement>('[data-film]')];
 const band = $('[data-band]');
 const auto = $('[data-auto]');
-const media = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/media/`;
 const TURN = 6500;
 
 /* The plate */
@@ -104,15 +104,9 @@ let now = 0;
 let front = 0;
 let taken = false; // True when the visitor has the controls.
 let seen = true;
+let held = false; // True while somebody points at the links of a game, so that they do not change.
 let since = 0;
 let turn: ReturnType<typeof setTimeout> | undefined;
-
-const av1 = films[0].canPlayType('video/webm; codecs="av01.0.08M.10"') === 'probably';
-const film = (i: number) => {
-  const id = media + games[i].id;
-  if (innerWidth * Math.min(devicePixelRatio, 2) < 1100) return `${id}-540.mp4`;
-  return av1 ? `${id}-900.webm` : `${id}-720.mp4`;
-};
 
 function play(v: HTMLVideoElement) {
   if (moving() && seen && !document.hidden) v.play().catch(() => {});
@@ -122,8 +116,8 @@ function play(v: HTMLVideoElement) {
 function load(v: HTMLVideoElement, i: number) {
   if (v.dataset.i === String(i)) return;
   v.dataset.i = String(i);
-  v.poster = `${media}${games[i].id}.jpg`;
-  v.src = film(i);
+  v.poster = picture(games[i].id);
+  v.src = film(games[i].id);
 }
 
 let wipe: Animation[] = [];
@@ -139,7 +133,9 @@ function show(i: number, way = 1, quick = false) {
   $('[data-name]').toggleAttribute('data-long', g.name.length > 8);
   $('[data-line]').textContent = g.line;
   $('[data-keys]').textContent = g.keys;
-  // A game of the repository has a command and its code. The others have files to get.
+  $<HTMLAnchorElement>('[data-linux]').href = g.linux;
+  $<HTMLAnchorElement>('[data-android]').href = g.android;
+  // A game of the repository also has a command and its code.
   const code = $<HTMLAnchorElement>('[data-code]');
   const run = $('[data-run]');
   code.hidden = !g.code;
@@ -151,11 +147,6 @@ function show(i: number, way = 1, quick = false) {
     const label = $('[data-copy-label]', run);
     delete label.dataset.was;
     label.textContent = g.run;
-  }
-  for (const q of ['[data-android]', '[data-linux]', '[data-how]']) $(q).hidden = !g.get;
-  if (g.get) {
-    $<HTMLAnchorElement>('[data-android]').href = g.get.android;
-    $<HTMLAnchorElement>('[data-linux]').href = g.get.linux;
   }
 
   wipe.forEach((a) => a.finish());
@@ -194,7 +185,7 @@ function plan() {
   clearTimeout(turn);
   const bar = $('[data-time]', tiles[now]);
   bar.getAnimations().forEach((a) => a.cancel());
-  if (taken || !moving() || !seen || document.hidden) return;
+  if (taken || held || !moving() || !seen || document.hidden) return;
   since = performance.now();
   bar.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: TURN, fill: 'forwards' });
   turn = setTimeout(() => show((now + 1) % games.length), TURN);
@@ -234,6 +225,15 @@ const rest = () => {
   play(films[front]);
   plan();
 };
+const links = $('#game');
+const hold = (yes: boolean) => () => {
+  held = yes;
+  plan();
+};
+links.addEventListener('pointerenter', hold(true));
+links.addEventListener('pointerleave', hold(false));
+links.addEventListener('focusin', hold(true));
+links.addEventListener('focusout', hold(false));
 onMotion(() => {
   layout();
   rest();

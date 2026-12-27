@@ -1,0 +1,25 @@
+---
+import { games } from '../data/games';
+import { base } from '../data/links';
+---
+<section id="get" class="chamfer relative z-10 bg-red pt-28 pb-36 text-ink md:pt-40 md:pb-56">
+  <div class="gutter">
+    <div class="grid items-end gap-x-16 gap-y-8 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+      <h2 class="display max-w-[11ch] text-huge">Play all of them</h2>
+      <div class="lg:pb-2">
+        <p class="max-w-[46ch] text-xl leading-snug font-semibold">The games are free, for Linux and for Android. You need no compiler and no account. Each game is one file.</p>
+        <a href={`${base}/games/`} class="plate mt-6 ml-3 inline-block px-7 py-3.5 text-lg font-bold text-white hover:[--plate:#fff] hover:text-ink">Get the games</a>
+      </div>
+    </div>
+    <ul class="mt-12 grid grid-cols-3 gap-x-1.5 gap-y-1.5 px-[3vw] md:mt-16 md:grid-cols-5 md:gap-2 md:px-[2.2vw]">
+      {games.map((g) => (
+        <li>
+          <a href={`${base}/games/#${g.id}`} style={`--g:${g.ink}`} class="group relative block aspect-[16/10] -skew-x-14 overflow-hidden bg-ink focus-visible:outline-offset-0">
+            <img src={`${base}/media/${g.id}-small.jpg`} alt="" loading="lazy" class="absolute inset-y-0 -left-1/4 h-full w-3/2 max-w-none skew-x-14 object-cover transition duration-300 ease-out group-hover:scale-105" />
+            <span class="absolute bottom-0 left-0 bg-ink px-2 pt-0.5 pb-1 text-sm font-bold text-white italic group-hover:bg-(--g) group-hover:text-ink md:px-3.5 md:text-lg"><span class="block skew-x-14">{g.tile}</span></span>
+          </a>
+        </li>
+      ))}
+    </ul>
+  </div>
+</section>

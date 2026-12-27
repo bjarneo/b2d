@@ -4,7 +4,11 @@ import { docs, repo } from '../data/links';
 const parts = [
   ['Shapes and images', 'Smooth edges in every size. A circle costs the same as a box.', 'g.circle(200.0, 200.0, 40.0)', `${docs}/drawing.md`],
   ['Text', 'Sharp in every zoom. A font is included.', 'g.text("Score ${score}", 20.0, 20.0)', `${docs}/drawing.md#text`],
-  ['Light and shaders', 'Blend modes, canvases, and a few lines of GLSL for each pixel.', 'g.blend(.Add)', `${docs}/drawing.md#shaders`],
+  ['Menus', 'Buttons, sliders, lists and bags, for keys, mouse, gamepad and fingers. The player can choose the keys.', 'if g.button("Quit") { g.quit() }', `${docs}/menus.md`],
+  ['Animation', 'Clips from a sheet or from Aseprite, springs, and smooth movement.', 'hero.play(hero_sheet, walk)', `${docs}/animation.md`],
+  ['Maps and ways', 'Levels from the editor Tiled. Figures find their way around walls, alone or by the thousand.', 'let m = g.load_map("art/village.tmx")?', `${docs}/maps.md`],
+  ['Light and dark', 'Lamps, and walls that throw soft shadows.', 'let night = g.make_night(b2d.hex(0x141A33))?', `${docs}/night.md`],
+  ['Shaders', 'Blend modes, canvases, and a few lines of GLSL for each pixel.', 'g.blend(.Add)', `${docs}/drawing.md#shaders`],
   ['Physics', 'Bodies, joints, sensors, rays and groups. Box2D is inside.', 'w.add_box(300.0, 100.0, 40.0, 40.0, b2d.Solid { bounce: 0.3 })', `${docs}/physics.md`],
   ['Sound', 'WAV, Ogg Vorbis, MP3, or numbers from your code. Songs fade into each other.', 'g.play_music_with("art/fight.ogg", b2d.Song { fade: 1.5 })?', `${docs}/sound.md`],
   ['Keys, mouse, gamepads, fingers', 'Up to four gamepads, and they can shake. On a touch screen, b2d draws a stick and buttons.', 'let (sx, sy) = g.stick(0, .Left)', `${docs}/input.md`],

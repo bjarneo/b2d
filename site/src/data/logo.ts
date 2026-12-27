@@ -18,3 +18,23 @@ export const d: Ring[] = [
 ];
 
 export const path = (rings: Ring[]) => rings.map((r) => 'M' + r.map((p) => p.join(' ')).join('L') + 'Z').join('');
+
+/** An outline as a CSS shape in a box, in percent. A hole is a second trip: there, around, and back. */
+export function shape(rings: Ring[], x: number, w: number): string {
+  const at = ([a, b]: [number, number]) => `${(((a - x) / w) * 100).toFixed(2)}% ${((b / H) * 100).toFixed(2)}%`;
+  const [out, ...holes] = rings;
+  const list = [...out, ...(holes.length ? [out[0]] : [])];
+  for (const h of holes) list.push(...h, h[0], out[0]);
+  return `polygon(evenodd, ${list.map(at).join(', ')})`;
+}
+
+// The 2 and the 3 with the same corners, so that a browser can turn one into the other: the slot slides from the right side to the left.
+const lean = (list: [number, number][]): Ring => list.map(([u, y]) => [u + (H - y) * 0.2493, y]);
+export const twoTurns: Ring[] = [
+  lean([[113, 0], [197, 0], [217, 19.41], [217, 53.59], [197, 73], [197, 86], [217, 86], [217, 120], [217, 120], [113, 120], [113, 86], [113, 64.41], [133, 45], [181, 45], [181, 33], [113, 33]]),
+  lean([[149, 73], [197, 73], [197, 86], [149, 86]]),
+];
+export const three: Ring[] = [
+  lean([[113, 0], [197, 0], [217, 19.41], [217, 49], [206.5, 59.5], [206.5, 59.5], [217, 70], [217, 100.59], [197, 120], [113, 120], [113, 86], [133, 73], [133, 45], [181, 45], [181, 33], [113, 33]]),
+  lean([[133, 73], [181, 73], [181, 86], [113, 86]]),
+];

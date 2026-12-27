@@ -1,0 +1,74 @@
+---
+import Icon from './Icon.astro';
+import { twoTurns, three, d, shape } from '../data/logo';
+import { games } from '../data/games';
+import { base, docs } from '../data/links';
+// The letters are windows: each shows a game. The box of each letter is 129.1 wide, in the units of the logo.
+const BOX = 129.1;
+const windows = [
+  { game: games.find((g) => g.id === 'snow3d')!, text: '990 trees, long shadows, and a rider with bones', from: shape(twoTurns, 113, BOX), to: shape(three, 113, BOX), turns: true, at: '50%' },
+  { game: games.find((g) => g.id === 'wreck3d')!, text: 'Every stone of every tower falls by itself', from: shape(d, 230.8, BOX), to: shape(d, 230.8, BOX), turns: false, at: '18%' },
+];
+const links = [
+  ['Make a scene in 3D', `${docs}/3d.md`],
+  ['Load a model', `${docs}/models.md`],
+  ['Physics in 3D', `${docs}/physics-3d.md`],
+];
+---
+<section id="depth" class="chamfer relative z-12 bg-ink pt-28 pb-36 text-white md:pt-40 md:pb-56">
+  <div class="gutter">
+    <div class="letters relative mx-auto" aria-hidden="true">
+      {windows.map((w, i) => (
+        <div data-turns={w.turns ? '' : undefined} class:list={['window absolute inset-y-0 overflow-hidden', i ? 'right-0' : 'left-0']} style={`--from:${w.from};--to:${w.to}`}>
+          <video data-reel={w.game.id} data-wide="0.5" poster={`${base}/media/${w.game.id}.jpg`} class="size-full object-cover" style={`object-position:${w.at}`} muted playsinline loop preload="none" tabindex="-1"></video>
+        </div>
+      ))}
+    </div>
+    <ul class="captions mx-auto mt-5 grid grid-cols-2 gap-x-6 text-base leading-snug md:mt-7 md:text-lg">
+      {windows.map(({ game, text }) => (
+        <li><a href={game.code} class="group block" style={`--g:${game.ink}`}><span class="flex items-center gap-2 text-xl font-bold italic group-hover:text-(--g) md:text-2xl">{game.name} <Icon name="out" class="size-4" /></span><span class="mt-1 block text-fog">{text}</span></a></li>
+      ))}
+    </ul>
+    <div class="mt-20 grid gap-x-16 gap-y-10 md:mt-28 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+      <h2 class="display max-w-[9ch] text-huge">The same loop, now in 3D</h2>
+      <div class="min-w-0 lg:pt-3">
+        <p class="max-w-[46ch] text-xl leading-snug font-medium">Sun, shadows, fog and water. Metal, stone and light that glows. Figures with bones, and cars, people and towers that obey physics. A 2D game pays nothing for it.</p>
+        <pre class="mt-8 overflow-x-auto bg-coal px-5 py-5 text-[0.8125rem] leading-[1.9] [scrollbar-width:thin]"><code>g.begin_3d(b2d.Camera3 &#123; eye: b2d.v3(0.0, 2.0, 5.0) &#125;)
+g.mesh(ball, b2d.Place3 &#123;&#125;)
+g.end_3d()</code></pre>
+        <ul class="mt-8 flex flex-wrap gap-x-8 gap-y-3 font-semibold">
+          {links.map(([name, href]) => <li><a href={href} class="underline decoration-2 underline-offset-4 hover:text-red">{name}</a></li>)}
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .letters,
+  .captions {
+    max-width: calc(76svh * 246.9 / 120);
+  }
+  .letters {
+    aspect-ratio: 246.9 / 120;
+  }
+  .window {
+    width: 52.29%;
+    clip-path: var(--from);
+    transition: clip-path 0.75s cubic-bezier(0.7, 0, 0.1, 1) 0.35s;
+  }
+  .window[data-three],
+  :global(.still) .window {
+    clip-path: var(--to);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .window {
+      transition: none;
+    }
+  }
+  @media (scripting: none) {
+    .window {
+      clip-path: var(--to);
+    }
+  }
+</style>
