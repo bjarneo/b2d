@@ -239,6 +239,8 @@ In milliseconds for one step of 1/60 second, on a Ryzen 5 2600X from 2018:
 
 The first three and the walkers are the middle one of 240 to 600 steps. The places of 5,000 bodies in one call take 0.03 ms. To change 10,000 blocks takes 0.7 ms.
 
+A game that uses physics in 3D becomes 1.4 MB larger. Other games stay as small as before.
+
 To measure your computer, run `blood run bench.solid3.main --release`.
 
 ## Limits
