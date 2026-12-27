@@ -2,6 +2,8 @@
 
 ## Particles
 
+For particles in a 3D scene, read [Particles in 3D](3d.md#particles-in-3d).
+
 `b2d.Spray` tells what the particles are like. Write only what you want to change:
 
 ```blood

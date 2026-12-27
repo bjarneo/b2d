@@ -34,6 +34,13 @@ static inline unsigned tinted(unsigned a, unsigned b) {
 	return to;
 }
 
+/* native/hide.c: whether a box is completely behind solid ones. */
+int b2d_hidden(const float *middle, const float *half);
+int b2d_hidden_ball(const float *middle, float reach);
+/* Not 0 while a scene has boxes that hide things. A scene without them pays for one look at this number. */
+extern int b2d_hides;
+#define HIDDEN(m, h) (__builtin_expect(b2d_hides, 0) && b2d_hidden(m, h))
+
 #define IN(name) name##_any
 #include "many.h"
 #undef IN
@@ -84,6 +91,17 @@ unsigned b2d_crowd(const View *v, unsigned which, const Place *p, unsigned long 
 	float low = 1e30f;
 	if (!a || !n || which > v->maps) return 0;
 	got = BEST(sift, which ? &v->map[which - 1] : &v->picture, v->eye, p, 0, n, box, a, &low);
+	if (!which && b2d_hides) {
+		/* Of those in the picture, the ones behind solid things go too. A ball around each copy is good enough. */
+		const float reach = sqrtf(box[3] * box[3] + box[4] * box[4] + box[5] * box[5]) + sqrtf(box[0] * box[0] + box[1] * box[1] + box[2] * box[2]);
+		unsigned kept = 0;
+		for (unsigned i = 0; i < got; i++) {
+			const float *q = p[a[i]].v;
+			float k = reach * q[7] * fmaxf(fabsf(q[8]), fmaxf(fabsf(q[9]), fabsf(q[10])));
+			if (!b2d_hidden_ball(q, k)) a[kept++] = a[i];
+		}
+		got = kept;
+	}
 	*near = low < 1e30f ? sqrtf(low) : 0;
 	return got;
 }
@@ -110,12 +128,17 @@ static unsigned touches(const Walls *w, const float *c, const float *h) {
 }
 /* Which views see a box: bit 0 is the camera, and bit 1 is the first shadow map. */
 unsigned b2d_sees(const View *v, const float *box) {
-	unsigned to = touches(&v->picture, box, box + 3) != 0;
+	unsigned to = touches(&v->picture, box, box + 3) != 0 && !HIDDEN(box, box + 3);
 	for (unsigned k = 0; k < v->maps; k++) if (touches(&v->map[k], box, box + 3)) to |= 2u << k;
 	return to;
 }
 /* How much of a box one view sees, as `touches` says. */
-unsigned b2d_holds(const View *v, unsigned which, const float *box) { return touches(which ? &v->map[which - 1] : &v->picture, box, box + 3); }
+unsigned b2d_holds(const View *v, unsigned which, const float *box) {
+	unsigned to = touches(which ? &v->map[which - 1] : &v->picture, box, box + 3);
+	if (!to || which || !b2d_hides) return to;
+	/* Not all of the copies in a box are behind something, so look at the smaller boxes in it too. */
+	return b2d_hidden(box, box + 3) ? 0 : 1;
+}
 
 /* One copy with its matrix, row by row. Returns what it matters for, as b2d_sees does. */
 static unsigned seen_by(const Walls *w, const float *r, const float *c, const float *h) {
@@ -132,6 +155,11 @@ static unsigned judge(const View *v, const float *box, Put *o) {
 	float c[3], ax, ay, az;
 	for (int i = 0; i < 3; i++) c[i] = r[i * 4] * m[0] + r[i * 4 + 1] * m[1] + r[i * 4 + 2] * m[2] + r[i * 4 + 3];
 	unsigned seen = seen_by(&v->picture, r, c, h);
+	if (seen && __builtin_expect(b2d_hides, 0)) {
+		float wide[3];
+		for (int i = 0; i < 3; i++) wide[i] = fabsf(r[i * 4]) * h[0] + fabsf(r[i * 4 + 1]) * h[1] + fabsf(r[i * 4 + 2]) * h[2];
+		if (b2d_hidden(c, wide)) seen = 0;
+	}
 	for (unsigned k = 0; k < v->maps; k++) seen |= seen_by(&v->map[k], r, c, h) << (k + 1);
 	if (!seen) return 0;
 	ax = c[0] - v->eye[0]; ay = c[1] - v->eye[1]; az = c[2] - v->eye[2];

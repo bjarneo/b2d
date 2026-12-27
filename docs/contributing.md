@@ -36,7 +36,7 @@ sh tests/run.sh
 | `src/many.blood`, `trail.blood`, `weather.blood`, `shadow.blood` | Copies, trails, sky and snow, shadows |
 | `src/glb.blood`, `src/model.blood` | The reader for `.glb` files, and figures with bones |
 | `src/host.blood` | The system functions that b2d calls |
-| `native/` | C code: the only place that touches raw memory. `android.c` has what only a phone needs. `many.c` has the loops over thousands of things, with a version for AVX2, and `light.c` finds the lamps for each part of the picture |
+| `native/` | C code: the only place that touches raw memory. `android.c` has what only a phone needs. `many.c` has the loops over thousands of things, with a version for AVX2, `light.c` finds the lamps for each part of the picture, `hide.c` finds what is behind solid boxes, and `grains.c` moves particles |
 | `tools/android.py` | Makes an Android app of a game |
 | `vendor/box2d/` | Box2D 3.2, with two small changes |
 | `site/` | The [web page](https://bjarneo.github.io/b2d/). Its films are in a release, not in Git |

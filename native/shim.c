@@ -435,6 +435,53 @@ void b2d_pan(short *restrict to, const short *restrict from, unsigned long n, fl
 }
 
 /* A voice without speakers keeps its place in the sound. */
+/* A sound that plays over and over. The thread of the speakers takes what it needs, so there is no gap, and a new side is heard at once. */
+typedef struct { const short *data; unsigned long n, at; float side[2], to[2]; } Turn;
+static void SDLCALL turn_more(void *user, SDL_AudioStream *v, int more, int total) {
+	Turn *t = user;
+	short out[1024];
+	(void)total;
+	while (more > 0) {
+		for (int i = 0; i < 1024; i += 2) {
+			/* A step to the new side takes about a hundredth of a second, so it does not click. */
+			for (int k = 0; k < 2; k++) {
+				t->side[k] += (t->to[k] - t->side[k]) * 0.01f;
+				out[i + k] = (short)((float)t->data[t->at * 2 + (unsigned)k] * t->side[k]);
+			}
+			if (++t->at >= t->n) t->at = 0;
+		}
+		if (!SDL_PutAudioStreamData(v, out, sizeof out)) return;
+		more -= (int)sizeof out;
+	}
+}
+static Turn *turn_of(unsigned long v) { return SDL_GetPointerProperty(SDL_GetAudioStreamProperties((SDL_AudioStream *)v), "b2d.turn", 0); }
+void b2d_loop_side(unsigned long v, float left, float right) {
+	Turn *t = turn_of(v);
+	if (!t) return;
+	SDL_LockAudioStream((SDL_AudioStream *)v);
+	t->to[0] = left; t->to[1] = right;
+	SDL_UnlockAudioStream((SDL_AudioStream *)v);
+}
+/* `data` has `n` pairs of samples, left and right. It must stay until b2d_loop_end. */
+unsigned long b2d_loop_start(int rate, const short *data, unsigned long n, float left, float right) {
+	unsigned long v = n ? b2d_voice(rate, 2) : 0;
+	Turn *t;
+	if (!v) return 0;
+	t = SDL_calloc(1, sizeof *t);
+	if (!t) { SDL_DestroyAudioStream((SDL_AudioStream *)v); return 0; }
+	t->data = data; t->n = n;
+	t->side[0] = t->to[0] = left; t->side[1] = t->to[1] = right;
+	SDL_SetPointerProperty(SDL_GetAudioStreamProperties((SDL_AudioStream *)v), "b2d.turn", t);
+	SDL_SetAudioStreamGetCallback((SDL_AudioStream *)v, turn_more, t);
+	return v;
+}
+void b2d_loop_end(unsigned long v) {
+	Turn *t = turn_of(v);
+	/* After this call the other thread does not use `t` any more. */
+	SDL_SetAudioStreamGetCallback((SDL_AudioStream *)v, 0, 0);
+	SDL_DestroyAudioStream((SDL_AudioStream *)v);
+	SDL_free(t);
+}
 void b2d_hold(unsigned long v, int on) {
 	if (on) SDL_UnbindAudioStream((SDL_AudioStream *)v);
 	else SDL_BindAudioStream(speakers, (SDL_AudioStream *)v);

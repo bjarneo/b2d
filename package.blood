@@ -10,7 +10,7 @@ Package {
         symbols: ["exit", "SDL_*", "b2d_*", "gl*"]
         common: Link {
             c_sources: [
-                "native/shim.c", "native/files.c", "native/android.c", "native/vera.c", "native/physics.c", "native/space.c", "native/many.c", "native/light.c"
+                "native/shim.c", "native/files.c", "native/android.c", "native/vera.c", "native/physics.c", "native/space.c", "native/many.c", "native/light.c", "native/hide.c", "native/grains.c"
                 "vendor/box2d/src/aabb.c"
                 "vendor/box2d/src/arena_allocator.c"
                 "vendor/box2d/src/bitset.c"

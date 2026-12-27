@@ -40,6 +40,19 @@ g.stop_loop(rain)
 
 `change_loop` works while the sound plays, so a loop can follow the speed of a car or the distance to a river. Loops do not count as part of the 64 sounds.
 
+## Sounds in 3D
+
+```blood
+g.listen_at(camera)
+g.play_at(step, foot, 25.0, b2d.Play {})
+g.place_loop(engine, car, 80.0, b2d.Play { pitch: 0.8 + speed * 0.01 })
+```
+
+- Call `listen_at` in each frame, with the camera of the scene.
+- `play_at` plays a sound at a place. It gets quiet with the distance, and nobody hears it farther away than the number says.
+- `place_loop` moves a loop of `play_loop`. Call it in each frame for a car or for a waterfall.
+- `heard` gives you the numbers only, for example to let a wall make a sound quiet.
+
 ## Music
 
 Music plays again from the start when it ends. b2d reads it in small pieces, so a long file does not need much memory.

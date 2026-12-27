@@ -1,0 +1,116 @@
+/// Particles in the world: fire, smoke, dust, sparks and splinters.
+namespace b2d
+
+/// What particles in 3D are like. Leave out what is fine as it is. All sizes are in units of the world.
+@derive(Copy)
+pub struct Spray3 {
+    /// New particles in a second.
+    rate: f32 = 50.0
+    /// How long each lives, in seconds: a random time between the two.
+    life: f32 = 1.0
+    life_most: f32 = 1.5
+    /// Where they go, how far to all sides of that, in radians, and how quickly. A `spread` of 3.2 is all directions.
+    way: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }
+    spread: f32 = 0.4
+    speed: f32 = 1.0
+    speed_most: f32 = 2.0
+    /// New ones start in a box of this size around the place.
+    room: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// What pulls them, and how quickly the air slows them down. For things that fall, use `y: -9.8`. Smoke goes up.
+    pull: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    drag: f32 = 0.0
+    /// The size at the start, in the middle of the life and at the end. A particle is up to `differ` larger or smaller than that.
+    size: f32 = 0.2
+    size_middle: f32 = 0.3
+    size_end: f32 = 0.4
+    differ: f32 = 0.3
+    /// How quickly they turn, to both sides, in radians for a second.
+    spin: f32 = 1.0
+    color: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    color_end: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0 }
+    /// They fall on ground at this height, and jump back with this part of their speed.
+    floor: Option<f32> = .None
+    bounce: f32 = 0.3
+    /// The most particles at one time.
+    most: u64 = 10000
+}
+/// A particle, as `native/grains.c` reads it.
+@repr(C) @derive(Copy)
+pub struct Grain3 { at: V3, age: f32, speed: V3, pace: f32, angle: f32, spin: f32, size: f32 }
+@repr(C) @derive(Copy)
+pub struct Rules3 { pull: V3, drag: f32, floor: f32, bounce: f32, size: f32, size_end: f32, size_middle: f32, color: [f32; 4], color_end: [f32; 4], has_floor: u32 }
+
+/// A source of particles in the world. Change `at`, `speed` and `spray` at any time.
+pub struct Particles3 {
+    spray: Spray3
+    at: V3
+    /// How the source itself moves. New particles get this speed too.
+    speed: V3
+    priv grains: Vec<Grain3>
+    priv spots: Vec<Spot3>
+    priv due: f32
+    priv dice: Random
+}
+/// Make a source of particles at a place.
+pub fn Particles3.new(s: Spray3, at: V3) -> Particles3 {
+    Particles3 { spray: s, at, speed: V3 {}, grains: [], spots: [], due: 0.0, dice: Random.new(std.sync.next_unique_id()) }
+}
+/// How many there are now.
+pub fn Particles3.count(p: Particles3) -> u64 { p.grains.len() }
+/// Add this many at once: an explosion.
+pub fn Particles3.burst(mut p: Particles3, n: u64) {
+    let s = p.spray
+    let way = s.way.unit()
+    let side = (if std.f32.abs(way.y) > 0.9 { v3(1.0, 0.0, 0.0) } else { UP }).cross(way).unit()
+    let other = way.cross(side)
+    let flat = std.f32.cos(std.f32.min(s.spread, std.f32.PI))
+    for _ in 0..n {
+        if p.grains.len() >= s.most { break }
+        // The same number of them for each part of a ball.
+        let up = p.dice.range(flat, 1.0)
+        let out = std.f32.sqrt(std.f32.max(1.0 - up * up, 0.0))
+        let (sin, cos) = sin_cos(p.dice.range(0.0, 6.2831855))
+        let to = way.mul(up).add(side.mul(out * cos)).add(other.mul(out * sin))
+        let at = p.at.add(v3(p.dice.range(-0.5, 0.5) * s.room.x, p.dice.range(-0.5, 0.5) * s.room.y, p.dice.range(-0.5, 0.5) * s.room.z))
+        p.grains.push(Grain3 { at, age: 0.0, speed: to.mul(p.dice.range(s.speed, s.speed_most)).add(p.speed), pace: 1.0 / std.f32.max(p.dice.range(s.life, s.life_most), 0.001), angle: p.dice.range(-std.f32.PI, std.f32.PI), spin: p.dice.range(-s.spin, s.spin), size: p.dice.range(1.0 - s.differ, 1.0 + s.differ) })
+    }
+}
+/// Let time pass: give it `g.dt()`.
+pub fn Particles3.update(mut p: Particles3, dt: f32) needs { Host } {
+    p.due += p.spray.rate * dt
+    let new = std.f32.floor(p.due)
+    p.due -= new
+    if new > 0.0 { p.burst(new.to_u64()) }
+    let s = p.spray
+    while p.spots.len() < p.grains.len() { p.spots.push(Spot3 { at: V3 {} }) }
+    let rules = Rules3 { pull: s.pull, drag: s.drag, floor: s.floor ?? 0.0, bounce: s.bounce, size: s.size, size_end: s.size_end, size_middle: s.size_middle, color: [s.color.r, s.color.g, s.color.b, s.color.a], color_end: [s.color_end.r, s.color_end.g, s.color_end.b, s.color_end.a], has_floor: if s.floor.is_some() { 1 } else { 0 } }
+    let left = Shim.grains(mut p.grains, rules, dt, mut p.spots)
+    p.grains.truncate(left)
+    p.spots.truncate(left)
+}
+/// Draw particles as pictures that look at the camera. `look` says what each one looks like: smoke is `Clear`, and fire is `Add`.
+/// Without an image, they are soft dots.
+pub fn Game.particles_3d(mut g: Game, p: Particles3, look: Look) needs { Host } {
+    if p.spots.len() == 0 { return }
+    let l = look
+    if l.image is .None { l.image = .Some(g.soft_dot().centered()) }
+    g.sprites(l, .Camera, p.spots)
+}
+
+test "particles in 3D live as long as they should" {
+    provide { Host } {
+        let p = Particles3.new(Spray3 { rate: 100.0, life: 0.5, life_most: 0.5, pull: v3(0.0, -9.8, 0.0), floor: .Some(0.0) }, v3(0.0, 1.0, 0.0))
+        for _ in 0..100u32 { p.update(0.01) }
+        assert p.count() >= 48 && p.count() <= 52
+        for q in p.grains { assert q.at.y >= 0.0 }
+        p.spray.rate = 0.0
+        for _ in 0..51u32 { p.update(0.01) }
+        assert p.count() == 0
+        // They go to where the spray points.
+        p.spray.spread = 0.3
+        p.spray.way = v3(1.0, 0.0, 0.0)
+        p.burst(200)
+        assert p.count() == 200
+        for q in p.grains { assert q.speed.unit().x > std.f32.cos(0.31) }
+    }
+}

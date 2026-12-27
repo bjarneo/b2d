@@ -91,7 +91,7 @@ pub struct Look {
     /// An image of what shines by itself: windows at night, lava.
     shine: Option<Image> = .None
     /// A thing with the cover `Clear` or `Add` fades when it is so near in front of another one: smoke has no hard edge at the ground then.
-    /// It needs `g.effects`.
+    /// b2d then draws the scene into a picture of its own first, as with `g.effects`.
     soft: f32 = 0.0
     /// Work out the light for each pixel, and not only for each corner. It costs more.
     fine: bool = false
@@ -318,6 +318,8 @@ struct Stage {
     sky_side: Color
     effects: Option<Effects>
     post: Post3
+    /// Some boxes of this scene hide what is behind them.
+    hides: bool
     /// This scene needs a picture of what is behind a thing: for water, and for soft smoke.
     behind: bool
     shadows: Option<Shadows>
@@ -375,7 +377,7 @@ fn Stage.new() -> Stage {
     Stage {
         ready: false, open: false, lists: false, stays: false, deep: false, clean: false, window: 0, own: .None, vao: 0, vao_bones: 0, vao_spots: 0, square: .None, flat_square: .None, whole: .None, snows: [], drifts: [], snow_at: 0, pixel: 0.002, dot: .None, grain: 0, grain_bound: false, slant: 1.0
         meshes: [], looks: [], fars: [], shelves: [], rooms: [], mine: [], want: 0, most: 0, count: 0, turn: 0, address: 0, kinds: [], table: [], programs: [], shaders: [], depths: []
-        camera: Camera3 {}, to_screen: Mat4.none(), view: View3 { picture: NO_WALLS, map: [NO_WALLS; 24], eye: V3 {}, maps: 0 }, out: Put3 { r: NO_RECORD, far: 0.0, reach: 0.0 }, sun: Sun {}, fog: .None, lamps: [], beams: [], lamp_maps: [], cells: false, cells_texture: 0, cell_bits: [], casts: [], sunny: 0, sky_top: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, sky_side: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, effects: .None, post: Post3 {}, behind: false, shadows: .None, sun_map: Layers3 {}, lamp_map: Layers3 {}, map: Map3 {}, wiped: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, wiped_at: 0xFFFFFFFFFFFFFFFF
+        camera: Camera3 {}, to_screen: Mat4.none(), view: View3 { picture: NO_WALLS, map: [NO_WALLS; 24], eye: V3 {}, maps: 0 }, out: Put3 { r: NO_RECORD, far: 0.0, reach: 0.0 }, sun: Sun {}, fog: .None, lamps: [], beams: [], lamp_maps: [], cells: false, cells_texture: 0, cell_bits: [], casts: [], sunny: 0, sky_top: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, sky_side: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, effects: .None, post: Post3 {}, hides: false, behind: false, shadows: .None, sun_map: Layers3 {}, lamp_map: Layers3 {}, map: Map3 {}, wiped: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, wiped_at: 0xFFFFFFFFFFFFFFFF
         orders: [], records: [], pulls: [], dressed: [], limbs: [], keys: [], ranks: [], picked: [], solid: [], groups: [], plan: [], later: [], solids: 0, seen_by_eye: 0, commands: [], batches: [], numbers: [], scene_size: 0, screen: [0.0; 4], lens: [0.0; 4], list: (0, 0), bones: (0, 0)
         now_program: 0, now_state: 0, now_image: 0, now_more: [0; 3], now_vao: 0, now_shelf: 0, now_source: 0, now_page: 0, drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
     }
@@ -530,6 +532,8 @@ pub fn Game.begin_3d(mut g: Game, c: Camera3) needs { Host } {
     g.stage.cells = false
     g.stage.behind = false
     g.stage.effects = .None
+    if g.stage.hides { Shim.hide_stop() }
+    g.stage.hides = false
     g.stage.sun = Sun {}
     g.stage.sky_top = g.stage.sun.sky
     g.stage.sky_side = g.stage.sun.sky
@@ -635,6 +639,16 @@ fn Stage.dress_of(mut s: Stage, l: Look, bones: bool) -> Dress {
     Dress { skin: l.skin(), kind, kind_map, cast, through }
 }
 
+/// These boxes are solid, such as houses and hills: b2d does not draw what is completely behind them. Call it after `begin_3d` and before the first mesh.
+/// Use some large boxes that lie inside of what you draw. The boxes themselves are not in the picture.
+pub fn Game.blockers(mut g: Game, boxes: [Box3]) needs { Host } {
+    assert g.stage.open
+    if boxes.len() == 0 { return }
+    if !g.stage.hides { Shim.hide_start(g.stage.to_screen) }
+    g.stage.hides = true
+    Shim.hide_boxes(boxes, g.stage.view.eye)
+}
+
 /// Draw a mesh at a place, as it looks since `make_mesh`.
 pub fn Game.mesh(mut g: Game, m: Mesh, p: Place3) needs { Host } {
     assert g.stage.open
@@ -672,6 +686,7 @@ fn Stage.keep(mut s: Stage, m: u32, dress: Dress, tint: u32, seen: u32, own: boo
     }
     let maps = if d.cast == NO_KIND { 0 } else { seen >> 1 }
     if seen & IN_PICTURE == 0 && maps == 0 { return }
+    if d.through && s.kinds[d.kind.to_u64()].state & WITH_SOFT != 0 { s.behind = true }
     let first = s.records.len().to_u32()
     s.records.push(s.out.r)
     // Solid things count from their near side.

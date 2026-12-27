@@ -565,7 +565,7 @@ fn Game.play_with(mut g: Game, s: Sound, how: Play)
 /// Play a sound over and over until `stop_loop`: rain, an engine or a fire. It does not count as one of the 64 sounds.
 fn Game.play_loop(mut g: Game, s: Sound, how: Play) -> Loop
 
-/// Change the loudness, the speed or the direction of a loop while it plays. A new direction starts when the sound repeats.
+/// Change the loudness, the speed or the direction of a loop while it plays.
 fn Game.change_loop(mut g: Game, l: Loop, how: Play)
 
 /// Hold a loop where it is, or let it go on.
@@ -755,6 +755,22 @@ enum Joint {
 fn World.join(mut w: World, a: Body, b: Body, how: Joint)
 ```
 
+## Sound in 3D
+
+```text
+/// Sounds with a place reach this camera from now on. Call it in each frame.
+fn Game.listen_at(mut g: Game, c: Camera3)
+
+/// How a sound from a place reaches the camera: how loud it is there, and from which side it comes. Nobody hears it farther away than `reach`.
+fn Game.heard(g: Game, at: V3, reach: f32, how: Play) -> Play
+
+/// Play a sound at a place in the world: a step, a shot, a door.
+fn Game.play_at(mut g: Game, s: Sound, at: V3, reach: f32, how: Play)
+
+/// Bring a loop to a place in the world: an engine, a waterfall. Call it in each frame if the camera or the thing moves.
+fn Game.place_loop(mut g: Game, l: Loop, at: V3, reach: f32, how: Play)
+```
+
 ## Particles
 
 ```text
@@ -811,6 +827,67 @@ fn Game.particles(mut g: Game, p: Particles)
 
 /// Draw particles as an image.
 fn Game.particles_as(mut g: Game, p: Particles, i: Image)
+```
+
+## 3D: particles
+
+```text
+/// What particles in 3D are like. Leave out what is fine as it is. All sizes are in units of the world.
+struct Spray3 {
+    /// New particles in a second.
+    rate: f32 = 50.0
+    /// How long each lives, in seconds: a random time between the two.
+    life: f32 = 1.0
+    life_most: f32 = 1.5
+    /// Where they go, how far to all sides of that, in radians, and how quickly. A `spread` of 3.2 is all directions.
+    way: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }
+    spread: f32 = 0.4
+    speed: f32 = 1.0
+    speed_most: f32 = 2.0
+    /// New ones start in a box of this size around the place.
+    room: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// What pulls them, and how quickly the air slows them down. For things that fall, use `y: -9.8`. Smoke goes up.
+    pull: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    drag: f32 = 0.0
+    /// The size at the start, in the middle of the life and at the end. A particle is up to `differ` larger or smaller than that.
+    size: f32 = 0.2
+    size_middle: f32 = 0.3
+    size_end: f32 = 0.4
+    differ: f32 = 0.3
+    /// How quickly they turn, to both sides, in radians for a second.
+    spin: f32 = 1.0
+    color: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    color_end: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0 }
+    /// They fall on ground at this height, and jump back with this part of their speed.
+    floor: Option<f32> = .None
+    bounce: f32 = 0.3
+    /// The most particles at one time.
+    most: u64 = 10000
+}
+
+/// A source of particles in the world. Change `at`, `speed` and `spray` at any time.
+struct Particles3 {
+    spray: Spray3
+    at: V3
+    /// How the source itself moves. New particles get this speed too.
+    speed: V3
+}
+
+/// Make a source of particles at a place.
+fn Particles3.new(s: Spray3, at: V3) -> Particles3
+
+/// How many there are now.
+fn Particles3.count(p: Particles3) -> u64
+
+/// Add this many at once: an explosion.
+fn Particles3.burst(mut p: Particles3, n: u64)
+
+/// Let time pass: give it `g.dt()`.
+fn Particles3.update(mut p: Particles3, dt: f32)
+
+/// Draw particles as pictures that look at the camera. `look` says what each one looks like: smoke is `Clear`, and fire is `Add`.
+/// Without an image, they are soft dots.
+fn Game.particles_3d(mut g: Game, p: Particles3, look: Look)
 ```
 
 ## 3D: points, turns and places
@@ -1043,7 +1120,7 @@ struct Look {
     /// An image of what shines by itself: windows at night, lava.
     shine: Option<Image> = .None
     /// A thing with the cover `Clear` or `Add` fades when it is so near in front of another one: smoke has no hard edge at the ground then.
-    /// It needs `g.effects`.
+    /// b2d then draws the scene into a picture of its own first, as with `g.effects`.
     soft: f32 = 0.0
     /// Work out the light for each pixel, and not only for each corner. It costs more.
     fine: bool = false
@@ -1089,6 +1166,10 @@ fn Game.sun(mut g: Game, s: Sun)
 
 /// The fog of this scene.
 fn Game.fog(mut g: Game, f: Fog)
+
+/// These boxes are solid, such as houses and hills: b2d does not draw what is completely behind them. Call it after `begin_3d` and before the first mesh.
+/// Use some large boxes that lie inside of what you draw. The boxes themselves are not in the picture.
+fn Game.blockers(mut g: Game, boxes: [Box3])
 
 /// Draw a mesh at a place, as it looks since `make_mesh`.
 fn Game.mesh(mut g: Game, m: Mesh, p: Place3)

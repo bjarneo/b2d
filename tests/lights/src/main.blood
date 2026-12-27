@@ -243,6 +243,55 @@ fn shot(mut g: b2d.Game, name: str) -> Seen needs { b2d.Host } fails { b2d.Error
     g.screenshot("lights-${name}.png")?
     Seen { p: b2d.read_pixels("lights-${name}.png")? }
 }
+/// Many boxes behind a wall. With `blockers`, the graphics card does not get them, and the picture is the same.
+fn walls(mut g: b2d.Game, k: Kit) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let places: Vec<b2d.Place3> = []
+    for i in 0..400u32 { places.push(b2d.Place3 { at: b2d.v3((i % 20).to_f32() * 0.7 - 6.7, (i / 20 % 5).to_f32() * 0.8 + 0.4, -8.0 - (i / 100).to_f32() * 2.0), size: 0.5 }) }
+    let still = g.make_copies(k.box, places)
+    let wall = b2d.Box3 { middle: b2d.v3(-2.0, 2.0, 0.0), half: b2d.v3(3.0, 2.5, 0.25) }
+    let pictures: Vec<b2d.Pixels> = []
+    let triangles: Vec<u64> = []
+    for step in 0..8u64 {
+        let _ = g.next()
+        let hide = step % 2 == 1
+        let c = b2d.Camera3 { eye: b2d.v3((step / 2).to_f32() * 1.5 - 4.0, 2.0, 9.0), target: b2d.v3(-1.0, 2.0, 0.0) }
+        g.begin_3d(c)
+        if hide { g.blockers([wall]) }
+        g.mesh(k.floor, b2d.Place3 {})
+        g.mesh(k.box, b2d.Place3 { at: wall.middle, stretch: b2d.v3(6.0, 5.0, 0.5) })
+        if step < 4 { g.meshes(k.box, places) } else { g.copies(still) }
+        g.end_3d()
+        g.screenshot("lights-walls-${step}.png")?
+        pictures.push(b2d.read_pixels("lights-walls-${step}.png")?)
+        let _ = g.next()
+        triangles.push(g.stats().triangles)
+        if hide {
+            let differ = 0u64
+            let (a, b) = (step - 1, step)
+            for i in 0..pictures[a].bytes.len() { if pictures[a].bytes[i] != pictures[b].bytes[i] { differ += 1 } }
+            say("walls: ${triangles[a]} triangles, with blockers ${triangles[b]}, and ${differ} numbers differ")
+            assert differ == 0 && triangles[b] * 3 < triangles[a] * 2 && triangles[b] > 100
+        }
+    }
+    say("walls: ok")
+}
+/// Sparks fly up from a place, fall down and stay on the floor.
+fn sparks(mut g: b2d.Game, k: Kit) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let p = b2d.Particles3.new(b2d.Spray3 { rate: 400.0, life: 2.0, life_most: 2.0, speed: 2.0, speed_most: 4.0, spread: 0.5, pull: b2d.v3(0.0, -9.8, 0.0), floor: .Some(0.05), size: 0.3, size_middle: 0.3, size_end: 0.3, color_end: b2d.hex(0xFFFFFF) }, b2d.v3(0.0, 0.1, 0.0))
+    for _ in 0..120u32 { p.update(1.0 / 60.0) }
+    assert p.count() > 750 && p.count() <= 801
+    let _ = g.next()
+    g.begin_3d(AT_CORNER)
+    g.sun(b2d.Sun { color: b2d.hex(0x000000), sky: b2d.hex(0x202020) })
+    g.mesh(k.floor, b2d.Place3 {})
+    g.particles_3d(p, b2d.Look { cover: .Add, glow: 1.0 })
+    g.end_3d()
+    let s = shot(mut g, "sparks")?
+    let (x, y) = on(g, AT_CORNER, 0.0, 0.3, 0.0)
+    say("sparks: ${p.count()}, the middle ${s.light(x, y)}, far away ${s.light(60.0, 60.0)}")
+    assert s.light(x, y) > 0.5 && s.light(60.0, 60.0) < 0.3
+    say("sparks: ok")
+}
 pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "Lights", width: 960, height: 540, depth: true, background: b2d.hex(0x10131A) })?
@@ -255,6 +304,8 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
         water(mut g, k)?
         smoke(mut g, k)?
         lake(mut g, k)?
+        walls(mut g, k)?
+        sparks(mut g, k)?
         say("lights ok")
     }
 }

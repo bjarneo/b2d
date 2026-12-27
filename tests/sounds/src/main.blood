@@ -43,6 +43,19 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
             while g.next() && g.time() < t + 0.9 {}
             assert !g.music_plays()
         }
+        // Sounds from places in the world. The camera looks along -z, so +x is on the right.
+        g.listen_at(b2d.Camera3 { eye: b2d.v3(10.0, 2.0, 5.0), target: b2d.v3(10.0, 2.0, -5.0) })
+        let right = g.heard(b2d.v3(20.0, 2.0, 5.0), 40.0, b2d.Play {})
+        let left = g.heard(b2d.v3(0.0, 2.0, 5.0), 40.0, b2d.Play {})
+        let far = g.heard(b2d.v3(10.0, 2.0, -60.0), 40.0, b2d.Play {})
+        let near = g.heard(b2d.v3(10.0, 2.0, 4.0), 40.0, b2d.Play { volume: 0.5 })
+        assert right.pan > 0.7 && left.pan < -0.7 && std.f32.abs(near.pan) < 0.1
+        assert far.volume == 0.0 && right.volume > 0.5 && right.volume < 0.6 && near.volume > 0.45
+        g.play_at(wav, b2d.v3(12.0, 2.0, 0.0), 40.0, b2d.Play { volume: 0.1 })
+        let fire = g.play_loop(wav, b2d.Play { volume: 0.0 })
+        let t0 = g.time()
+        while g.next() && g.time() < t0 + 0.4 { g.place_loop(fire, b2d.v3(10.0 + (g.time() - t0).to_f32() * 50.0 - 10.0, 2.0, 0.0), 40.0, b2d.Play { volume: 0.1 }) }
+        g.stop_loop(fire)
         let hall = g.echo_sound(wav, b2d.Room { long: 1.0 })
         g.play(hall)
         assert (try g.load_sound("workspace.blood")) is .Err(_)

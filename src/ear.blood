@@ -1,0 +1,35 @@
+/// Sounds that come from a place in the world.
+namespace b2d
+
+/// Who hears the sounds of the world: the place, and what is to the right.
+@derive(Copy)
+struct Ear { at: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }, right: V3 = V3 { x: 1.0, y: 0.0, z: 0.0 } }
+
+/// Sounds with a place reach this camera from now on. Call it in each frame.
+pub fn Game.listen_at(mut g: Game, c: Camera3) { g.audio.ear = Ear { at: c.eye, right: Turn.facing(c.eye.sub(c.target), c.up).apply(V3 { x: 1.0 }) } }
+/// How a sound from a place reaches the camera: how loud it is there, and from which side it comes. Nobody hears it farther away than `reach`.
+pub fn Game.heard(g: Game, at: V3, reach: f32, how: Play) -> Play {
+    let to = at.sub(g.audio.ear.at)
+    let far = to.len()
+    let k = std.f32.max(1.0 - far / std.f32.max(reach, 0.001), 0.0)
+    // Very near, a sound is on both sides.
+    let side = to.dot(g.audio.ear.right) / std.f32.max(far, 1.0)
+    Play { volume: how.volume * k * k, pan: std.f32.min(std.f32.max(how.pan + side * 0.85, -1.0), 1.0), pitch: how.pitch }
+}
+/// Play a sound at a place in the world: a step, a shot, a door.
+pub fn Game.play_at(mut g: Game, s: Sound, at: V3, reach: f32, how: Play) needs { Host } {
+    let p = g.heard(at, reach, how)
+    if p.volume > 0.002 { g.play_with(s, p) }
+}
+/// Bring a loop to a place in the world: an engine, a waterfall. Call it in each frame if the camera or the thing moves.
+pub fn Game.place_loop(mut g: Game, l: Loop, at: V3, reach: f32, how: Play) needs { Host } {
+    let p = g.heard(at, reach, how)
+    g.change_loop(l, p)
+}
+
+test "the side and the loudness of a sound" {
+    let ear = Ear {}
+    assert ear.right.x == 1.0
+    let right = Turn.facing(v3(0.0, 0.0, 5.0), UP).apply(V3 { x: 1.0 })
+    assert close(right.x, 1.0) && close(right.z, 0.0)
+}

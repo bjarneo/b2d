@@ -1,16 +1,22 @@
 /// What lamps, real surfaces, water and effects cost: the time of the processor for one scene, and that of a whole frame with the graphics card.
 namespace bench.light
 
-const NAMES: [str; 12] = [
+const NAMES: [str; 14] = [
     "a town without extras", "with shadows near the camera", "with shadows up to 300 units", "with 4 simple lamps", "with 100 lamps", "with 4 torches that throw shadows", "with 2 lamps that throw shadows to all sides"
     "with real surfaces", "with effects: only the picture of its own", "with effects: smooth edges and tone", "with effects: all of them", "with water and all effects"
+    "from a street, with 2000 statues", "the same, with 100 houses as blockers"
 ]
-struct Town { floor: b2d.Mesh, plain: b2d.Mesh, real: b2d.Mesh, places: Vec<b2d.Place3> }
+struct Town { floor: b2d.Mesh, plain: b2d.Mesh, real: b2d.Mesh, places: Vec<b2d.Place3>, statue: b2d.Mesh, statues: Vec<b2d.Place3>, walls: Vec<b2d.Box3> }
 
 fn town(mut g: b2d.Game) -> Town needs { b2d.Host } {
     let r = b2d.Random.new(7)
     let places: Vec<b2d.Place3> = []
     for _ in 0..2000u32 { places.push(b2d.Place3 { at: b2d.v3(r.range(-120.0, 120.0), 0.0, r.range(-220.0, 10.0)), stretch: b2d.v3(r.range(1.0, 4.0), r.range(1.0, 9.0), r.range(1.0, 4.0)) }) }
+    // The houses at a street, for the last two scenes.
+    let statues: Vec<b2d.Place3> = []
+    let walls: Vec<b2d.Box3> = []
+    for i in 0..100u32 { walls.push(b2d.Box3 { middle: b2d.v3((i % 10).to_f32() * 12.0 - 54.0, 4.0, (i / 10).to_f32() * -12.0 - 6.0), half: b2d.v3(4.5, 4.0, 4.5) }) }
+    for _ in 0..2000u32 { statues.push(b2d.Place3 { at: b2d.v3((r.range(-5.0, 5.0)).floor() * 12.0, 0.5, r.range(-125.0, 5.0)) }) }
     let house = b2d.Shape3 {}
     house.add(b2d.Shape3.box(1.0, 1.0, 1.0), b2d.Place3 { at: b2d.v3(0.0, 0.5, 0.0) })
     Town {
@@ -18,9 +24,22 @@ fn town(mut g: b2d.Game) -> Town needs { b2d.Host } {
         plain: g.make_mesh(house, b2d.Look { color: b2d.hex(0xC8B8A0) })
         real: g.make_mesh(house, b2d.Look { color: b2d.hex(0xC8B8A0), rough: 0.3, metal: 0.5 })
         places: move places
+        statue: g.make_mesh(b2d.Shape3.ball(0.5, 24), b2d.Look { color: b2d.hex(0x90A0B0) })
+        statues: move statues
+        walls: move walls
     }
 }
 fn draw(mut g: b2d.Game, t: Town, k: u64) needs { b2d.Host } {
+    if k >= 12 {
+        g.begin_3d(b2d.Camera3 { eye: b2d.v3(1.0, 1.7, 8.0), target: b2d.v3(3.0, 1.7, -20.0), far: 500.0 })
+        if k == 13 { g.blockers(t.walls) }
+        g.sky(b2d.Sky {})
+        g.mesh(t.floor, b2d.Place3 {})
+        for w in t.walls { g.mesh(t.plain, b2d.Place3 { at: b2d.v3(w.middle.x, 0.0, w.middle.z), stretch: w.half.mul(2.0) }) }
+        g.meshes(t.statue, t.statues)
+        g.end_3d()
+        return
+    }
     g.begin_3d(b2d.Camera3 { eye: b2d.v3(0.0, 9.0, 14.0), target: b2d.v3(0.0, 2.0, -20.0), far: 500.0 })
     if k == 1 || k >= 7 { g.shadows(b2d.Shadows { size: 2048 }) }
     if k == 2 { g.shadows(b2d.Shadows { size: 2048, far: 300.0 }) }
