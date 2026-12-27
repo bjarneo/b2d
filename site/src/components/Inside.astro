@@ -7,11 +7,12 @@ const parts = [
   ['Light and shaders', 'Blend modes, canvases, and a few lines of GLSL for each pixel.', 'g.blend(.Add)', `${docs}/drawing.md#shaders`],
   ['Physics', 'Bodies, joints, sensors, rays and groups. Box2D is inside.', 'w.add_box(300.0, 100.0, 40.0, 40.0, b2d.Solid { bounce: 0.3 })', `${docs}/physics.md`],
   ['Sound', 'WAV, Ogg Vorbis, MP3, or numbers from your code. Songs fade into each other.', 'g.play_music_with("art/fight.ogg", b2d.Song { fade: 1.5 })?', `${docs}/sound.md`],
-  ['Keys, mouse, gamepads', 'Up to four gamepads, and they can shake.', 'let (sx, sy) = g.stick(0, .Left)', `${docs}/input.md`],
+  ['Keys, mouse, gamepads, fingers', 'Up to four gamepads, and they can shake. On a touch screen, b2d draws a stick and buttons.', 'let (sx, sy) = g.stick(0, .Left)', `${docs}/input.md`],
   ['Particles', 'Fire, smoke, rain and sparks, from one description.', 'g.particles(fire)', `${docs}/tools.md#particles`],
   ['Saved games', 'One line writes a file. If the computer stops in the middle, the old file is still there.', 'g.save("best.txt", "${score}")?', `${docs}/tools.md#saved-files`],
   ['Films of your game', 'Save every frame, always at 60 in a second. The films on this page come from here.', 'B2D_FILM=600:film.y4m ./catch', `${docs}/tools.md#pictures-and-films`],
   ['One file to share', 'The program, images, sounds and fonts in one file. A player starts it, and that is all.', 'B2D_PACK=art:catch.b2d ./catch', `${docs}/sharing.md`],
+  ['Android apps', 'One command makes an app of your game, without a change to its code. It is 4 MB.', 'python3 tools/android.py catch.main -o catch.apk', `${docs}/android.md`],
   ['A skill for AI agents', 'It teaches an agent the engine, and how to test a game without a window.', 'skills/b2d/SKILL.md', `${repo}/blob/master/skills/b2d/SKILL.md`],
 ];
 ---

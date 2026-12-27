@@ -10,6 +10,8 @@ sh tests/run.sh
 
 `tests/run.sh` builds and runs every test, without a window or speakers. It also needs `ffmpeg`. Give it a folder to keep the pictures that it makes.
 
+`tests/android.sh` runs the tests for files, sound, physics and drawing on a phone or an emulator. Read [Make an Android app](android.md) first.
+
 ## Where things are
 
 | File | What it does |
@@ -21,11 +23,13 @@ sh tests/run.sh
 | `src/text.blood` | Fonts and text |
 | `src/target.blood` | Canvases, clipping and the game's shaders |
 | `src/input.blood` | Keys, mouse and gamepads |
+| `src/touch.blood` | Fingers, and the controls on a touch screen |
 | `src/sound.blood` | Sounds and music |
 | `src/physics.blood` | Worlds and bodies |
 | `src/particles.blood`, `random.blood`, `save.blood` | Smaller tools |
 | `src/host.blood` | The system functions that b2d calls |
-| `native/` | C code: the only place that touches raw memory |
+| `native/` | C code: the only place that touches raw memory. `android.c` has what only a phone needs |
+| `tools/android.py` | Makes an Android app of a game |
 | `vendor/box2d/` | Box2D 3.2, with two small changes |
 | `site/` | The [web page](https://bjarneo.github.io/b2d/). Its films are in a release, not in Git |
 

@@ -4,11 +4,10 @@
     python3 tools/android.py catch.main --files art -o catch.apk
 
 Run it in the folder of the game. It needs the Android SDK with an NDK, and Java. docs/android.md tells more."""
-import argparse, concurrent.futures, hashlib, os, re, shutil, subprocess, sys, tarfile, tempfile, urllib.request, zipfile
+import argparse, concurrent.futures, hashlib, os, re, shutil, struct, subprocess, sys, tarfile, tempfile, urllib.request, zipfile, zlib
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
-HERE = Path(__file__).resolve().parent
 CACHE = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'b2d' / 'android'
 MIN, TARGET = 28, 36
 
@@ -26,7 +25,10 @@ FROM = {
                        '03b61e4004e960bacf2acdada03ed94d376e6aab27a601447bd4908d8407b291'),
 }
 # A change here makes the libraries anew.
-EDITION = hashlib.sha256(('1' + ''.join(h for _, h in FROM.values())).encode()).hexdigest()[:12]
+EDITION = hashlib.sha256(('2' + ''.join(h for _, h in FROM.values())).encode()).hexdigest()[:12]
+# Only for Google Play.
+FROM['bundletool.jar'] = ('https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar',
+                          'a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29')
 
 
 def stop(why):
@@ -66,7 +68,7 @@ class Tools:
         home = env('JAVA_HOME')
         self.java = str(Path(home) / 'bin/java') if home else shutil.which('java')
         if not self.java or not Path(self.java).exists(): stop('no Java found. Install a JDK, for example: sudo pacman -S jdk-openjdk')
-        self.keytool = str(Path(os.path.realpath(self.java)).parent / 'keytool')
+        self.jdk = Path(os.path.realpath(self.java)).parent
 
 
 def fetch(name):
@@ -143,7 +145,8 @@ def libraries(tools):
                'STRIP': str(tools.bin / 'llvm-strip'), 'NM': str(tools.bin / 'llvm-nm'), 'LD': str(tools.bin / 'ld.lld')}
         run('./configure', '--host=aarch64-linux-android', '--with-cpu=aarch64', '--disable-shared', '--enable-static', '--disable-components', '--enable-libmpg123', '--disable-largefile', cwd=m, env=env)
         run('make', f'-j{os.cpu_count()}', cwd=m, env=env)
-        shutil.copy(next(m.rglob('libmpg123.a')), new / 'lib')
+        # Its licence, the LGPL, wants a library that people can change. So it is not a part of the game.
+        run(*cc, '-shared', '-Wl,-soname,libmpg123.so', '-Wl,-s', '-Wl,--whole-archive', next(m.rglob('libmpg123.a')), '-Wl,--no-whole-archive', '-lm', '-o', new / 'lib/libmpg123.so')
         for h in m.glob('src/include/*.h'): shutil.copy(h, new / 'include')
         shutil.copy(m / 'COPYING', new / 'licences/mpg123.txt')
 
@@ -175,6 +178,19 @@ exec '{tools.bin}/clang' "$@" -shared -Wl,-z,defs '-L{lib}/lib' -Wl,-soname,libm
     return folder / 'clang'
 
 
+def plain_icon():
+    """A red ball, for a game without an icon."""
+    n = 432
+    rows = b''
+    for y in range(n):
+        rows += b'\0'
+        for x in range(n):
+            far = ((x - n / 2 + .5) ** 2 + (y - n / 2 + .5) ** 2) ** .5
+            rows += bytes((255, 59, 78, max(0, min(255, int((150.5 - far) * 255)))))
+    part = lambda kind, data: struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    return b'\x89PNG\r\n\x1a\n' + part(b'IHDR', struct.pack('>IIBBBBB', n, n, 8, 6, 0, 0, 0)) + part(b'IDAT', zlib.compress(rows)) + part(b'IEND', b'')
+
+
 def manifest(a):
     env = ''.join(f'\n    <meta-data android:name={quoteattr("SDL_ENV." + e.split("=", 1)[0])} android:value={quoteattr(e.split("=", 1)[1])} />' for e in a.env)
     changes = 'layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation'
@@ -200,11 +216,12 @@ def manifest(a):
 
 
 def pack(tools, lib, game, a, tmp):
-    """The app: the game, SDL, the files and the icon."""
+    """The app: the game, the libraries, the files and the icon."""
+    shop = a.out.suffix == '.aab'
     res, files = tmp / 'res', tmp / 'assets'
     for d in ('mipmap-xxxhdpi', 'mipmap-anydpi-v26', 'values'): (res / d).mkdir(parents=True)
-    shutil.copy(a.icon, res / 'mipmap-xxxhdpi/icon.png')
-    shutil.copy(a.icon, res / 'mipmap-xxxhdpi/art.png')
+    art = a.icon.read_bytes() if a.icon else plain_icon()
+    for f in ('icon', 'art'): (res / f'mipmap-xxxhdpi/{f}.png').write_bytes(art)
     # New launchers cut the icon into their own form. The inset keeps the whole picture in the part that they show.
     (res / 'mipmap-anydpi-v26/icon.xml').write_text('<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@color/back" />'
                                                     '<foreground><inset android:drawable="@mipmap/art" android:inset="16.7%" /></foreground></adaptive-icon>')
@@ -221,38 +238,56 @@ def pack(tools, lib, game, a, tmp):
     (tmp / 'AndroidManifest.xml').write_text(manifest(a))
     run(tools.parts / 'aapt2', 'compile', '--dir', res, '-o', tmp / 'res.zip')
     run(tools.parts / 'aapt2', 'link', '-I', tools.jar, '--manifest', tmp / 'AndroidManifest.xml', '--min-sdk-version', MIN, '--target-sdk-version', TARGET, '-A', files, '-o', tmp / 'app.zip', tmp / 'res.zip',
-        *(['--debug-mode'] if a.debug else []))
-    with zipfile.ZipFile(tmp / 'app.zip', 'a') as z:
-        z.write(lib / 'app/classes.dex', 'classes.dex', zipfile.ZIP_DEFLATED)
-        # Android maps these straight from the app, so they are not compressed.
-        z.write(lib / 'lib/libSDL3.so', 'lib/arm64-v8a/libSDL3.so', zipfile.ZIP_STORED)
-        z.write(game, 'lib/arm64-v8a/libmain.so', zipfile.ZIP_STORED)
-    run(tools.parts / 'zipalign', '-f', '-P', 16, 4, tmp / 'app.zip', tmp / 'even.apk')
+        *(['--debug-mode'] if a.debug else []), *(['--proto-format'] if shop else []))
+    code = [(lib / 'lib/libSDL3.so', 'lib/arm64-v8a/libSDL3.so'), (lib / 'lib/libmpg123.so', 'lib/arm64-v8a/libmpg123.so'), (game, 'lib/arm64-v8a/libmain.so')]
+    if shop: bundle(tools, lib, code, tmp)
+    else:
+        with zipfile.ZipFile(tmp / 'app.zip', 'a') as z:
+            z.write(lib / 'app/classes.dex', 'classes.dex', zipfile.ZIP_DEFLATED)
+            # Android maps these straight from the app, so they are not compressed.
+            for f, name in code: z.write(f, name, zipfile.ZIP_STORED)
+        run(tools.parts / 'zipalign', '-f', '-P', 16, 4, tmp / 'app.zip', tmp / 'even.apk')
+    sign(tools, a, tmp, shop)
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(tmp / ('done.aab' if shop else 'done.apk'), a.out)
+
+
+def bundle(tools, lib, code, tmp):
+    """Google Play wants the parts of an app, and makes the apps for each phone itself."""
+    with zipfile.ZipFile(tmp / 'app.zip') as old, zipfile.ZipFile(tmp / 'base.zip', 'w', zipfile.ZIP_DEFLATED) as new:
+        for name in old.namelist(): new.writestr('manifest/' + name if name == 'AndroidManifest.xml' else name, old.read(name))
+        new.write(lib / 'app/classes.dex', 'dex/classes.dex')
+        for f, name in code: new.write(f, name)
+    (tmp / 'bundle.json').write_text('{"optimizations": {"uncompressNativeLibraries": {"enabled": true, "alignment": "PAGE_ALIGNMENT_16K"}}}')
+    run(tools.java, '-jar', fetch('bundletool.jar'), 'build-bundle', f'--modules={tmp}/base.zip', f'--output={tmp}/done.aab', f'--config={tmp}/bundle.json')
+
+
+def sign(tools, a, tmp, shop):
+    """Android takes no app without a signature. An update needs the same key as the app before it."""
     key, more = a.key, []
     if not key:
         key = Path.home() / '.android/debug.keystore'
         more = ['--ks-pass', 'pass:android', '--key-pass', 'pass:android', '--ks-key-alias', 'androiddebugkey']
         if not key.exists():
             key.parent.mkdir(exist_ok=True)
-            run(tools.keytool, '-genkeypair', '-keystore', key, '-storepass', 'android', '-keypass', 'android', '-alias', 'androiddebugkey', '-keyalg', 'RSA', '-keysize', 2048, '-validity', 10000, '-dname', 'CN=Android Debug,O=Android,C=US')
+            run(tools.jdk / 'keytool', '-genkeypair', '-keystore', key, '-storepass', 'android', '-keypass', 'android', '-alias', 'androiddebugkey', '-keyalg', 'RSA', '-keysize', 2048, '-validity', 10000, '-dname', 'CN=Android Debug,O=Android,C=US')
     elif a.key_name: more = ['--ks-key-alias', a.key_name]
-    sign = [tools.java, '-jar', tools.parts / 'lib/apksigner.jar', 'sign', '--ks', key, *more, '--out', tmp / 'done.apk', tmp / 'even.apk']
-    # With a key of your own, apksigner asks for the password here.
+    if shop: order = [tools.jdk / 'jarsigner', '-keystore', key, *([] if a.key else ['-storepass', 'android']), tmp / 'done.aab', a.key_name if a.key else 'androiddebugkey']
+    else: order = [tools.java, '-jar', tools.parts / 'lib/apksigner.jar', 'sign', '--ks', key, *more, '--out', tmp / 'done.apk', tmp / 'even.apk']
+    # With a key of your own, the program asks for the password here.
     if a.key:
-        if subprocess.run([str(c) for c in sign]).returncode: stop('the app has no signature')
-    else: run(*sign)
-    a.out.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy(tmp / 'done.apk', a.out)
+        if subprocess.run([str(c) for c in order]).returncode: stop('the app has no signature')
+    else: run(*order)
 
 
 def main():
     p = argparse.ArgumentParser(description='Make an Android app of a b2d game.')
     p.add_argument('entry', help='what you give to `blood build`, such as catch.main')
-    p.add_argument('-o', dest='out', type=Path, help='the app to write, such as catch.apk')
+    p.add_argument('-o', dest='out', type=Path, help='the app to write, such as catch.apk. For Google Play, end it with .aab')
     p.add_argument('--files', type=Path, action='append', default=[], metavar='FOLDER', help='a folder or a file that the game loads. You can give this more than once')
     p.add_argument('--name', help='the name under the icon')
     p.add_argument('--id', help='the name of the app for Android: your web address turned around, such as org.example.catch')
-    p.add_argument('--icon', type=Path, default=HERE.parent / 'assets/icon.png', help='a square PNG, best 432 by 432')
+    p.add_argument('--icon', type=Path, help='a square PNG, best 432 by 432')
     p.add_argument('--color', default='#0E0D12', help='the colour behind the icon')
     p.add_argument('--version', default='1.0', help='the version that players see')
     p.add_argument('--number', type=int, default=1, help='the version for Android: a higher number for each update')
@@ -270,8 +305,11 @@ def main():
     if not re.fullmatch(r'[A-Za-z]\w*(\.[A-Za-z]\w*)+', a.id): stop(f'{a.id} is not a name for an app. It needs two or more words with points between them, such as org.example.catch')
     if not re.fullmatch(r'#[0-9A-Fa-f]{6}', a.color): stop(f'{a.color} is not a colour such as #0E0D12')
     if any('=' not in e for e in a.env): stop('write --env NAME=VALUE')
-    if not a.icon.is_file(): stop(f'there is no {a.icon}')
+    if a.icon and (not a.icon.is_file() or a.icon.read_bytes()[:4] != b'\x89PNG'): stop(f'{a.icon} is not a PNG file')
     if a.key and not a.key.is_file(): stop(f'there is no {a.key}')
+    if a.out.suffix not in ('.apk', '.aab'): stop(f'{a.out} must end with .apk or .aab')
+    if a.out.suffix == '.aab' and a.run: stop('an .aab is only for Google Play. Make an .apk to run the game')
+    if a.out.suffix == '.aab' and a.key and not a.key_name: stop('an .aab with your key also needs --key-name')
     if not shutil.which('blood'): stop('no `blood` found. See https://blood-lang.org')
     tools = Tools()
     lib = libraries(tools)

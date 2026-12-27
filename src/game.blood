@@ -476,8 +476,8 @@ pub fn Game.graphics(g: Game) -> str needs { Host } {
 
 /// Change the text on the window.
 pub fn Game.set_title(mut g: Game, title: str) needs { Host } { let _ = Shim.retitle(g.window, std.bytes.of_str(title)) }
-/// Fill the screen, or go back to a window.
-pub fn Game.set_fullscreen(mut g: Game, on: bool) needs { Host } { let _ = Sdl.fullscreen(g.window, on) }
+/// Fill the screen, or go back to a window. On a phone, a game always fills the screen.
+pub fn Game.set_fullscreen(mut g: Game, on: bool) needs { Host } { if !g.glass.phone { let _ = Sdl.fullscreen(g.window, on) } }
 
 /// Wait until the graphics card has drawn everything. A game does not need this: it is for measuring.
 pub fn Game.finish(mut g: Game) needs { Host } {

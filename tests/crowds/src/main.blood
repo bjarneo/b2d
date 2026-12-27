@@ -217,5 +217,6 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
             let _ = g.next()
             if i == 4 { assert g.stats().quads < 100 }
         }
+        let _ = try std.sys.Stdio.write_out("crowds ok\n")
     }
 }

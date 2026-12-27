@@ -1,11 +1,11 @@
 ---
 name: b2d
-description: Make, change, test and speed up 2D games with the b2d engine for Linux. Use when a project depends on the package "b2d", when code calls b2d.open or b2d.Setup, or when the user asks for a b2d game or a .b2d file.
+description: Make, change, test and speed up 2D games with the b2d engine for Linux and Android. Use when a project depends on the package "b2d", when code calls b2d.open or b2d.Setup, or when the user asks for a b2d game, a .b2d file or an Android app of one.
 ---
 
 # b2d
 
-b2d is a 2D game engine for Linux. A game is a Blood program with one loop. The language is at https://blood-lang.org. b2d has its own API: do not use names from other engines.
+b2d is a 2D game engine for Linux and Android. A game is a Blood program with one loop. The language is at https://blood-lang.org. b2d has its own API: do not use names from other engines.
 
 ## Start a game
 
@@ -100,6 +100,18 @@ B2D_PACK=art:mygame.b2d ./mygame
 ```
 
 `mygame.b2d` is the program with all files of the folder `art`.
+
+## Android
+
+```sh
+python3 tools/android.py mygame.main --files art --id org.example.mygame -o mygame.apk
+```
+
+- The code stays the same. Get `tools/android.py` and the Android SDK as [docs/android.md](../../docs/android.md) tells.
+- The first finger is the mouse. For sticks and buttons, call `g.touch_pad(b2d.TouchPad { buttons: [.A] })` one time after `open`: they act as gamepad 0.
+- Show the right help: `g.has_touch()`, then `g.has_pad(0)`, else the keys.
+- Save when `g.leaves()` is true. Text needs `g.readable()` or more. Keep the score in `g.safe_area()`.
+- Errors are in `adb logcat -s b2d`.
 
 ## Read more
 

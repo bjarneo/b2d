@@ -7,7 +7,7 @@ Start with [Get started](getting-started.md). After that, read the pages in any 
 1. [Get started](getting-started.md): make a small game.
 2. [The game loop](game-loop.md): the window, time and settings.
 3. [Drawing](drawing.md): shapes, images, text, canvases and shaders.
-4. [Input](input.md): keys, the mouse and gamepads.
+4. [Input](input.md): keys, the mouse, gamepads and fingers.
 5. [Sound](sound.md): sounds and music.
 6. [Physics](physics.md): things that fall, hit and join.
 7. [More tools](tools.md): particles, random numbers, saved files, pictures and films.
@@ -17,6 +17,7 @@ Start with [Get started](getting-started.md). After that, read the pages in any 
 
 - [Make it fast](performance.md): what costs time, and what does not.
 - [Share your game](sharing.md): one file that starts.
+- [Make an Android app](android.md): your game on a phone.
 - [Solve problems](troubleshooting.md): messages and what to do.
 
 ## Look up

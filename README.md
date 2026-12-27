@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<h3 align="center">A fast 2D game engine for Linux.</h3>
+<h3 align="center">A fast 2D game engine for Linux and Android.</h3>
 
 <p align="center">
   <a href="https://bjarneo.github.io/b2d/">Web page</a> ·
@@ -81,9 +81,10 @@ New here? Read [hello](examples/hello/src/main.blood) first, then [tumble](examp
 | **[Canvases and shaders](docs/drawing.md#canvases)** | Draw on an image. Change each pixel with a few lines of GLSL. |
 | **[Physics](docs/physics.md)** | Bodies, joints, sensors, rays and groups. Box2D is inside. |
 | **[Sound](docs/sound.md)** | WAV, Ogg Vorbis, MP3, or numbers from your code. Loops, music that crossfades, and the echo of a room. |
-| **[Input](docs/input.md)** | Keyboard, mouse and up to four gamepads. |
+| **[Input](docs/input.md)** | Keyboard, mouse, up to four gamepads, and fingers. b2d draws a stick and buttons on a touch screen. |
 | **[Tools](docs/tools.md)** | Particles, random numbers, noise, saved files, screenshots and films. |
 | **[One file to share](docs/sharing.md)** | `game.b2d` is the program and all its files. A player starts it, and that is all. |
+| **[Android apps](docs/android.md)** | One command makes an app of your game, without a change to its code. |
 
 ## Why it is fast
 
@@ -152,7 +153,7 @@ Now [make your own game](docs/getting-started.md). It takes one page.
 
 ## Status
 
-b2d is young. The version is 0.6, and names can still change. It runs on Linux only.
+b2d is young, and names can still change. You make games on Linux. They run on Linux, and on Android 9 or later.
 
 Found a problem, or made a game? [Open an issue](https://github.com/bjarneo/b2d/issues). To change the engine, read [Work on b2d](docs/contributing.md).
 

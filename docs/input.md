@@ -55,6 +55,41 @@ Buttons have the names of an Xbox controller. On other controllers, `.A` is the 
 
 You do not have to remove small wrong movements of a stick. b2d does that.
 
+## Touch screens
+
+The first finger on the screen is also the mouse, so `g.mouse()` and `g.mouse_pressed(.Left)` work with it.
+
+`g.fingers()` has all of them:
+
+```blood
+for f in g.fingers() {
+    g.circle_line(f.x, f.y, 60.0)
+    if f.pressed { g.play(jump) }
+}
+```
+
+`f.id` stays the same as long as the finger is on the screen. `f.released` is true one time, when it leaves.
+
+For a game with a stick and buttons, let b2d draw them. Do this one time, after `open`:
+
+```blood
+g.touch_pad(b2d.TouchPad { buttons: [.A, .B] })
+```
+
+They act as gamepad 0. Code for a gamepad needs no change. They are only there on a touch screen, and they go away when the player uses a real gamepad.
+
+| Setting | What it gives |
+|---|---|
+| `left_stick: false` | No stick. |
+| `arrows: true` | Four arrows in place of the left stick, for a game that goes in steps. |
+| `right_stick: true` | A second stick, to aim. |
+| `buttons: [.A, .B]` | Up to four of `.A`, `.B`, `.X` and `.Y`. Of two, the first is nearest to the thumb. More stand as on a gamepad. |
+| `start: false` | No pause button at the top. |
+
+`g.no_touch_pad()` takes them away, for a menu. A finger that is next to the controls is the mouse, and a short touch on the ground of a stick is a click.
+
+`g.has_touch()` tells if the player uses a touch screen. Ask it before `g.has_pad(0)`: "Tap to play", "Press A" or "Press Space".
+
 ## Typed text
 
 For names and chat, turn on typing. Then each frame has the text that the player typed:

@@ -88,6 +88,10 @@ fn Game.height(g: Game) -> f32
 /// text of 14 / g.pixels() is always 14 pixels high.
 fn Game.pixels(g: Game) -> f32
 
+/// The smallest size of text that people can read on this screen: 13 pixels on a monitor. The pixels of a phone
+/// are much smaller, so there it is the same size in the hand.
+fn Game.readable(g: Game) -> f32
+
 /// What the last frame cost.
 struct Stats {
     /// Images, letters and shapes.
@@ -112,7 +116,7 @@ fn Game.graphics(g: Game) -> str
 /// Change the text on the window.
 fn Game.set_title(mut g: Game, title: str)
 
-/// Fill the screen, or go back to a window.
+/// Fill the screen, or go back to a window. On a phone, a game always fills the screen.
 fn Game.set_fullscreen(mut g: Game, on: bool)
 
 /// Wait until the graphics card has drawn everything. A game does not need this: it is for measuring.
@@ -439,8 +443,62 @@ fn Game.stick(g: Game, p: u64, side: Side) -> (f32, f32)
 /// How far a trigger is pulled, from 0 to 1.
 fn Game.trigger(g: Game, p: u64, side: Side) -> f32
 
-/// Shake a gamepad for a time in seconds.
+/// Shake a gamepad for a time in seconds. With the controls of `touch_pad`, the phone itself shakes.
 fn Game.rumble(mut g: Game, p: u64, strength: f32, seconds: f32)
+```
+
+## Touch screens
+
+```text
+/// A finger on the screen, in the game's units.
+struct Finger {
+    /// The same number as long as the finger stays on the screen.
+    id: u32
+    x: f32
+    y: f32
+    /// How far it moved since the last frame.
+    dx: f32
+    dy: f32
+    /// It came since the last frame.
+    pressed: bool
+    /// It left since the last frame. This is the last time that you see it.
+    released: bool
+}
+
+/// The controls that b2d draws on a touch screen. They act as gamepad 0.
+struct TouchPad {
+    /// The left stick, on the left half of the screen. Its middle is where the thumb lands.
+    left_stick: bool = true
+    /// Four arrows on the left half instead, for a game that goes in steps.
+    arrows: bool = false
+    /// The right stick, on the right half.
+    right_stick: bool = false
+    /// The buttons A, B, X and Y that the game needs. They stand as on a gamepad.
+    buttons: Vec<PadButton> = []
+    /// A small button at the top that is `Start`.
+    start: bool = true
+}
+
+/// Draw these controls on a touch screen. They act as gamepad 0: `has_pad`, `stick` and `pad_pressed` know no
+/// difference. They go away when the player uses a real gamepad, and come back with a touch. A finger next to them is the mouse.
+fn Game.touch_pad(mut g: Game, move p: TouchPad)
+
+/// Without controls, for a menu: every finger is free, and the first one is the mouse.
+fn Game.no_touch_pad(mut g: Game)
+
+/// Whether the player uses a touch screen: on a phone from the start, elsewhere after the first touch.
+/// It ends when the player uses a gamepad.
+fn Game.has_touch(g: Game) -> bool
+
+/// Whether the player goes to another app now, on a phone. This is the last frame before the game stops, and the
+/// system can end it while it is away: save here. The game goes on after this frame when the player comes back.
+fn Game.leaves(g: Game) -> bool
+
+/// The fingers on the screen, without those on the controls of `touch_pad`.
+fn Game.fingers(g: Game) -> Vec<Finger>
+
+/// The part of the picture that no camera hole and no round corner covers: x, y, width and height.
+fn Game.safe_area(g: Game) -> (f32, f32, f32, f32)
 ```
 
 ## Sound

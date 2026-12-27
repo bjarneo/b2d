@@ -71,7 +71,7 @@ Use `.Scale` if the game must show the same area to each player.
 
 If the window has another form than the game, there are bars beside the picture. They have the colour of `background`, and b2d keeps them clean. With `spill: true`, the player also sees what you draw there, for example more of the sky.
 
-`g.pixels()` tells how many pixels of the screen one unit has. On a small screen, use it to keep text large enough.
+`g.pixels()` tells how many pixels of the screen one unit has. `g.readable()` is the smallest size of text that people can read on this screen.
 
 ## Change the window
 

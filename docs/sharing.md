@@ -2,6 +2,8 @@
 
 A `.b2d` file is your whole game in one file: the program, the images, the sounds and the fonts. A player starts it. There is nothing to unpack.
 
+For phones and tablets, [make an Android app](android.md).
+
 ## Make the file
 
 Build the game. Then let it pack itself with the folder of its files:
@@ -75,5 +77,5 @@ B2D_PACK=art:catch-arm.b2d qemu-aarch64 -L /path/to/arm-system ./catch-arm
 A handheld has a small screen and no mouse or keyboard:
 
 - Let the player do everything with the gamepad. Ask `g.has_pad(0)` which keys to show.
-- Keep text at 13 pixels or more. `g.pixels()` tells how many pixels one unit has: `g.font_size(std.f32.max(16.0, 13.0 / g.pixels()))`.
+- Keep text large enough. `g.readable()` is the smallest size that people can read on this screen: `g.font_size(std.f32.max(16.0, g.readable()))`.
 - Look at the game in that size: `B2D_SIZE=640x480 ./catch`.
