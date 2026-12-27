@@ -290,7 +290,7 @@ pub fn Game.far_model(mut g: Game, m: Model, other: Option<Model>, from: f32, en
 
 /// Where the bones of one skeleton of a figure are: the first one, and the page. A figure that nobody sees has none.
 @derive(Copy)
-struct Dressed { base: u32, page: u32, far: f32, reach: f32, seen: bool }
+struct Dressed { base: u32, page: u32, far: f32, reach: f32, seen: u32 }
 /// Bring the bones of a figure to the list for the graphics card.
 fn Stage.dress(mut s: Stage, m: Model, to: Mat4) {
     s.dressed.clear()
@@ -308,7 +308,7 @@ fn Stage.dress(mut s: Stage, m: Model, to: Mat4) {
         box.half = box.half.add(v3(1.0, 1.0, 1.0).mul(m.thick * size))
         let seen = s.sees(box)
         let d = Dressed { base: 0, page: 0, far: box.middle.far(s.camera.eye), reach: box.reach(), seen }
-        if seen {
+        if seen != 0 {
             // A skeleton lies on one page.
             if s.pulls.len() % PAGE_SIZE + k.n.to_u64() * 12 > PAGE * 12 { while s.pulls.len() % PAGE_SIZE != 0 { s.pulls.push(0.0) } }
             d.base = (s.pulls.len() % PAGE_SIZE / 12).to_u32()
@@ -324,7 +324,7 @@ fn Stage.dress(mut s: Stage, m: Model, to: Mat4) {
 /// Put a part with a skeleton into the scene.
 fn Stage.put_skinned(mut s: Stage, p: ModelPart, look: Look, to: Mat4, tint: u32) {
     let d = s.dressed[p.skin.to_u64()]
-    if !d.seen { return }
+    if d.seen == 0 { return }
     let first = s.records.len().to_u32()
     s.records.push(Record { part0: d.base, part1: 0, ..look.record(to, tint) })
     s.wait(p.mesh.at, look, first, 1, d.far, d.reach, d.seen, d.page)

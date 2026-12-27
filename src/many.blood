@@ -108,7 +108,7 @@ pub fn Game.copies(mut g: Game, c: Copies) {
     assert g.stage.open
     for f in c.groups {
         let seen = g.stage.sees(f.box)
-        if !seen { continue }
+        if seen == 0 { continue }
         let eye = g.stage.camera.eye
         let (middle, reach) = (f.box.middle.far(eye), f.box.reach())
         for k in 0..c.forms.len() {
@@ -193,7 +193,7 @@ pub fn Game.sprites(mut g: Game, look: Look, how: Facing, spots: [Spot3]) needs 
         let some = g.stage.records.slice_mut(first.to_u64(), (first + n).to_u64())
         some.sort_by { a, b => v3(a.xw, a.yw, a.zw).sub(eye).dot(back).cmp(v3(b.xw, b.yw, b.zw).sub(eye).dot(back)) }
     }
-    g.stage.wait(mesh.at, Look { both_sides: false, ..look }, first, n, (low + high) * 0.5, (high - low) * 0.5, true, 0)
+    g.stage.wait(mesh.at, Look { both_sides: false, ..look }, first, n, (low + high) * 0.5, (high - low) * 0.5, IN_PICTURE, 0)
 }
 /// The mesh of a picture: a square from 0 to 1. Its light is that of the ground below it.
 fn Game.square(mut g: Game) -> Mesh needs { Host } {

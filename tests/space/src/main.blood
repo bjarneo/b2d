@@ -294,6 +294,97 @@ fn figure() needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
     say("figure: ok")
 }
 
+/// The sun straight above a white floor, with half of its light from the sun and half from the sky.
+fn noon() -> b2d.Sun { b2d.Sun { way: b2d.v3(0.0, 1.0, 0.0), color: b2d.hex(0x808080), sky: b2d.hex(0x000080), ground: b2d.hex(0x000080) } }
+const LIT: u32 = 0x8080FF
+const DARK: u32 = 0x000080
+
+/// Shadows, marks on the ground, the sky, snow, sparkles, and shaders of the game.
+fn light(move set: b2d.Setup, name: str) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let g = b2d.open(b2d.Setup { title: "Space", width: 640, height: 360, background: b2d.hex(BACK), ..set })?
+    defer g.close()
+    while g.next() && g.time() < 0.3 {}
+    let floor = g.make_mesh(b2d.Shape3.plane(60.0, 60.0, 4), b2d.Look {})
+    let box = g.make_mesh(b2d.Shape3.box(2.0, 2.0, 2.0), b2d.Look { color: b2d.hex(RED) })
+    let quiet = g.make_mesh(b2d.Shape3.box(2.0, 2.0, 2.0), b2d.Look { color: b2d.hex(RED), shadow: false })
+    // It moves everything up by 3, and its colour is that of the number 5.
+    let own = g.make_shader_3d("vec3 bend(vec3 place, vec3 base, vec2 uv) { return place + vec3(0.0, base.y + 3.0, 0.0); }", "vec4 pixel(vec4 color, vec2 uv) { return vec4(value(5).rgb, here.y > 2.0 ? 1.0 : 0.0); }")?
+    let bad = try { let _ = g.make_shader_3d("", "vec4 pixel(vec4 color, vec2 uv) { return nothing; }")?; false } catch { _ => true }
+    assert bad
+    // From above, a little to the front, so that the floor below the boxes shows: 1 unit is 18 pixels.
+    let above = b2d.Camera3 { eye: b2d.v3(0.0, 20.0, 0.0), target: b2d.v3(0.0, 0.0, 0.0), up: b2d.v3(0.0, 0.0, -1.0), fov: 2.0 * std.f32.atan(0.5) }
+    for soft in [false, true] { for frame in 0..3u32 {
+        let _ = g.next()
+        g.begin_3d(above)
+        g.sun(b2d.Sun { way: b2d.v3(1.0, 1.0, 0.0), ..noon() })
+        g.shadows(b2d.Shadows { at: .Some(b2d.v3(0.0, 0.0, 0.0)), reach: 12.0, size: 512, soft })
+        g.mesh(floor, b2d.Place3 {})
+        // The sun comes from the right, so a box that is 4 above the floor throws its shadow 4 to the left.
+        g.mesh(box, b2d.Place3 { at: b2d.v3(4.0, 4.0, 0.0) })
+        g.mesh(quiet, b2d.Place3 { at: b2d.v3(4.0, 4.0, 5.0) })
+        // This box is outside of the picture, and its shadow is inside.
+        g.mesh(box, b2d.Place3 { at: b2d.v3(3.0, 12.0, -5.0), size: 0.5 })
+        g.end_3d()
+        if frame < 2 { continue }
+        let s = look(mut g, "shadow-${name}")?
+        let k = 0.7071f32
+        let lit = b2d.Color { r: 0.502 * k, g: 0.502 * k, b: 0.502 + 0.502 * k, a: 1.0 }
+        s.check(320.0, 180.0, b2d.hex(DARK), "${name}: a shadow")
+        s.check(320.0 - 30.0, 180.0 - 13.0, b2d.hex(DARK), "${name}: near its corner")
+        s.check(320.0 - 45.0, 180.0, lit, "${name}: left of it")
+        s.check(320.0, 180.0 + 24.0, lit, "${name}: below it")
+        s.check(320.0, 180.0 + 5.0 * 18.0, lit, "${name}: a box without a shadow")
+        s.check(320.0 - 9.0 * 18.0, 180.0 - 5.0 * 18.0, b2d.hex(DARK), "${name}: the shadow of a high box")
+        s.check(320.0 - 14.0 * 18.0, 180.0, lit, "${name}: outside of the map")
+        // The floor has no stripes and no dots.
+        for i in 0..60u32 { s.check(100.0 + i.to_f32() * 2.0, 40.0 + i.to_f32() * 0.5, lit, "${name}: a clean floor") }
+    } }
+    for frame in 0..3u32 {
+        let _ = g.next()
+        g.begin_3d(b2d.Camera3 { eye: b2d.v3(0.0, 0.0, 10.0), target: b2d.v3(0.0, 0.0, 0.0), fov: 2.0 * std.f32.atan(0.5), far: 100.0 })
+        g.sun(noon())
+        g.sky(b2d.Sky { top: b2d.hex(BLUE), horizon: b2d.hex(GREEN), high: 0.3, sun: 0.0 })
+        g.shader_value_3d(own, 5, 1.0, 1.0, 0.0, 0.0)
+        g.mesh_as(box, b2d.Place3 { at: b2d.v3(-4.0, 0.0, 0.0), size: 0.5 }, b2d.Look { shader: .Some(own) })
+        g.mesh(box, b2d.Place3 { at: b2d.v3(4.0, 0.0, 0.0), size: 0.5 })
+        g.snow(b2d.Snow { amount: 300, room: 8.0, color: b2d.hex(0xFFFFFF) })
+        g.end_3d()
+        if frame < 2 { continue }
+        let s = look(mut g, "sky-${name}")?
+        s.check(600.0, 200.0, b2d.hex(GREEN), "${name}: the horizon")
+        s.check(320.0 - 144.0, 180.0 - 108.0, b2d.hex(0xFFFF00), "${name}: a shader that moves and paints")
+        let top = s.at(600.0, 2.0)
+        assert top[2] > 200.0 && top[1] < 110.0
+        let white: u32 = 0
+        for i in 0..s.p.bytes.len() / 4 { if s.p.bytes[i * 4] > 200 && s.p.bytes[i * 4 + 2] > 200 { white += 1 } }
+        if white < 40 || white > 20000 { say("${name}: ${white} pixels of snow") }
+        assert white >= 40 && white <= 20000
+    }
+    // A dark mark, and grains that sparkle.
+    let sparkle = g.make_mesh(b2d.Shape3.plane(60.0, 60.0, 4), b2d.Look { color: b2d.hex(0x404040), glitter: 1.0 })
+    for frame in 0..3u32 {
+        let _ = g.next()
+        g.begin_3d(above)
+        g.sun(noon())
+        g.mesh(sparkle, b2d.Place3 {})
+        g.shade(b2d.Shade { at: b2d.v3(3.0, 0.0, 0.0), wide: 1.0, long: 4.0, way: b2d.v3(1.0, 0.0, 0.0), color: b2d.hex(0x000000) })
+        g.end_3d()
+        if frame < 2 { continue }
+        let s = look(mut g, "marks-${name}")?
+        s.check(320.0 + 54.0, 180.0, b2d.hex(0x000000), "${name}: a mark")
+        let (bright, all) = (0u32, 0u32)
+        for i in 0..s.p.bytes.len() / 4 {
+            all += 1
+            if s.p.bytes[i * 4] > 80 { bright += 1 }
+        }
+        if bright * 200 < all || bright * 5 > all { say("${name}: ${bright} of ${all} sparkle") }
+        assert bright * 200 > all && bright * 5 < all
+        let (long, wide) = (s.at(320.0 + 54.0 + 18.0, 180.0), s.at(320.0 + 54.0, 180.0 + 14.0))
+        assert long[2] + 10.0 < wide[2]
+    }
+    say("light ${name}: ok")
+}
+
 pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
     provide { b2d.Host } {
         window("deep", b2d.Setup { width: 640, height: 360, depth: true })?
@@ -308,6 +399,8 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
         changes()?
         many()?
         figure()?
+        light(b2d.Setup { depth: true, samples: 4 }, "deep")?
+        light(b2d.Setup {}, "plain")?
     }
     say("space ok")
 }

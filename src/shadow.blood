@@ -1,0 +1,179 @@
+/// Shadows: a soft mark below a thing, and the real shadow of everything near the camera.
+namespace b2d
+
+/// Real shadows from the sun, for a part of the world. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Shadows {
+    /// The middle of the part with shadows. Without it, the part lies in front of the camera.
+    at: Option<V3> = .None
+    /// How far shadows go from there to each side. A small part has sharper shadows.
+    reach: f32 = 30.0
+    /// The size of the shadow map in pixels: 512, 1024 or 2048.
+    size: u32 = 1024
+    /// Soft edges. They cost three more looks at the map for each pixel.
+    soft: bool = true
+    /// How much of the sun a shadow takes away.
+    dark: f32 = 1.0
+}
+
+/// The shadow map on the graphics card, and how the world lies in it.
+struct Map3 {
+    fbo: u32 = 0
+    texture: u32 = 0
+    size: u32 = 0
+    soft: bool = false
+    to_map: Mat4 = Mat4 { m: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+    sight: Sight = Sight { walls: [0.0; 24] }
+    numbers: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+}
+
+/// Let the sun throw shadows in this scene. Call it before the first mesh, and after `sun`.
+pub fn Game.shadows(mut g: Game, how: Shadows) {
+    assert g.stage.open && g.stage.orders.len() == 0 && how.reach > 0.0 && how.size >= 16 && how.size <= 8192
+    g.stage.shadows = .Some(how)
+    g.stage.map.soft = how.soft
+    let c = g.stage.camera
+    let middle = how.at ?? c.eye.plus(c.target.sub(c.eye).unit(), how.reach * 0.8)
+    let (to_map, clip) = sun_matrix(g.stage.sun.way, middle, how.reach, how.size)
+    g.stage.map.to_map = to_map
+    g.stage.map.sight = clip.sight()
+    let texel = how.reach * 2.0 / how.size.to_f32()
+    g.stage.map.numbers = [std.f32.min(std.f32.max(how.dark, 0.0), 1.0), 1.0 / how.size.to_f32(), texel * 1.5, 0.0]
+}
+/// The matrix from the world to the shadow map, from 0 to 1 on each side, and the same from -1 to 1.
+/// The map moves in steps of whole pixels. Without that, the edges of all shadows would swim when the camera moves.
+fn sun_matrix(way: V3, middle: V3, reach: f32, size: u32) -> (Mat4, Mat4) {
+    let z = way.unit()
+    let x = (if std.f32.abs(z.y) > 0.99 { v3(1.0, 0.0, 0.0) } else { UP.cross(z) }).unit()
+    let y = z.cross(x)
+    let texel = reach * 2.0 / size.to_f32()
+    let u = std.f32.floor(x.dot(middle) / texel + 0.5) * texel
+    let v = std.f32.floor(y.dot(middle) / texel + 0.5) * texel
+    // From the side of the sun to below the ground, also on a steep slope.
+    let deep = reach * 1.5 + 30.0
+    let k = 1.0 / reach
+    let clip = Mat4 { m: [x.x * k, y.x * k, -z.x / deep, 0.0, x.y * k, y.y * k, -z.y / deep, 0.0, x.z * k, y.z * k, -z.z / deep, 0.0, -u * k, -v * k, z.dot(middle) / deep, 1.0] }
+    let half = Mat4 { m: [0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.5, 0.5, 0.5, 1.0] }
+    (clip.then(half), clip)
+}
+
+/// Draw everything that throws a shadow into the shadow map.
+fn Game.draw_map(mut g: Game) needs { Host } {
+    let .Some(how) = g.stage.shadows else { return }
+    if g.stage.map.size != how.size { g.make_map(how.size) }
+    if g.clipped { Gl.disable(0x0C11) }
+    // Nothing is in the picture yet, so the chip can forget it and start again after the map.
+    let window = g.target.fbo == 0
+    let fresh = g.stage.wiped_at == g.s.draws && g.stage.draws == 0 && !g.clipped
+    if fresh { Gl.forget(0x8D40, if g.stage.clean { 2 } else { 1 }, if window { [0x1800u32, 0x1801] } else { [0x8CE0, 0x8D00] }) }
+    Gl.bind_fbo(0x8D40, g.stage.map.fbo)
+    Gl.viewport(0, 0, how.size.to_i32(), how.size.to_i32())
+    Gl.disable(0x0BE2)
+    Gl.enable(DEPTH_TEST)
+    Gl.depth_func(0x0203)
+    Gl.clear(0x100)
+    Gl.enable(CULL)
+    // Push the shadows a little into the things that throw them, so that a surface does not throw one on itself.
+    Gl.enable(LIFT)
+    Gl.lift(1.5, 3.0)
+    g.stage.know_nothing()
+    for i in 0..g.stage.casts.len() { g.draw_bunch(g.stage.casts[i], 0) }
+    Gl.disable(LIFT)
+    Gl.disable(CULL)
+    Gl.disable(DEPTH_TEST)
+    Gl.enable(0x0BE2)
+    Gl.unit(TEXTURE_0 + 18)
+    Gl.bind_texture(TEXTURE, g.stage.map.texture)
+    Gl.bind_fbo(0x8D40, g.target.fbo)
+    Gl.viewport(0, 0, g.target.w, g.target.h)
+    Gl.use_program(g.program)
+    Gl.bind_vao(g.s.vao)
+    if fresh {
+        let c = g.stage.wiped
+        Gl.clear_color(c.r * c.a, c.g * c.a, c.b * c.a, c.a)
+        Gl.clear(if g.stage.clean { 0x4100 } else { 0x4000 })
+    }
+    if g.clipped { Gl.enable(0x0C11) }
+}
+fn Game.make_map(mut g: Game, size: u32) needs { Host } {
+    if g.stage.map.size != 0 {
+        Gl.delete_fbos(1, [g.stage.map.fbo])
+        Gl.delete_textures(1, [g.stage.map.texture])
+    }
+    g.stage.map.size = size
+    Gl.new_textures(1, mut g.stage.map.texture)
+    edit_texture(g.stage.map.texture)
+    Gl.tex_storage(TEXTURE, 1, 0x81A5, size.to_i32(), size.to_i32())
+    // The chip compares the depth itself, and mixes the four answers around a point.
+    Gl.tex_param(TEXTURE, 0x884C, 0x884E)
+    Gl.tex_param(TEXTURE, 0x884D, 0x0203)
+    Gl.tex_param(TEXTURE, 0x2801, 0x2601)
+    Gl.tex_param(TEXTURE, 0x2800, 0x2601)
+    Gl.tex_param(TEXTURE, 0x2802, 0x812F)
+    Gl.tex_param(TEXTURE, 0x2803, 0x812F)
+    Gl.new_fbos(1, mut g.stage.map.fbo)
+    Gl.bind_fbo(0x8D40, g.stage.map.fbo)
+    Gl.fbo_tex(0x8D40, 0x8D00, TEXTURE, g.stage.map.texture, 0)
+    Gl.draw_buffers(1, [0])
+    Gl.bind_fbo(0x8D40, g.target.fbo)
+}
+
+/// A soft dark mark on the ground, such as the shadow below a figure. It costs almost nothing.
+@derive(Copy)
+pub struct Shade {
+    /// The point on the ground.
+    at: V3
+    /// The direction that stands on the ground there: `heights.normal(x, z)`.
+    normal: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// How wide it is, and how long.
+    wide: f32 = 1.0
+    long: f32 = 1.0
+    /// The direction of its long side.
+    way: V3 = V3 { x: 0.0, y: 0.0, z: 1.0 }
+    color: Color = Color { r: 0.10, g: 0.14, b: 0.26, a: 0.55 }
+}
+/// Draw a soft dark mark on the ground. All marks of a scene are one draw.
+pub fn Game.shade(mut g: Game, s: Shade) needs { Host } {
+    assert g.stage.open
+    let mesh = g.square()
+    let dot = g.soft_dot()
+    let z = s.normal.unit()
+    let x = s.way.cross(z)
+    x = if x.len() < 0.001 { z.cross(v3(1.0, 0.0, 0.0)) } else { x }.unit()
+    let y = z.cross(x)
+    let (a, b) = (x.mul(s.wide), y.mul(s.long))
+    let at = s.at.plus(a, -0.5).plus(b, -0.5).plus(z, 0.02)
+    g.stage.put(mesh.at, Mat4 { m: [a.x, a.y, a.z, 0.0, b.x, b.y, b.z, 0.0, z.x, z.y, z.z, 0.0, at.x, at.y, at.z, 1.0] }, WHITE, Look { image: .Some(dot), color: s.color, cover: .Clear, on_ground: true, glow: 1.0, shadow: false }, true)
+}
+/// A white dot with a soft edge, for `sprites`: sparks, glow, snow.
+pub fn Game.soft_dot(mut g: Game) -> Image needs { Host } {
+    if g.stage.dot is .Some(i) { return i }
+    let pixels: Vec<u8> = Vec.with_capacity(64 * 64 * 4)
+    for y in 0..64u32 { for x in 0..64u32 {
+        let (u, v) = ((x.to_f32() - 31.5) / 31.0, (y.to_f32() - 31.5) / 31.0)
+        let k = std.f32.max(1.0 - u * u - v * v, 0.0)
+        for _ in 0..3u32 { pixels.push(255) }
+        pixels.push((k * k * (3.0 - 2.0 * k) * 255.0 + 0.5).to_u8())
+    } }
+    let i = g.make_texture(64, 64, move pixels, Coat { repeat: false, slant: 1.0 }).anchored(0.5, 0.5)
+    g.stage.dot = .Some(i)
+    i
+}
+
+test "the sun looks at a part of the world" {
+    let way = v3(0.5, 0.8, 0.2)
+    let (m, clip) = sun_matrix(way, v3(100.0, 20.0, -50.0), 30.0, 1024)
+    // The middle of the part is in the middle of the map, up to half of a pixel.
+    let p = m.point(v3(100.0, 20.0, -50.0))
+    assert std.f32.abs(p.x - 0.5) < 0.0006 && std.f32.abs(p.y - 0.5) < 0.0006 && close(p.z, 0.5)
+    // A step to the sun changes only the depth, and near the sun it is less.
+    let q = m.point(v3(100.0, 20.0, -50.0).plus(way.unit(), 10.0))
+    assert close(q.x, p.x) && close(q.y, p.y) && q.z < p.z
+    let s = clip.sight()
+    assert s.has(Box3 { middle: v3(100.0, 20.0, -50.0), half: v3(1.0, 1.0, 1.0) }) && !s.has(Box3 { middle: v3(150.0, 20.0, -50.0), half: v3(1.0, 1.0, 1.0) })
+    // When the camera moves, a point of the world stays at the same place in its pixel.
+    let (n, _) = sun_matrix(way, v3(100.37, 20.0, -50.81), 30.0, 1024)
+    let (a, b) = (m.point(v3(90.0, 21.0, -45.0)), n.point(v3(90.0, 21.0, -45.0)))
+    let steps = (a.x - b.x) * 1024.0
+    assert std.f32.abs(steps - std.f32.floor(steps + 0.5)) < 0.02
+}

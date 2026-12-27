@@ -348,7 +348,7 @@ fn Game.begin(mut g: Game) needs { Host } {
     g.no_shader()
     let c = g.set.background
     Gl.clear_color(c.r * c.a, c.g * c.a, c.b * c.a, c.a)
-    Gl.clear(g.stage.wipe())
+    Gl.clear(g.stage.wipe(c, g.s.draws))
     g.m = g.base
     g.stack.clear()
     g.type.next_frame()

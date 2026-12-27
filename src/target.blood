@@ -65,7 +65,7 @@ pub fn Game.clear(mut g: Game, c: Color) needs { Host } {
     assert !g.s.keeping
     g.s.submit()
     Gl.clear_color(c.r * c.a, c.g * c.a, c.b * c.a, c.a)
-    Gl.clear(if g.clipped { 0x4000 } else { g.stage.wipe() })
+    Gl.clear(if g.clipped { 0x4000 } else { g.stage.wipe(c, g.s.draws) })
 }
 
 /// Only draw inside this rectangle from now on. It follows the transform, but it does not turn.

@@ -71,9 +71,9 @@ void b2d_say(const char *text, unsigned long n) { SDL_Log("b2d: %.*s", (int)n, t
 /* B2D_CHECK=1 lets the driver look for mistakes in the calls of b2d, and shows them. This is slow. */
 int b2d_check(void) { const char *s = SDL_getenv("B2D_CHECK"); return s && *s && *s != '0'; }
 static void SDLCALL told(GLenum from, GLenum kind, unsigned id, GLenum hard, int n, const char *text, const void *user) {
-	(void)from; (void)id; (void)hard; (void)user;
-	/* GL_DEBUG_TYPE_ERROR and UNDEFINED_BEHAVIOR. */
-	if (kind == 0x824C || kind == 0x824E) SDL_Log("b2d: OpenGL has a mistake: %.*s", n, text);
+	(void)id; (void)hard; (void)user;
+	/* GL_DEBUG_TYPE_ERROR and UNDEFINED_BEHAVIOR. b2d itself tells about a mistake in a shader. */
+	if (from != 0x8248 && (kind == 0x824C || kind == 0x824E)) SDL_Log("b2d: OpenGL has a mistake: %.*s", n, text);
 }
 void b2d_check_start(void) {
 	typedef void (SDLCALL *Tell)(void (SDLCALL *)(GLenum, GLenum, unsigned, GLenum, int, const char *, const void *), const void *);

@@ -29,10 +29,16 @@ const WITH_MAP: u32 = 8192
 const WITH_SOFT_MAP: u32 = 16384
 /// Only the depth, for the shadow map.
 const ONLY_DEPTH: u32 = 32768
+/// Snow that falls everywhere around the camera. The vertex shader moves it.
+const WITH_FLAKES: u32 = 512
+const WITH_SKY: u32 = 65536
+const WITHOUT_FOG: u32 = 131072
+/// The shader of the game is in the bits from here on.
+const OWN_AT: u32 = 20
 
 /// The names of these bits in the text of the shaders.
-const NAMES3: [(u32, str); 14] = [
-    (1, "BONES"), (2, "IMAGE"), (4, "HOLES"), (8, "ADD"), (16, "CLEAR"), (32, "FINE"), (64, "GLITTER"), (128, "BACK")
+const NAMES3: [(u32, str); 16] = [
+    (1, "BONES"), (2, "IMAGE"), (4, "HOLES"), (8, "ADD"), (16, "CLEAR"), (32, "FINE"), (64, "GLITTER"), (128, "BACK"), (512, "FLAKES"), (65536, "SKY")
     (1024, "FOG"), (2048, "MIST"), (4096, "LAMPS"), (8192, "MAP"), (16384, "SOFT_MAP"), (32768, "ONLY_DEPTH")
 ]
 
@@ -46,9 +52,9 @@ const SCENE3: str = "layout(std140, binding = 2) uniform Scene {
     highp vec4 ground_light;
     highp vec4 rim_light;
     highp vec4 fog_color;
-    highp vec4 fog;         // Where it starts, 1 / its length, and how thick it gets.
+    highp vec4 fog;         // Where it starts, 1 / its length, how thick it gets. Then how large a pixel is 1 unit away.
     highp vec4 mist;        // Where it ends above, 1 / its height, 1 / how deep it is.
-    highp vec4 right;       // The sides of the camera.
+    highp vec4 right;       // The sides of the camera. The last number is -1 when the picture is upside down.
     highp vec4 top;
     highp vec4 lamp_at[4];  // The place, and 1 / its reach, squared.
     highp vec4 lamp_light[4];
@@ -126,6 +132,29 @@ out mediump float in_mist;
 #elif defined(HOLES)
 out highp vec2 uv;
 #endif
+#ifdef SKY
+void main() {
+    // One triangle over the whole picture. The rows of its record are the way to the right edge, to the top edge and to the middle.
+    at = i_x.xyz * v_at.x + i_y.xyz * v_at.y + i_z.xyz;
+    uv = vec2(i_x.w, i_y.w);
+    tone = i_color;
+    normal = i_look.rgb;
+    look_of = i_look;
+    gl_Position = vec4(v_at.x, v_at.y * right.w, 1.0, 1.0);
+}
+#elif defined(FLAKES)
+void main() {
+    // The box of flakes goes with the camera, and a flake that leaves it on one side comes back on the other one.
+    vec3 near = (fract(v_at + i_x.xyz) - 0.5) * i_x.w + i_y.xyz;
+    vec3 place = eye.xyz + near;
+    vec3 side = normalize(cross(i_z.xyz, near)) * i_y.w;
+    place += i_z.xyz * (v_uv.y - 0.5) + side * (v_uv.x - 0.5);
+    uv = v_uv;
+    float far = length(near) / i_x.w;
+    tone = vec4(i_color.rgb * i_color.a, i_color.a) * (clamp(far * 12.0 - 0.6, 0.0, 1.0) * clamp(5.0 - far * 6.0, 0.0, 1.0));
+    gl_Position = to_screen * vec4(place, 1.0);
+}
+#else
 void main() {
     vec4 p = vec4(v_at, 1.0);
     vec3 n = v_normal.xyz;
@@ -142,7 +171,7 @@ void main() {
     n /= max(i_x.xyz * i_x.xyz + i_y.xyz * i_y.xyz + i_z.xyz * i_z.xyz, vec3(1e-12));
     n = normalize(vec3(dot(i_x.xyz, n), dot(i_y.xyz, n), dot(i_z.xyz, n)));
 #ifdef BEND
-    place = bend(place);
+    place = bend(place, vec3(i_x.w, i_y.w, i_z.w), v_uv);
 #endif
 #if !defined(ONLY_DEPTH) || defined(HOLES)
 #ifdef BONES
@@ -182,8 +211,15 @@ void main() {
     in_mist = (mist.x - place.y) * mist.y;
 #endif
 #endif
+#ifdef ONLY_DEPTH
+    vec3 on_map = (to_map * vec4(place, 1.0)).xyz * 2.0 - 1.0;
+    // Something above the map still throws its shadow.
+    gl_Position = vec4(on_map.xy, max(on_map.z, -1.0), 1.0);
+#else
     gl_Position = to_screen * vec4(place, 1.0);
+#endif
 }
+#endif
 "
 
 const PIXEL3: str = "
@@ -235,17 +271,30 @@ layout(location = 0) out mediump vec4 result;
 layout(binding = 19) uniform mediump sampler2D b2d_grain;
 // Grains of snow that throw the sun back. Each grain has its own direction, so another one shines when the camera moves.
 mediump float b2d_glitter(highp float far, vec3 to_eye) {
-    // The grains keep their size in the picture: far away, one of them stands for many.
-    highp float k = exp2(floor(log2(max(far, 1.0) * 0.35)));
-    mediump vec3 g = texture(b2d_grain, at.xz * (0.45 / k)).rgb * 2.0 - 1.0;
+    // The grains keep their size in the picture: far away, one of them stands for many. The texture has 128 grains on each side.
+    highp float k = exp2(ceil(log2(max(far, 1.0) * fog.w * 128.0)));
+    mediump vec3 g = texture(b2d_grain, at.xz / k).rgb * 2.0 - 1.0;
     mediump float s = max(dot(g, normalize(sun_way.xyz + to_eye)), 0.0);
-    s *= s; s *= s; s *= s;
-    return min(s * s * 6.0, 1.0) * clamp(1.3 - far * 0.008, 0.0, 1.0);
+    s *= s; s *= s; s *= s; s *= s; s *= s;
+    return min(s * s * 3.0, 1.0) * clamp(1.2 - far * 0.012, 0.0, 1.0);
 }
 #endif
-#ifdef OWN
+#ifdef OWN_PIXEL
 vec4 b2d_own(vec4 c);
 #endif
+#ifdef SKY
+void main() {
+    vec3 way = normalize(at);
+    // The colour goes from the horizon to the top, quickly at first.
+    float h = clamp(way.y * uv.x, 0.0, 1.0);
+    vec3 c = mix(tone.rgb, normal, h * (2.0 - h));
+    float s = max(dot(way, sun_way.xyz), 0.0), glow = s * s;
+    glow *= glow; glow *= glow;
+    float wide = glow * glow; wide *= wide;
+    c += sun_light.rgb * ((glow * 0.12 + wide * 0.22 + smoothstep(0.99955, 0.9998, s)) * uv.y);
+    result = vec4(c, 1.0);
+}
+#else
 void main() {
     mediump vec4 c = vec4(1.0);
 #ifdef IMAGE
@@ -279,7 +328,7 @@ void main() {
 #ifdef GLITTER
     c.rgb += sun_light.rgb * (b2d_glitter(far, to_eye) * look_of.w * sun_here);
 #endif
-#ifdef OWN
+#ifdef OWN_PIXEL
     c = b2d_own(c);
 #endif
 #ifdef FOG
@@ -303,4 +352,29 @@ void main() {
 #endif
 }
 #endif
+#endif
+"
+
+/// What the shader of a game can use, in both of its parts.
+const OWN3: str = "
+#define OWN
+layout(location = 32) uniform highp vec4 b2d_values[32];
+#define value(i) b2d_values[i]
+#define seconds eye.w
+#define camera eye.xyz
+"
+/// What only the part for the pixels can use.
+const OWN_PIXEL3: str = "
+#define here at
+#define facing normalize(normal)
+#ifdef IMAGE
+vec4 look(vec2 uv) { vec4 c = texture(b2d_image, uv); return c.a > 0.0 ? vec4(c.rgb / c.a, c.a) : vec4(0.0); }
+#endif
+#line 1
+"
+const OWN_PIXEL3_END: str = "
+vec4 b2d_own(vec4 c) {
+    c = pixel(c.a > 0.0 ? vec4(c.rgb / c.a, c.a) : vec4(0.0), uv);
+    return vec4(c.rgb * c.a, c.a);
+}
 "

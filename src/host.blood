@@ -72,6 +72,7 @@ pub shareable extern service Gl {
     fn fbo_depth(t: u32, a: u32, kind: u32, id: u32) = "glFramebufferRenderbuffer"
     fn fbo_info(t: u32, a: u32, what: u32, mut v: i32) = "glGetFramebufferAttachmentParameteriv"
     fn forget(t: u32, n: i32, @ptr what: [u32]) = "glInvalidateFramebuffer"
+    fn draw_buffers(n: i32, @ptr what: [u32]) = "glDrawBuffers"
     fn depth_mask(on: bool) = "glDepthMask"
     fn depth_func(how: u32) = "glDepthFunc"
     fn front(way: u32) = "glFrontFace"

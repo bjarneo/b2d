@@ -1,0 +1,143 @@
+/// The sky, falling snow, and shaders of the game for meshes.
+namespace b2d
+
+/// A sky behind a scene. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Sky {
+    /// The colour above you.
+    top: Color = Color { r: 0.16, g: 0.38, b: 0.72, a: 1.0 }
+    /// The colour at the horizon and below it. Use the colour of the fog.
+    horizon: Color = Color { r: 0.75, g: 0.82, b: 0.9, a: 1.0 }
+    /// How high the colour of the horizon goes: 1 is up to the top.
+    high: f32 = 0.6
+    /// How bright the sun and the light around it are. 0 is no sun.
+    sun: f32 = 1.0
+}
+/// Draw a sky. It is behind everything in the scene, and it costs only the pixels that nothing else covers.
+pub fn Game.sky(mut g: Game, s: Sky) needs { Host } {
+    assert g.stage.open
+    if g.stage.whole is .None {
+        let t = Shape3 {}
+        for (x, y) in [(-1.0f32, -1.0f32), (3.0, -1.0), (-1.0, 3.0)] { let _ = t.point(corner(v3(x, y, 0.0), UP, 0.0, 0.0, WHITE)) }
+        t.face(0, 1, 2)
+        g.stage.whole = .Some(g.make_mesh(t, Look {}))
+    }
+    let .Some(mesh) = g.stage.whole else { return }
+    let c = g.stage.camera
+    let q = Turn.facing(c.eye.sub(c.target), c.up)
+    let (_, _, w, h, tall) = g.view_3d()
+    let k = std.f32.tan(c.fov * 0.5)
+    let (x, y, z) = (q.apply(V3 { x: 1.0 }).mul(k * w.to_f32() / tall), q.apply(UP).mul(k * h.to_f32() / tall), q.apply(V3 { z: -1.0 }))
+    let first = g.stage.records.len().to_u32()
+    g.stage.records.push(Record { xx: x.x, xy: x.y, xz: x.z, xw: 1.0 / std.f32.max(s.high, 0.01), yx: y.x, yy: y.y, yz: y.z, yw: s.sun, zx: z.x, zy: z.y, zz: z.z, zw: 0.0, color: pack(s.horizon), look: pack(s.top), part0: 0, part1: 0 })
+    g.stage.orders.push(Order { state: WITH_SKY, image: 0, mesh: mesh.at, first, n: 1, far: 1.0e30, seen: IN_PICTURE, page: 0 })
+}
+
+/// Snow or rain that falls everywhere around the camera. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Snow {
+    /// How many flakes are around the camera.
+    amount: u32 = 800
+    /// They fill a box of this size, which goes with the camera.
+    room: f32 = 24.0
+    /// The size of a flake.
+    size: f32 = 0.06
+    /// Where they move in one second.
+    fall: V3 = V3 { x: 0.6, y: -1.6, z: 0.3 }
+    /// How the camera moves in one second. Flakes become lines when it is quick.
+    speed: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    color: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.9 }
+}
+/// Let it snow. All flakes are one draw, and the graphics card moves them.
+pub fn Game.snow(mut g: Game, s: Snow) needs { Host } {
+    assert g.stage.open && s.amount <= 16000 && s.room > 0.0
+    if s.amount == 0 { return }
+    let mesh: Option<Mesh> = .None
+    for k in g.stage.snows {
+        let (n, m) = k
+        if n == s.amount { mesh = .Some(m) }
+    }
+    if mesh is .None {
+        let r = Random.new(77)
+        let t = Shape3 {}
+        for _ in 0..s.amount {
+            let at = v3(r.range(0.0, 1.0), r.range(0.0, 1.0), r.range(0.0, 1.0))
+            let first = t.points.len().to_u32()
+            for (u, v) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] { let _ = t.point(corner(at, UP, u, v, WHITE)) }
+            t.face(first, first + 1, first + 2)
+            t.face(first, first + 2, first + 3)
+        }
+        let m = g.make_mesh(t, Look {})
+        g.stage.snows.push((s.amount, m))
+        mesh = .Some(m)
+    }
+    let .Some(m) = mesh else { return }
+    let i = g.stage.snow_at
+    g.stage.snow_at += 1
+    if g.stage.drifts.len() <= i { g.stage.drifts.push(V3 {}) }
+    // The way that it has moved stays small, so that no digits get lost after an hour.
+    let d = g.stage.drifts[i].plus(s.fall, g.dt)
+    let wrap = v3(d.x - std.f32.floor(d.x / s.room) * s.room, d.y - std.f32.floor(d.y / s.room) * s.room, d.z - std.f32.floor(d.z / s.room) * s.room)
+    g.stage.drifts[i] = wrap
+    let c = g.stage.camera
+    let way = c.target.sub(c.eye).unit()
+    let middle = way.mul(s.room * 0.35)
+    let from = wrap.sub(c.eye).sub(middle).mul(1.0 / s.room)
+    // A flake moves against the camera while the picture is open: a sixtieth of a second.
+    let line = s.fall.sub(s.speed).mul(1.0 / 60.0)
+    if line.len() < s.size { line = Turn.facing(way.mul(-1.0), c.up).apply(UP).mul(s.size) }
+    let first = g.stage.records.len().to_u32()
+    let look = Look { image: .Some(g.soft_dot()), color: s.color, cover: .Clear, fog: false }
+    g.stage.records.push(Record { xx: from.x - std.f32.floor(from.x), xy: from.y - std.f32.floor(from.y), xz: from.z - std.f32.floor(from.z), xw: s.room, yx: middle.x, yy: middle.y, yz: middle.z, yw: s.size, zx: line.x, zy: line.y, zz: line.z, zw: 0.0, ..look.record(Mat4.none(), WHITE) })
+    let image = g.soft_dot().t.id
+    // It is the nearest thing in the picture.
+    g.stage.orders.push(Order { state: look.state() | WITH_FLAKES | WITH_BACK, image, mesh: m.at, first, n: 1, far: 0.0, seen: IN_PICTURE, page: 0 })
+}
+
+/// A shader of the game for meshes. Put it into a `Look`.
+@derive(Copy, Eq)
+pub struct Shader3 { priv at: u32 }
+/// Its two parts, and the numbers that the game sets.
+struct Own3 { bend: str, pixel: str, values: [f32; 128], version: u32 }
+
+/// Make a shader for meshes from GLSL. It has two parts, and an empty text leaves a part out.
+///
+/// `vec3 bend(vec3 place, vec3 base, vec2 uv)` moves the corners: `place` is a corner in the world, and `base` is where the mesh stands. Use it for flags and trees in the wind.
+///
+/// `vec4 pixel(vec4 color, vec2 uv)` returns the colour of a pixel. It gets the colour with light and shadow, and fog comes after it.
+/// This part can use `here`, the place in the world, `facing`, the direction of the surface, and `look(uv)`, which reads the image.
+///
+/// Both can use `value(0)` to `value(31)`, the numbers that the game sets, `seconds` and `camera`.
+pub fn Game.make_shader_3d(mut g: Game, bend: str, pixel: str) -> Shader3 needs { Host } fails { Error } {
+    g.start_3d()
+    // Look for mistakes now, and not in the first scene.
+    let id = make_program_3d(WITH_IMAGE, g.s.es, bend, pixel)?
+    Gl.delete_program(id)
+    g.stage.shaders.push(Own3 { bend: bend.clone(), pixel: pixel.clone(), values: [0.0; 128], version: 1 })
+    Shader3 { at: (g.stage.shaders.len() - 1).to_u32() }
+}
+/// Give a shader for meshes four numbers, which it reads as `value(i)`. All meshes of a scene see the last numbers before `end_3d`.
+pub fn Game.shader_value_3d(mut g: Game, s: Shader3, i: u32, x: f32, y: f32, z: f32, w: f32) {
+    assert i < 32
+    let k = s.at.to_u64()
+    let at = i.to_u64() * 4
+    let v = [x, y, z, w]
+    for n in 0..4u64 { g.stage.shaders[k].values[at + n] = v[n] }
+    g.stage.shaders[k].version += 1
+}
+
+/// Grains of snow: each pixel of this texture is a direction that throws the light back.
+fn Game.make_grain(mut g: Game) needs { Host } {
+    let r = Random.new(1234)
+    let pixels: Vec<u8> = Vec.with_capacity(128 * 128 * 4)
+    for _ in 0..128 * 128u32 {
+        let (turn, up) = (r.range(0.0, TAU), r.range(0.1, 1.0))
+        let (s, c) = sin_cos(turn)
+        let side = std.f32.sqrt(1.0 - up * up)
+        for v in [c * side, up, s * side, 1.0] { pixels.push((v * 127.5 + 127.5).to_u8()) }
+    }
+    let i = g.make_texture(128, 128, move pixels, Coat { sharp: true, slant: 1.0 })
+    // Each grain stays a grain, also where it is smaller than a pixel.
+    Gl.tex_param(TEXTURE, 0x2801, 0x2600)
+    g.stage.grain = i.t.id
+}
