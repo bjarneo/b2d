@@ -78,7 +78,7 @@ while g.next() {
 
 A body that lies still sleeps and costs almost nothing. It wakes when something touches it.
 
-`World3.open_wide(gravity, 4)` uses four cores. It helps from about 500 moving bodies or 50 walkers on.
+`World3.open_wide(gravity, 4)` uses four cores. It helps when hundreds of bodies move: see the numbers [below](#how-quick-it-is). Take fewer cores than the computer has. With all of them, a step sometimes waits for another program: in our tests, one step in some hundreds then took 21 ms.
 
 ## Move a body
 
@@ -225,9 +225,19 @@ Use `tick` in place of `step` when the count of steps must be exact.
 
 ## How quick it is
 
-In milliseconds for one step of 1/60 second, on the processor of a desktop computer:
+In milliseconds for one step of 1/60 second, on a Ryzen 5 2600X from 2018:
 
-TABLE
+| World | 1 core | 4 cores |
+|---|---|---|
+| A pyramid of 820 boxes that never sleeps | 0.98 | 0.38 |
+| 5,000 boxes fall on a pile | 4.33 | 2.03 |
+| 10,000 bodies lie still and 1,000 balls jump between them | 0.47 | 0.32 |
+| 96 walkers on ground | 0.23 | 0.12 |
+| 96 walkers on blocks | 0.07 | 0.05 |
+| 10,000 long rays over ground | 2.87 | 0.81 |
+| 10,000 long rays over blocks | 16.68 | 4.84 |
+
+The first three and the walkers are the middle one of 240 to 600 steps. The places of 5,000 bodies in one call take 0.03 ms. To change 10,000 blocks takes 0.7 ms.
 
 To measure your computer, run `blood run bench.solid3.main --release`.
 
