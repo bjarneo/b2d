@@ -1,0 +1,838 @@
+/// One connection between two programs. It makes packets from messages, and messages from packets. It knows nothing of
+/// sockets: it gets bytes and times, and gives bytes back.
+namespace b2d
+
+/// The most bytes in one packet. A network that puts packets into others, as a VPN does, also has room for so many.
+const PACKET: u64 = 1200
+/// Safe messages go in pieces of at most this many bytes, and at most `FLIGHT` of them are on the way.
+const PIECE: u64 = 1100
+const FLIGHT: u64 = 256
+/// A quick message that is larger than a packet goes in parts.
+const PARTS: u64 = 32
+
+/// What starts each part of a packet.
+const F_ACK: u8 = 1
+const F_ASK_TIME: u8 = 2
+const F_SAY_TIME: u8 = 3
+const F_BYE: u8 = 4
+const F_PIECE: u8 = 5
+const F_QUICK: u8 = 6
+const F_PART: u8 = 7
+const F_PINGS: u8 = 8
+
+/// The first byte of a packet between two who know each other, and of a letter between strangers.
+const FRIEND: u8 = 0xB3
+
+/// A piece of the safe bytes that is on the way: its place in the row of all bytes, when it left, and how often.
+@derive(Copy)
+struct Chunk { at: u64, len: u64, sent: f64, times: u32, there: bool }
+
+/// Packets that wait to go: all their bytes, and where each one goes.
+struct Outbox { bytes: std.bytes.Bytes, list: Vec<RawSlip> }
+fn Outbox.new() -> Outbox { Outbox { bytes: std.bytes.Bytes.new(), list: [] } }
+fn Outbox.clear(mut o: Outbox) {
+    o.bytes.clear()
+    o.list.clear()
+}
+
+/// What came: a message, or news about a player. The bytes of all messages lie behind each other.
+@derive(Copy)
+struct Heard { what: What, from: u32, route: u8, safe: bool, why: Why, at: u64, len: u64, sent: f64 }
+/// `Raw` waits for the host to look where it goes. `Gone` was not for the game.
+@derive(Copy, Eq)
+enum What { Raw, Gone, Message, Ready, Joined, Left, Refused, Ended, NewHost }
+/// `full` is true when the game leaves too much here: more than `most` bytes, or more than `BOX_LIST` messages.
+struct Inbox { bytes: std.bytes.Bytes, list: Vec<Heard>, next: u64, most: u64, full: bool }
+const BOX_LIST: u64 = 65536
+
+/// The numbers of one connection.
+struct Link {
+    on: bool
+    ip: u32
+    port: u32
+    /// The number that the other side made for this try to join.
+    nonce: u64
+    key: u64
+    key_too: u64
+    /// Which of the two sides this is. Each side has its own seal, so nobody can send a packet back to its maker.
+    side: u64
+    heard: f64
+    spoke: f64
+    /// The number of the next packet, of the newest that came, and a bit for each of the 64 up to that.
+    sent: u32
+    got: u32
+    stamp: u16
+    seen: u64
+    /// How many packets came in this second, and how many it should have been.
+    count_at: f64
+    count_from: u32
+    count: u32
+    /// The part of the packets that got lost on the way here, and on the way there.
+    loss: f32
+    loss_there: f32
+    /// Safe messages on their way out. `wait` has the bytes from `gone` on. Those from `cut` on are in no piece yet.
+    wait: std.bytes.Bytes
+    gone: u64
+    cut: u64
+    pieces: Vec<Chunk>
+    first: u32
+    next: u32
+    flying: u32
+    /// When the newest packet left that arrived there. A piece that left before that is lost, if it is not there too.
+    there_at: f64
+    /// How long a piece takes to be confirmed, how much that changes, and the shortest time.
+    turn: f64
+    sway: f64
+    least: f64
+    /// The time between two frames of this program: a place that gets free waits so long for the next piece.
+    beat: f64
+    /// How many pieces can be on the way, from how many arrived in a second.
+    room: f64
+    round_at: f64
+    round_n: u32
+    full: bool
+    rates: [f64; 8]
+    rate_at: u64
+    /// For how many turns it did not get quicker.
+    flat: u32
+    /// Safe messages on their way in: the next piece, and those that came too early.
+    want: u32
+    early: Vec<std.bytes.Bytes>
+    early_n: u32
+    owe: bool
+    /// The message that is not complete: how many bytes it needs, and how far the number for that is.
+    need: u64
+    need_shift: u32
+    msg: std.bytes.Bytes
+    /// Quick messages that wait for the next packet.
+    quick: std.bytes.Bytes
+    part_out: u8
+    /// The large quick message that comes in parts.
+    part_id: u8
+    part_got: u32
+    part_many: u32
+    part_len: u64
+    parts: std.bytes.Bytes
+    /// The question for the time that waits for an answer.
+    asked: u64
+    asked_at: f64
+    ask_next: f64
+    asks: u32
+    /// What the answer said: when the question left and came, and when the answer left and came.
+    told: bool
+    told_t: [f64; 4]
+    ping: f32
+    /// The other side said that this is the end.
+    bye: Option<Why>
+    /// What happens to the game after that.
+    after: u32
+    /// It sent what no b2d sends.
+    broken: bool
+    /// How many of the waiting bytes come from other players, at most, and how many bytes this player gave to others while much waits.
+    others: u64
+    gave: u64
+    /// When the other side confirmed something, or had nothing to confirm.
+    moved_at: f64
+    /// Take no safe messages now: too much waits. The other side sends them again.
+    hold: bool
+    /// For `Net.traffic`.
+    in_bytes: u64
+    out_bytes: u64
+    in_packets: u64
+    out_packets: u64
+    again: u64
+}
+
+fn Link.new() -> Link {
+    Link {
+        on: false, ip: 0, port: 0, nonce: 0, key: 0, key_too: 0, side: 0, heard: 0.0, spoke: 0.0, sent: 1, got: 0, stamp: 0, seen: 0, count_at: 0.0, count_from: 0, count: 0, loss: 0.0, loss_there: 0.0
+        wait: std.bytes.Bytes.new(), gone: 0, cut: 0, pieces: [], first: 0, next: 0, flying: 0, there_at: 0.0, turn: 0.1, sway: 0.05, least: 0.0, beat: 0.016
+        room: 32.0, round_at: 0.0, round_n: 0, full: false, rates: [0.0; 8], rate_at: 0, flat: 0, want: 0, early: [], early_n: 0, owe: false, need: 0, need_shift: 0, msg: std.bytes.Bytes.new()
+        quick: std.bytes.Bytes.new(), part_out: 0, part_id: 0, part_got: 0, part_many: 0, part_len: 0, parts: std.bytes.Bytes.new(), asked: 0, asked_at: 0.0, ask_next: 0.0, asks: 0
+        told: false, told_t: [0.0; 4], ping: 0.0, bye: .None, after: 0, broken: false, others: 0, gave: 0, moved_at: 0.0, hold: false, in_bytes: 0, out_bytes: 0, in_packets: 0, out_packets: 0, again: 0
+    }
+}
+/// A connection that starts now.
+fn Link.start(ip: u32, port: u32, nonce: u64, key: u64, key_too: u64, side: u64, now: f64) -> Link {
+    Link { on: true, ip, port, nonce, key, key_too, side, heard: now, count_at: now, round_at: now, moved_at: now, ..Link.new() }
+}
+
+/// How far one number of 32 bits is after another one. They start again at 0 after the last one.
+@inline(always) @overflow(wrap)
+fn ahead(a: u32, b: u32) -> i32 { std.u32.cast_signed(a - b) }
+/// The whole number that ends with these 16 bits and is the nearest to `near`.
+@inline(always) @overflow(wrap)
+fn widen(low: u16, near: u32) -> u32 {
+    let d = (low.to_u32() - near) & 0xFFFF
+    if d < 0x8000 { near + d } else { near + d - 0x10000 }
+}
+
+/// Put a safe message behind the others.
+fn Link.put_safe(mut l: Link, route: u8, bytes: [u8]) {
+    // Its length and one byte for the way.
+    let n = bytes.len() + 1
+    while n >= 128 {
+        l.wait.push_byte((n & 127).to_u8() | 128)
+        n = n >> 7
+    }
+    l.wait.push_byte(n.to_u8())
+    l.wait.push_byte(route)
+    l.wait.push_bytes(bytes)
+}
+/// Put a safe message of another player behind the others. The host counts these, because it does not decide how many come.
+fn Link.pass_on(mut l: Link, route: u8, bytes: [u8]) {
+    if l.wait.len() == 0 { l.others = 0 }
+    let before = l.wait.len()
+    l.put_safe(route, bytes)
+    l.others += l.wait.len() - before
+}
+/// Put a quick message into the next packet. `stamp` is when it was sent first, in milliseconds.
+@overflow(wrap)
+fn Link.put_quick(mut l: Link, route: u8, stamp: u16, bytes: [u8]) {
+    let n = bytes.len()
+    // Nobody can send so much in one frame, so more of it is a mistake.
+    if l.quick.len() > 1 << 20 { return }
+    if n <= PIECE {
+        l.quick.push_byte(F_QUICK)
+        l.quick.push_byte(route)
+        l.quick.push_u16_le(stamp)
+        l.quick.push_u16_le(n.to_u16())
+        l.quick.push_bytes(bytes)
+        return
+    }
+    let many = (n + PIECE - 1) / PIECE
+    if many > PARTS { return }
+    l.part_out = l.part_out + 1
+    for i in 0..many {
+        let from = i * PIECE
+        let to = std.num.min(n, from + PIECE)
+        l.quick.push_byte(F_PART)
+        l.quick.push_byte(route)
+        l.quick.push_u16_le(stamp)
+        l.quick.push_u16_le((to - from).to_u16())
+        l.quick.push_byte(l.part_out)
+        l.quick.push_byte(i.to_u8())
+        l.quick.push_byte(many.to_u8())
+        l.quick.push_bytes(bytes[from..to])
+    }
+}
+/// How many bytes one part of `quick` has, the numbers before it included.
+@inline
+fn Link.quick_size(l: Link, at: u64) -> u64 {
+    if l.quick.byte(at) == F_PINGS { return l.quick.byte(at + 1).to_u64() * 4 + 2 }
+    std.bytes.load_u16_le(l.quick.view_of(), at + 4).to_u64() + (if l.quick.byte(at) == F_PART { 9 } else { 6 })
+}
+
+/// Whether a piece must go again: later packets arrived and it did not, or it takes too long.
+@inline
+fn Link.is_lost(l: Link, p: Chunk, now: f64) -> bool {
+    let old = now - p.sent
+    // Packets can overtake each other by a little.
+    if l.there_at - p.sent > (if l.least > 0.0 { l.least } else { l.turn }) * 0.25 + 0.002 { return true }
+    let slow = l.turn + std.f64.max(l.sway * 4.0, 0.02)
+    // Somebody who says nothing at all gets less and less.
+    if old > slow * (if now - l.heard < 0.5 { 1.0 } else { std.num.min(p.times, 8).to_f64() }) { return true }
+    // On a bad network a small piece goes three times at once: that is cheap, and nobody waits for it. So does a large one
+    // that got lost before, because all others wait for it.
+    l.loss_there > 0.01 && old > 0.012 && (if p.len <= 200 { p.times < 3 } else { p.times == 2 || p.times == 3 })
+}
+
+/// Make the packets of this moment. `shared` is the shared time.
+@overflow(wrap)
+fn Link.pack(mut l: Link, now: f64, shared: f64, asks: bool, mut o: Outbox) needs { Host } {
+    let quick_at: u64 = 0
+    let quick_len = l.quick.len()
+    let stamp = to_stamp(shared)
+    // The next piece that may have to go again.
+    let again = l.first
+    let left = 96u32
+    let ask = asks && now >= l.ask_next
+    let quiet = now - l.spoke > 0.1
+    let first = true
+    loop {
+        while ahead(l.next, again) > 0 && (l.pieces[(again & 255).to_u64()].there || !l.is_lost(l.pieces[(again & 255).to_u64()], now)) { again += 1 }
+        let old = ahead(l.next, again) > 0
+        let end = l.gone + l.wait.len()
+        let fresh = l.cut < end && l.flying.to_f64() < l.room && ahead(l.next, l.first) < 256
+        if l.cut < end && !fresh { l.full = true }
+        let bulk = (old || fresh) && left > 0
+        if !(bulk || quick_at < quick_len || (first && (l.owe || ask || quiet || l.asked != 0))) { break }
+        first = false
+        // The head: what it is, the seal, the number of the packet and the time.
+        let start = o.bytes.len()
+        let most = start + PACKET
+        o.bytes.push_byte(FRIEND)
+        o.bytes.push_u32_le(0)
+        o.bytes.push_u16_le((l.sent & 0xFFFF).to_u16())
+        o.bytes.push_u16_le(stamp)
+        // While a piece is missing, each packet says so.
+        if l.owe || l.early_n > 0 {
+            l.owe = false
+            l.put_ack(mut o.bytes)
+        }
+        if ask && l.ask_next <= now {
+            // Often in the first second, to set the clock.
+            l.asks += 1
+            l.ask_next = now + (if l.asks < 12 { 0.06 } else { 0.25 })
+            o.bytes.push_byte(F_ASK_TIME)
+            o.bytes.push_u64_le((now * 1000000.0).to_u64())
+            o.bytes.push_u16_le(std.f32.min(l.ping * 10000.0, 65535.0).to_u16())
+            o.bytes.push_byte((l.loss * 255.0).to_u8())
+        }
+        if l.asked != 0 {
+            o.bytes.push_byte(F_SAY_TIME)
+            o.bytes.push_u64_le(l.asked)
+            o.bytes.push_u64_le((l.asked_at * 1000000.0).to_u64())
+            o.bytes.push_u64_le((std.f64.max(shared, 0.0) * 1000000.0).to_u64())
+            o.bytes.push_byte((l.loss * 255.0).to_u8())
+            l.asked = 0
+        }
+        while quick_at < quick_len {
+            let n = l.quick_size(quick_at)
+            if o.bytes.len() + n > most { break }
+            o.bytes.push_bytes(l.quick.view_range(quick_at, quick_at + n))
+            quick_at += n
+        }
+        while left > 0 {
+            while ahead(l.next, again) > 0 && (l.pieces[(again & 255).to_u64()].there || !l.is_lost(l.pieces[(again & 255).to_u64()], now)) { again += 1 }
+            if ahead(l.next, again) > 0 {
+                let p = l.pieces[(again & 255).to_u64()]
+                if o.bytes.len() + 5 + p.len > most { break }
+                l.put_piece(again, p, mut o.bytes)
+                l.pieces[(again & 255).to_u64()] = Chunk { sent: now, times: p.times + 1, ..p }
+                l.again += 1
+                again += 1
+                left -= 1
+                continue
+            }
+            let some = l.gone + l.wait.len() - l.cut
+            if some == 0 || l.flying.to_f64() >= l.room || ahead(l.next, l.first) >= 256 { break }
+            let free = most - o.bytes.len()
+            let n = std.num.min(some, PIECE)
+            // A small rest of a packet takes only a piece that fits.
+            if free < 5 + n {
+                if free < 300 { break }
+                n = free - 5
+            }
+            let p = Chunk { at: l.cut, len: n, sent: now, times: 1, there: false }
+            if l.pieces.len() == 0 { l.pieces = Vec.filled<Chunk>(FLIGHT, p) }
+            l.pieces[(l.next & 255).to_u64()] = p
+            l.put_piece(l.next, p, mut o.bytes)
+            l.cut += n
+            l.next += 1
+            again = l.next
+            l.flying += 1
+            left -= 1
+        }
+        l.close_packet(start, mut o)
+        l.spoke = now
+    }
+    l.quick.clear()
+}
+/// Put the seal on a packet and let it go.
+@overflow(wrap)
+fn Link.close_packet(mut l: Link, start: u64, mut o: Outbox) needs { Host } {
+    let end = o.bytes.len()
+    let seal = Wire.seal(l.key ^ l.side, l.key_too, o.bytes.view_range(start + 5, end))
+    o.bytes.put_u32_le(start + 1, (seal & 0xFFFFFFFF).to_u32())
+    o.list.push(RawSlip { ip: l.ip, port: l.port, at: start.to_u32(), len: (end - start).to_u32(), when: 0.0 })
+    l.sent += 1
+    l.out_packets += 1
+    l.out_bytes += end - start
+}
+/// A packet that only says goodbye.
+fn Link.farewell(mut l: Link, why: Why, after: u32, mut o: Outbox) needs { Host } {
+    let start = o.bytes.len()
+    o.bytes.push_byte(FRIEND)
+    o.bytes.push_u32_le(0)
+    o.bytes.push_u16_le((l.sent & 0xFFFF).to_u16())
+    o.bytes.push_u16_le(0)
+    o.bytes.push_byte(F_BYE)
+    o.bytes.push_byte(why.number())
+    o.bytes.push_byte(after.to_u8())
+    l.close_packet(start, mut o)
+}
+@overflow(wrap)
+fn Link.put_piece(l: Link, id: u32, p: Chunk, mut to: std.bytes.Bytes) {
+    to.push_byte(F_PIECE)
+    to.push_u16_le((id & 0xFFFF).to_u16())
+    to.push_u16_le(p.len.to_u16())
+    to.push_bytes(l.wait.view_range(p.at - l.gone, p.at - l.gone + p.len))
+}
+/// When the newest packet left that is here, and which pieces came: all before `want`, and a bit for each one after it.
+@overflow(wrap)
+fn Link.put_ack(l: Link, mut to: std.bytes.Bytes) {
+    to.push_byte(F_ACK)
+    to.push_u16_le(l.stamp)
+    to.push_u16_le((l.want & 0xFFFF).to_u16())
+    let n_at = to.len()
+    to.push_byte(0)
+    let left = l.early_n
+    let id = l.want + 1
+    while left > 0 {
+        let bits: u8 = 0
+        for k in 0..8u32 {
+            if l.early[((id + k) & 255).to_u64()].len() > 0 {
+                bits |= 1 << k.to_u8()
+                left -= 1
+            }
+        }
+        to.push_byte(bits)
+        id += 8
+    }
+    to.set(n_at, (to.len() - n_at - 1).to_u8())
+}
+
+/// Read a packet whose seal is right. Nothing in it can hurt: each number is checked before it is used.
+@overflow(wrap)
+fn Link.hear(mut l: Link, mut m: Message, when: f64, shared: f64, from: u32, biggest: u64, mut to: Inbox) {
+    l.heard = std.f64.max(l.heard, when)
+    l.in_packets += 1
+    l.in_bytes += m.len()
+    let _ = m.go(5)
+    let id = widen(m.u16(), l.got)
+    let stamp = m.u16()
+    let after = ahead(id, l.got)
+    if after > 0 {
+        l.stamp = stamp
+        l.seen = if after < 64 { (l.seen << after.to_u64()) | 1 } else { 1 }
+        l.got = id
+    } else {
+        // It came late, or a second time.
+        if after <= -64 { return }
+        let bit = 1u64 << (-after).to_u64()
+        if l.seen & bit != 0 { return }
+        l.seen |= bit
+    }
+    l.count += 1
+    let newest = after > 0
+    while m.left() > 0 {
+        match m.u8() {
+            F_ACK => l.hear_ack(mut m, when, shared)
+            F_ASK_TIME => {
+                let asked = m.u64()
+                let ping = m.u16()
+                let loss = m.u8()
+                if newest && m.ok() {
+                    l.asked = asked
+                    l.asked_at = shared
+                    l.ping = ping.to_f32() / 10000.0
+                    l.loss_there = loss.to_f32() / 255.0
+                }
+            }
+            F_SAY_TIME => {
+                let t0 = m.u64()
+                let t1 = m.u64()
+                let t2 = m.u64()
+                let loss = m.u8()
+                // 50 bits of microseconds are 35 years.
+                if m.ok() && (t0 | t1 | t2) >> 50 == 0 {
+                    l.told = true
+                    l.told_t = [t0.to_f64() / 1000000.0, t1.to_f64() / 1000000.0, t2.to_f64() / 1000000.0, when]
+                    l.loss_there = loss.to_f32() / 255.0
+                }
+            }
+            F_BYE => {
+                let why = Why.of(m.u8())
+                let after = m.u8()
+                if m.ok() {
+                    l.bye = .Some(why)
+                    l.after = after.to_u32()
+                    return
+                }
+            }
+            F_PIECE => {
+                let piece = widen(m.u16(), l.want)
+                let n = m.u16().to_u64()
+                if m.go(n) is .Some(at) {
+                    if n == 0 || n > PIECE { l.broken = true }
+                    if !l.broken { l.hear_piece(piece, m.b.view_range(at, at + n), when, from, biggest, mut to) }
+                }
+            }
+            F_QUICK => {
+                let route = m.u8()
+                let stamp = m.u16()
+                let n = m.u16().to_u64()
+                if m.go(n) is .Some(at) {
+                    if newest { to.put(from, route, false, from_stamp(stamp, shared), m.b.view_range(at, at + n)) }
+                }
+            }
+            F_PART => {
+                let route = m.u8()
+                let stamp = m.u16()
+                let n = m.u16().to_u64()
+                let id = m.u8()
+                let i = m.u8().to_u64()
+                let many = m.u8().to_u64()
+                if m.go(n) is .Some(at) {
+                    l.hear_part(route, stamp, id, i, many, m.b.view_range(at, at + n), shared, from, mut to)
+                }
+            }
+            F_PINGS => {
+                let n = m.u8().to_u64() * 4
+                if m.go(n) is .Some(at) {
+                    if newest { to.put(from, PINGS, false, 0.0, m.b.view_range(at, at + n)) }
+                }
+            }
+            _ => { l.broken = true }
+        }
+        // The seal was right, so the other side made this packet, and no accident did.
+        if l.broken || !m.ok() {
+            l.broken = true
+            return
+        }
+    }
+}
+
+/// The other side has these pieces.
+@overflow(wrap)
+fn Link.hear_ack(mut l: Link, mut m: Message, when: f64, shared: f64) {
+    let there_at = when + from_stamp(m.u16(), shared) - shared
+    let want = widen(m.u16(), l.first)
+    let bytes = m.u8().to_u32()
+    if ahead(l.next, want) < 0 || bytes > 32 {
+        // It cannot have what never left. An old packet can say less than what is known.
+        l.broken = true
+        return
+    }
+    if there_at <= when { l.there_at = std.f64.max(l.there_at, there_at) }
+    while ahead(want, l.first) > 0 {
+        l.arrived(l.first, when)
+        l.first += 1
+    }
+    for i in 0..bytes {
+        let bits = m.u8()
+        for k in 0..8u32 {
+            let id = want + 1 + i * 8 + k
+            if bits & (1 << k.to_u8()) != 0 && ahead(id, l.first) >= 0 && ahead(l.next, id) > 0 { l.arrived(id, when) }
+        }
+    }
+    while ahead(l.next, l.first) > 0 && l.pieces[(l.first & 255).to_u64()].there { l.first += 1 }
+    // The bytes before the first piece that is on the way are of no use any more.
+    let keep = if l.first == l.next { l.cut } else { l.pieces[(l.first & 255).to_u64()].at }
+    let old = keep - l.gone
+    if old == l.wait.len() {
+        // Give a large room back, for example that of a map.
+        if l.wait.cap() > 1 << 18 { l.wait = std.bytes.Bytes.new() } else { l.wait.clear() }
+        l.gone = keep
+    } else if old > 65536 && old * 2 > l.wait.len() {
+        l.wait.consume(old)
+        l.gone = keep
+    }
+    l.measure(when)
+}
+@overflow(wrap)
+fn Link.arrived(mut l: Link, id: u32, when: f64) {
+    let at = (id & 255).to_u64()
+    let p = l.pieces[at]
+    if p.there { return }
+    l.pieces[at].there = true
+    l.moved_at = when
+    l.flying -= 1
+    l.round_n += 1
+    if p.times == 1 {
+        // Only a piece that went one time tells how long the way is.
+        let took = std.f64.clamp(when - p.sent, 0.0, 5.0)
+        if l.least == 0.0 {
+            // The first one: it is all that is known.
+            l.turn = took
+            l.sway = took * 0.5
+            l.least = std.f64.max(took, 0.000001)
+        }
+        l.sway += (std.f64.abs(took - l.turn) - l.sway) * 0.1
+        l.turn += (took - l.turn) * 0.125
+        l.least = std.f64.min(l.least, took)
+    }
+}
+/// How many pieces can be on the way: somewhat more than what arrives in the time of one turn. So the line is always
+/// busy, and its queue stays short for the quick messages. Lost packets do not slow it down: Wi-Fi loses some at any speed.
+fn Link.measure(mut l: Link, when: f64) {
+    let took = when - l.round_at
+    if took < std.f64.max(l.turn + l.beat, 0.01) { return }
+    let rate = l.round_n.to_f64() / took
+    let was: f64 = 0.0
+    for r in l.rates { was = std.f64.max(was, r) }
+    if l.full || rate > was {
+        l.rates[l.rate_at & 7] = rate
+        l.rate_at += 1
+        let best: f64 = 0.0
+        for r in l.rates { best = std.f64.max(best, r) }
+        l.flat = if rate > was * 1.15 { 0 } else { l.flat + 1 }
+        // When a turn takes much longer than the shortest one, packets wait in a queue somewhere.
+        let free = l.least == 0.0 || l.turn < l.least * 1.5 + l.beat + 0.02
+        // At first, and in one of eight turns, it tries for more.
+        let many = if free && (l.flat < 3 || l.rate_at & 7 == 0) { best * (l.turn + l.beat) * 2.5 } else { best * (l.least + l.beat) * 1.5 }
+        l.room = std.f64.clamp(many / (if free { 1.0 - std.f64.min(l.loss_there.to_f64(), 0.3) } else { 1.0 }) + 8.0, 32.0, FLIGHT.to_f64())
+    }
+    // Zero means that no piece told the time of its way yet.
+    if l.least > 0.0 { l.least += (l.turn - l.least) * 0.02 }
+    l.full = false
+    l.round_at = when
+    l.round_n = 0
+}
+
+/// A piece of the safe messages came. They go on in their order: a piece that is too early waits.
+@overflow(wrap)
+fn Link.hear_piece(mut l: Link, id: u32, bytes: [u8], when: f64, from: u32, biggest: u64, mut to: Inbox) {
+    l.owe = true
+    let d = ahead(id, l.want)
+    if d < 0 || d >= 256 || l.hold || to.full { return }
+    if d > 0 {
+        if l.early.len() == 0 { for _ in 0..FLIGHT { l.early.push(std.bytes.Bytes.new()) } }
+        let at = (id & 255).to_u64()
+        if l.early[at].len() == 0 {
+            l.early[at].push_bytes(bytes)
+            l.early_n += 1
+        }
+        return
+    }
+    l.feed(bytes, from, biggest, mut to)
+    l.want += 1
+    while l.early_n > 0 && !l.broken {
+        let at = (l.want & 255).to_u64()
+        if l.early[at].len() == 0 { break }
+        let next = std.mem.replace(mut l.early[at], std.bytes.Bytes.new())
+        l.feed(next.view_of(), from, biggest, mut to)
+        l.early_n -= 1
+        l.want += 1
+    }
+}
+/// The next bytes of the safe messages.
+fn Link.feed(mut l: Link, bytes: [u8], from: u32, biggest: u64, mut to: Inbox) {
+    let at: u64 = 0
+    while at < bytes.len() {
+        if l.need_shift < 32 {
+            // The number of bytes of the next message.
+            let b = bytes[at].to_u64()
+            at += 1
+            l.need |= (b & 127) << l.need_shift.to_u64()
+            l.need_shift += 7
+            if b >= 128 {
+                if l.need_shift > 27 { l.broken = true; return }
+                continue
+            }
+            if l.need == 0 || l.need > biggest + 1 { l.broken = true; return }
+            l.need_shift = 32
+            l.msg.clear()
+            continue
+        }
+        let n = std.num.min(l.need - l.msg.len(), bytes.len() - at)
+        if n == l.need {
+            // The whole message is here: no need to keep it.
+            to.put(from, bytes[at], true, 0.0, bytes[at + 1..at + n])
+        } else {
+            // It grows with what comes, and not with what somebody promises.
+            l.msg.push_bytes(bytes[at..at + n])
+            if l.msg.len() == l.need {
+                to.put(from, l.msg.byte(0), true, 0.0, l.msg.view_range(1, l.need))
+                if l.msg.cap() > 1 << 18 { l.msg = std.bytes.Bytes.new() }
+            } else { return }
+        }
+        at += n
+        l.need = 0
+        l.need_shift = 0
+    }
+}
+/// A part of a large quick message. Only the newest message is of interest.
+@overflow(wrap)
+fn Link.hear_part(mut l: Link, route: u8, stamp: u16, id: u8, i: u64, many: u64, bytes: [u8], shared: f64, from: u32, mut to: Inbox) {
+    let last = i + 1 == many
+    if many < 2 || many > PARTS || i >= many || bytes.len() > PIECE || (!last && bytes.len() != PIECE) {
+        l.broken = true
+        return
+    }
+    let after = id - l.part_id
+    if after != 0 {
+        if after >= 128 { return }
+        l.part_id = id
+        l.part_got = 0
+        l.part_many = many.to_u32()
+        l.parts.resize(many * PIECE, 0)
+    }
+    let bit = 1u32 << i.to_u32()
+    if many.to_u32() != l.part_many || l.part_got & bit != 0 { return }
+    l.part_got |= bit
+    l.parts.copy_from_slice(i * PIECE, bytes, 0, bytes.len())
+    if last { l.part_len = i * PIECE + bytes.len() }
+    if l.part_got == (if many == 32 { 0xFFFFFFFF } else { (1u32 << many.to_u32()) - 1 }) {
+        to.put(from, route, false, from_stamp(stamp, shared), l.parts.view_range(0, l.part_len))
+    }
+}
+
+/// Count what got lost in the last second.
+@overflow(wrap)
+fn Link.count_loss(mut l: Link, now: f64) {
+    if now - l.count_at < 1.0 { return }
+    let all = ahead(l.got, l.count_from)
+    if all >= 4 {
+        let lost = std.f32.clamp(1.0 - l.count.to_f32() / all.to_f32(), 0.0, 1.0)
+        l.loss += (lost - l.loss) * 0.3
+        l.count_from = l.got
+        l.count = 0
+        l.count_at = now
+    }
+}
+
+/// The shared time in milliseconds, of which 16 bits go with each quick message.
+@overflow(wrap)
+fn to_stamp(shared: f64) -> u16 { ((std.f64.max(shared, 0.0) * 1000.0).to_u64() & 0xFFFF).to_u16() }
+/// The time of a stamp: at most half a minute before or after now.
+@overflow(wrap)
+fn from_stamp(stamp: u16, shared: f64) -> f64 {
+    let now = (std.f64.max(shared, 0.0) * 1000.0).to_u64()
+    let d = (stamp.to_u64() - now) & 0xFFFF
+    std.f64.max(0.0, (if d < 0x8000 { (now + d).to_f64() } else { now.to_f64() - (0x10000 - d).to_f64() }) / 1000.0)
+}
+
+fn Inbox.new() -> Inbox { Inbox { bytes: std.bytes.Bytes.new(), list: [], next: 0, most: 1 << 24, full: false } }
+fn Inbox.put(mut b: Inbox, from: u32, route: u8, safe: bool, sent: f64, bytes: [u8]) {
+    // A quick message can get lost, so it does here too.
+    if b.full && !safe { return }
+    let at = b.bytes.len()
+    b.bytes.push_bytes(bytes)
+    b.list.push(Heard { what: .Raw, from, route, safe, why: .Left, at, len: bytes.len(), sent })
+    if b.bytes.len() > b.most || b.list.len() > BOX_LIST { b.full = true }
+}
+fn Inbox.tell(mut b: Inbox, what: What, who: u32, why: Why) { b.list.push(Heard { what, from: who, route: 0, safe: true, why, at: 0, len: 0, sent: 0.0 }) }
+
+/// Two connections with a network between them, in a time that this test makes itself.
+struct Pair { a: Link, b: Link, to_a: Vec<(f64, Vec<u8>)>, to_b: Vec<(f64, Vec<u8>)>, now: f64, r: Random, box_a: Inbox, box_b: Inbox, free: f64, dt: f64 }
+fn Pair.new(seed: u64) -> Pair {
+    Pair { a: Link.start(1, 1, 0, 5, 6, 0, 0.0), b: Link.start(2, 2, 0, 5, 6, 1, 0.0), to_a: [], to_b: [], now: 0.0, r: Random.new(seed), box_a: Inbox.new(), box_b: Inbox.new(), free: 0.0, dt: 1.0 / 60.0 }
+}
+/// One frame: what came goes in, and what waits goes out.
+fn Pair.turn(mut p: Pair, bad: BadNet) needs { Host } {
+    p.now += p.dt
+    p.a.beat = p.dt
+    p.b.beat = p.dt
+    let m = Message.new()
+    for side in 0..2u32 {
+        let i: u64 = 0
+        while i < (if side == 0 { p.to_a.len() } else { p.to_b.len() }) {
+            let due = if side == 0 { p.to_a[i].0 } else { p.to_b[i].0 }
+            if due > p.now { i += 1; continue }
+            m.clear()
+            if side == 0 {
+                m.b.push_bytes(p.to_a[i].1)
+                let _ = try p.to_a.remove(i)
+                p.a.hear(mut m, due, due, 0, 1 << 22, mut p.box_a)
+            } else {
+                m.b.push_bytes(p.to_b[i].1)
+                let _ = try p.to_b.remove(i)
+                p.b.hear(mut m, due, due, 0, 1 << 22, mut p.box_b)
+            }
+        }
+        let o = Outbox.new()
+        if side == 0 { p.a.count_loss(p.now); p.a.pack(p.now, p.now, false, mut o) } else { p.b.count_loss(p.now); p.b.pack(p.now, p.now, true, mut o) }
+        for s in o.list {
+            let due = p.now + bad.delay.to_f64() + p.r.range(0.0, bad.jitter + 0.0001).to_f64()
+            if bad.rate > 0.0 && side == 0 {
+                p.free = std.f64.max(p.free, p.now)
+                if p.free > p.now + 0.1 { continue }
+                p.free += (s.len + 28).to_f64() / bad.rate.to_f64()
+                due += p.free - p.now
+            }
+            if p.r.chance(bad.loss) { continue }
+            let bytes = o.bytes.view_range(s.at.to_u64(), (s.at + s.len).to_u64()).to_vec()
+            if side == 0 { p.to_b.push((due, move bytes)) } else { p.to_a.push((due, move bytes)) }
+        }
+    }
+}
+/// How many seconds a megabyte takes, and how many pieces went again.
+fn megabyte(bad: BadNet, seed: u64, dt: f64) -> (f64, u64) needs { Host } {
+    let p = Pair.new(seed)
+    p.dt = dt
+    for _ in 0..90u32 { p.turn(bad) }
+    let big: Vec<u8> = []
+    for i in 0..1000000u32 { big.push(((i * 7) >> 3 & 255).to_u8()) }
+    p.a.put_safe(0, big)
+    let begun = p.now
+    while p.box_b.list.len() == 0 && p.now - begun < 20.0 { p.turn(bad) }
+    assert p.box_b.list.len() == 1 && std.bytes.eq(p.box_b.bytes.view_of(), big)
+    (p.now - begun, p.a.again)
+}
+test "a megabyte arrives soon on each network" {
+    provide { Host } {
+        let (took, again) = megabyte(BadNet {}, 1, 1.0 / 60.0)
+        assert took < 0.4 && again == 0
+        // A line of one megabyte in a second is busy, and little goes two times.
+        let (took, again) = megabyte(BadNet { rate: 1000000.0 }, 2, 1.0 / 60.0)
+        assert took < 1.3 && again < 150
+        for dt in [0.009f64, 0.0125f64, 0.0167f64] {
+            for seed in 1..9u64 {
+                let (took, _) = megabyte(BadNet { delay: 0.1, loss: 0.2, jitter: 0.02 }, seed, dt)
+                assert took < 6.0
+            }
+        }
+    }
+}
+/// Bytes that look like the inside of a packet, more or less.
+fn nonsense(mut r: Random, mut to: std.bytes.Bytes) {
+    for _ in 0..r.below(12) {
+        to.push_byte(r.below(10).to_u8())
+        for _ in 0..r.below(12) { to.push_byte(if r.chance(0.5) { r.below(4).to_u8() } else { r.below(256).to_u8() }) }
+    }
+}
+test "messages that nobody reads stop at a limit" {
+    provide { Host } {
+        let p = Pair.new(4)
+        p.box_b.most = 100000
+        for k in 0..3000u32 {
+            for _ in 0..20u32 {
+                p.a.put_safe(0, [7u8; 200])
+                p.a.put_quick(0, 0, [7u8; 200])
+            }
+            if p.a.wait.len() > 3000000 { break }
+            p.turn(BadNet {})
+        }
+        assert p.box_b.full && p.box_b.bytes.len() < 100000 + 256 * 1200
+        // The game reads them, and all others come too, in their order.
+        let safe: u64 = 0
+        for _ in 0..4000u32 {
+            for h in p.box_b.list { if h.safe { safe += 1 } }
+            p.box_b = Inbox.new()
+            if p.a.wait.len() == 0 { break }
+            p.turn(BadNet {})
+        }
+        assert p.a.wait.len() == 0 && safe % 20 == 0 && safe > 10000
+    }
+}
+test "a friend who sends rubbish hurts nobody" {
+    provide { Host } {
+        let r = Random.new(11)
+        let m = Message.new()
+        let o = Outbox.new()
+        let ended: u32 = 0
+        for round in 0..400u32 {
+            let l = Link.start(1, 1, 0, 5, 6, 0, 0.0)
+            let box = Inbox.new()
+            let now = 0.0f64
+            for k in 0..200u32 {
+                now += 0.016
+                if r.chance(0.3) { l.put_safe(0, [1, 2, 3]) }
+                if r.chance(0.3) { l.put_quick(0, 5, [1, 2, 3]) }
+                l.pack(now, now, r.chance(0.5), mut o)
+                m.clear()
+                m.b.push_byte(FRIEND)
+                m.b.push_u32_le(0)
+                m.b.push_u16_le(if r.chance(0.9) { k.to_u16() } else { r.below(65536).to_u16() })
+                m.b.push_u16_le(r.below(65536).to_u16())
+                if r.chance(0.6) {
+                    // A real piece, in its order or not, with a length that says too much or too little.
+                    m.b.push_byte(F_PIECE)
+                    m.b.push_u16_le((if r.chance(0.7) { l.want.to_u64() } else { r.below(300) }).to_u16())
+                    let n = r.below(40)
+                    m.b.push_u16_le((if r.chance(0.97) { n } else { r.below(65536) }).to_u16())
+                    for _ in 0..n { m.b.push_byte(r.below(if r.chance(0.8) { 20 } else { 256 }).to_u8()) }
+                } else { nonsense(mut r, mut m.b) }
+                l.hear(mut m, now, now, 0, 100000, mut box)
+                l.count_loss(now)
+                // It keeps no more than what came, whatever the length said.
+                assert l.msg.len() <= 40 * 200 && l.parts.cap() <= PARTS * PIECE * 2
+                if l.broken || l.bye is .Some(_) { ended += 1; break }
+            }
+            o.clear()
+        }
+        assert ended > 300
+    }
+}

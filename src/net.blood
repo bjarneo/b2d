@@ -1,0 +1,1479 @@
+/// Games with other people on the same network. One program is the host, and the others join it.
+namespace b2d
+
+@repr(C) @derive(Copy)
+pub struct RawSlip { ip: u32, port: u32, at: u32, len: u32, when: f64 }
+@repr(C) @derive(Copy)
+pub struct RawCard { ip: u32, mask: u32, all: u32, here: u32 }
+@repr(C) @derive(Copy)
+pub struct RawBad { loss: f32, twice: f32, harm: f32, delay: f32, jitter: f32, rate: f32, here: u32 }
+
+/// Who you are, and which game you play. Leave out what is fine as it is.
+pub struct Lan {
+    /// The name of the game. Only games with the same name find each other.
+    game: str = "b2d"
+    /// Make it higher when your messages change. Then an old game sees the new one, but cannot join it.
+    version: u32 = 1
+    /// The name of the player, at most 32 bytes.
+    name: str = "Player"
+    /// So many seconds without a word from somebody, and the connection is lost.
+    patience: f32 = 8.0
+    /// The most bytes in one safe message, at most 256 MB. When more than four of these wait for one player, that player is too slow, and lost.
+    biggest: u64 = 4194304
+    /// The first of the 8 ports that games use. The first program on a device takes this one.
+    port: u32 = 28700
+    /// Also ask each address of the network when you look for games. That finds games where a firewall or the Wi-Fi stops
+    /// questions to all.
+    knock: bool = true
+}
+
+/// A game that you host: what others see in their list.
+pub struct Party {
+    /// The name in the list, at most 48 bytes.
+    name: str = "Game"
+    /// Free text, such as the map: at most 120 bytes.
+    about: str = ""
+    /// The most players, you included: 2 to 64.
+    most: u32 = 8
+    /// Whether others can join now.
+    open: bool = true
+    /// Whether players can send to each other. The host passes these messages on.
+    talk: bool = true
+    /// When the host goes, another player becomes the host and the game goes on. Your game must be able to do that: read
+    /// `News.NewHost`. Without it, the game ends for everybody.
+    pass_on: bool = false
+}
+
+/// A game on the network.
+pub struct Found {
+    name: str
+    about: str
+    players: u32
+    most: u32
+    /// Whether it lets people in.
+    open: bool
+    /// Whether it has your version. If not, you cannot join.
+    fits: bool
+    version: u32
+    /// The seconds that a question and its answer take.
+    ping: f32
+    /// Where it is, such as 192.168.1.20:28700.
+    address: str
+    priv ip: u32
+    priv port: u32
+    priv party: u64
+    priv heard: f64
+}
+
+/// What you do on the network.
+@derive(Copy, Eq, Show)
+pub enum Status {
+    /// Nothing, or you look for games.
+    Alone
+    /// You asked a host, and wait for its answer.
+    Joining
+    /// You play in the game of a host.
+    Guest
+    /// You are the host.
+    Host
+}
+
+/// What happened, from `Net.next`. Players are numbers: 0 to 63. A number is free again when its player leaves.
+@derive(Copy, Eq, Show)
+pub enum News {
+    /// You are in the game. `Net.me` is your number. News about each player who is there comes next.
+    Ready
+    /// A player came.
+    Joined { who: u32 }
+    /// A player went, and why.
+    Left { who: u32, why: Why }
+    /// A message is ready to read.
+    Message { from: u32 }
+    /// You could not join, and why.
+    Refused { why: Why }
+    /// The game is over for you, and why.
+    Ended { why: Why }
+    /// The host went, and this player is the host now. It can be you.
+    NewHost { who: u32 }
+}
+
+/// Why somebody is not in the game.
+@derive(Copy, Eq, Show)
+pub enum Why {
+    /// The player left.
+    Left
+    /// Nothing came for too long.
+    Lost
+    /// The host sent the player away.
+    Kicked
+    /// The host ended the game.
+    Closed
+    /// All places are taken.
+    Full
+    /// The host lets nobody in now.
+    Shut
+    /// The host has another version of the game.
+    OtherVersion
+    /// There is another game at this address.
+    OtherGame
+    /// Nobody answers at this address.
+    NoAnswer
+    /// The other program sent something that it should not.
+    Broken
+}
+fn Why.number(w: Why) -> u8 { match w { .Left => 0, .Lost => 1, .Kicked => 2, .Closed => 3, .Full => 4, .Shut => 5, .OtherVersion => 6, .OtherGame => 7, .NoAnswer => 8, .Broken => 9 } }
+fn Why.of(n: u8) -> Why { match n { 0 => .Left, 2 => .Kicked, 3 => .Closed, 4 => .Full, 5 => .Shut, 6 => .OtherVersion, 7 => .OtherGame, 8 => .NoAnswer, 9 => .Broken, _ => .Lost } }
+
+/// A bad network, for tests: `Net.pretend`. The numbers are for what this program sends.
+@derive(Copy)
+pub struct BadNet {
+    /// The part of the packets that get lost: 0.2 is one in five.
+    loss: f32 = 0.0
+    /// The part that arrives two times.
+    twice: f32 = 0.0
+    /// The part that arrives with a wrong bit.
+    harm: f32 = 0.0
+    /// How many seconds each packet takes, and at most how many more.
+    delay: f32 = 0.0
+    jitter: f32 = 0.0
+    /// The most bytes in a second, or 0 for no limit.
+    rate: f32 = 0.0
+}
+
+/// What went through the network in the last second.
+@derive(Copy, Show)
+pub struct Traffic { bytes_in: u64, bytes_out: u64, packets_in: u64, packets_out: u64 }
+
+/// A person in the game.
+struct Person { on: bool, name: str, ping: f32, loss: f32, ip: u32, port: u32 }
+
+/// An address that wants a goodbye some more times, because it can get lost.
+struct Goodbye { slip: RawSlip, bytes: Vec<u8>, left: u32, next: f64 }
+
+/// The host that you want to join.
+@derive(Copy)
+struct Try { ip: u32, port: u32, many: u32, nonce: u64, cookie: u64, known: bool, began: f64, next: f64, sent: f64, why: Why }
+
+/// Your place on the network. Open it one time, call `update` in each frame, and `close` it at the end.
+pub linear struct Net {
+    priv wire: u64
+    priv port: u32
+    priv set: Lan
+    priv tag: u64
+    priv party: Party
+    priv status: Status
+    priv me: u32
+    priv host: u32
+    /// The number of this game, and two secrets of this program.
+    priv id: u64
+    priv secret: u64
+    priv secret_too: u64
+    /// The connections and the people, by their number. A guest has only the connection to the host.
+    priv links: Vec<Link>
+    priv folk: Vec<Person>
+    priv going: Try
+    /// This frame: the time of this computer, and the shared time.
+    priv now: f64
+    priv time: f64
+    /// The usual time between two frames.
+    priv beat: f64
+    /// The shared time is that of this computer and this much more. It moves slowly to `shift_to`.
+    priv shift: f64
+    priv shift_to: f64
+    /// The last answers about the time: how long they took, and what they say.
+    priv took: [f64; 16]
+    priv says: [f64; 16]
+    priv answers: u64
+    priv box: Inbox
+    priv out: Outbox
+    priv bytes: Vec<u8>
+    priv list: Vec<RawSlip>
+    /// The packet that is read now.
+    priv m: Message
+    priv sent: f64
+    /// The search.
+    priv finding: bool
+    priv find_nonce: u64
+    priv find_at: f64
+    priv find_next: f64
+    priv knock_at: u32
+    priv knock_next: f64
+    priv cards: Vec<RawCard>
+    priv cards_next: f64
+    priv found: Vec<Found>
+    priv near_next: f64
+    /// The address of this computer, as text.
+    priv here: str
+    /// How many strangers get an answer now.
+    priv answers_left: f64
+    priv goodbyes: Vec<Goodbye>
+    /// When the host goes: the secret that all players share, when the wait for the next host ends, and since when it lasts.
+    priv will: u64
+    priv heir_until: f64
+    priv alone_until: f64
+    priv knocked: [f64; 64]
+    priv awake: bool
+    priv second_at: f64
+    priv traffic: Traffic
+}
+
+const MOST_PLAYERS: u64 = 64
+/// The first byte of a letter between strangers, and the edition of the language that b2d speaks.
+const STRANGER: u8 = 0xB2
+const EDITION: u8 = 1
+const L_SEEK: u8 = 1
+const L_GAME: u8 = 2
+const L_ASK: u8 = 3
+const L_CHECK: u8 = 4
+const L_JOIN: u8 = 5
+const L_WELCOME: u8 = 6
+const L_REFUSE: u8 = 7
+/// Questions are as long as the longest answer. So nobody can use a host to send much to somebody else.
+const SEEK_SIZE: u64 = 240
+const ASK_SIZE: u64 = 48
+const JOIN_SIZE: u64 = 100
+/// The way of a message: to one player, to all but one, or from b2d itself.
+const ALL_BUT: u8 = 0x40
+const SYSTEM: u8 = 0xFF
+const PINGS: u8 = 0xFE
+const S_JOINED: u8 = 1
+const S_LEFT: u8 = 2
+const S_PARTY: u8 = 3
+const S_WILL: u8 = 4
+const S_NAME: u8 = 5
+/// How many bytes from guests to other guests can wait at the host before it holds back who sends too much.
+const PASS_ON: u64 = 1 << 24
+const PORTS: u32 = 8
+const LOCAL: u32 = 0x7F000001
+
+const NO_TRY: Try = Try { ip: 0, port: 0, many: 0, nonce: 0, cookie: 0, known: false, began: 0.0, next: 0.0, sent: 0.0, why: Why.NoAnswer }
+const QUIET: Traffic = Traffic { bytes_in: 0, bytes_out: 0, packets_in: 0, packets_out: 0 }
+
+/// Go to the network. It fails only if the system does not let this program use it.
+pub fn Net.open(move set: Lan) -> Net needs { Host } fails { Error } {
+    set.name = clean(set.name, 32)
+    set.patience = std.f32.clamp(if std.f32.is_nan(set.patience) { 8.0 } else { set.patience }, 0.5, 3600.0)
+    set.biggest = std.num.clamp(set.biggest, 1024, 1 << 28)
+    let port: u32 = 0
+    let why: i32 = 0
+    let wire = Wire.open(set.port, PORTS, mut port, mut why)
+    if wire == 0 { fail .NoNetwork { number: why } }
+    let tag = Wire.seal(1, 2, std.bytes.of_str(set.game))
+    let now = Wire.now()
+    let n = Net {
+        wire, port, set: move set, tag, party: Party {}, status: .Alone, me: 0, host: 0, id: 0, secret: Wire.random(), secret_too: Wire.random(), links: [], folk: [], going: NO_TRY
+        now, time: 0.0, beat: 0.016, shift: -now, shift_to: -now, took: [9.0; 16], says: [0.0; 16], answers: 0, box: Inbox { most: set.biggest * 2 + (1 << 20), ..Inbox.new() }, out: Outbox.new(), bytes: Vec.zeroed_u8(64 * 1280)
+        list: Vec.filled<RawSlip>(64, RawSlip { ip: 0, port: 0, at: 0, len: 0, when: 0.0 }), m: Message.new(), sent: 0.0
+        finding: false, find_nonce: 0, find_at: 0.0, find_next: 0.0, knock_at: 0, knock_next: 0.0, cards: [], cards_next: 0.0, found: [], near_next: 0.0, answers_left: 0.0
+        goodbyes: [], will: 0, heir_until: 0.0, alone_until: 0.0, knocked: [0.0; 64], awake: false, second_at: now, traffic: QUIET, here: ""
+    }
+    n.look_here()
+    move n
+}
+/// Leave the network. The others know it at once.
+pub fn Net.close(move n: Net) needs { Host } {
+    n.leave()
+    for _ in 0..3u32 { for i in 0..n.goodbyes.len() { n.say_goodbye(i) } }
+    n.send_out()
+    if n.awake { Wire.awake(false) }
+    let Net { wire, .. } = move n
+    Wire.close(wire)
+}
+
+/// Text that is safe to show: no signs that steer, and at most so many bytes.
+fn clean(text: str, most: u64) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c < 32 || (c >= 127 && c < 160) || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) { continue }
+        let one = std.text.from_scalar(c)
+        if out.len() + one.len() > most { break }
+        out.push(one)
+    }
+    out
+}
+
+/// Start a game that others can find and join. You are player 0.
+pub fn Net.host(mut n: Net, move party: Party) needs { Host } {
+    n.leave()
+    n.new_game()
+    n.status = .Host
+    n.id = Wire.random()
+    n.will = Wire.random()
+    n.set_party(move party)
+    n.set_person(0, n.set.name.clone())
+    n.near_next = 0.0
+    n.box.tell(.Ready, 0, .Left)
+}
+/// Forget the last game.
+fn Net.new_game(mut n: Net) needs { Host } {
+    n.now = Wire.now()
+    n.time = 0.0
+    n.shift = -n.now
+    n.shift_to = n.shift
+    n.answers = 0
+    n.took = [9.0; 16]
+    n.me = 0
+    n.host = 0
+    n.links.clear()
+    n.folk.clear()
+    n.heir_until = 0.0
+    n.alone_until = 0.0
+    n.knocked = [0.0; 64]
+    n.going = NO_TRY
+}
+/// Change what others see in their list, how many can join, or whether they can join at all. Only the host can do this.
+pub fn Net.set_party(mut n: Net, move party: Party) needs { Host } {
+    if n.status != .Host { return }
+    party.name = clean(party.name, 48)
+    party.about = clean(party.about, 120)
+    party.most = std.num.clamp(party.most, 2, MOST_PLAYERS.to_u32())
+    n.party = move party
+    for i in 0..n.links.len() { if n.links[i].on { n.tell_party(i) } }
+    n.tell_will()
+}
+/// The game that you play in.
+pub fn Net.party(n: Net) -> view Party { n.party }
+
+/// Look for games from now on. `games` has the list, and `update` keeps it new.
+pub fn Net.find(mut n: Net) needs { Host } {
+    if n.finding { return }
+    n.finding = true
+    n.found.clear()
+    n.find_nonce = Wire.random() | 1
+    n.find_next = 0.0
+    n.cards_next = 0.0
+    n.knock_at = 0
+    n.knock_next = Wire.now() + 0.4
+}
+/// Look for games no more. The list stays as it is.
+pub fn Net.stop_finding(mut n: Net) { n.finding = false }
+/// The games on the network, the first one that answered first.
+pub fn Net.games(n: Net) -> [Found] { n.found }
+
+/// Ask a game from the list to let you in: 0 is the first of `games`. `News.Ready` or `News.Refused` tells what came of it.
+/// It gives `false` if there is no such game.
+pub fn Net.join(mut n: Net, i: u64) -> bool needs { Host } {
+    if i >= n.found.len() { return false }
+    let (ip, port) = (n.found[i].ip, n.found[i].port)
+    n.go_to(ip, port, 1)
+    true
+}
+/// Ask the game at an address to let you in, such as `192.168.1.20` or `192.168.1.20:28700`. It gives `false` if this is no address.
+pub fn Net.join_at(mut n: Net, address: str) -> bool needs { Host } {
+    if read_address(address) is .Some((ip, port)) {
+        if port == 0 { n.go_to(ip, n.set.port, PORTS) } else { n.go_to(ip, port, 1) }
+        return true
+    }
+    false
+}
+fn Net.go_to(mut n: Net, ip: u32, port: u32, many: u32) needs { Host } {
+    n.leave()
+    n.new_game()
+    n.status = .Joining
+    n.going = Try { ip, port, many, nonce: Wire.random(), cookie: 0, known: false, began: n.now, next: 0.0, sent: n.now, why: .NoAnswer }
+}
+
+/// Four numbers with points, and a port if there is one, or 0.
+fn read_address(text: str) -> Option<(u32, u32)> {
+    let text = text.trim()
+    if text.eq("localhost") { return .Some((LOCAL, 0)) }
+    let ip: u32 = 0
+    let part: u32 = 0
+    let digits: u32 = 0
+    let points: u32 = 0
+    let port: Option<u32> = .None
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= '0' && c <= '9' && digits < 5 {
+            part = part * 10 + (c - '0').to_u32()
+            digits += 1
+        } else if c == '.' && port is .None && digits > 0 && part < 256 && points < 3 {
+            ip = (ip << 8) | part
+            points += 1
+            part = 0
+            digits = 0
+        } else if c == ':' && port is .None && digits > 0 && part < 256 && points == 3 {
+            port = .Some(0)
+            ip = (ip << 8) | part
+            part = 0
+            digits = 0
+        } else { return .None }
+    }
+    if digits == 0 { return .None }
+    if port is .Some(_) { return if part > 0 && part < 65536 { .Some((ip, part)) } else { .None } }
+    if points != 3 || part > 255 { return .None }
+    .Some(((ip << 8) | part, 0))
+}
+fn show_address(ip: u32) -> str { "${ip >> 24}.${(ip >> 16) & 255}.${(ip >> 8) & 255}.${ip & 255}" }
+
+/// The address of this computer on the network, to tell to others: they can give it to `join_at`. It is empty without a network,
+/// and the host looks again every two seconds.
+pub fn Net.address(n: Net) -> str { n.here.clone() }
+fn Net.look_here(mut n: Net) needs { Host } {
+    let cards = Vec.filled<RawCard>(16, RawCard { ip: 0, mask: 0, all: 0, here: 0 })
+    let many = Wire.cards(n.wire, mut cards)
+    let best: u32 = 0
+    for i in 0..many {
+        let c = cards[i]
+        if c.here != 0 || c.all == 0 { continue }
+        // 192.168 is what most homes have. The nets of virtual machines mostly begin with 172.
+        if best == 0 || (c.ip >> 16 == 0xC0A8 && best >> 16 != 0xC0A8) { best = c.ip }
+    }
+    n.here = if best == 0 { "" } else if n.port == n.set.port { show_address(best) } else { "${show_address(best)}:${n.port}" }
+}
+
+/// Leave the game, or end it if you are the host. The others know it at once.
+pub fn Net.leave(mut n: Net) needs { Host } {
+    if n.status == .Alone { return }
+    let was = n.status
+    if was == .Host || was == .Guest {
+        // The last messages go first.
+        n.flush()
+        let after = if was == .Host && n.party.pass_on { GAME_GOES_ON } else { GAME_ENDS }
+        for i in 0..n.links.len() { if n.links[i].on { n.goodbye(i, if was == .Host { .Closed } else { .Left }, after) } }
+        n.send_out()
+    }
+    n.status = .Alone
+    n.new_game()
+    // News of the old game is of no use any more.
+    n.box = Inbox.new()
+}
+/// Send a player away. Only the host can do this.
+pub fn Net.kick(mut n: Net, who: u32) needs { Host } {
+    if n.status != .Host || !n.linked(who) { return }
+    n.goodbye(who.to_u64(), .Kicked, GAME_ENDS)
+    n.gone(who, .Kicked)
+}
+/// Say goodbye now and four more times, because a packet can get lost.
+fn Net.goodbye(mut n: Net, i: u64, why: Why, after: u32) needs { Host } {
+    n.links[i].farewell(why, after, mut n.out)
+    let slip = n.out.list[n.out.list.len() - 1]
+    if n.goodbyes.len() < 128 { n.goodbyes.push(Goodbye { slip, bytes: n.out.bytes.view_range(slip.at.to_u64(), (slip.at + slip.len).to_u64()).to_vec(), left: 4, next: n.now + 0.05 }) }
+}
+fn Net.say_goodbye(mut n: Net, i: u64) {
+    let at = n.out.bytes.len().to_u32()
+    n.out.bytes.push_bytes(n.goodbyes[i].bytes)
+    n.out.list.push(RawSlip { at, ..n.goodbyes[i].slip })
+}
+
+/// What you do now.
+@inline pub fn Net.status(n: Net) -> Status { n.status }
+/// Whether you are the host.
+@inline pub fn Net.is_host(n: Net) -> bool { n.status == .Host }
+/// Whether you are in a game, as its host or as a guest.
+@inline pub fn Net.in_game(n: Net) -> bool { n.status == .Host || n.status == .Guest }
+/// Your number.
+@inline pub fn Net.me(n: Net) -> u32 { n.me }
+/// The number of the host.
+@inline pub fn Net.host_player(n: Net) -> u32 { n.host }
+/// Whether there is a player with this number. You are one too.
+@inline pub fn Net.has(n: Net, who: u32) -> bool { who.to_u64() < n.folk.len() && n.folk[who.to_u64()].on }
+/// The numbers of all players, you included.
+pub fn Net.players(n: Net) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..n.folk.len() { if n.folk[i].on { out.push(i.to_u32()) } }
+    out
+}
+/// How many players there are, you included.
+pub fn Net.count(n: Net) -> u32 {
+    let k: u32 = 0
+    for i in 0..n.folk.len() { if n.folk[i].on { k += 1 } }
+    k
+}
+/// The name of a player, or empty text.
+pub fn Net.name(n: Net, who: u32) -> str { if n.has(who) { n.folk[who.to_u64()].name.clone() } else { "" } }
+/// Take another name. The others learn it.
+pub fn Net.set_name(mut n: Net, name: str) {
+    n.set.name = clean(name, 32)
+    if !n.in_game() { return }
+    n.folk[n.me.to_u64()].name = n.set.name.clone()
+    n.tell_name(n.me)
+}
+/// How many seconds a packet takes from a player to the host and back. For the host it is 0.
+pub fn Net.ping(n: Net, who: u32) -> f32 {
+    if !n.has(who) || who == n.host { return 0.0 }
+    if n.status == .Guest && who == n.me && n.linked(n.host) { return n.links[n.host.to_u64()].ping }
+    if n.linked(who) { n.links[who.to_u64()].ping } else { n.folk[who.to_u64()].ping }
+}
+/// The part of the packets that get lost between a player and the host: 0 is none, 1 is all.
+pub fn Net.loss(n: Net, who: u32) -> f32 {
+    if !n.has(who) || who == n.host { return 0.0 }
+    let i = if n.status == .Guest && who == n.me { n.host } else { who }
+    if n.linked(i) { std.f32.max(n.links[i.to_u64()].loss, n.links[i.to_u64()].loss_there) } else { n.folk[who.to_u64()].loss }
+}
+/// The bytes and packets of the last second.
+@inline pub fn Net.traffic(n: Net) -> Traffic { n.traffic }
+/// The shared time in seconds: it is the same for all players, and starts at 0 when the host starts the game.
+/// It stays the same during a frame.
+@inline pub fn Net.time(n: Net) -> f64 { n.time }
+/// When the message that you read now was sent, in the shared time. For a safe message it is the time of this frame.
+@inline pub fn Net.sent(n: Net) -> f64 { n.sent }
+/// Make the network worse, for tests. The variable B2D_NET does the same without a change in the game.
+pub fn Net.pretend(mut n: Net, b: BadNet) needs { Host } {
+    Wire.bad(n.wire, RawBad { loss: b.loss, twice: b.twice, harm: b.harm, delay: b.delay, jitter: b.jitter, rate: b.rate, here: 0 })
+}
+
+@inline
+fn Net.linked(n: Net, who: u32) -> bool { who.to_u64() < n.links.len() && n.links[who.to_u64()].on }
+
+/// Send a safe message to one player. It arrives, one time, and in the order in which you sent. It can be large:
+/// quick messages do not wait for it.
+pub fn Net.send(mut n: Net, to: u32, m: Message) { n.pass(to.to_u64(), false, true, m) }
+/// Send a safe message to all other players.
+pub fn Net.send_all(mut n: Net, m: Message) { n.pass(n.me.to_u64(), true, true, m) }
+/// Send a safe message to all other players but one.
+pub fn Net.send_but(mut n: Net, but: u32, m: Message) { n.pass(but.to_u64(), true, true, m) }
+/// Send a quick message to one player. It can get lost, and one that is older than the last one never arrives. Use it for
+/// what you send again and again, such as where a player is. The most is 35,000 bytes, and below 1,100 is best.
+pub fn Net.quick(mut n: Net, to: u32, m: Message) { n.pass(to.to_u64(), false, false, m) }
+/// Send a quick message to all other players.
+pub fn Net.quick_all(mut n: Net, m: Message) { n.pass(n.me.to_u64(), true, false, m) }
+/// Send a quick message to all other players but one.
+pub fn Net.quick_but(mut n: Net, but: u32, m: Message) { n.pass(but.to_u64(), true, false, m) }
+
+/// Put a message on its way. `all` turns `who` into the one who does not get it.
+fn Net.pass(mut n: Net, who: u64, all: bool, safe: bool, m: Message) {
+    if who >= MOST_PLAYERS { return }
+    if safe { assert m.len() <= n.set.biggest }
+    let stamp = to_stamp(n.time)
+    match n.status {
+        .Host => {
+            for i in 0..n.links.len() {
+                if n.links[i].on && (i == who) != all {
+                    if safe { n.links[i].put_safe(n.me.to_u8(), m.b.view_of()) } else { n.links[i].put_quick(n.me.to_u8(), stamp, m.b.view_of()) }
+                }
+            }
+        }
+        .Guest => {
+            if !all && who == n.me.to_u64() { return }
+            let i = n.host.to_u64()
+            let route = who.to_u8() | (if all { ALL_BUT } else { 0 })
+            if safe { n.links[i].put_safe(route, m.b.view_of()) } else { n.links[i].put_quick(route, stamp, m.b.view_of()) }
+        }
+        _ => {}
+    }
+}
+
+/// What happened since you asked last, one thing at a time. A message goes into `m`, ready to read.
+/// Ask in each frame until it gives `.None`.
+pub fn Net.next(mut n: Net, mut m: Message) -> Option<News> {
+    while n.box.next < n.box.list.len() {
+        let h = n.box.list[n.box.next]
+        n.box.next += 1
+        return match h.what {
+            .Raw | .Gone => continue
+            .Message => {
+                m.clear()
+                m.b.push_bytes(n.box.bytes.view_range(h.at, h.at + h.len))
+                n.sent = if h.safe { n.time } else { h.sent }
+                .Some(.Message { from: h.from })
+            }
+            .Ready => .Some(.Ready)
+            .Joined => .Some(.Joined { who: h.from })
+            .Left => .Some(.Left { who: h.from, why: h.why })
+            .Refused => .Some(.Refused { why: h.why })
+            .Ended => .Some(.Ended { why: h.why })
+            .NewHost => .Some(.NewHost { who: h.from })
+        }
+    }
+    .None
+}
+
+/// Take what came, and send what waits. Call it one time at the start of each frame. It never waits.
+pub fn Net.update(mut n: Net) needs { Host } {
+    if n.box.next == n.box.list.len() {
+        // A large message does not keep its memory for ever.
+        if n.box.bytes.cap() > 1 << 20 { n.box.bytes = std.bytes.Bytes.new() }
+        n.box.bytes.clear()
+        n.box.list.clear()
+        n.box.next = 0
+        n.box.full = false
+    }
+    n.set_clock()
+    if n.status != .Alone || n.finding {
+        // At most 2048 packets, so that a flood of them cannot stop the game.
+        for _ in 0..32u32 {
+            n.hold_floods()
+            let many = Wire.take(n.wire, mut n.bytes, mut n.list)
+            for i in 0..many { n.hear(n.list[i]) }
+            if many < 64 { break }
+        }
+    }
+    n.tick()
+    n.flush()
+}
+/// Messages between guests wait at the host until they arrive. When too many wait, the players who sent the most of them have to
+/// wait too. So nobody can fill the memory of the host, and nobody else notices.
+fn Net.hold_floods(mut n: Net) {
+    if n.status != .Host { return }
+    let (all, guests) = (0u64, 0u64)
+    for i in 0..n.links.len() {
+        if !n.links[i].on { continue }
+        guests += 1
+        all += std.num.min(n.links[i].others, n.links[i].wait.len())
+    }
+    for i in 0..n.links.len() {
+        if all < PASS_ON / 2 { n.links[i].gave = 0 }
+        n.links[i].hold = all > PASS_ON && n.links[i].gave * guests > PASS_ON
+    }
+}
+/// Send what waits now. `update` does it too, one frame later: call this at the end of a frame, and the others get your
+/// messages sooner.
+pub fn Net.flush(mut n: Net) needs { Host } {
+    let now = Wire.now()
+    if n.in_game() {
+        let guest = n.status == .Guest
+        for i in 0..n.links.len() { if n.links[i].on { n.links[i].pack(now, now + n.shift, guest, mut n.out) } }
+    }
+    n.send_out()
+}
+fn Net.send_out(mut n: Net) needs { Host } {
+    if n.out.list.len() > 0 { Wire.give(n.wire, n.out.bytes.view_of(), n.out.list) }
+    n.out.clear()
+}
+
+/// The time of this frame. The shared time goes to the right one slowly, and never back.
+fn Net.set_clock(mut n: Net) needs { Host } {
+    let now = Wire.now()
+    let step = std.f64.clamp(now - n.now, 0.0, 1.0) * 0.05
+    n.beat += (std.f64.clamp(now - n.now, 0.0, 0.1) - n.beat) * 0.1
+    // This program stood still, for example to load a level or because the computer slept. That time is no silence of the others:
+    // perhaps they stood still too. If they gave up, their goodbye is here.
+    if now - n.now > 0.5 {
+        let still = now - n.now
+        for i in 0..n.links.len() {
+            n.links[i].heard = std.f64.min(n.links[i].heard + still, now)
+            n.links[i].moved_at = std.f64.min(n.links[i].moved_at + still, now)
+        }
+        if n.heir_until > 0.0 { n.heir_until += still }
+        if n.alone_until > 0.0 { n.alone_until += still }
+        n.going.began += still
+    }
+    n.now = now
+    let off = n.shift_to - n.shift
+    if std.f64.abs(off) > 0.25 { n.shift = n.shift_to } else { n.shift += std.f64.clamp(off, -step, step) }
+    n.time = std.f64.max(n.time, now + n.shift)
+}
+/// The host said what time it is. The answer that came quickest is the best one.
+fn Net.hear_clock(mut n: Net, i: u64) {
+    let t = n.links[i].told_t
+    n.links[i].told = false
+    let took = (t[3] - t[0]) - (t[2] - t[1])
+    if !(took >= -0.001 && took < 5.0 && t[2] >= t[1]) { return }
+    let took = std.f64.max(took, 0.0)
+    let at = n.answers & 15
+    n.took[at] = took
+    n.says[at] = ((t[1] - t[0]) + (t[2] - t[3])) * 0.5
+    n.answers += 1
+    let best: u64 = 0
+    for k in 1..16u64 { if n.took[k] < n.took[best] { best = k } }
+    n.shift_to = n.says[best]
+    // The first answers are better than the guess from the welcome.
+    if n.answers <= 2 { n.shift = n.shift_to }
+    let ping = took.to_f32()
+    n.links[i].ping = if n.answers == 1 { ping } else { n.links[i].ping + (ping - n.links[i].ping) * 0.2 }
+}
+
+/// One packet came.
+fn Net.hear(mut n: Net, s: RawSlip) needs { Host } {
+    if s.len < 9 { return }
+    let (from, to) = (s.at.to_u64(), (s.at + s.len).to_u64())
+    let first = n.bytes[from]
+    if first == STRANGER {
+        n.hear_letter(s)
+        return
+    }
+    if first != FRIEND { return }
+    let seal = std.bytes.load_u32_le(n.bytes, from + 1).to_u64()
+    for i in 0..n.links.len() {
+        if !n.links[i].on || n.links[i].ip != s.ip || n.links[i].port != s.port { continue }
+        // Only the other side can make this number, and one wrong bit makes another one.
+        if Wire.seal(n.links[i].key ^ n.links[i].side ^ 1, n.links[i].key_too, n.bytes[from + 5..to]) & 0xFFFFFFFF != seal { return }
+        n.m.clear()
+        n.m.b.push_bytes(n.bytes[from..to])
+        let k = n.box.list.len()
+        n.links[i].hear(mut n.m, s.when, s.when + n.shift, i.to_u32(), n.set.biggest, mut n.box)
+        if n.status == .Guest {
+            n.heir_until = 0.0
+            if n.links[i].told { n.hear_clock(i) }
+        } else if n.links[i].bye is .None { n.alone_until = 0.0 }
+        while k < n.box.list.len() {
+            n.sort_out(k)
+            k += 1
+        }
+        // One of them can have ended the game.
+        if !n.linked(i.to_u32()) { return }
+        if n.links[i].bye is .Some(why) {
+            let after = n.links[i].after
+            n.link_ends(i.to_u32(), why, after)
+        } else if n.links[i].broken {
+            n.goodbye(i, .Broken, GAME_ENDS)
+            n.link_ends(i.to_u32(), .Broken, GAME_ENDS)
+        }
+        return
+    }
+    if n.will != 0 && n.party.pass_on && n.in_game() { n.hear_orphan(s, seal) }
+}
+
+/// A connection is over.
+fn Net.link_ends(mut n: Net, who: u32, why: Why, after: u32) needs { Host } {
+    // The others have a host that lives. So this program is the one that lost the network.
+    if after == HOST_LIVES { n.end(.Lost) } else if n.status == .Host { n.gone(who, why) } else if n.party.pass_on && (after == GAME_GOES_ON || why == .Lost) { n.next_reign(why) } else { n.end(why) }
+}
+/// The game is over for this program.
+fn Net.end(mut n: Net, why: Why) needs { Host } {
+    n.new_game()
+    n.status = .Alone
+    n.box.tell(.Ended, 0, why)
+}
+/// A player went. The host tells it to the others.
+fn Net.gone(mut n: Net, who: u32, why: Why) {
+    let i = who.to_u64()
+    if i < n.links.len() { n.links[i] = Link.new() }
+    if !n.has(who) { return }
+    n.folk[i].on = false
+    n.box.tell(.Left, who, why)
+    if n.status == .Host {
+        n.m.clear()
+        n.m.put_u8(S_LEFT)
+        n.m.put_u8(who.to_u8())
+        n.m.put_u8(why.number())
+        n.tell_all()
+        n.tell_will()
+    }
+}
+/// Send what is in `m` to all, as b2d itself.
+fn Net.tell_all(mut n: Net) { for i in 0..n.links.len() { if n.links[i].on { n.links[i].put_safe(SYSTEM, n.m.b.view_of()) } } }
+fn Net.tell_party(mut n: Net, i: u64) {
+    n.m.clear()
+    n.m.put_u8(S_PARTY)
+    n.m.put_text(n.party.name)
+    n.m.put_text(n.party.about)
+    n.m.put_u8(n.party.most.to_u8())
+    n.m.put_u8((if n.party.open { 1u8 } else { 0 }) | (if n.party.talk { 2u8 } else { 0 }) | (if n.party.pass_on { 4u8 } else { 0 }))
+    n.links[i].put_safe(SYSTEM, n.m.b.view_of())
+}
+fn Net.tell_name(mut n: Net, who: u32) {
+    n.m.clear()
+    n.m.put_u8(S_NAME)
+    n.m.put_u8(who.to_u8())
+    n.m.put_text(n.folk[who.to_u64()].name)
+    for i in 0..n.links.len() { if n.links[i].on { n.links[i].pass_on(SYSTEM, n.m.b.view_of()) } }
+}
+fn Net.set_person(mut n: Net, who: u32, move name: str) {
+    let i = who.to_u64()
+    while n.folk.len() <= i { n.folk.push(Person { on: false, name: "", ping: 0.0, loss: 0.0, ip: 0, port: 0 }) }
+    n.folk[i] = Person { on: true, name: move name, ping: 0.0, loss: 0.0, ip: 0, port: 0 }
+}
+
+/// Look where a message goes: to the game, to other players, or to b2d itself.
+fn Net.sort_out(mut n: Net, k: u64) needs { Host } {
+    let h = n.box.list[k]
+    if h.what != .Raw { return }
+    n.box.list[k].what = .Gone
+    let (from, to) = (h.at, h.at + h.len)
+    if n.status == .Guest {
+        if h.route == SYSTEM && h.safe { n.hear_system(from, to); return }
+        if h.route == PINGS && !h.safe { n.hear_pings(from, to); return }
+        // The host says who sent it. A quick message can overtake the news that somebody came.
+        let who = h.route.to_u32()
+        if n.has(who) && who != n.me {
+            n.box.list[k].from = who
+            n.box.list[k].what = .Message
+        }
+        return
+    }
+    if n.status != .Host { return }
+    if h.route == SYSTEM {
+        n.m.clear()
+        n.m.b.push_bytes(n.box.bytes.view_range(from, to))
+        if h.safe && n.m.u8() == S_NAME {
+            let _ = n.m.u8()
+            let name = clean(n.m.text(), 32)
+            if n.m.ok() {
+                n.folk[h.from.to_u64()].name = move name
+                n.links[h.from.to_u64()].gave += (to - from + 8) * n.links.len()
+                n.tell_name(h.from)
+            }
+        }
+        return
+    }
+    if h.route >= 0x80 { return }
+    let who = (h.route & 63).to_u64()
+    let all = h.route & ALL_BUT != 0
+    if (who == n.me.to_u64()) != all { n.box.list[k].what = .Message }
+    if !n.party.talk { return }
+    let stamp = to_stamp(h.sent)
+    for i in 0..n.links.len() {
+        if !n.links[i].on || i == h.from.to_u64() || (i == who) == all { continue }
+        if h.safe {
+            n.links[i].pass_on(h.from.to_u8(), n.box.bytes.view_range(from, to))
+            n.links[h.from.to_u64()].gave += to - from + 2
+        } else { n.links[i].put_quick(h.from.to_u8(), stamp, n.box.bytes.view_range(from, to)) }
+    }
+}
+
+/// The host tells who is there.
+fn Net.hear_system(mut n: Net, from: u64, to: u64) {
+    n.m.clear()
+    n.m.b.push_bytes(n.box.bytes.view_range(from, to))
+    let kind = n.m.u8()
+    match kind {
+        S_JOINED | S_NAME => {
+            let who = n.m.u8().to_u32()
+            let name = clean(n.m.text(), 32)
+            if !n.m.ok() || who >= MOST_PLAYERS.to_u32() || who == n.me { return }
+            if kind == S_NAME {
+                if n.has(who) { n.folk[who.to_u64()].name = move name }
+                return
+            }
+            n.set_person(who, move name)
+            n.box.tell(.Joined, who, .Left)
+        }
+        S_LEFT => {
+            let who = n.m.u8().to_u32()
+            let why = Why.of(n.m.u8())
+            if n.m.ok() && who != n.me && who != n.host { n.gone(who, why) }
+        }
+        S_PARTY => {
+            let name = clean(n.m.text(), 48)
+            let about = clean(n.m.text(), 120)
+            let most = n.m.u8().to_u32()
+            let flags = n.m.u8()
+            if n.m.ok() { n.party = Party { name: move name, about: move about, most: std.num.clamp(most, 2, 64), open: flags & 1 != 0, talk: flags & 2 != 0, pass_on: flags & 4 != 0 } }
+        }
+        S_WILL => {
+            n.will = n.m.u64()
+            let many = n.m.below(MOST_PLAYERS + 1)
+            for _ in 0..many {
+                let who = n.m.u8().to_u32()
+                let ip = n.m.u32()
+                let port = n.m.u16().to_u32()
+                if !n.m.ok() || !n.has(who) { continue }
+                // A player on the computer of the host is there for everybody else too.
+                let ip = if ip >> 24 == 127 { n.links[n.host.to_u64()].ip } else { ip }
+                n.folk[who.to_u64()].ip = ip
+                n.folk[who.to_u64()].port = port
+            }
+        }
+        _ => {}
+    }
+}
+fn Net.hear_pings(mut n: Net, from: u64, to: u64) {
+    n.m.clear()
+    n.m.b.push_bytes(n.box.bytes.view_range(from, to))
+    while n.m.left() >= 4 {
+        let who = n.m.u8().to_u32()
+        let ping = n.m.u16().to_f32() / 10000.0
+        let loss = n.m.u8().to_f32() / 255.0
+        if n.has(who) {
+            n.folk[who.to_u64()].ping = ping
+            n.folk[who.to_u64()].loss = loss
+        }
+    }
+}
+
+/// What happens as time goes by.
+fn Net.tick(mut n: Net) needs { Host } {
+    let now = n.now
+    let patience = n.set.patience.to_f64()
+    if n.in_game() {
+        for i in 0..n.links.len() {
+            if !n.links[i].on { continue }
+            n.links[i].count_loss(now)
+            n.links[i].beat = n.beat
+            if n.links[i].wait.len() == 0 { n.links[i].moved_at = now }
+            // It says nothing, it takes no safe messages, or it is much too slow for them.
+            if now - n.links[i].heard > patience || now - n.links[i].moved_at > patience || n.links[i].wait.len() > n.set.biggest * 4 + (1 << 24) {
+                n.goodbye(i, .Lost, GAME_ENDS)
+                n.link_ends(i.to_u32(), .Lost, GAME_ENDS)
+                if !n.in_game() { break }
+            }
+        }
+        if n.status == .Guest && n.heir_until > 0.0 && now > n.heir_until { n.next_reign(.Lost) }
+        if n.status == .Host && n.alone_until > 0.0 && now > n.alone_until { n.end(.Lost) }
+    }
+    if n.status == .Joining { n.ask_again() }
+    if n.finding { n.seek() }
+    if n.status == .Host && now > n.near_next {
+        n.near_next = now + 2.0
+        n.look_here()
+        if n.party.open { n.call_near() }
+    }
+    n.answers_left = std.f64.min(n.answers_left + 8.0, 64.0)
+    let i: u64 = 0
+    while i < n.goodbyes.len() {
+        if now >= n.goodbyes[i].next {
+            n.say_goodbye(i)
+            n.goodbyes[i].left -= 1
+            n.goodbyes[i].next = now + 0.05
+            if n.goodbyes[i].left == 0 {
+                let _ = try n.goodbyes.swap_remove(i)
+                continue
+            }
+        }
+        i += 1
+    }
+    if now - n.second_at >= 1.0 { n.each_second() }
+    let busy = n.status != .Alone || n.finding
+    if busy != n.awake {
+        n.awake = busy
+        Wire.awake(busy)
+    }
+}
+fn Net.each_second(mut n: Net) {
+    let took = n.now - n.second_at
+    n.second_at = n.now
+    let t = QUIET
+    for i in 0..n.links.len() {
+        if !n.links[i].on { continue }
+        t.bytes_in += n.links[i].in_bytes
+        t.bytes_out += n.links[i].out_bytes
+        t.packets_in += n.links[i].in_packets
+        t.packets_out += n.links[i].out_packets
+        n.links[i].in_bytes = 0
+        n.links[i].out_bytes = 0
+        n.links[i].in_packets = 0
+        n.links[i].out_packets = 0
+    }
+    let k = 1.0 / took
+    n.traffic = Traffic { bytes_in: (t.bytes_in.to_f64() * k).to_u64(), bytes_out: (t.bytes_out.to_f64() * k).to_u64(), packets_in: (t.packets_in.to_f64() * k + 0.5).to_u64(), packets_out: (t.packets_out.to_f64() * k + 0.5).to_u64() }
+    if n.status != .Host { return }
+    // Everybody can show the pings of all.
+    n.m.clear()
+    let many: u8 = 0
+    for i in 0..n.links.len() {
+        if !n.links[i].on { continue }
+        many += 1
+        n.m.put_u8(i.to_u8())
+        n.m.put_u16(std.f32.clamp(n.links[i].ping * 10000.0, 0.0, 65535.0).to_u16())
+        n.m.put_u8((std.f32.max(n.links[i].loss, n.links[i].loss_there) * 255.0).to_u8())
+    }
+    for i in 0..n.links.len() {
+        if !n.links[i].on { continue }
+        n.links[i].quick.push_byte(F_PINGS)
+        n.links[i].quick.push_byte(many)
+        n.links[i].quick.push_bytes(n.m.b.view_of())
+    }
+}
+
+/// Start a letter to a stranger.
+fn Net.letter(mut n: Net, kind: u8, nonce: u64) -> u64 {
+    let start = n.out.bytes.len()
+    n.out.bytes.push_byte(STRANGER)
+    n.out.bytes.push_byte(EDITION)
+    n.out.bytes.push_byte(kind)
+    n.out.bytes.push_byte(0)
+    n.out.bytes.push_u64_le(n.tag)
+    n.out.bytes.push_u32_le(n.set.version)
+    n.out.bytes.push_u64_le(nonce)
+    start
+}
+/// End a letter: it is `size` bytes long, and the last four tell whether it arrived whole.
+fn Net.end_letter(mut n: Net, start: u64, size: u64) needs { Host } {
+    if n.out.bytes.len() + 4 < start + size { n.out.bytes.resize(start + size - 4, 0) }
+    let seal = Wire.seal(EDITION.to_u64(), 0, n.out.bytes.view_range(start, n.out.bytes.len()))
+    n.out.bytes.push_u32_le((seal & 0xFFFFFFFF).to_u32())
+}
+/// Send the letter that starts there to an address. One letter can go to many.
+fn Net.post(mut n: Net, start: u64, ip: u32, port: u32) {
+    n.out.list.push(RawSlip { ip, port, at: start.to_u32(), len: (n.out.bytes.len() - start).to_u32(), when: 0.0 })
+}
+fn Net.put_text(mut n: Net, text: str) {
+    n.out.bytes.push_byte(text.len().to_u8())
+    n.out.bytes.push_str(text)
+}
+
+/// Ask for games: all devices at once, and then each one by itself.
+fn Net.seek(mut n: Net) needs { Host } {
+    let now = n.now
+    if now >= n.cards_next {
+        n.cards_next = now + 2.0
+        n.cards = Vec.filled<RawCard>(16, RawCard { ip: 0, mask: 0, all: 0, here: 0 })
+        n.cards.truncate(Wire.cards(n.wire, mut n.cards))
+    }
+    let k: u64 = 0
+    while k < n.found.len() { if now - n.found[k].heard > 4.0 { let _ = try n.found.remove(k) } else { k += 1 } }
+    let all = now >= n.find_next
+    let knock = n.set.knock && now >= n.knock_next
+    if !all && !knock { return }
+    // The time goes with the question and comes back with the answer.
+    let start = n.letter(L_SEEK, (n.find_nonce & ~0xFFFFFF) | ((now * 10000.0).to_u64() & 0xFFFFFF))
+    n.end_letter(start, SEEK_SIZE)
+    if all {
+        // Some quick ones first, because Wi-Fi often loses what goes to all.
+        n.find_at = std.f64.min(n.find_at * 1.6 + 0.1, 1.0)
+        n.find_next = now + n.find_at
+        for i in 0..n.cards.len() {
+            let c = n.cards[i]
+            let to = if c.here != 0 { LOCAL } else { c.all }
+            if to != 0 { for p in 0..PORTS { n.post(start, to, n.set.port + p) } }
+        }
+    }
+    if knock {
+        // Some in each frame. A network of a home has up to 254 addresses.
+        for _ in 0..16u32 {
+            let i = (n.knock_at / 254).to_u64()
+            if i >= n.cards.len() {
+                n.knock_at = 0
+                n.knock_next = now + 10.0
+                break
+            }
+            let c = n.cards[i]
+            let to = (c.ip & 0xFFFFFF00) | (n.knock_at % 254 + 1)
+            if c.here != 0 || c.all == 0 || !at_home(c.ip) {
+                n.knock_at += 254 - n.knock_at % 254
+                continue
+            }
+            n.knock_at += 1
+            if to != c.ip && (to ^ c.ip) & c.mask == 0 { n.post(start, to, n.set.port) }
+        }
+    }
+}
+/// Whether an address belongs to a network at home or at work, and not to the net outside.
+fn at_home(ip: u32) -> bool { ip >> 24 == 10 || ip >> 20 == 0xAC1 || ip >> 16 == 0xC0A8 || ip >> 16 == 0xA9FE }
+/// The host tells its game to each device that its computer knows. A firewall on this computer then lets the answer in.
+fn Net.call_near(mut n: Net) needs { Host } {
+    let near = Vec.filled<u32>(64, 0)
+    let many = Wire.near(n.wire, mut near)
+    if many == 0 { return }
+    let start = n.tell_game(0)
+    for i in 0..many { if at_home(near[i]) { n.post(start, near[i], n.set.port) } }
+}
+/// A letter with what others see in their list.
+fn Net.tell_game(mut n: Net, nonce: u64) -> u64 needs { Host } {
+    let start = n.letter(L_GAME, nonce)
+    n.out.bytes.push_u64_le(n.id)
+    n.out.bytes.push_byte(n.count().to_u8())
+    n.out.bytes.push_byte(n.party.most.to_u8())
+    n.out.bytes.push_byte(if n.party.open { 1 } else { 0 })
+    let (name, about) = (n.party.name.clone(), n.party.about.clone())
+    n.put_text(name)
+    n.put_text(about)
+    n.end_letter(start, 32)
+    start
+}
+/// Ask to join, again and again until an answer comes.
+fn Net.ask_again(mut n: Net) needs { Host } {
+    if n.now - n.going.began > 5.0 {
+        let why = n.going.why
+        n.refused(why)
+        return
+    }
+    if n.now < n.going.next { return }
+    n.going.next = n.now + 0.2
+    if n.going.known {
+        n.going.sent = n.now
+        let start = n.letter(L_JOIN, n.going.nonce)
+        n.out.bytes.push_u64_le(n.going.cookie)
+        let name = n.set.name.clone()
+        n.put_text(name)
+        n.end_letter(start, JOIN_SIZE)
+        n.post(start, n.going.ip, n.going.port)
+        return
+    }
+    let start = n.letter(L_ASK, n.going.nonce)
+    n.end_letter(start, ASK_SIZE)
+    for p in 0..n.going.many { n.post(start, n.going.ip, n.going.port + p) }
+}
+fn Net.refused(mut n: Net, why: Why) needs { Host } {
+    n.new_game()
+    n.status = .Alone
+    n.box.tell(.Refused, 0, why)
+}
+/// The proof that somebody gets what we send to this address. The host keeps nothing for it.
+fn Net.cookie(mut n: Net, s: RawSlip, nonce: u64, late: u64) -> u64 needs { Host } {
+    n.m.clear()
+    n.m.put_u64(nonce)
+    n.m.put_u32(s.ip)
+    n.m.put_u32(s.port)
+    n.m.put_u64((n.now * 0.1).to_u64() + 1 - late)
+    Wire.seal(n.secret, n.secret_too, n.m.b.view_of())
+}
+
+/// A letter from somebody who is not in the game.
+fn Net.hear_letter(mut n: Net, s: RawSlip) needs { Host } {
+    if s.len < 32 { return }
+    let from = s.at.to_u64()
+    let end = from + s.len.to_u64() - 4
+    if Wire.seal(EDITION.to_u64(), 0, n.bytes[from..end]) & 0xFFFFFFFF != std.bytes.load_u32_le(n.bytes, end).to_u64() { return }
+    n.m.clear()
+    n.m.b.push_bytes(n.bytes[from + 1..end])
+    if n.m.u8() != EDITION { return }
+    let kind = n.m.u8()
+    let _ = n.m.u8()
+    let same = n.m.u64() == n.tag
+    let version = n.m.u32()
+    let nonce = n.m.u64()
+    let fits = version == n.set.version
+    match kind {
+        L_SEEK => {
+            if n.status != .Host || !same || s.len.to_u64() < SEEK_SIZE || n.answers_left < 1.0 { return }
+            n.answers_left -= 1.0
+            let start = n.tell_game(nonce)
+            n.post(start, s.ip, s.port)
+        }
+        L_GAME => {
+            if !n.finding || !same || (nonce != 0 && (nonce ^ n.find_nonce) >> 24 != 0) { return }
+            n.hear_game(s, version, nonce)
+        }
+        L_ASK => {
+            if n.status != .Host || s.len.to_u64() < ASK_SIZE || n.answers_left < 1.0 { return }
+            n.answers_left -= 1.0
+            if n.no_place(same, fits) is .Some(why) {
+                n.refuse(s, nonce, why)
+                return
+            }
+            let cookie = n.cookie(s, nonce, 0)
+            let start = n.letter(L_CHECK, nonce)
+            n.out.bytes.push_u64_le(cookie)
+            n.end_letter(start, 32)
+            n.post(start, s.ip, s.port)
+        }
+        L_CHECK => {
+            if n.status != .Joining || !same || nonce != n.going.nonce || s.ip != n.going.ip || n.going.known { return }
+            n.going.cookie = n.m.u64()
+            if !n.m.ok() { return }
+            n.going.port = s.port
+            n.going.known = true
+            n.going.next = 0.0
+            n.ask_again()
+        }
+        L_JOIN => { if n.status == .Host { n.hear_join(s, nonce, same, fits) } }
+        L_WELCOME => {
+            if n.status == .Joining && same && nonce == n.going.nonce && s.ip == n.going.ip && s.port == n.going.port && n.going.known { n.hear_welcome(s) }
+        }
+        L_REFUSE => {
+            if n.status != .Joining || nonce != n.going.nonce || s.ip != n.going.ip { return }
+            let why = Why.of(n.m.u8())
+            let asks_many = n.going.many > 1 && !n.going.known
+            if !n.m.ok() || (!asks_many && s.port != n.going.port) { return }
+            // Another program of the same computer can still say yes.
+            if asks_many && n.now - n.going.began < 1.0 { n.going.why = why } else { n.refused(why) }
+        }
+        _ => {}
+    }
+}
+/// Why nobody can join now, if that is so.
+fn Net.no_place(n: Net, same: bool, fits: bool) -> Option<Why> {
+    if !same { return .Some(.OtherGame) }
+    if !fits { return .Some(.OtherVersion) }
+    if !n.party.open { return .Some(.Shut) }
+    if n.count() >= n.party.most { return .Some(.Full) }
+    .None
+}
+fn Net.refuse(mut n: Net, s: RawSlip, nonce: u64, why: Why) needs { Host } {
+    let start = n.letter(L_REFUSE, nonce)
+    n.out.bytes.push_byte(why.number())
+    n.end_letter(start, 32)
+    n.post(start, s.ip, s.port)
+}
+/// There is a game: put it into the list, or what is new about it.
+fn Net.hear_game(mut n: Net, s: RawSlip, version: u32, nonce: u64) {
+    let party = n.m.u64()
+    let players = n.m.u8().to_u32()
+    let most = n.m.u8().to_u32()
+    let open = n.m.u8() & 1 != 0
+    let name = clean(n.m.text(), 48)
+    let about = clean(n.m.text(), 120)
+    if !n.m.ok() { return }
+    let ping: f32 = -1.0
+    if nonce != 0 {
+        let sent = (nonce & 0xFFFFFF).to_i64()
+        ping = (((s.when * 10000.0).to_i64() - sent) & 0xFFFFFF).to_f32() / 10000.0
+        if ping > 5.0 { ping = 0.0 }
+    }
+    let fits = version == n.set.version
+    for i in 0..n.found.len() {
+        if n.found[i].party != party { continue }
+        // The same game answers on each network that both are in. The first address stays, as long as it answers.
+        if (n.found[i].ip != s.ip || n.found[i].port != s.port) && n.now - n.found[i].heard < 2.5 { return }
+        if ping < 0.0 { ping = n.found[i].ping }
+        n.found[i] = Found { name: move name, about: move about, players, most, open, fits, version, ping, address: "${show_address(s.ip)}:${s.port}", ip: s.ip, port: s.port, party, heard: n.now }
+        return
+    }
+    if n.found.len() < 64 {
+        n.found.push(Found { name: move name, about: move about, players, most, open, fits, version, ping: std.f32.max(ping, 0.0), address: "${show_address(s.ip)}:${s.port}", ip: s.ip, port: s.port, party, heard: n.now })
+    }
+}
+/// Somebody wants in, and shows the proof.
+fn Net.hear_join(mut n: Net, s: RawSlip, nonce: u64, same: bool, fits: bool) needs { Host } {
+    let cookie = n.m.u64()
+    let name = clean(n.m.text(), 32)
+    if !n.m.ok() || !same || s.len.to_u64() < JOIN_SIZE { return }
+    if cookie != n.cookie(s, nonce, 0) && cookie != n.cookie(s, nonce, 1) { return }
+    for i in 0..n.links.len() {
+        if !n.links[i].on || n.links[i].ip != s.ip || n.links[i].port != s.port { continue }
+        if n.links[i].nonce == nonce {
+            // The welcome got lost.
+            n.welcome(i)
+            return
+        }
+        // The program there started again.
+        n.gone(i.to_u32(), .Lost)
+    }
+    if n.no_place(same, fits) is .Some(why) {
+        n.refuse(s, nonce, why)
+        return
+    }
+    let i: u64 = 0
+    while n.has(i.to_u32()) || n.linked(i.to_u32()) { i += 1 }
+    if i >= MOST_PLAYERS { return }
+    while n.links.len() <= i { n.links.push(Link.new()) }
+    n.links[i] = Link.start(s.ip, s.port, nonce, Wire.random(), Wire.random(), 0, n.now)
+    n.welcome(i)
+    n.tell_party(i)
+    // Who is there, and who came.
+    for k in 0..n.folk.len() {
+        if !n.folk[k].on { continue }
+        n.m.clear()
+        n.m.put_u8(S_JOINED)
+        n.m.put_u8(k.to_u8())
+        n.m.put_text(n.folk[k].name)
+        n.links[i].put_safe(SYSTEM, n.m.b.view_of())
+    }
+    n.m.clear()
+    n.m.put_u8(S_JOINED)
+    n.m.put_u8(i.to_u8())
+    n.m.put_text(name)
+    for k in 0..n.links.len() { if n.links[k].on && k != i { n.links[k].put_safe(SYSTEM, n.m.b.view_of()) } }
+    n.set_person(i.to_u32(), move name)
+    n.folk[i].ip = s.ip
+    n.folk[i].port = s.port
+    n.tell_will()
+    n.box.tell(.Joined, i.to_u32(), .Left)
+}
+fn Net.welcome(mut n: Net, i: u64) needs { Host } {
+    let start = n.letter(L_WELCOME, n.links[i].nonce)
+    n.out.bytes.push_u64_le(n.links[i].key)
+    n.out.bytes.push_u64_le(n.links[i].key_too)
+    n.out.bytes.push_byte(i.to_u8())
+    n.out.bytes.push_byte(n.me.to_u8())
+    n.out.bytes.push_u64_le((std.f64.max(Wire.now() + n.shift, 0.0) * 1000000.0).to_u64())
+    n.end_letter(start, 32)
+    n.post(start, n.links[i].ip, n.links[i].port)
+}
+/// The host lets us in.
+fn Net.hear_welcome(mut n: Net, s: RawSlip) needs { Host } {
+    let key = n.m.u64()
+    let key_too = n.m.u64()
+    let me = n.m.u8().to_u32()
+    let host = n.m.u8().to_u32()
+    let time = n.m.u64()
+    if !n.m.ok() || me >= 64 || host >= 64 || me == host || time >> 50 != 0 { return }
+    let (nonce, sent) = (n.going.nonce, n.going.sent)
+    n.new_game()
+    n.status = .Guest
+    n.me = me
+    n.host = host
+    n.party = Party {}
+    while n.links.len() <= host.to_u64() { n.links.push(Link.new()) }
+    n.links[host.to_u64()] = Link.start(s.ip, s.port, nonce, key, key_too, 1, n.now)
+    n.set_person(me, n.set.name.clone())
+    n.shift = time.to_f64() / 1000000.0 + std.f64.clamp(s.when - sent, 0.0, 1.0) * 0.5 - s.when
+    n.shift_to = n.shift
+    n.time = n.now + n.shift
+    n.box.tell(.Ready, me, .Left)
+}
+
+/// The player who is the host after this one: the lowest number.
+fn Net.next_host(n: Net) -> u32 {
+    for i in 0..n.folk.len() { if n.folk[i].on && i != n.host.to_u64() { return i.to_u32() } }
+    64
+}
+/// Tell all players where the others are, and the secret that only they know. They need it when the host goes.
+fn Net.tell_will(mut n: Net) {
+    if !n.party.pass_on || n.status != .Host { return }
+    n.m.clear()
+    n.m.put_u8(S_WILL)
+    n.m.put_u64(n.will)
+    let many: u64 = 0
+    for i in 0..n.links.len() { if n.links[i].on { many += 1 } }
+    n.m.put_count(many)
+    for i in 0..n.links.len() {
+        if !n.links[i].on { continue }
+        n.m.put_u8(i.to_u8())
+        n.m.put_u32(n.links[i].ip)
+        n.m.put_u16(n.links[i].port.to_u16())
+    }
+    n.tell_all()
+}
+/// A connection that needs no hello: both sides know its keys from the secret of the last host.
+fn Net.heir_link(n: Net, host: u32, guest: u32, side: u64) -> Link needs { Host } {
+    let pair: [u8; 2] = [host.to_u8(), guest.to_u8()]
+    let i = (if side == 0 { guest } else { host }).to_u64()
+    Link.start(n.folk[i].ip, n.folk[i].port, 0, Wire.seal(n.will, 1, pair), Wire.seal(n.will, 2, pair), side, n.now)
+}
+/// The host is gone and the game goes on. All players find the same next host without a word.
+fn Net.next_reign(mut n: Net, why: Why) needs { Host } {
+    let old = n.host
+    if n.linked(old) { n.links[old.to_u64()] = Link.new() }
+    if n.has(old) {
+        n.folk[old.to_u64()].on = false
+        n.box.tell(.Left, old, if why == .Closed { .Left } else { why })
+    }
+    // After a clean goodbye one can play on alone. After silence, this program may be the one without a network.
+    if n.count() < 2 && why != .Closed {
+        n.end(.Lost)
+        return
+    }
+    n.host = n.next_host()
+    n.knocked = [0.0; 64]
+    n.took = [9.0; 16]
+    n.answers = 3
+    while n.links.len() < n.folk.len() { n.links.push(Link.new()) }
+    n.box.tell(.NewHost, n.host, .Left)
+    if n.host != n.me {
+        n.links[n.host.to_u64()] = n.heir_link(n.host, n.me, 1)
+        n.heir_until = n.now + 3.0
+        return
+    }
+    for i in 0..n.folk.len() { if n.folk[i].on && i != n.me.to_u64() { n.links[i] = n.heir_link(n.me, i.to_u32(), 0) } }
+    n.status = .Host
+    n.shift_to = n.shift
+    n.id = Wire.random()
+    n.will = Wire.random()
+    n.near_next = 0.0
+    if why != .Closed { n.alone_until = n.now + std.f64.max(n.set.patience.to_f64(), 4.0) }
+    n.tell_will()
+}
+/// A player of this game thinks that the host is gone. If the host still speaks to us, we say so.
+fn Net.hear_orphan(mut n: Net, s: RawSlip, seal: u64) needs { Host } {
+    if n.status != .Guest || !n.linked(n.host) { return }
+    let (from, to) = (s.at.to_u64(), (s.at + s.len).to_u64())
+    for i in 0..n.folk.len() {
+        if !n.folk[i].on || n.folk[i].ip != s.ip || n.folk[i].port != s.port || i == n.me.to_u64() || i == n.host.to_u64() { continue }
+        for side in 0..2u64 {
+            let l = if side == 0 { n.heir_link(n.me, i.to_u32(), 0) } else { n.heir_link(i.to_u32(), n.me, 1) }
+            if Wire.seal(l.key ^ side ^ 1, l.key_too, n.bytes[from + 5..to]) & 0xFFFFFFFF != seal { continue }
+            // The goodbye of the host can still be on its way to us, so wait for a second.
+            if n.knocked[i] == 0.0 { n.knocked[i] = n.now } else if n.links[n.host.to_u64()].heard > n.knocked[i] + 1.0 {
+                l.farewell(.Closed, HOST_LIVES, mut n.out)
+                n.knocked[i] = n.now
+            }
+            return
+        }
+    }
+}
+/// What a goodbye says about the game: it ends, it goes on with another host, or the host is still there.
+const GAME_ENDS: u32 = 0
+const GAME_GOES_ON: u32 = 1
+const HOST_LIVES: u32 = 2
+
+test "an address is four numbers" {
+    assert read_address("192.168.1.20") == .Some((0xC0A80114, 0))
+    assert read_address(" 192.168.1.20:28701 ") == .Some((0xC0A80114, 28701))
+    for bad in ["", "1.2.3", "1.2.3.4.5", "1.2.3.256", "1.2.3.4:", "1.2.3.4:0", "1.2.3.4:65536", "1.2.3.4:99999999999", "a.b.c.d", "1..2.3", "1.2.3.4:5:6", "1.2.3.", ":1", "111111111111111111111.1.1.1"] {
+        assert read_address(bad) is .None
+    }
+    assert show_address(0xC0A80114).eq("192.168.1.20")
+}
+test "names have no signs that steer" {
+    assert clean("Bl\u{e5}\nb\u{202e}\u{7}\u{e6}r", 32).eq("Bl\u{e5}b\u{e6}r")
+    assert clean("\u{e5}\u{e5}\u{e5}", 5).len() == 4
+}
+test "a socket opens" {
+    provide { Host } {
+        let n = Net.open(Lan {})?
+        n.update()
+        assert n.status() == .Alone
+        n.close()
+    }
+}
+test "a member of the game cannot fill the memory of the host" {
+    provide { Host } {
+        let nets = Vec.new_linear<Net>()
+        defer nets.drain_with { move n => n.close() }
+        for _ in 0..4u32 { nets.push_linear(Net.open(Lan { game: "flood", patience: 2.0 })?) }
+        nets[0].host(Party {})
+        for i in 1..4u64 { assert nets[i].join_at("127.0.0.1:${nets[0].port}") }
+        let m = Message.new()
+        let end = Wire.now() + 5.0
+        while nets[0].count() < 4 && Wire.now() < end {
+            for i in 0..4u64 { nets[i].update() }
+            Sdl.wait(1000000)
+        }
+        assert nets[0].count() == 4
+        for i in 0..4u64 { while nets[i].next(mut m) is .Some(_) {} }
+        // The first guest says that it is there and takes nothing. The second one sends to it without end. The third one plays.
+        let (deaf, flood, good) = (nets[1].me(), nets[2].me(), nets[3].me())
+        let big = Message.new()
+        for _ in 0..1000000u32 { big.put_u8(9) }
+        let (most, sent, got, lost) = (0u64, 0u32, 0u32, false)
+        let begun = Wire.now()
+        while Wire.now() - begun < 6.0 {
+            nets[1].links[0].hold = true
+            if nets[2].links[0].wait.len() < 3000000 { nets[2].send(deaf, big) }
+            m.clear()
+            m.put_u32(sent)
+            nets[3].send(0, m)
+            sent += 1
+            for i in 0..4u64 {
+                nets[i].update()
+                nets[i].flush()
+                while nets[i].next(mut m) is .Some(news) {
+                    if i != 0 { continue }
+                    match news {
+                        .Message { from } => { if from == good { assert m.u32() == got; got += 1 } }
+                        .Left { who, .. } => { assert who == deaf; lost = true }
+                        _ => {}
+                    }
+                }
+            }
+            let all: u64 = 0
+            for i in 0..nets[0].links.len() { all += nets[0].links[i].wait.len() }
+            most = std.num.max(most, all)
+            if lost { break }
+            Sdl.wait(1000000)
+        }
+        // The one who takes nothing is out after two seconds, and all that waited for it is gone.
+        assert lost && most < PASS_ON + (1 << 23) && got + 60 > sent && nets[0].has(flood) && nets[0].has(good)
+        for i in 0..nets[0].links.len() { assert nets[0].links[i].wait.len() < 100000 }
+    }
+}
+test "a member of the game who sends rubbish hurts nobody" {
+    provide { Host } {
+        let r = Random.new(21)
+        let m = Message.new()
+        for round in 0..6u32 {
+            let a = Net.open(Lan { game: "rubbish" })?
+            defer a.close()
+            let b = Net.open(Lan { game: "rubbish" })?
+            defer b.close()
+            a.host(Party { pass_on: round % 2 == 0 })
+            assert b.join_at("127.0.0.1:${a.port}")
+            for _ in 0..400u32 {
+                a.update()
+                b.update()
+                if b.count() == 2 { break }
+                Sdl.wait(1000000)
+            }
+            assert b.count() == 2
+            for k in 0..4000u32 {
+                m.clear()
+                if r.chance(0.8) { m.put_u8(r.below(7).to_u8()) }
+                for _ in 0..r.below(20) { m.put_u8((if r.chance(0.6) { r.below(5) } else { r.below(256) }).to_u8()) }
+                let route = if r.chance(0.4) { SYSTEM } else if r.chance(0.2) { PINGS } else { r.below(256).to_u8() }
+                if r.chance(0.5) {
+                    a.box.put(1, route, r.chance(0.6), r.range(0.0, 100.0).to_f64(), m.b.view_of())
+                    a.sort_out(a.box.list.len() - 1)
+                } else {
+                    b.box.put(0, route, r.chance(0.6), r.range(0.0, 100.0).to_f64(), m.b.view_of())
+                    b.sort_out(b.box.list.len() - 1)
+                }
+                while a.next(mut m) is .Some(_) {}
+                while b.next(mut m) is .Some(_) {}
+                if k % 50 == 0 {
+                    a.update()
+                    b.update()
+                    assert b.count() <= 64 && a.count() <= 3 && b.players().len() == b.count().to_u64()
+                }
+            }
+            assert a.is_host()
+            // The host goes, and the guest has only the nonsense that it heard.
+            if b.status() == .Guest { b.link_ends(b.host, .Closed, GAME_GOES_ON) }
+            for _ in 0..70u32 { if b.status() == .Guest { b.next_reign(.Lost) } }
+            b.update()
+        }
+    }
+}

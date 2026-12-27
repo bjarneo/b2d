@@ -1,0 +1,647 @@
+/// Several players in one program, over 127.0.0.1: on a good network, on a bad one, and with strangers who send rubbish.
+/// `net host` and `net guest` are one player each, for a test with several programs: see `several.sh`.
+namespace net
+
+/// What one player saw.
+struct Seen {
+    ready: u32
+    refused: Option<b2d.Why>
+    ended: Option<b2d.Why>
+    joined: Vec<u32>
+    left: Vec<(u32, b2d.Why)>
+    new_host: Option<u32>
+    /// From each player: the next safe number, the last quick number, and how many quick ones came.
+    safe: Vec<u32>
+    quick: Vec<u32>
+    quick_n: Vec<u32>
+    big: u32
+    parts: u32
+    /// The oldest quick message, in seconds.
+    late: f64
+    m: b2d.Message
+}
+fn Seen.new() -> Seen {
+    Seen { ready: 0, refused: .None, ended: .None, joined: [], left: [], new_host: .None, safe: Vec.filled<u32>(64, 0), quick: Vec.filled<u32>(64, 0), quick_n: Vec.filled<u32>(64, 0), big: 0, parts: 0, late: 0.0, m: b2d.Message.new() }
+}
+
+const SAFE: u8 = 1
+const QUICK: u8 = 2
+const BIG: u8 = 3
+const PARTS: u8 = 4
+
+fn look(mut n: b2d.Net, mut s: Seen) needs { b2d.Host } {
+    while n.next(mut s.m) is .Some(news) {
+        match news {
+            .Ready => { s.ready += 1 }
+            .Joined { who } => { s.joined.push(who); s.safe[who.to_u64()] = 0; s.quick[who.to_u64()] = 0 }
+            .Left { who, why } => { s.left.push((who, why)) }
+            .Refused { why } => { s.refused = .Some(why) }
+            .Ended { why } => { s.ended = .Some(why) }
+            .NewHost { who } => { s.new_host = .Some(who) }
+            .Message { from } => {
+                let i = from.to_u64()
+                assert n.has(from) && from != n.me()
+                match s.m.u8() {
+                    SAFE => {
+                        let k = s.m.u32()
+                        // In order, one time, none missing.
+                        assert k == s.safe[i]
+                        s.safe[i] = k + 1
+                        for q in 0..(k * 7 % 300) { assert s.m.u8() == ((k + q) & 255).to_u8() }
+                        assert s.m.left() == 0
+                    }
+                    QUICK => {
+                        let k = s.m.u32()
+                        assert k > s.quick[i]
+                        s.quick[i] = k
+                        s.quick_n[i] += 1
+                        s.late = std.f64.max(s.late, n.time() - n.sent())
+                    }
+                    BIG => {
+                        assert s.m.left() == 1000000
+                        for q in 0..1000000u32 { assert s.m.u8() == ((q * 31 >> 3) & 255).to_u8() }
+                        s.big += 1
+                    }
+                    PARTS => {
+                        let k = s.m.u32()
+                        assert s.m.left() == 9000
+                        for _ in 0..9000u32 { assert s.m.u8() == (k & 255).to_u8() }
+                        s.parts += 1
+                    }
+                    _ => { assert false }
+                }
+                assert s.m.ok()
+            }
+        }
+    }
+}
+fn safe(mut m: b2d.Message, k: u32) {
+    m.clear()
+    m.put_u8(SAFE)
+    m.put_u32(k)
+    for q in 0..(k * 7 % 300) { m.put_u8(((k + q) & 255).to_u8()) }
+}
+fn quick(mut m: b2d.Message, k: u32) {
+    m.clear()
+    m.put_u8(QUICK)
+    m.put_u32(k)
+}
+
+fn rest(ms: u64) needs { b2d.Host } { b2d.Sdl.wait(ms * 1000000) }
+
+/// All players of a test.
+linear struct Band { nets: Vec<b2d.Net>, seen: Vec<Seen> }
+fn Band.new() -> Band { Band { nets: Vec.new_linear<b2d.Net>(), seen: [] } }
+fn Band.add(mut b: Band, name: str, game: str) needs { b2d.Host } fails { b2d.Error } {
+    let n = b2d.Net.open(b2d.Lan { name: name.clone(), game: game.clone(), patience: 2.0, port: 28740 })?
+    b.nets.push_linear(move n)
+    b.seen.push(Seen.new())
+}
+fn Band.turn(mut b: Band) needs { b2d.Host } {
+    for i in 0..b.seen.len() {
+        b.nets[i].update()
+        look(mut b.nets[i], mut b.seen[i])
+    }
+}
+/// Let some time pass.
+fn Band.play(mut b: Band, seconds: f64) needs { b2d.Host } {
+    let end = b2d.Wire.now() + seconds
+    while b2d.Wire.now() < end {
+        b.turn()
+        rest(4)
+    }
+}
+fn Band.close(move b: Band) needs { b2d.Host } {
+    let Band { nets, .. } = move b
+    nets.drain_with { move n => n.close() }
+}
+/// The first one hosts, and the others join.
+fn band(many: u32, bad: b2d.BadNet, party: b2d.Party) -> Band needs { b2d.Host } fails { b2d.Error } {
+    let b = Band.new()
+    errdefer b.close()
+    for i in 0..many {
+        b.add("P$i", "band")?
+        b.nets[i.to_u64()].pretend(bad)
+    }
+    b.nets[0].host(b2d.Party { name: party.name.clone(), about: party.about.clone(), ..party })
+    for i in 1..many.to_u64() { assert b.nets[i].join_at("127.0.0.1:28740") }
+    for _ in 0..2500u32 {
+        b.turn()
+        let all = true
+        for i in 0..many.to_u64() { if b.nets[i].count() != many { all = false } }
+        if all { return move b }
+        rest(4)
+    }
+    assert false
+    move b
+}
+
+fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+/// Everybody talks to everybody. Every safe message arrives in its order, and the quick ones get newer all the time.
+fn talk(many: u32, seconds: f64, bad: b2d.BadNet) -> (f64, f64) needs { b2d.Host } fails { b2d.Error } {
+    let b = band(many, bad, b2d.Party { most: 64 })?
+    defer b.close()
+    let m = b2d.Message.new()
+    let k: u32 = 0
+    let end = b2d.Wire.now() + seconds
+    while b2d.Wire.now() < end {
+        for i in 0..many.to_u64() {
+            quick(mut m, k + 1)
+            b.nets[i].quick_all(m)
+            // About twenty a second each.
+            if k % 3 == 0 {
+                safe(mut m, k / 3)
+                b.nets[i].send_all(m)
+            }
+        }
+        k += 1
+        b.turn()
+        for i in 0..many.to_u64() { b.nets[i].flush() }
+        rest(16)
+    }
+    let sent = (k + 2) / 3
+    let begun = b2d.Wire.now()
+    loop {
+        b.turn()
+        let all = true
+        for i in 0..many.to_u64() { for j in 0..many.to_u64() { if b.nets[i].me().to_u64() != j && b.seen[i].safe[j] != sent { all = false } } }
+        if all { break }
+        assert b2d.Wire.now() - begun < 6.0
+        rest(4)
+    }
+    let waited = b2d.Wire.now() - begun
+    // Two ways of loss for the messages between guests.
+    let least = k.to_f32() * (1.0 - bad.loss) * (1.0 - bad.loss) * (if bad.jitter > 0.0 { 0.2 } else { 0.8 })
+    let late: f64 = 0.0
+    for i in 0..many.to_u64() {
+        assert b.nets[i].count() == many && b.seen[i].left.len() == 0
+        late = std.f64.max(late, b.seen[i].late)
+        for j in 0..many.to_u64() { if b.nets[i].me().to_u64() != j { assert b.seen[i].quick_n[j].to_f32() > least } }
+        // One clock for all.
+        assert std.f64.abs(b.nets[i].time() - b.nets[0].time()) < 0.02 + bad.jitter.to_f64()
+    }
+    (late, waited)
+}
+
+/// A map of one megabyte goes to a guest. The quick messages do not wait for it.
+fn map(bad: b2d.BadNet, most: f64) -> (f64, f64) needs { b2d.Host } fails { b2d.Error } {
+    let b = band(3, bad, b2d.Party {})?
+    defer b.close()
+    b.play(1.0)
+    let (one, two) = (b.find_player(1), b.find_player(2))
+    let m = b2d.Message.new()
+    m.put_u8(BIG)
+    for q in 0..1000000u32 { m.put_u8(((q * 31 >> 3) & 255).to_u8()) }
+    b.nets[0].send(1, m)
+    let begun = b2d.Wire.now()
+    let k: u32 = 0
+    let (last, gap) = (begun, 0.0f64)
+    let had: u32 = 0
+    while b.seen[one].big == 0 {
+        k += 1
+        quick(mut m, k)
+        b.nets[0].quick_all(m)
+        b.turn()
+        b.nets[0].flush()
+        let now = b2d.Wire.now()
+        if b.seen[one].quick_n[0] != had {
+            had = b.seen[one].quick_n[0]
+            gap = std.f64.max(gap, now - last)
+            last = now
+        }
+        assert now - begun < most
+        rest(8)
+    }
+    let took = b2d.Wire.now() - begun
+    // Now from a guest to the other one, through the host, and what comes after a map is still in order.
+    m.clear()
+    m.put_u8(BIG)
+    for q in 0..1000000u32 { m.put_u8(((q * 31 >> 3) & 255).to_u8()) }
+    b.nets[one].send(2, m)
+    safe(mut m, 0)
+    b.nets[one].send_all(m)
+    for _ in 0..3000u32 {
+        b.turn()
+        if b.seen[two].safe[1] == 1 { break }
+        rest(4)
+    }
+    assert b.seen[two].big == 1 && b.seen[two].safe[1] == 1 && b.seen[0].safe[1] == 1 && b.seen[0].big == 0
+    (took, gap)
+}
+
+/// Quick messages that are larger than a packet, and who gets what.
+fn parts() needs { b2d.Host } fails { b2d.Error } {
+    let b = band(4, b2d.BadNet { twice: 0.3, jitter: 0.004 }, b2d.Party {})?
+    defer b.close()
+    let m = b2d.Message.new()
+    for k in 0..100u32 {
+        m.clear()
+        m.put_u8(PARTS)
+        m.put_u32(k)
+        for _ in 0..9000u32 { m.put_u8((k & 255).to_u8()) }
+        b.nets[0].quick_but(2, m)
+        b.nets[3].quick(2, m)
+        b.turn()
+        rest(8)
+    }
+    b.play(0.1)
+    assert b.seen[1].parts > 30 && b.seen[3].parts > 30 && b.seen[2].parts > 30 && b.seen[0].parts == 0
+    safe(mut m, 0)
+    b.nets[1].send_but(0, m)
+    b.nets[2].send(2, m)
+    b.nets[2].send(63, m)
+    b.nets[2].send(0, m)
+    b.play(0.2)
+    assert b.seen[0].safe[1] == 0 && b.seen[2].safe[1] == 1 && b.seen[3].safe[1] == 1 && b.seen[0].safe[2] == 1 && b.seen[1].safe[2] == 0
+    // Without `talk`, guests reach only the host.
+    b.nets[0].set_party(b2d.Party { talk: false })
+    b.nets[2].send(1, m)
+    b.play(0.2)
+    assert b.seen[1].safe[2] == 0
+}
+
+/// The list of games, and the reasons for not getting in.
+fn search() needs { b2d.Host } fails { b2d.Error } {
+    let b = Band.new()
+    defer b.close()
+    b.add("One", "a")?
+    b.add("Two", "a")?
+    b.add("Three", "a")?
+    b.add("Four", "other")?
+    b.add("Five", "a")?
+    b.nets[0].host(b2d.Party { name: "First", about: "Hills", most: 2 })
+    b.nets[1].host(b2d.Party { name: "Second", open: false })
+    b.nets[3].host(b2d.Party { name: "Third" })
+    b.nets[2].find()
+    b.play(0.5)
+    assert b.nets[2].games().len() == 2
+    for g in b.nets[2].games() {
+        assert g.fits && g.players == 1 && g.ping < 0.1
+        if g.name.eq("First") { assert g.about.eq("Hills") && g.most == 2 && g.open } else { assert g.name.eq("Second") && !g.open }
+    }
+    let first = if b.nets[2].games()[0].name.eq("First") { 0u64 } else { 1 }
+    let address = b.nets[2].games()[first].address.clone()
+    assert address.eq("127.0.0.1:28740")
+    // The first one lets one more in, and then it is full.
+    let other = b2d.Net.open(b2d.Lan { game: "a", version: 2, port: 28740 })?
+    defer other.close()
+    other.find()
+    assert b.nets[4].join_at(address)
+    b.play(0.3)
+    assert b.seen[4].ready == 1 && b.nets[4].me() == 1 && b.nets[4].name(0).eq("One") && b.nets[0].name(1).eq("Five") && b.nets[4].party().name.eq("First")
+    assert b.seen[0].joined.len() == 1 && b.seen[4].joined.len() == 1
+    let game = std.mem.replace(mut b.seen[2], Seen.new())
+    let _ = game.ready
+    b.join_first(2, first)
+    b.play(0.3)
+    assert b.seen[2].refused == .Some(b2d.Why.Full)
+    b.join_first(2, 1 - first)
+    b.play(0.3)
+    assert b.seen[2].refused == .Some(b2d.Why.Shut)
+    assert b.nets[2].join_at("127.0.0.1:28743")
+    b.play(0.3)
+    assert b.seen[2].refused == .Some(b2d.Why.OtherGame)
+    // Without a port it asks all of them, and takes the one that says yes.
+    b.nets[4].leave()
+    b.play(0.2)
+    assert b.seen[0].left.len() == 1 && b.seen[0].left[0] == (1, b2d.Why.Left)
+    assert b.nets[2].join_at("127.0.0.1")
+    b.play(0.5)
+    assert b.seen[2].ready == 1 && b.nets[0].count() == 2
+    // Another version sees the game and cannot join.
+    let m = b2d.Message.new()
+    let why: Option<b2d.News> = .None
+    for turn in 0..200u32 {
+        other.update()
+        b.turn()
+        if turn == 100 {
+            assert other.games().len() == 2 && !other.games()[0].fits && other.games()[0].version == 1
+            assert other.join_at("127.0.0.1:28740")
+        }
+        if other.next(mut m) is .Some(news) { why = .Some(news) }
+        rest(4)
+    }
+    assert why == .Some(b2d.News.Refused { why: .OtherVersion })
+    // A game that ends goes from the list, and its guests know it.
+    b.nets[2].find()
+    b.play(0.3)
+    assert b.nets[2].games().len() == 2
+    b.nets[0].leave()
+    b.play(0.3)
+    assert b.seen[2].ended == .Some(b2d.Why.Closed) && b.nets[2].status() == .Alone
+    b.play(4.5)
+    assert b.nets[2].games().len() == 1
+    assert !b.nets[2].join_at("nobody")
+    assert b.nets[2].join_at("127.0.0.1:9")
+    b.play(5.3)
+    assert b.seen[2].refused == .Some(b2d.Why.NoAnswer)
+}
+fn Band.join_first(mut b: Band, i: u64, g: u64) needs { b2d.Host } {
+    assert b.nets[i].join(g) && !b.nets[i].join(64)
+}
+
+/// Kicks, silence, coming late and coming back.
+fn come_and_go() needs { b2d.Host } fails { b2d.Error } {
+    let b = band(4, b2d.BadNet {}, b2d.Party {})?
+    defer b.close()
+    b.nets[0].kick(b.nets[1].me())
+    let kicked = b.nets[1].me()
+    b.play(0.2)
+    assert b.seen[1].ended == .Some(b2d.Why.Kicked) && b.nets[1].status() == .Alone
+    assert b.seen[2].left.len() == 1 && b.seen[2].left[0] == (kicked, b2d.Why.Kicked) && b.seen[0].left.len() == 1
+    // It may come back, and gets the free number.
+    assert b.nets[1].join_at("127.0.0.1:28740")
+    b.play(0.3)
+    assert b.seen[1].ready == 2 && b.nets[1].me() == kicked && b.nets[2].count() == 4
+    b.nets[1].set_name("New \u{7}name")
+    b.play(0.2)
+    assert b.nets[2].name(kicked).eq("New name") && b.nets[0].name(kicked).eq("New name")
+    // All programs stand still for longer than their patience, as when the computer sleeps. Nobody is lost.
+    rest(2600)
+    b.play(0.5)
+    for i in 0..4u64 { assert b.nets[i].count() == 4 && b.nets[i].in_game() }
+    // One gets silent: after two seconds it is lost, for both sides.
+    let silent = b.nets[2].me()
+    b.nets[2].pretend(b2d.BadNet { loss: 1.0 })
+    b.play(1.5)
+    assert b.nets[0].has(silent)
+    b.play(1.0)
+    assert !b.nets[0].has(silent) && b.seen[3].left.len() == 2 && b.seen[3].left[1] == (silent, b2d.Why.Lost)
+    // The host still spoke to it until then.
+    b.play(0.5)
+    assert b.seen[2].ended == .Some(b2d.Why.Lost)
+    // A program that starts again on the same port takes the place of its old self.
+    b.nets[3].leave()
+    assert b.nets[3].join_at("127.0.0.1:28740")
+    b.play(0.5)
+    assert b.nets[3].status() == .Guest && b.nets[0].count() == 3
+}
+
+/// The host goes, in three ways.
+fn next_host() needs { b2d.Host } fails { b2d.Error } {
+    let b = band(4, b2d.BadNet { loss: 0.1, delay: 0.03, jitter: 0.01 }, b2d.Party { name: "On", pass_on: true })?
+    defer b.close()
+    b.play(0.5)
+    let time = b.nets[1].time()
+    let first = b.find_player(1)
+    b.nets[0].leave()
+    b.play(1.0)
+    // Player 1 is the host now, all others play on with their numbers, and the clock goes on.
+    for i in 1..4u64 {
+        assert b.nets[i].in_game() && b.nets[i].host_player() == 1 && b.nets[i].count() == 3 && b.seen[i].new_host == .Some(1)
+        assert std.f64.abs(b.nets[i].time() - time - 1.0) < 0.1
+        assert b.seen[i].left.len() == 1 && b.seen[i].left[0] == (0, b2d.Why.Left)
+    }
+    assert b.nets[first].is_host()
+    let m = b2d.Message.new()
+    for i in 1..4u64 {
+        for s in 0..64u64 { b.seen[i].safe[s] = 0 }
+    }
+    safe(mut m, 0)
+    for i in 1..4u64 { b.nets[i].send_all(m) }
+    b.play(0.8)
+    for i in 1..4u64 { for j in 1..4u32 { if b.nets[i].me() != j { assert b.seen[i].safe[j.to_u64()] == 1 } } }
+    // Others find the game and join it.
+    assert b.nets[0].join_at("127.0.0.1")
+    b.play(1.0)
+    assert b.nets[0].status() == .Guest && b.nets[0].me() == 0 && b.nets[0].host_player() == 1 && b.nets[first].count() == 4 && b.nets[0].party().name.eq("On")
+    // The host falls silent, as after a crash.
+    for i in 0..4u64 { b.seen[i].new_host = .None }
+    b.nets[first].pretend(b2d.BadNet { loss: 1.0 })
+    b.play(3.5)
+    let on: u32 = 0
+    for i in 0..4u64 {
+        if i == first { continue }
+        assert b.nets[i].in_game() && b.nets[i].host_player() == 0 && b.seen[i].new_host == .Some(0)
+        on += b.nets[i].count()
+    }
+    assert on == 9 && b.nets[0].is_host()
+    // The old host hears no guest any more. All left it, so it plays on alone and is still a host.
+    assert b.nets[first].count() == 1
+    b.play(2.5)
+    assert b.nets[0].is_host() && b.nets[0].count() == 3
+}
+/// Only one player loses the network. It does not become a second host.
+fn alone() needs { b2d.Host } fails { b2d.Error } {
+    let b = band(4, b2d.BadNet {}, b2d.Party { pass_on: true })?
+    defer b.close()
+    b.play(0.3)
+    let i = b.find_player(1)
+    b.nets[i].pretend(b2d.BadNet { loss: 1.0 })
+    b.play(2.3)
+    // The host gave up on it, and it on the host.
+    b.nets[i].pretend(b2d.BadNet {})
+    b.play(4.0)
+    assert b.nets[i].status() == .Alone && b.seen[i].ended == .Some(b2d.Why.Lost)
+    for k in 0..4u64 { if k != i { assert b.nets[k].in_game() && b.nets[k].count() == 3 && b.nets[k].host_player() == 0 } }
+}
+fn Band.find_player(b: Band, who: u32) -> u64 {
+    for i in 0..b.seen.len() { if b.nets[i].in_game() && b.nets[i].me() == who { return i } }
+    assert false
+    0
+}
+
+/// Strangers send rubbish, and copies of real packets with faults, to a host and to a guest who play.
+fn strangers() -> u64 needs { b2d.Host } fails { b2d.Error } {
+    let b = band(3, b2d.BadNet { harm: 0.05 }, b2d.Party {})?
+    defer b.close()
+    b.nets[1].find()
+    let (port, why) = (0u32, 0i32)
+    let wire = b2d.Wire.open(28780, 1, mut port, mut why)
+    assert wire != 0
+    let r = b2d.Random.new(3)
+    let out = std.bytes.Bytes.new()
+    let list: Vec<b2d.RawSlip> = []
+    let sent: u64 = 0
+    // A real question, so that the changed ones come far.
+    let real: Vec<Vec<u8>> = []
+    let back = Vec.zeroed_u8(64 * 1280)
+    let from = Vec.filled<b2d.RawSlip>(64, b2d.RawSlip { ip: 0, port: 0, at: 0, len: 0, when: 0.0 })
+    let (bytes_in, bytes_out) = (0u64, 0u64)
+    let m = b2d.Message.new()
+    for k in 0..600u32 {
+        out.clear()
+        list.clear()
+        for _ in 0..100u32 {
+            let at = out.len()
+            if real.len() > 0 && r.chance(0.5) {
+                let i = r.below(real.len())
+                out.push_bytes(real[i])
+                for _ in 0..r.below(3) { out.set(at + r.below(out.len() - at), r.below(256).to_u8()) }
+                // A right seal, so that only the rest is wrong.
+                if out.len() - at > 32 && out.byte(at) == 0xB2 && r.chance(0.7) {
+                    if r.chance(0.3) { out.truncate(at + 32 + r.below(out.len() - at - 32)) }
+                    let seal = b2d.Wire.seal(1, 0, out.view_range(at, out.len() - 4))
+                    out.put_u32_le(out.len() - 4, (seal & 0xFFFFFFFF).to_u32())
+                }
+            } else {
+                out.push_byte(if r.chance(0.4) { 0xB2 } else if r.chance(0.5) { 0xB3 } else { r.below(256).to_u8() })
+                for _ in 0..r.below(300) { out.push_byte(r.below(256).to_u8()) }
+                // One of a hundred is as large as a packet can be: more than b2d has room for.
+                if r.chance(0.01) { out.resize(at + 1200 + r.below(64000), 0xFF) }
+            }
+            for p in 0..3u32 { list.push(b2d.RawSlip { ip: 0x7F000001, port: 28740 + p, at: at.to_u32(), len: (out.len() - at).to_u32(), when: 0.0 }) }
+            bytes_out += (out.len() - at) * 3
+        }
+        b2d.Wire.give(wire, out, list)
+        sent += list.len()
+        safe(mut m, k)
+        for i in 0..3u64 { b.nets[i].send_all(m) }
+        b.turn()
+        loop {
+            let n = b2d.Wire.take(wire, mut back, mut from)
+            for i in 0..n { bytes_in += from[i].len.to_u64() }
+            if n < 64 { break }
+        }
+        if k < 40 {
+            // Look at what the players themselves send: the guest asks for games.
+            let copy: Vec<u8> = []
+            let start = b.letter(k)
+            copy = move start
+            real.push(move copy)
+        }
+        rest(1)
+    }
+    b2d.Wire.close(wire)
+    // The answers are never more than the questions.
+    assert bytes_in <= bytes_out
+    b.play(1.0)
+    for i in 0..3u64 {
+        assert b.nets[i].count() == 3 && b.nets[i].in_game() && b.seen[i].left.len() == 0
+        for j in 0..3u64 { if b.nets[i].me().to_u64() != j { assert b.seen[i].safe[j] == 600 } }
+    }
+    sent
+}
+/// A letter as b2d writes it: a question for games, or one to join.
+fn Band.letter(b: Band, k: u32) -> Vec<u8> needs { b2d.Host } {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0xB2)
+    out.push_byte(1)
+    out.push_byte((k % 8).to_u8())
+    out.push_byte(0)
+    out.push_u64_le(b2d.Wire.seal(1, 2, std.bytes.of_str("band")))
+    out.push_u32_le(1)
+    out.push_u64_le(k.to_u64() * 7919)
+    out.resize(236, 1)
+    out.push_u32_le((b2d.Wire.seal(1, 0, out.view_of()) & 0xFFFFFFFF).to_u32())
+    out.view_of().to_vec()
+}
+
+/// One player in its own program. A host waits until all guests are gone. A guest finds the game by itself, and plays until some
+/// seconds after the first host fell away and another one took over.
+fn player(hosts: bool) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    let n = b2d.Net.open(b2d.Lan { game: "several", name: if hosts { "Host" } else { "Guest" }, patience: 2.0, port: 28750 })?
+    defer n.close()
+    if hosts { n.host(b2d.Party { name: "Several", most: 16, pass_on: true }) } else { n.find() }
+    let m = b2d.Message.new()
+    let next = Vec.filled<u32>(64, 0)
+    let (k, got, most, new_hosts, frame) = (0u32, 0u32, 0u32, 0u32, 0u32)
+    let begun = b2d.Wire.now()
+    let end = begun + 40.0
+    while b2d.Wire.now() < end {
+        n.update()
+        if n.status() == .Alone && !hosts && n.games().len() > 0 { assert n.join(0) }
+        while n.next(mut m) is .Some(news) {
+            match news {
+                .Joined { who } => { next[who.to_u64()] = 0 }
+                .Message { from } => {
+                    // In order and none missing, from the first one that this player heard.
+                    let i = from.to_u64()
+                    let v = m.u32()
+                    assert m.ok() && (next[i] == 0 || v == next[i])
+                    next[i] = v + 1
+                    got += 1
+                }
+                // What was on the way through the old host may be lost.
+                // The new host stops some seconds later too, and then the next one takes over.
+                .NewHost { .. } => {
+                    for i in 0..64u64 { next[i] = 0 }
+                    if new_hosts == 0 { end = b2d.Wire.now() + 3.0 }
+                    new_hosts += 1
+                }
+                // The late one can ask the old host in its last moment. Then it looks again.
+                .Refused { why } => { assert why == .NoAnswer }
+                .Ended { .. } => { assert false }
+                _ => {}
+            }
+        }
+        if n.in_game() {
+            // It came after the new host.
+            if !hosts && new_hosts == 0 && n.host_player() != 0 { end = std.f64.min(end, b2d.Wire.now() + 3.0) }
+            most = std.num.max(most, n.count())
+            if frame % 6 == 0 {
+                k += 1
+                m.clear()
+                m.put_u32(k)
+                n.send_all(m)
+            }
+        }
+        n.flush()
+        frame += 1
+        rest(16)
+    }
+    assert n.in_game() && n.host_player() != 0 && got > 50
+    say("player ${n.me()} saw $most players, heard $got messages, and $new_hosts new hosts. The last one is player ${n.host_player()}")?
+}
+
+/// A host and a guest who meet, for a test with several computers: see `walls.sh`. The guest says how long it looked.
+fn meet(hosts: bool) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    let n = b2d.Net.open(b2d.Lan { game: "meet" })?
+    defer n.close()
+    if hosts { n.host(b2d.Party { name: "Meet" }) } else { n.find() }
+    let m = b2d.Message.new()
+    let (found, done) = (0.0f64, false)
+    let begun = b2d.Wire.now()
+    while !done && b2d.Wire.now() - begun < 20.0 {
+        n.update()
+        if n.status() == .Alone && !hosts && n.games().len() > 0 {
+            found = b2d.Wire.now() - begun
+            assert n.join(0)
+        }
+        while n.next(mut m) is .Some(news) {
+            match news {
+                .Ready => { m.clear(); m.put_u8(1); n.send(0, m) }
+                .Message { from } => { m.clear(); m.put_u8(2); if hosts { n.send(from, m) } else { done = true } }
+                _ => {}
+            }
+        }
+        n.flush()
+        rest(8)
+    }
+    if hosts { return }
+    if done { say("found after ${found} s, in the game after ${b2d.Wire.now() - begun} s")? } else { say(if found > 0.0 { "found, but no way in" } else { "nothing found" })? }
+    assert done
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { b2d.Error, std.sys.IoError } {
+    let args = std.os.args()
+    provide { b2d.Host } {
+        if args.len() > 1 { return meet(args[1].eq("host"))? }
+        if args.len() > 0 { return player(args[0].eq("host"))? }
+        search()?
+        say("the list of games and the answers are right")?
+        let (late, waited) = talk(4, 2.0, b2d.BadNet {})?
+        say("4 players: quick messages took at most ${late * 1000.0} ms, the last safe one came after ${waited * 1000.0} ms")?
+        let (late, waited) = talk(32, 2.0, b2d.BadNet {})?
+        say("32 players: quick messages took at most ${late * 1000.0} ms, the last safe one came after ${waited * 1000.0} ms")?
+        let (late, waited) = talk(6, 5.0, b2d.BadNet { loss: 0.2, delay: 0.1, jitter: 0.02, twice: 0.05 })?
+        say("6 players, a fifth lost and 100 ms delay: quick messages took at most ${late * 1000.0} ms, the last safe one came after ${waited * 1000.0} ms")?
+        let (took, gap) = map(b2d.BadNet {}, 5.0)?
+        say("a map of 1 MB took ${took * 1000.0} ms, and quick messages never stopped for more than ${gap * 1000.0} ms")?
+        let (took, gap) = map(b2d.BadNet { loss: 0.2, delay: 0.1, jitter: 0.02 }, 30.0)?
+        say("a map of 1 MB, a fifth lost and 100 ms delay: ${took * 1000.0} ms, and quick messages never stopped for more than ${gap * 1000.0} ms")?
+        let (took, gap) = map(b2d.BadNet { rate: 1000000.0 }, 10.0)?
+        say("a map of 1 MB over a line of 1 MB/s: ${took * 1000.0} ms, and quick messages never stopped for more than ${gap * 1000.0} ms")?
+        parts()?
+        say("large quick messages and the ways to send are right")?
+        come_and_go()?
+        say("kicks, silence and coming back are right")?
+        next_host()?
+        alone()?
+        say("another player takes over when the host goes")?
+        let n = strangers()?
+        say("$n packets of rubbish changed nothing")?
+        say("net ok")?
+    }
+}

@@ -12,6 +12,7 @@ Start with [Get started](getting-started.md). After that, read the pages in any 
 6. [Physics](physics.md): things that fall, hit and join.
 7. [3D](3d.md): scenes, ground, models, light and shadows.
 8. [Physics in 3D](physics-3d.md): bodies, people who walk, worlds of blocks, and cars.
+8. [Multiplayer](multiplayer.md): play together on one network.
 9. [More tools](tools.md): particles, random numbers, saved files, pictures and films.
 10. [Examples](../examples/README.md): ten games, and what each one shows.
 

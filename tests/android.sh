@@ -39,7 +39,7 @@ check() { # the test, its last words, and its files
 	adb shell am start -S -W -n "$id/org.libsdl.app.SDLActivity" > /dev/null
 	n=0
 	until adb logcat -d -s SDL b2d | grep -qE 'Finished main|blood trap'; do
-		n=$((n + 1)); [ $n -lt 90 ] || break
+		n=$((n + 1)); [ $n -lt 120 ] || break
 		sleep 1
 	done
 	adb logcat -d -s b2d > "$out/$t.txt"
@@ -54,5 +54,7 @@ check world 'physics ok'
 check solid3 'physics in 3D ok'
 check crowds 'crowds ok'
 check shaders 'shaders ok'
+# Only inside the phone: nothing goes to the network.
+check net 'net ok' --env B2D_NET=here
 rm -r "$out"
 echo "all tests for Android passed"

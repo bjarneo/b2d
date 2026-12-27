@@ -1,0 +1,185 @@
+/// The network: what a host with 32 players costs in each frame, how many messages go in a second, and how many bytes.
+/// All players are in this program, so nothing goes out. Start it with B2D_NET=here.
+namespace bench.net
+
+fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+fn round(v: f64) -> f64 { (v * 100.0 + 0.5).to_u64().to_f64() / 100.0 }
+
+/// All news and messages of one player. It gives how many messages came.
+fn drain(mut n: b2d.Net, mut m: b2d.Message) -> u64 needs { b2d.Host } {
+    let k: u64 = 0
+    while n.next(mut m) is .Some(news) { if news is .Message { .. } { k += 1 } }
+    k
+}
+
+/// A host and its guests, all of them in the game.
+fn party(many: u32) -> Vec<b2d.Net> needs { b2d.Host } fails { b2d.Error } {
+    let nets = Vec.new_linear<b2d.Net>()
+    errdefer nets.drain_with { move n => n.close() }
+    let m = b2d.Message.new()
+    for i in 0..many {
+        let n = b2d.Net.open(b2d.Lan { game: "bench", name: "P$i", port: 28760 })?
+        nets.push_linear(move n)
+    }
+    nets[0].host(b2d.Party { most: 64 })
+    for i in 1..many.to_u64() { let _ = nets[i].join_at("127.0.0.1:28760") }
+    for _ in 0..2000u32 {
+        let all = true
+        for i in 0..many.to_u64() {
+            nets[i].update()
+            let _ = drain(mut nets[i], mut m)
+            if nets[i].count() != many { all = false }
+        }
+        if all { break }
+        b2d.Sdl.wait(1000000)
+    }
+    for i in 0..many.to_u64() { assert nets[i].count() == many }
+    move nets
+}
+
+/// Frames of a shooter: each guest tells where it is, and the host tells everybody where all are, 60 times a second.
+fn frames(many: u32) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    let nets = party(many)?
+    defer nets.drain_with { move n => n.close() }
+    let m = b2d.Message.new()
+    let (host, guest, got) = (0.0f64, 0.0f64, 0u64)
+    let times: Vec<f64> = []
+    let n = 600u32
+    let begun = b2d.Wire.now()
+    for f in 0..n {
+        let t0 = b2d.Wire.now()
+        nets[0].update()
+        got += drain(mut nets[0], mut m)
+        m.clear()
+        for i in 0..many {
+            m.put_u8(i.to_u8())
+            m.put_point(b2d.v3(i.to_f32(), 2.0, f.to_f32()))
+            m.put_turn(b2d.Turn {})
+            m.put_u8(7)
+        }
+        nets[0].quick_all(m)
+        // A change of the world, ten times a second.
+        if f % 6 == 0 {
+            m.clear()
+            m.put_u32(f)
+            m.put_u32(f)
+            nets[0].send_all(m)
+        }
+        nets[0].flush()
+        let t1 = b2d.Wire.now()
+        host += t1 - t0
+        times.push(t1 - t0)
+        for i in 1..many.to_u64() {
+            nets[i].update()
+            let _ = drain(mut nets[i], mut m)
+            m.clear()
+            m.put_point(b2d.v3(i.to_f32(), 2.0, f.to_f32()))
+            m.put_turn(b2d.Turn {})
+            m.put_u16(7)
+            nets[i].quick(0, m)
+            nets[i].flush()
+        }
+        guest += b2d.Wire.now() - t1
+        let next = begun + (f + 1).to_f64() / 60.0
+        let now = b2d.Wire.now()
+        if now < next { b2d.Sdl.wait(((next - now) * 1.0e9).to_u64()) }
+    }
+    times.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let t = nets[0].traffic()
+    let g = nets[1].traffic()
+    let others = (many - 1).to_u64()
+    say("$many players, 60 frames a second: the host works ${round(host / n.to_f64() * 1.0e6)} us in a frame, 99 of 100 frames below ${round(times[(n * 99 / 100).to_u64()] * 1.0e6)} us")?
+    say("    a guest works ${round(guest / n.to_f64() / others.to_f64() * 1.0e6)} us in a frame, and the host read $got messages")?
+    say("    the host sends ${t.bytes_out / others} bytes a second to each guest in ${t.packets_out / others} packets, and gets ${t.bytes_in / others} from each in ${t.packets_in / others}")?
+    say("    a guest: ${g.bytes_in} bytes in, ${g.bytes_out} bytes out")?
+}
+
+/// The same packets with nothing but the calls of the system: no host can take less time than this.
+fn bare(many: u32, large: u32) needs { b2d.Host, std.sys.Stdio } fails { std.sys.IoError } {
+    let wires: Vec<u64> = []
+    let ports: Vec<u32> = []
+    for _ in 0..many {
+        let (port, why) = (0u32, 0i32)
+        wires.push(b2d.Wire.open(0, 0, mut port, mut why))
+        ports.push(port)
+    }
+    let bytes = Vec.zeroed_u8(64 * 1280)
+    let list = Vec.filled<b2d.RawSlip>(64, b2d.RawSlip { ip: 0, port: 0, at: 0, len: 0, when: 0.0 })
+    let to: Vec<b2d.RawSlip> = []
+    for i in 1..many.to_u64() { to.push(b2d.RawSlip { ip: 0x7F000001, port: ports[i], at: 0, len: large, when: 0.0 }) }
+    let took = 0.0f64
+    for _ in 0..600u32 {
+        for i in 1..many.to_u64() { b2d.Wire.give(wires[i], bytes, [b2d.RawSlip { ip: 0x7F000001, port: ports[0], at: 0, len: 37, when: 0.0 }]) }
+        b2d.Sdl.wait(2000000)
+        let t0 = b2d.Wire.now()
+        while b2d.Wire.take(wires[0], mut bytes, mut list) == 64 {}
+        b2d.Wire.give(wires[0], bytes, to)
+        took += b2d.Wire.now() - t0
+        for i in 1..many.to_u64() { let _ = b2d.Wire.take(wires[i], mut bytes, mut list) }
+    }
+    for w in wires { b2d.Wire.close(w) }
+    say("    of that, the system needs ${round(took / 600.0 * 1.0e6)} us to take and give these packets")?
+}
+
+/// How many messages go from one to the other in a second.
+fn flood(safe: bool, size: u64, each: u32) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    let nets = party(2)?
+    defer nets.drain_with { move n => n.close() }
+    let m = b2d.Message.new()
+    let what = b2d.Message.new()
+    for _ in 0..size { what.put_u8(5) }
+    let (sent, got) = (0u64, 0u64)
+    let begun = b2d.Wire.now()
+    while b2d.Wire.now() - begun < 2.0 {
+        // No more than what the other side can take.
+        if sent - got < (each * 4).to_u64() || !safe {
+            for _ in 0..each { if safe { nets[0].send(1, what) } else { nets[0].quick(1, what) } }
+            sent += each.to_u64()
+        }
+        nets[0].flush()
+        nets[1].update()
+        got += drain(mut nets[1], mut m)
+        nets[1].flush()
+        nets[0].update()
+    }
+    let took = b2d.Wire.now() - begun
+    say("${if safe { "safe" } else { "quick" }} messages of $size bytes: ${(got.to_f64() / took / 1000.0).to_u64()} thousand a second arrived, ${round(got.to_f64() * size.to_f64() / took / 1.0e6)} MB/s")?
+}
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    provide { b2d.Host } {
+        frames(2)?
+        frames(8)?
+        frames(32)?
+        bare(32, 580)?
+        flood(false, 20, 500)?
+        flood(false, 1000, 60)?
+        flood(true, 20, 500)?
+        flood(true, 1000, 60)?
+        flood(true, 1000000, 1)?
+        // The writer and the reader.
+        let m = b2d.Message.new()
+        let sum = 0.0f32
+        let t0 = b2d.Wire.now()
+        for _ in 0..20000u32 {
+            m.clear()
+            for i in 0..100u32 { m.put_u8(3); m.put_f32(i.to_f32()); m.put_u16(4) }
+            for _ in 0..100u32 { sum += m.u8().to_f32() + m.f32() + m.u16().to_f32() }
+        }
+        let each = (b2d.Wire.now() - t0) / 2000000.0 * 1.0e9
+        assert sum > 0.0
+        say("three numbers written and read: ${round(each)} ns")?
+        let glides = Vec.filled<b2d.Glide3>(32, b2d.Glide3.new())
+        let t0 = b2d.Wire.now()
+        for f in 0..6000u32 {
+            let now = f.to_f64() / 60.0
+            for i in 0..32u64 {
+                if f % 2 == 0 { glides[i].hear(now, now + 0.01, b2d.v3(now.to_f32(), i.to_f32(), 0.0), b2d.Turn {}) }
+                sum += glides[i].at(now + 0.01).at.x
+            }
+        }
+        let each = (b2d.Wire.now() - t0) / 192000.0 * 1.0e9
+        assert sum > 0.0
+        say("a smooth place in 3D: ${round(each)} ns for each player and frame")?
+    }
+}

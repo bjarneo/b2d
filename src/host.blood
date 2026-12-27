@@ -303,8 +303,25 @@ pub shareable extern service Rock {
     fn car_wheel_at(w: u32, at: u32, i: i32, mut to: Stand3, mut floor: Body3) -> i32 = "b2d_car_wheel_at"
 }
 
+
+/// The network, in `native/net.c`.
+pub shareable extern service Wire {
+    fn now() -> f64 = "b2d_net_now"
+    fn random() -> u64 = "b2d_net_random"
+    fn seal(k0: u64, k1: u64, bytes: [u8]) -> u64 = "b2d_net_seal"
+    fn open(port: u32, many: u32, mut got: u32, mut why: i32) -> u64 = "b2d_net_open"
+    fn close(net: u64) = "b2d_net_close"
+    fn give(net: u64, bytes: [u8], list: [RawSlip]) = "b2d_net_give"
+    fn take(net: u64, mut to: [u8], mut list: [RawSlip]) -> u64 = "b2d_net_take"
+    fn bad(net: u64, b: RawBad) = "b2d_net_bad"
+    fn cards(net: u64, mut to: [RawCard]) -> u64 = "b2d_net_cards"
+    fn near(net: u64, mut to: [u32]) -> u64 = "b2d_net_near"
+    fn awake(on: bool) = "b2d_net_awake"
+}
+
+
 /// What b2d uses of the system. `main` provides it one time; a function that calls b2d needs it.
-pub bundle Host = { Gl, Sdl, Shim, Box, Rock }
+pub bundle Host = { Gl, Sdl, Shim, Box, Rock, Wire }
 
 /// What can go wrong when a game opens a window or loads something.
 @derive(Show, Eq)
@@ -319,6 +336,8 @@ pub enum Error {
     BadFile { path: str }
     /// The model cannot be used, and why.
     BadModel { path: str, why: str }
+    /// The system gives no way to the network: the number of its reason.
+    NoNetwork { number: i32 }
     /// The shader has a mistake: the message of the graphics driver.
     BadShader { why: str }
 }

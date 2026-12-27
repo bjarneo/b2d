@@ -1,0 +1,10 @@
+Package {
+    name: "floe"
+    src: "src"
+    entry: "floe.main"
+    caps: [.Env]
+    deps: [
+        Dep { name: "b2d", allow_ffi: true, caps: [] }
+        Dep { name: "kit", allow_ffi: true, caps: [] }
+    ]
+}

@@ -31,6 +31,21 @@ You can also play them without the compiler. Each [release](https://github.com/b
 
 `snow3d` reads the model `data/rider.glb`. [`art/rider.py`](snow3d/art/rider.py) makes it with Blender. Start the game from the folder of b2d, so that it finds the file.
 
+## With others
+
+| Example | You play it with | What you learn |
+|---|---|---|
+| [floe](floe/src/main.blood) | Arrow keys, Space | A lobby that finds games on the network, players who come and go, bots, ice that breaks for everybody at once, a new host when the old one leaves |
+
+Two to eight people play `floe` on one network. To try it alone, start it in two terminals:
+
+```sh
+blood run floe.main -- host
+blood run floe.main -- join
+```
+
+[Multiplayer](../docs/multiplayer.md) tells how it works.
+
 ## Ten games
 
 | Game | You play it with | What you learn |

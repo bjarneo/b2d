@@ -1,0 +1,1002 @@
+/// Floe: penguins push each other off a sheet of ice that breaks. Two to eight people play it, each on their own computer or phone.
+/// `floe host` starts a game at once, and `floe join` joins the first one that it finds.
+namespace floe
+
+const W: f32 = 1280.0
+const H: f32 = 720.0
+/// The ice: six-sided tiles in rings around the middle. The picture looks at it from the side, so it is less high than wide.
+const RINGS: i32 = 5
+const TILE: f32 = 47.0
+const FLAT: f32 = 0.72
+const MID_X: f32 = 640.0
+const MID_Y: f32 = 352.0
+/// A tile that nobody broke falls at this time.
+const NEVER: f64 = 1.0e15
+/// Players are 0 to 7, as in the network. The penguins of the computer come after them, and the host moves those.
+const MOST: u64 = 12
+const PEOPLE: u32 = 8
+/// So many penguins play at least.
+const CROWD: u32 = 5
+const NOBODY: u32 = 255
+
+// Messages. The first byte tells what it is.
+/// Quick, 30 times a second: where a penguin is.
+const MOVE: u8 = 1
+/// From the host: a round begins, and who plays in it.
+const ROUND: u8 = 2
+/// From the host: a tile breaks at this time.
+const CRACK: u8 = 3
+/// To the owner of a penguin: somebody pushed it.
+const PUSH: u8 = 4
+/// A penguin fell into the water.
+const FELL: u8 = 5
+/// From the host: who won the round.
+const WON: u8 = 6
+
+const COATS: [u32; 12] = [0xFF4D5E, 0x3BA7FF, 0xFFC531, 0x4FD66B, 0xB57BFF, 0xFF8B3D, 0xFF7AC8, 0x2FE0D0, 0x9AA7B8, 0x7C8AA0, 0xB8AFA0, 0x8FB0A8]
+const NAMES: [str; 12] = ["Pip", "Moss", "Tuva", "Bobo", "Kelp", "Figg", "Nori", "Sol", "Drift", "Pebble", "Sleet", "Gust"]
+
+@derive(Copy)
+struct Bird {
+    /// It is in this round, and it did not fall yet.
+    on: bool
+    up: bool
+    x: f32
+    y: f32
+    vx: f32
+    vy: f32
+    face: f32
+    /// How long it still slides on its belly, and how long until it can do so again.
+    slide: f32
+    rest: f32
+    /// Who pushed it last, and how long ago.
+    by: u32
+    by_age: f32
+    step: f32
+    wins: u32
+    /// Since when it is in the water.
+    wet: f32
+    /// The computer: where it goes, and how long.
+    go_x: f32
+    go_y: f32
+    think: f32
+}
+const EGG: Bird = Bird { on: false, up: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, face: 0.0, slide: 0.0, rest: 0.0, by: 255, by_age: 9.0, step: 0.0, wins: 0, wet: 0.0, go_x: 0.0, go_y: 0.0, think: 0.0 }
+
+/// Snow, water and sparks.
+@derive(Copy)
+struct Bit { x: f32, y: f32, vx: f32, vy: f32, fall: f32, age: f32, life: f32, size: f32, color: b2d.Color }
+@derive(Copy)
+struct Wave { x: f32, y: f32, age: f32, size: f32 }
+
+struct Floe {
+    /// The middle of each tile, how long penguins stood on it, and when it falls.
+    tiles: Vec<(f32, f32)>
+    worn: Vec<f32>
+    falls: Vec<f64>
+    birds: Vec<Bird>
+    glides: Vec<b2d.Glide>
+    round: u32
+    /// When the round begins, and when the next one comes after a win.
+    begins: f64
+    next: f64
+    winner: u32
+    melt: f64
+    bits: Vec<Bit>
+    waves: Vec<Wave>
+    shake: f32
+    tell: f32
+    m: b2d.Message
+    heard: u32
+}
+const S_SLIDE: u32 = 1
+const S_PUSH: u32 = 2
+const S_CRACK: u32 = 4
+const S_WET: u32 = 8
+const S_WON: u32 = 16
+const S_BEEP: u32 = 32
+const S_GO: u32 = 64
+
+fn Floe.new() -> Floe {
+    let f = Floe {
+        tiles: [], worn: [], falls: [], birds: Vec.filled<Bird>(MOST, EGG), glides: Vec.filled<b2d.Glide>(MOST, b2d.Glide.new()), round: 0, begins: 0.0, next: 0.0, winner: NOBODY, melt: 0.0
+        bits: [], waves: [], shake: 0.0, tell: 0.0, m: b2d.Message.new(), heard: 0
+    }
+    for r in -RINGS..RINGS + 1 {
+        for q in -RINGS..RINGS + 1 {
+            if q + r > RINGS || q + r < -RINGS { continue }
+            f.tiles.push(((q.to_f32() + r.to_f32() * 0.5) * TILE * 1.7320508, r.to_f32() * TILE * 1.5))
+            f.worn.push(0.0)
+            f.falls.push(NEVER)
+        }
+    }
+    f
+}
+
+/// The tile under a place, if there is one that still holds.
+fn Floe.tile(f: Floe, x: f32, y: f32, now: f64) -> Option<u64> {
+    let (best, far) = (0u64, 1.0e9f32)
+    for i in 0..f.tiles.len() {
+        let (tx, ty) = f.tiles[i]
+        let d = std.f32.hypot(tx - x, ty - y)
+        if d < far { best = i; far = d }
+    }
+    if far < TILE && f.falls[best] > now { .Some(best) } else { .None }
+}
+/// How much ice is around a place: a guess of how safe it is.
+fn Floe.ice(f: Floe, x: f32, y: f32, now: f64) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..f.tiles.len() {
+        if f.falls[i] < now + 1.0 { continue }
+        let (tx, ty) = f.tiles[i]
+        sum += std.f32.max(0.0, 1.0 - std.f32.hypot(tx - x, ty - y) / 170.0) * (1.0 - f.worn[i] * 0.5)
+    }
+    sum
+}
+
+/// Who is the boss of the rules: the host, or this program when it plays alone.
+fn boss(n: b2d.Net) -> bool { !n.in_game() || n.is_host() }
+/// Whether this program moves the penguin.
+fn mine(n: b2d.Net, i: u64) -> bool { i == n.me().to_u64() || (i >= PEOPLE.to_u64() && boss(n)) }
+/// Whether this player can speak for the penguin. Never trust a message more than that.
+fn owns(n: b2d.Net, who: u32, i: u64) -> bool { i < MOST && (i == who.to_u64() || (i >= PEOPLE.to_u64() && who == n.host_player())) }
+
+/// The host begins a round: all people play, and the computer fills up.
+fn Floe.start(mut f: Floe, mut n: b2d.Net) {
+    let (list, many): (u32, u32) = (0, 0)
+    for i in 0..PEOPLE { if i == n.me() || n.has(i) { list |= 1 << i; many += 1 } }
+    for i in PEOPLE..MOST.to_u32() { if many < CROWD { list |= 1 << i; many += 1 } }
+    f.begin(f.round + 1, n.time() + 3.0, list)
+    f.tell_round(mut n, 64)
+}
+/// Tell the round to all, or to one who just came.
+fn Floe.tell_round(mut f: Floe, mut n: b2d.Net, to: u32) {
+    f.m.clear()
+    f.m.put_u8(ROUND)
+    f.m.put_u32(f.round)
+    f.m.put_f64(f.begins)
+    for b in f.birds { f.m.put_bool(b.on); f.m.put_bool(b.up); f.m.put_u8(std.num.min(b.wins, 255).to_u8()) }
+    for t in f.falls { f.m.put_f64(t) }
+    if to < 64 { n.send(to, f.m) } else { n.send_all(f.m) }
+}
+fn Floe.begin(mut f: Floe, round: u32, begins: f64, list: u32) {
+    f.round = round
+    f.begins = begins
+    f.next = 0.0
+    f.winner = NOBODY
+    f.melt = begins + 5.0
+    for i in 0..f.tiles.len() { f.falls[i] = NEVER; f.worn[i] = 0.0 }
+    let many = 0u32
+    for i in 0..MOST { if list & (1 << i.to_u32()) != 0 { many += 1 } }
+    let k = 0u32
+    for i in 0..MOST {
+        let on = list & (1 << i.to_u32()) != 0
+        let (s, c) = std.f32.sin_cos(k.to_f32() / many.to_f32() * 6.2831853 - 1.5708)
+        f.birds[i] = Bird { on, up: on, x: c * 235.0, y: s * 235.0, face: std.f32.atan2(-s, -c), wins: f.birds[i].wins, ..EGG }
+        f.glides[i] = b2d.Glide.new()
+        if on { k += 1 }
+    }
+}
+
+/// Everything that came from the others.
+fn Floe.hear(mut f: Floe, mut n: b2d.Net, from: u32, mut m: b2d.Message) {
+    let host = from == n.host_player()
+    match m.u8() {
+        MOVE => {
+            let i = m.u8().to_u64()
+            let (x, y, face) = (m.between(-900.0, 900.0), m.between(-900.0, 900.0), m.angle())
+            let slides = m.bool()
+            if !m.ok() || !owns(n, from, i) || mine(n, i) { return }
+            f.glides[i].hear(n.sent(), n.time(), x, y, face)
+            if slides && f.birds[i].slide <= 0.0 { f.heard |= S_SLIDE }
+            f.birds[i].slide = if slides { 0.12 } else { 0.0 }
+        }
+        ROUND => {
+            let (round, begins) = (m.u32(), m.f64())
+            let old = f.round == round && f.begins == begins
+            let (list, up) = (0u32, 0u32)
+            for i in 0..MOST {
+                if m.bool() { list |= 1 << i.to_u32() }
+                if m.bool() { up |= 1 << i.to_u32() }
+                f.birds[i].wins = m.u8().to_u32()
+            }
+            if !m.ok() || !host || !(begins < n.time() + 60.0) { return }
+            if !old { f.begin(round, begins, list) }
+            for i in 0..MOST { if up & (1 << i.to_u32()) == 0 { f.birds[i].up = false; f.birds[i].wet = 9.0 } }
+            for i in 0..f.falls.len() { let t = m.f64(); if m.ok() && t > 0.0 { f.falls[i] = t } }
+        }
+        CRACK => {
+            let (i, when) = (m.u8().to_u64(), m.f64())
+            if m.ok() && host && i < f.falls.len() && when > 0.0 { f.crack(i, when) }
+        }
+        PUSH => {
+            let (i, by) = (m.u8().to_u64(), m.u8().to_u64())
+            let (vx, vy) = (m.between(-900.0, 900.0), m.between(-900.0, 900.0))
+            if m.ok() && i < MOST && mine(n, i) && owns(n, from, by) { f.push(i, by, vx, vy) }
+        }
+        FELL => {
+            let (i, by) = (m.u8().to_u64(), m.u8().to_u32())
+            if m.ok() && owns(n, from, i) { f.fell(i, by) }
+        }
+        WON => {
+            let (who, next) = (m.u8().to_u32(), m.f64())
+            if m.ok() && host { f.won(who, next) }
+        }
+        _ => {}
+    }
+}
+
+fn Floe.crack(mut f: Floe, i: u64, when: f64) {
+    if f.falls[i] != NEVER { return }
+    f.falls[i] = when
+    f.heard |= S_CRACK
+}
+fn Floe.push(mut f: Floe, i: u64, by: u64, vx: f32, vy: f32) {
+    f.birds[i].vx += vx
+    f.birds[i].vy += vy
+    f.birds[i].by = by.to_u32()
+    f.birds[i].by_age = 0.0
+    if i < PEOPLE.to_u64() { f.shake = 9.0 }
+    f.heard |= S_PUSH
+}
+fn Floe.fell(mut f: Floe, i: u64, by: u32) {
+    if !f.birds[i].up { return }
+    f.birds[i].up = false
+    f.birds[i].by = by
+    f.birds[i].wet = 0.0
+    let (x, y) = on_screen(f.birds[i].x, f.birds[i].y)
+    for k in 0..26u32 {
+        let (s, c) = std.f32.sin_cos(k.to_f32() * 2.4)
+        let far = (k * 37 % 26).to_f32() / 26.0
+        f.bits.push(Bit { x, y: y + 12.0, vx: c * 150.0 * far, vy: s * 60.0 * far - 260.0 * (1.1 - far), fall: 700.0, age: 0.0, life: 0.9, size: 3.0 + far * 5.0, color: b2d.hex(0xD8F6FF) })
+    }
+    for k in 0..3u32 { f.waves.push(Wave { x, y: y + 14.0, age: k.to_f32() * -0.18, size: 90.0 }) }
+    f.heard |= S_WET
+}
+fn Floe.won(mut f: Floe, who: u32, next: f64) {
+    f.winner = who
+    f.next = next
+    f.heard |= S_WON
+    if who.to_u64() < MOST { f.birds[who.to_u64()].wins += 1 }
+}
+
+/// Where a place on the ice is in the picture.
+fn on_screen(x: f32, y: f32) -> (f32, f32) { (MID_X + x, MID_Y + y * FLAT) }
+
+/// What the computer wants: away from the edge, and now and then at somebody who stands badly.
+fn Floe.think(mut f: Floe, mut g: b2d.Game, i: u64, now: f64) -> (f32, f32, bool) {
+    let b = f.birds[i]
+    b.think -= g.dt()
+    let jump = false
+    if b.think <= 0.0 {
+        b.think = g.random(0.12, 0.3)
+        let (best, bx, by) = (-1.0e9f32, 0.0f32, 0.0f32)
+        for k in 0..12u32 {
+            let (s, c) = std.f32.sin_cos(k.to_f32() * 0.5236 + g.random(-0.2, 0.2))
+            let far = if k % 2 == 0 { 70.0 } else { 140.0 }
+            let v = f.ice(b.x + c * far, b.y + s * far, now) + g.random(0.0, 1.6) + (if f.tile(b.x + c * 46.0, b.y + s * 46.0, now + 0.6) is .None { -6.0 } else { 0.0 })
+            if v > best { best = v; bx = c; by = s }
+        }
+        for k in 0..MOST {
+            let o = f.birds[k]
+            if k == i || !o.up { continue }
+            let (dx, dy) = (o.x - b.x, o.y - b.y)
+            let far = std.f32.hypot(dx, dy) + 0.01
+            // Only when there is ice on the whole way.
+            let safe = f.tile(b.x + dx / far * 130.0, b.y + dy / far * 130.0, now + 0.8) is .Some(_)
+            if far < 210.0 && safe && b.rest <= 0.0 && g.chance(0.4) { bx = dx / far; by = dy / far; jump = far < 180.0; break }
+        }
+        b.go_x = bx
+        b.go_y = by
+    }
+    f.birds[i].think = b.think
+    f.birds[i].go_x = b.go_x
+    f.birds[i].go_y = b.go_y
+    (b.go_x, b.go_y, jump)
+}
+
+/// Move the penguins of this program.
+fn Floe.move_mine(mut f: Floe, mut g: b2d.Game, mut n: b2d.Net, taken: bool) {
+    let (dt, now) = (g.dt(), n.time())
+    let play = now >= f.begins
+    for i in 0..MOST {
+        if !f.birds[i].up || !mine(n, i) { continue }
+        let people = taken && i == n.me().to_u64()
+        let (mx, my, jump) = if people { let (x, y) = kit.steer(g); (x, y, g.pressed(.Space) || g.pressed(.Enter) || g.pad_pressed(0, .A)) } else if play && f.winner == NOBODY { f.think(mut g, i, now) } else { (0.0f32, 0.0f32, false) }
+        let b = f.birds[i]
+        b.rest -= dt
+        b.slide -= dt
+        b.by_age += dt
+        if !play { f.birds[i] = b; continue }
+        let l = std.f32.hypot(mx, my)
+        if l > 0.15 { b.face += kit.turn_to(b.face, std.f32.atan2(my, mx)) * std.f32.min(1.0, dt * 14.0) }
+        if jump && b.rest <= 0.0 {
+            let (s, c) = if l > 0.15 { (my / l, mx / l) } else { std.f32.sin_cos(b.face) }
+            b.vx = b.vx * 0.3 + c * 640.0
+            b.vy = b.vy * 0.3 + s * 640.0
+            b.face = std.f32.atan2(s, c)
+            b.slide = 0.36
+            b.rest = 1.0
+            f.heard |= S_SLIDE
+        }
+        // Ice: it takes time to get quick, and time to stop.
+        let grip: f32 = if b.slide > 0.0 { 0.15 } else { 1.0 }
+        b.vx += mx * 1150.0 * grip * dt
+        b.vy += my * 1150.0 * grip * dt
+        let drag = std.f32.exp(-dt * (if b.slide > 0.0 { 1.2 } else { 4.2 }))
+        b.vx *= drag
+        b.vy *= drag
+        b.x += b.vx * dt
+        b.y += b.vy * dt
+        b.step += std.f32.hypot(b.vx, b.vy) * dt * 0.06
+        for k in 0..MOST {
+            let o = f.birds[k]
+            if k == i || !o.up { continue }
+            let (dx, dy) = (o.x - b.x, o.y - b.y)
+            let far = std.f32.hypot(dx, dy) + 0.01
+            if far > 46.0 { continue }
+            if b.slide > 0.05 {
+                // A push. The one who slides sees it first, and tells it to the program that moves the other one.
+                let v = std.f32.min(860.0, std.f32.hypot(b.vx, b.vy) * 1.25)
+                let (px, py) = ((dx / far * 0.6 + b.vx / 700.0 * 0.6) * v, (dy / far * 0.6 + b.vy / 700.0 * 0.6) * v)
+                if mine(n, k) { f.push(k, i, px, py) } else {
+                    f.m.clear()
+                    f.m.put_u8(PUSH)
+                    f.m.put_u8(k.to_u8())
+                    f.m.put_u8(i.to_u8())
+                    f.m.put_between(px, -900.0, 900.0)
+                    f.m.put_between(py, -900.0, 900.0)
+                    n.send(if k < PEOPLE.to_u64() { k.to_u32() } else { n.host_player() }, f.m)
+                    f.heard |= S_PUSH
+                }
+                let (sx, sy) = on_screen((b.x + o.x) * 0.5, (b.y + o.y) * 0.5)
+                for _ in 0..10u32 { f.bits.push(Bit { x: sx, y: sy - 20.0, vx: g.random(-260.0, 260.0), vy: g.random(-260.0, 120.0), fall: 300.0, age: 0.0, life: 0.4, size: g.random(2.0, 6.0), color: b2d.hex(0xFFFFFF) }) }
+                b.vx *= -0.15
+                b.vy *= -0.15
+                b.slide = 0.0
+            } else {
+                b.x -= dx / far * (46.0 - far) * 0.5
+                b.y -= dy / far * (46.0 - far) * 0.5
+            }
+        }
+        if b.slide > 0.0 || std.f32.hypot(b.vx, b.vy) > 330.0 {
+            let (sx, sy) = on_screen(b.x, b.y)
+            f.bits.push(Bit { x: sx + g.random(-12.0, 12.0), y: sy + g.random(-4.0, 6.0), vx: b.vx * -0.12, vy: g.random(-70.0, 0.0), fall: 160.0, age: 0.0, life: 0.5, size: g.random(2.0, 7.0), color: b2d.hex(0xF4FCFF) })
+        }
+        f.birds[i] = b
+        if f.tile(b.x, b.y, now) is .None {
+            let by = if b.by_age < 2.5 { b.by } else { NOBODY }
+            f.fell(i, by)
+            f.m.clear()
+            f.m.put_u8(FELL)
+            f.m.put_u8(i.to_u8())
+            f.m.put_u8(by.to_u8())
+            n.send_all(f.m)
+        }
+    }
+    // Tell the others where they are. It does not matter if one of these gets lost.
+    f.tell -= dt
+    if f.tell > 0.0 { return }
+    f.tell = std.f32.max(0.0, f.tell + 1.0 / 30.0)
+    for i in 0..MOST {
+        let b = f.birds[i]
+        if !b.up || !mine(n, i) { continue }
+        f.m.clear()
+        f.m.put_u8(MOVE)
+        f.m.put_u8(i.to_u8())
+        f.m.put_between(b.x, -900.0, 900.0)
+        f.m.put_between(b.y, -900.0, 900.0)
+        f.m.put_angle(b.face)
+        f.m.put_bool(b.slide > 0.0)
+        n.quick_all(f.m)
+    }
+}
+
+/// The rules, which only the boss knows: which ice breaks, who won, and when the next round begins.
+fn Floe.rule(mut f: Floe, mut g: b2d.Game, mut n: b2d.Net) {
+    let now = n.time()
+    if f.round == 0 || (f.next > 0.0 && now > f.next) { f.start(mut n); return }
+    if now < f.begins || f.winner != NOBODY || f.next > 0.0 { return }
+    let break_it: Vec<u64> = []
+    for i in 0..f.tiles.len() { if f.worn[i] > 1.0 && f.falls[i] == NEVER { break_it.push(i) } }
+    // The sea eats the ice from the outside.
+    if now > f.melt {
+        // Nobody wants to look at the computer for long.
+        let people = false
+        for i in 0..PEOPLE.to_u64() { if f.birds[i].up { people = true } }
+        f.melt = now + (if people || !n.in_game() { std.f64.max(0.35, 1.5 - (now - f.begins) * 0.02) } else { 0.12 })
+        let (best, far) = (0u64, -1.0f32)
+        for i in 0..f.tiles.len() {
+            if f.falls[i] != NEVER { continue }
+            let (x, y) = f.tiles[i]
+            let d = std.f32.hypot(x, y) + g.random(0.0, 60.0)
+            if d > far { best = i; far = d }
+        }
+        if far > 0.0 { break_it.push(best) }
+    }
+    for i in break_it {
+        let when = now + 1.3
+        f.crack(i, when)
+        f.m.clear()
+        f.m.put_u8(CRACK)
+        f.m.put_u8(i.to_u8())
+        f.m.put_f64(when)
+        n.send_all(f.m)
+    }
+    let (left, last) = (0u32, NOBODY)
+    for i in 0..MOST { if f.birds[i].up { left += 1; last = i.to_u32() } }
+    if left > 1 { return }
+    f.won(last, now + 3.5)
+    f.m.clear()
+    f.m.put_u8(WON)
+    f.m.put_u8(last.to_u8())
+    f.m.put_f64(f.next)
+    n.send_all(f.m)
+}
+
+fn Floe.step(mut f: Floe, mut g: b2d.Game, mut n: b2d.Net, taken: bool) {
+    let (dt, now) = (g.dt(), n.time())
+    if boss(n) { f.rule(mut g, mut n) }
+    let left = f.begins - now
+    if left > 0.0 && left < 3.0 && std.f64.floor(left) != std.f64.floor(left + dt.to_f64()) { f.heard |= S_BEEP }
+    if left <= 0.0 && left + dt.to_f64() > 0.0 { f.heard |= S_GO }
+    f.move_mine(mut g, mut n, taken)
+    for i in 0..MOST {
+        if !f.birds[i].up { f.birds[i].wet += dt; continue }
+        if mine(n, i) || f.glides[i].age(now) > 1000.0 { continue }
+        // The others: a smooth way between the places that came.
+        let p = f.glides[i].at(now)
+        let (vx, vy) = f.glides[i].speed()
+        f.birds[i] = Bird { x: p.x, y: p.y, vx, vy, face: p.angle, slide: f.birds[i].slide - dt, step: f.birds[i].step + std.f32.hypot(vx, vy) * dt * 0.06, ..f.birds[i] }
+    }
+    // Ice gets thin where somebody stands. Everybody sees it, and the host decides when it breaks.
+    if now > f.begins && f.winner == NOBODY {
+        for b in f.birds { if b.up && f.tile(b.x, b.y, now) is .Some(i) { f.worn[i] += dt * 1.1 } }
+    }
+    for i in 0..f.falls.len() {
+        if f.falls[i] > now || f.falls[i] <= now - dt.to_f64() { continue }
+        let (x, y) = on_screen(f.tiles[i].0, f.tiles[i].1)
+        for k in 0..2u32 { f.waves.push(Wave { x, y: y + 16.0, age: k.to_f32() * -0.2, size: 74.0 }) }
+        for _ in 0..7u32 { f.bits.push(Bit { x: x + g.random(-30.0, 30.0), y: y + 14.0, vx: g.random(-60.0, 60.0), vy: g.random(-220.0, -60.0), fall: 600.0, age: 0.0, life: 0.7, size: g.random(2.0, 6.0), color: b2d.hex(0xC8F0FF) }) }
+    }
+    for b in mut f.bits {
+        b.age += dt
+        b.vy += b.fall * dt
+        b.x += b.vx * dt
+        b.y += b.vy * dt
+    }
+    f.bits.retain({ (b) -> bool => b.age < b.life })
+    for w in mut f.waves { w.age += dt }
+    f.waves.retain({ (w) -> bool => w.age < 1.4 })
+    if f.winner != NOBODY && g.chance(dt * 40.0) {
+        f.bits.push(Bit { x: g.random(200.0, W - 200.0), y: -10.0, vx: g.random(-40.0, 40.0), vy: g.random(60.0, 160.0), fall: 60.0, age: 0.0, life: 3.4, size: g.random(4.0, 8.0), color: b2d.hex(COATS[g.random_below(8)]) })
+    }
+    f.shake = std.f32.max(0.0, f.shake - dt * 30.0)
+}
+
+// The picture.
+
+/// The sea at night, with the light of the sky on it.
+const SEA: str = "
+float wave(vec2 p) { return sin(p.x) * sin(p.y); }
+vec4 pixel(vec4 color, vec2 uv) {
+    float t = value(0).x;
+    vec2 p = vec2(uv.x * 1.78, uv.y);
+    vec2 q = p * vec2(5.0, 11.0);
+    q += vec2(wave(q * 0.7 + t * 0.21), wave(q * 0.9 - t * 0.17)) * 0.9;
+    float a = wave(q * 1.3 + vec2(t * 0.3, 0.0)) + 0.5 * wave(q * 2.9 - vec2(0.0, t * 0.4));
+    vec3 deep = mix(vec3(0.012, 0.050, 0.120), vec3(0.020, 0.170, 0.230), uv.y);
+    float sky = 0.5 + 0.5 * sin(p.x * 2.1 + 0.6 * sin(t * 0.11 + p.y * 2.0) + a * 0.55);
+    float band = smoothstep(0.15, 1.0, sky) * (1.0 - 0.75 * smoothstep(0.0, 1.0, uv.y));
+    vec3 light = mix(vec3(0.05, 0.55, 0.42), vec3(0.30, 0.16, 0.55), 0.5 + 0.5 * sin(p.x * 1.3 - t * 0.07));
+    vec3 c = deep + light * band * (0.62 + 0.30 * a);
+    c += vec3(0.16, 0.36, 0.42) * smoothstep(0.72, 1.30, a);
+    return vec4(c, 1.0);
+}
+"
+
+/// Six corners around a place.
+fn hexagon(x: f32, y: f32, r: f32) -> [f32; 12] {
+    let p: [f32; 12] = [0.0; 12]
+    for k in 0..6u64 {
+        let (s, c) = std.f32.sin_cos((k.to_f32() + 0.5) * 1.0471976)
+        p[k * 2] = x + c * r
+        p[k * 2 + 1] = y + s * r * FLAT
+    }
+    p
+}
+
+fn Floe.draw_ice(f: Floe, mut g: b2d.Game, now: f64) needs { b2d.Host } {
+    // What is under the water comes first.
+    for i in 0..f.tiles.len() {
+        if f.falls[i] <= now { continue }
+        let (x, y) = on_screen(f.tiles[i].0, f.tiles[i].1)
+        g.color(b2d.hex(0x2FA7B8).with_alpha(0.16))
+        g.polygon(hexagon(x, y + 30.0, TILE * 1.32))
+    }
+    for i in 0..f.tiles.len() {
+        let gone = (now - f.falls[i]).to_f32()
+        if gone > 0.8 { continue }
+        let (x, y) = on_screen(f.tiles[i].0, f.tiles[i].1)
+        let deep: f32 = if gone > 0.0 { gone * gone * 70.0 } else { 0.0 }
+        let seen: f32 = if gone > 0.0 { 1.0 - gone / 0.8 } else { 1.0 }
+        let breaks = gone > -1.3
+        if breaks && gone < 0.0 { x += std.f32.sin(now.to_f32() * 71.0 + i.to_f32()) * 1.6; y += std.f32.sin(now.to_f32() * 83.0 + i.to_f32() * 2.0) * 1.2 }
+        y += deep
+        let r = TILE * 0.982
+        // The sides, then the top.
+        let p = hexagon(x, y, r)
+        g.color(b2d.hex(0x2C7FA6).with_alpha(seen))
+        for k in 0..3u64 {
+            let (a, b) = (k * 2, k * 2 + 2)
+            g.color((if k == 0 { b2d.hex(0x3B93B8) } else if k == 1 { b2d.hex(0x2F7FA8) } else { b2d.hex(0x276E98) }).with_alpha(seen))
+            g.polygon([p[a], p[a + 1], p[b], p[b + 1], p[b], p[b + 1] + 21.0, p[a], p[a + 1] + 21.0])
+        }
+        let tint = ((i * 7919) % 17).to_f32() / 17.0
+        let top = b2d.hex(0xDDF3FB).mix(b2d.hex(0xB9E0F0), tint).mix(b2d.hex(0x8FC4DC), f.worn[i] * 0.7)
+        g.color(top.with_alpha(seen))
+        g.polygon(p)
+        g.color(b2d.hex(0xFFFFFF).with_alpha(seen * 0.5))
+        g.polygon(hexagon(x - 1.0, y - 2.0, r * 0.8))
+        g.color(top.mix(b2d.hex(0xF3FCFF), 0.45).with_alpha(seen))
+        g.polygon(hexagon(x, y, r * 0.78))
+        // Cracks grow until the tile goes.
+        let k: f32 = if breaks { std.f32.min(1.0, (gone + 1.3) / 0.7 + 0.3) } else { std.f32.max(0.0, f.worn[i] - 0.35) * 0.6 }
+        if k <= 0.0 { continue }
+        g.color((if breaks { b2d.hex(0x1C5C86) } else { b2d.hex(0x5C9DBE) }).with_alpha(seen * 0.85))
+        g.line_width(if breaks { 2.6 } else { 1.5 })
+        // Each tile has its own cracks, always the same.
+        let d = b2d.Random.new(i * 31 + 5)
+        let turn = d.range(0.0, 6.28)
+        for q in 0..4u32 {
+            let a = turn + q.to_f32() * 1.57 + d.range(-0.45, 0.45)
+            let (px, py) = (x, y)
+            for part in 1..4u32 {
+                let far = part.to_f32() / 3.0
+                if far > k + 0.34 { break }
+                let (sin, cos) = std.f32.sin_cos(a + d.range(-0.38, 0.38))
+                let (qx, qy) = (x + cos * r * 0.84 * far, y + sin * r * 0.84 * far * FLAT)
+                g.line(px, py, qx, qy)
+                px = qx
+                py = qy
+            }
+        }
+    }
+}
+
+/// A penguin, from its feet on the ice.
+fn draw_bird(mut g: b2d.Game, b: Bird, i: u64, time: f32) needs { b2d.Host } {
+    let (x, y) = on_screen(b.x, b.y)
+    let coat = b2d.hex(COATS[i])
+    let (dark, belly, beak) = (b2d.hex(0x1D2740), b2d.hex(0xFFFFFF), b2d.hex(0xFFA62B))
+    let (s, c) = std.f32.sin_cos(b.face)
+    if !b.up {
+        // In the water it looks out for a moment, and then swims away.
+        if b.wet > 2.6 { return }
+        let k = std.f32.min(1.0, b.wet * 3.0) * std.f32.min(1.0, (2.6 - b.wet) * 2.0)
+        let y = y + 26.0 - k * 10.0 + std.f32.sin(time * 5.0) * 1.5
+        g.color(dark.with_alpha(k))
+        g.circle(x, y, 13.0)
+        g.color(belly.with_alpha(k))
+        g.ellipse(x, y + 4.0, 9.0, 7.0)
+        g.color(beak.with_alpha(k))
+        g.ellipse(x, y + 3.0, 5.0, 2.5)
+        g.color(b2d.hex(0x0E3A55).with_alpha(k * 0.85))
+        g.ellipse(x, y + 13.0, 24.0, 7.0)
+        return
+    }
+    g.color(b2d.hex(0x0B2A44).with_alpha(0.26))
+    g.ellipse(x, y + 2.0, 21.0, 10.0)
+    if b.slide > 0.0 {
+        // On its belly, with its arms back.
+        g.push()
+        g.move_by(x, y - 11.0)
+        g.turn(std.f32.atan2(s * FLAT, c))
+        g.color(beak)
+        g.ellipse(-25.0, -6.0, 7.0, 3.5)
+        g.ellipse(-25.0, 6.0, 7.0, 3.5)
+        g.color(dark)
+        g.ellipse(0.0, 0.0, 25.0, 15.0)
+        g.ellipse(-8.0, -15.0, 12.0, 4.5)
+        g.ellipse(-8.0, 15.0, 12.0, 4.5)
+        g.color(coat)
+        g.ellipse(11.0, 0.0, 6.0, 14.0)
+        g.color(dark)
+        g.circle(20.0, 0.0, 12.0)
+        g.color(beak)
+        g.ellipse(33.0, 0.0, 8.0, 4.0)
+        g.color(belly)
+        g.circle(23.0, -6.0, 3.6)
+        g.circle(23.0, 6.0, 3.6)
+        g.color(b2d.hex(0x10131C))
+        g.circle(24.5, -6.0, 1.8)
+        g.circle(24.5, 6.0, 1.8)
+        g.pop()
+        return
+    }
+    // It walks from one foot to the other.
+    let walk = std.f32.min(1.0, std.f32.hypot(b.vx, b.vy) / 160.0)
+    let sway = std.f32.sin(b.step * 3.0) * walk
+    let hop = std.f32.abs(std.f32.cos(b.step * 3.0)) * walk * 4.0
+    g.color(beak)
+    g.ellipse(x - 8.0 + c * 3.0, y - std.f32.max(0.0, sway) * 5.0, 7.0, 4.0)
+    g.ellipse(x + 8.0 + c * 3.0, y - std.f32.max(0.0, -sway) * 5.0, 7.0, 4.0)
+    g.push()
+    g.move_by(x, y - 2.0 - hop)
+    g.turn(sway * 0.16)
+    let arm = 0.35 + walk * 0.5 + std.f32.sin(time * 3.0 + i.to_f32()) * 0.08
+    for way in [-1.0f32, 1.0] {
+        g.push()
+        g.move_by(way * 15.0, -27.0)
+        g.turn(-way * arm)
+        g.color(dark)
+        g.ellipse(way * 2.0, 9.0, 5.0, 13.0)
+        g.pop()
+    }
+    g.color(dark)
+    g.ellipse(0.0, -20.0, 18.0, 21.0)
+    g.circle(0.0, -42.0, 14.0)
+    // The front looks where it goes. From behind, only the back shows.
+    let front = s + 0.75
+    if front > 0.0 {
+        let k = std.f32.min(1.0, front * 1.6)
+        g.color(belly)
+        g.ellipse(c * 6.0, -17.0, 13.0 * k, 17.0)
+        g.ellipse(c * 6.0 - 4.5, -42.0, 6.5 * k, 8.0)
+        g.ellipse(c * 6.0 + 4.5, -42.0, 6.5 * k, 8.0)
+        g.color(b2d.hex(0x10131C))
+        let blink: f32 = if std.f32.sin(time * 0.9 + i.to_f32() * 1.7) > 0.985 { 0.2 } else { 1.0 }
+        g.ellipse(c * 9.0 - 5.0, -43.0, 2.3, 3.0 * blink)
+        g.ellipse(c * 9.0 + 5.0, -43.0, 2.3, 3.0 * blink)
+        g.color(beak)
+        g.ellipse(c * 13.0, -37.0 + s, 5.5, 3.4)
+    }
+    g.color(coat)
+    g.round_rect(-14.0, -34.0, 28.0, 8.0, 4.0)
+    g.push()
+    g.move_by(-c * 10.0 - 4.0, -29.0)
+    g.turn(std.f32.sin(time * 4.0 + i.to_f32()) * 0.18 + c * 0.3)
+    g.round_rect(-4.0, 0.0, 8.0, 17.0, 3.0)
+    g.color(coat.mix(b2d.hex(0xFFFFFF), 0.35))
+    g.rect(-4.0, 11.0, 8.0, 3.0)
+    g.pop()
+    g.pop()
+}
+
+fn Floe.draw(f: Floe, mut g: b2d.Game, n: b2d.Net, sea: b2d.Shader, white: b2d.Image, glow: b2d.Image, taken: bool) needs { b2d.Host } {
+    let now = n.time()
+    let time = now.to_f32()
+    g.color(b2d.hex(0xFFFFFF))
+    g.shader(sea)
+    g.shader_value(sea, 0, g.time().to_f32(), 0.0, 0.0, 0.0)
+    g.place(white, b2d.Place { x: -40.0, y: -40.0, sx: (W + 80.0) / 2.0, sy: (H + 80.0) / 2.0 })
+    g.no_shader()
+    g.line_width(2.0)
+    for w in f.waves {
+        if w.age < 0.0 { continue }
+        let k = w.age / 1.4
+        g.color(b2d.hex(0xBFF4FF).with_alpha((1.0 - k) * 0.55))
+        g.ellipse_line(w.x, w.y, w.size * (0.3 + k), w.size * (0.3 + k) * 0.5)
+    }
+    for i in 0..MOST { if f.birds[i].on && !f.birds[i].up { draw_bird(mut g, f.birds[i], i, time) } }
+    f.draw_ice(mut g, now)
+    // The ones at the back first.
+    let order: Vec<u64> = []
+    for i in 0..MOST { if f.birds[i].on && f.birds[i].up { order.push(i) } }
+    order.sort_by { a, b => if f.birds[a].y < f.birds[b].y { .Less } else { .Greater } }
+    let me = n.me().to_u64()
+    for i in order {
+        let b = f.birds[i]
+        if i == me && taken {
+            let (x, y) = on_screen(b.x, b.y)
+            g.color(b2d.hex(COATS[i]).with_alpha(0.9))
+            g.line_width(3.0)
+            g.ellipse_line(x, y + 1.0, 27.0, 14.0)
+            // It fills up until the next slide.
+            if b.rest > 0.0 { g.color(b2d.hex(0xFFFFFF).with_alpha(0.9)); g.round_rect(x - 18.0, y + 20.0, 36.0 * (1.0 - b.rest), 4.0, 2.0) }
+        }
+        draw_bird(mut g, b, i, time)
+    }
+    for b in f.bits {
+        g.color(b.color.with_alpha(std.f32.min(1.0, (b.life - b.age) / b.life * 1.6)))
+        g.circle(b.x, b.y, b.size * (1.0 - b.age / b.life * 0.6))
+    }
+    kit.font(mut g, 14.0)
+    for i in order {
+        let (x, y) = on_screen(f.birds[i].x, f.birds[i].y)
+        let name = name_of(n, i)
+        g.color(b2d.hex(0x06182A).with_alpha(0.7))
+        g.text_in(name, x - 99.0, y - 81.0, 200.0, .Center)
+        g.color(b2d.hex(0xFFFFFF))
+        g.text_in(name, x - 100.0, y - 82.0, 200.0, .Center)
+    }
+    // Snow in the air: the same formula for each flake.
+    g.blend(.Add)
+    for k in 0..70u32 {
+        let a = (k * 193 % 71).to_f32() / 71.0
+        let t = g.time().to_f32() * (0.03 + a * 0.05) + (k * 57 % 70).to_f32() / 70.0
+        let y = (t - std.f32.floor(t)) * (H + 40.0) - 20.0
+        let x = (k * 131 % 70).to_f32() / 70.0 * W + std.f32.sin(g.time().to_f32() * 0.7 + k.to_f32()) * 24.0
+        g.color(b2d.hex(0xCFEFFF).with_alpha(0.15 + a * 0.35))
+        kit.light(mut g, glow, x, y, 4.0 + a * 7.0)
+    }
+    g.blend(.Alpha)
+}
+fn name_of(n: b2d.Net, i: u64) -> str { if n.has(i.to_u32()) { n.name(i.to_u32()) } else { NAMES[i].clone() } }
+
+fn panel(mut g: b2d.Game, x: f32, y: f32, w: f32, h: f32) needs { b2d.Host } {
+    g.color(b2d.hex(0x061826).with_alpha(0.72))
+    g.round_rect(x, y, w, h, 16.0)
+    g.color(b2d.hex(0x9FE8FF).with_alpha(0.22))
+    g.line_width(1.5)
+    g.rect_line(x, y, w, h, 16.0)
+}
+fn big(mut g: b2d.Game, text: str, y: f32, size: f32, color: b2d.Color) needs { b2d.Host } {
+    g.font_size(size)
+    g.color(b2d.hex(0x04121E).with_alpha(0.6))
+    g.text_in(text, 4.0, y + 4.0, W, .Center)
+    g.color(color)
+    g.text_in(text, 0.0, y, W, .Center)
+}
+
+/// Who plays, how often each one won, and how far away they are.
+fn Floe.draw_score(f: Floe, mut g: b2d.Game, n: b2d.Net) needs { b2d.Host } {
+    let (left, top, _, _) = g.safe_area()
+    let size = std.f32.max(15.0, g.readable())
+    let line = size * 1.62
+    let many = 0u32
+    for b in f.birds { if b.on { many += 1 } }
+    if many > 0 { panel(mut g, left + 16.0, top + 16.0, size * 14.0, many.to_f32() * line + 16.0) }
+    let y = top + 24.0
+    for i in 0..MOST {
+        let b = f.birds[i]
+        if !b.on { continue }
+        let x = left + 32.0
+        g.color(b2d.hex(COATS[i]).with_alpha(if b.up { 1.0 } else { 0.35 }))
+        g.circle(x + 2.0, y + line * 0.5, size * 0.36)
+        g.font_size(size)
+        g.color(b2d.hex(0xFFFFFF).with_alpha(if b.up { 1.0 } else { 0.45 }))
+        g.text(name_of(n, i), x + 16.0, y + line * 0.5 - size * 0.62)
+        g.text_in("${b.wins}", x, y + line * 0.5 - size * 0.62, size * 12.0, .Right)
+        if n.in_game() && n.has(i.to_u32()) && i.to_u32() != n.me() {
+            g.color(b2d.hex(0x9FE8FF).with_alpha(0.7))
+            g.text_in("${(n.ping(i.to_u32()) * 1000.0 + 0.5).to_u32()} ms", x, y + line * 0.5 - size * 0.62, size * 10.4, .Right)
+        }
+        y += line
+    }
+    let now = n.time()
+    let wait = f.begins - now
+    if f.winner != NOBODY && f.winner.to_u64() < MOST {
+        big(mut g, "${name_of(n, f.winner.to_u64())} wins!", 96.0, 64.0, b2d.hex(COATS[f.winner.to_u64()]).mix(b2d.hex(0xFFFFFF), 0.25))
+    } else if f.next > 0.0 {
+        big(mut g, "Everybody is wet", 96.0, 64.0, b2d.hex(0xBFF4FF))
+    } else if wait > 0.0 && wait < 3.0 {
+        let k = (wait - std.f64.floor(wait)).to_f32()
+        big(mut g, "${wait.to_u32() + 1}", 230.0 - k * 20.0, 120.0 + k * 40.0, b2d.hex(0xFFFFFF).with_alpha(std.f32.min(1.0, k * 2.5)))
+    } else if wait > -0.8 && wait <= 0.0 {
+        big(mut g, "Slide!", 236.0, 110.0, b2d.hex(0xFFE27A).with_alpha(std.f32.min(1.0, (wait.to_f32() + 0.8) * 2.0)))
+    }
+}
+
+// The lobby: a name, a game to host, an address, and the games on the network.
+
+struct Lobby {
+    at: u32
+    name: str
+    address: str
+    /// What went wrong, and for how long to show it.
+    news: str
+    news_for: f32
+}
+const L_NAME: u32 = 0
+const L_HOST: u32 = 1
+const L_ADDRESS: u32 = 2
+const L_GAMES: u32 = 3
+
+fn why(w: b2d.Why) -> str {
+    match w {
+        .Full => "That game is full"
+        .Shut => "Nobody can join that game now"
+        .OtherVersion => "The host has another version of Floe"
+        .OtherGame => "There is another game at that address"
+        .NoAnswer => "Nobody answers. Are both on the same network?"
+        .Kicked => "The host sent you away"
+        .Closed => "The host ended the game"
+        _ => "The connection was lost"
+    }
+}
+fn Lobby.say(mut l: Lobby, text: str) { l.news = text.clone(); l.news_for = 5.0 }
+
+fn host(mut n: b2d.Net, name: str) needs { b2d.Host } {
+    n.host(b2d.Party { name: "The ice of ${name}", about: "Last one on the ice", most: PEOPLE, pass_on: true })
+}
+
+/// One line of the menu. It gives true when somebody chooses it.
+fn row(mut g: b2d.Game, mut l: Lobby, i: u32, y: f32, high: f32, left: str, right: str) -> bool needs { b2d.Host } {
+    let (x, w): (f32, f32) = (340.0, 600.0)
+    let m = g.mouse()
+    let over = m.x > x && m.x < x + w && m.y > y && m.y < y + high
+    if over && g.mouse_pressed(.Left) { l.at = i }
+    let on = l.at == i
+    g.color(if on { b2d.hex(0x2FA7C8).with_alpha(0.55) } else { b2d.hex(0x9FE8FF).with_alpha(if over { 0.16 } else { 0.08 }) })
+    g.round_rect(x, y, w, high, 10.0)
+    if on { g.color(b2d.hex(0xBFF4FF)); g.line_width(2.0); g.rect_line(x, y, w, high, 10.0) }
+    kit.font(mut g, 19.0)
+    let size = std.f32.max(19.0, g.readable())
+    g.color(b2d.hex(0xFFFFFF))
+    g.text(left, x + 18.0, y + high * 0.5 - size * 0.62)
+    g.color(b2d.hex(0xBFF4FF).with_alpha(0.85))
+    g.text_in(right, x + 18.0, y + high * 0.5 - size * 0.62, w - 36.0, .Right)
+    (over && g.mouse_pressed(.Left)) || (on && (g.pressed(.Enter) || g.pad_pressed(0, .A)))
+}
+
+/// Take what somebody types into a text, for a name or an address.
+fn typing(g: b2d.Game, mut text: str, most: u64) {
+    if g.pressed(.Backspace) {
+        let n = text.len()
+        while n > 0 {
+            n -= 1
+            if text.is_char_boundary(n) { break }
+        }
+        text = text[0..n].clone()
+    }
+    let more = g.typed()
+    if more.len() > 0 && text.len() + more.len() <= most { text = "${text}${more}" }
+}
+
+fn Lobby.show(mut l: Lobby, mut g: b2d.Game, mut n: b2d.Net) needs { b2d.Host } {
+    let rows = L_GAMES + n.games().len().to_u32()
+    // Only the arrows: the letters go into the name.
+    let up = (if g.pressed(.Down) || g.pressed(.Tab) || g.pad_pressed(0, .Down) { 1i32 } else { 0 }) - (if g.pressed(.Up) || g.pad_pressed(0, .Up) { 1i32 } else { 0 })
+    if up < 0 && l.at > 0 { l.at -= 1 }
+    if up > 0 && l.at + 1 < rows { l.at += 1 }
+    if l.at >= rows { l.at = rows - 1 }
+    g.type_text(l.at == L_NAME || l.at == L_ADDRESS)
+    if l.at == L_NAME {
+        let was = l.name.clone()
+        typing(g, mut l.name, 14)
+        if !l.name.eq(was) { n.set_name(l.name) }
+    } else if l.at == L_ADDRESS { typing(g, mut l.address, 21) }
+
+    big(mut g, "FLOE", 34.0, 112.0, b2d.hex(0xEAFBFF))
+    let high = std.f32.max(44.0, g.readable() * 2.0)
+    panel(mut g, 316.0, 176.0, 648.0, 470.0)
+    panel(mut g, 316.0, 176.0, 648.0, 470.0)
+    let bar = if (g.time() * 2.0).to_u64() % 2 == 0 { "|" } else { "" }
+    let y: f32 = 196.0
+    let _ = row(mut g, mut l, L_NAME, y, high, "Your name", "${l.name}${if l.at == L_NAME { bar } else { "" }}")
+    y += high + 8.0
+    if row(mut g, mut l, L_HOST, y, high, "Host a game", "others on your network can join") { host(mut n, l.name) }
+    y += high + 8.0
+    let go = row(mut g, mut l, L_ADDRESS, y, high, "Join an address", if l.address.len() == 0 && l.at != L_ADDRESS { "such as 192.168.1.20" } else { "${l.address}${if l.at == L_ADDRESS { bar } else { "" }}" })
+    if go && !n.join_at(l.address) { l.say("That is not an address, such as 192.168.1.20") }
+    y += high + 20.0
+    kit.font(mut g, 16.0)
+    g.color(b2d.hex(0x9FE8FF))
+    let dots = ["", ".", "..", "..."][(g.time() * 2.0).to_u64() % 4]
+    g.text(if n.status() == .Joining { "The host gets your question${dots}" } else if n.games().len() == 0 { "Looking for games on your network${dots}" } else { "Games on your network" }, 344.0, y)
+    y += std.f32.max(16.0, g.readable()) * 1.7
+    let join: Option<u64> = .None
+    for i in 0..n.games().len() {
+        if y + high > 640.0 { break }
+        let (name, text) = {
+            let q = n.games()[i]
+            (q.name.clone(), if !q.fits { "another version" } else if q.players >= q.most { "full" } else { "${q.players} of ${q.most} players   ·   ${(q.ping * 1000.0 + 0.5).to_u32()} ms" })
+        }
+        if row(mut g, mut l, L_GAMES + i.to_u32(), y, high, name, text) { join = .Some(i) }
+        y += high + 8.0
+    }
+    if join is .Some(i) { let _ = n.join(i) }
+}
+
+pub fn main() needs { std.sys.Env } fails { b2d.Error } {
+    let args = std.os.args()
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Floe", fit: .Scale { width: W, height: H } })?
+        defer g.close()
+        let l = Lobby { at: L_HOST, name: NAMES[g.random_below(8)].clone(), address: "", news: "", news_for: 0.0 }
+        let n = b2d.Net.open(b2d.Lan { game: "floe", name: l.name.clone() })?
+        defer n.close()
+        let m = b2d.Message.new()
+        let f = Floe.new()
+        let sea = g.make_shader(SEA)?
+        let white = g.make_image(4, 4, Vec.filled<u8>(64, 255)).part(1.0, 1.0, 2.0, 2.0)
+        let glow = kit.glow(mut g)
+        let slide = kit.tone(mut g, kit.Tone { from: 500.0, to: 1500.0, long: 0.28, noise: 0.85, volume: 0.3 })
+        let push = kit.tone(mut g, kit.Tone { from: 260.0, to: 70.0, long: 0.22, noise: 0.35, volume: 0.8 })
+        let crack = kit.tone(mut g, kit.Tone { from: 2400.0, to: 900.0, long: 0.12, noise: 0.95, volume: 0.25 })
+        let wet = kit.tone(mut g, kit.Tone { from: 700.0, to: 90.0, long: 0.6, noise: 0.8, volume: 0.6 })
+        let win = kit.tone(mut g, kit.Tone { from: 520.0, to: 1040.0, long: 0.7, hard: 0.15, volume: 0.4 })
+        let beep = kit.tone(mut g, kit.Tone { from: 440.0, to: 440.0, long: 0.16, hard: 0.1, volume: 0.35 })
+        // Nobody sits here yet: the game plays itself. A word after the name of the program goes to the network at once.
+        let taken = false
+        let joins = args.len() > 0 && args[0].eq("join")
+        if args.len() > 0 && args[0].eq("host") { host(mut n, l.name) }
+        if joins { n.find() }
+
+        while g.next() {
+            // First the network: what came, and who came.
+            n.update()
+            while n.next(mut m) is .Some(news) {
+                match news {
+                    .Message { from } => f.hear(mut n, from, mut m)
+                    .Ready => {
+                        f = Floe.new()
+                        // A guest waits until the host tells the round.
+                        if !n.is_host() { f.round = 1; f.begins = NEVER }
+                    }
+                    .Joined { who } => { if n.is_host() { f.tell_round(mut n, who) } }
+                    .Left { who, .. } => { if who < PEOPLE { f.birds[who.to_u64()] = EGG } }
+                    .NewHost { .. } => { if n.is_host() { f.tell_round(mut n, 64) } }
+                    .Refused { why: w } => { l.say(why(w)) }
+                    .Ended { why: w } => { l.say(why(w)); f = Floe.new() }
+                }
+            }
+            if joins && n.status() == .Alone && n.games().len() > 0 {
+                let _ = n.join(0)
+            }
+            // Then the player. A key gets a seat: in a game that runs already, or in the lobby.
+            if g.pressed(.Escape) || (g.pad_down(0, .Back) && g.pad_down(0, .Start)) {
+                if n.in_game() && taken { n.leave(); f = Floe.new() } else { g.quit() }
+            }
+            let sits = taken
+            if !taken && (g.pressed(.Space) || g.pressed(.Enter) || g.mouse_pressed(.Left) || g.pad_pressed(0, .A) || g.pad_pressed(0, .Start)) { taken = true }
+            if n.in_game() { g.type_text(false); g.touch_pad(b2d.TouchPad { buttons: [.A], start: false }); n.stop_finding() } else {
+                g.no_touch_pad()
+                if taken && !sits { n.find() }
+            }
+
+            f.heard = 0
+            f.step(mut g, mut n, taken && n.in_game())
+            // The others get what this frame did now, and not in the next one.
+            n.flush()
+
+            if f.heard & S_SLIDE != 0 { let pitch = g.random(0.8, 1.2); g.play_with(slide, b2d.Play { pitch }) }
+            if f.heard & S_PUSH != 0 { g.play(push) }
+            if f.heard & S_CRACK != 0 { let pitch = g.random(0.7, 1.4); g.play_with(crack, b2d.Play { pitch }) }
+            if f.heard & S_WET != 0 { g.play(wet) }
+            if f.heard & S_WON != 0 { g.play(win) }
+            if f.heard & S_BEEP != 0 { g.play(beep) }
+            if f.heard & S_GO != 0 { g.play_with(beep, b2d.Play { pitch: 2.0 }) }
+
+            g.push()
+            g.move_by(g.random(-f.shake, f.shake) * 0.5, g.random(-f.shake, f.shake) * 0.5)
+            f.draw(mut g, n, sea, white, glow, taken)
+            g.pop()
+            if n.in_game() || !taken { f.draw_score(mut g, n) }
+            if !n.in_game() && taken && sits {
+                g.color(b2d.hex(0x03101A).with_alpha(0.35))
+                g.rect(0.0, 0.0, W, H)
+                l.show(mut g, mut n)
+            }
+            if n.in_game() {
+                kit.font(mut g, 15.0)
+                g.color(b2d.hex(0xBFF4FF).with_alpha(0.8))
+                let here = if n.is_host() { let a = n.address(); if a.len() > 0 { "   ·   others can join ${a}" } else { "" } } else { "" }
+                g.text_in("${n.party().name}   ·   ${n.count()} of ${n.party().most}${here}", 0.0, 18.0, W, .Center)
+            }
+            if l.news_for > 0.0 {
+                l.news_for -= g.dt()
+                kit.font(mut g, 18.0)
+                g.color(b2d.hex(0xFFD6A0).with_alpha(std.f32.min(1.0, l.news_for)))
+                g.text_in(l.news, 0.0, 656.0, W, .Center)
+            }
+            if !taken {
+                panel(mut g, 380.0, 566.0, 520.0, 124.0)
+                big(mut g, "FLOE", 568.0, 66.0, b2d.hex(0xEAFBFF))
+                kit.font(mut g, 17.0)
+                g.color(b2d.hex(0xBFF4FF))
+                g.text_in(if g.has_touch() { "Tap to play with others on your network" } else if g.has_pad(0) { "Press A to play with others on your network" } else { "Press Space to play with others on your network" }, 0.0, 650.0, W, .Center)
+            } else if n.in_game() && !f.birds[n.me().to_u64()].on {
+                panel(mut g, 440.0, 640.0, 400.0, 50.0)
+                kit.font(mut g, 18.0)
+                g.color(b2d.hex(0xFFFFFF))
+                g.text_in("You play in the next round", 0.0, 654.0, W, .Center)
+            } else if n.in_game() && f.round < 3 {
+                kit.font(mut g, 17.0)
+                g.color(b2d.hex(0xBFF4FF).with_alpha(0.9))
+                g.text_in(if g.has_touch() { "The stick walks   ·   A slides and pushes others off the ice" } else if g.has_pad(0) { "The stick walks   ·   A slides and pushes others off the ice   ·   Back and Start leave" } else { "Arrow keys or WASD walk   ·   Space slides and pushes others off the ice   ·   Escape leaves" }, 0.0, 676.0, W, .Center)
+            }
+        }
+    }
+}

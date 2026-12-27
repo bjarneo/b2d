@@ -1,0 +1,9 @@
+Package {
+    name: "net"
+    src: "src"
+    entry: "net.main"
+    caps: [.Stdio, .Env]
+    deps: [
+        Dep { name: "b2d", allow_ffi: true, caps: [] }
+    ]
+}

@@ -124,4 +124,5 @@ The licences of the libraries are in the app, in the folder `licences`.
 | Processor | 64-bit ARM, as in almost every phone since 2017. |
 | Files | They are in the app. The game can only write with `save`. |
 | Speed | A phone is slower than a PC. Read [Small graphics chips](performance.md#small-graphics-chips). |
+| Network | `tools/android.py` gives the app the permissions for [multiplayer](multiplayer.md#on-android) when the game uses it. |
 | Services of Android | b2d has no functions for payments, ads or messages. |
