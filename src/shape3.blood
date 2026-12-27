@@ -1,0 +1,270 @@
+/// Shapes for 3D that the game makes itself: lists of corners and triangles.
+namespace b2d
+
+/// One corner of a mesh. Leave out what is fine as it is.
+@repr(C) @derive(Copy)
+pub struct Vertex {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+    /// The direction that stands on the surface. The light needs it.
+    nx: f32 = 0.0
+    ny: f32 = 1.0
+    nz: f32 = 0.0
+    /// The point of the image that goes here: (0, 0) is its top left, (1, 1) its bottom right.
+    u: f32 = 0.0
+    v: f32 = 0.0
+    /// Its colour, from `Color.bits`. White leaves the image as it is.
+    color: u32 = 0xFFFFFFFF
+}
+/// Where the corner is.
+@inline pub fn Vertex.at(v: Vertex) -> V3 { V3 { x: v.x, y: v.y, z: v.z } }
+/// The direction that stands on the surface.
+@inline pub fn Vertex.normal(v: Vertex) -> V3 { V3 { x: v.nx, y: v.ny, z: v.nz } }
+/// A corner from points: where it is, and the direction that stands on the surface.
+@inline pub fn corner(at: V3, normal: V3, u: f32, v: f32, color: u32) -> Vertex { Vertex { x: at.x, y: at.y, z: at.z, nx: normal.x, ny: normal.y, nz: normal.z, u, v, color } }
+
+/// A shape in the memory of the game. `make_mesh` brings it to the graphics card.
+/// The front of a triangle is the side where its corners go against the clock.
+pub struct Shape3 {
+    points: Vec<Vertex> = []
+    /// Three numbers for each triangle: places in `points`.
+    order: Vec<u32> = []
+}
+
+/// Two colours multiplied, as bits.
+fn tinted(a: u32, b: u32) -> u32 {
+    if a == WHITE { return b }
+    if b == WHITE { return a }
+    let to: u32 = 0
+    for k in 0..4u32 { to |= ((((a >> (k * 8)) & 255) * ((b >> (k * 8)) & 255) + 127) / 255) << (k * 8) }
+    to
+}
+
+/// Add a corner, and get its number for `face`.
+@inline pub fn Shape3.point(mut s: Shape3, v: Vertex) -> u32 {
+    s.points.push(v)
+    (s.points.len() - 1).to_u32()
+}
+/// Add a triangle between three corners. Seen from its front, they go against the clock.
+@inline pub fn Shape3.face(mut s: Shape3, a: u32, b: u32, c: u32) {
+    s.order.push(a)
+    s.order.push(b)
+    s.order.push(c)
+}
+/// Add a flat surface between four points. Seen from its front, they go against the clock, from the bottom left.
+pub fn Shape3.quad(mut s: Shape3, a: V3, b: V3, c: V3, d: V3, color: u32) {
+    let n = c.sub(a).cross(d.sub(b)).unit()
+    let i = s.point(corner(a, n, 0.0, 1.0, color))
+    let _ = s.point(corner(b, n, 1.0, 1.0, color))
+    let _ = s.point(corner(c, n, 1.0, 0.0, color))
+    let _ = s.point(corner(d, n, 0.0, 0.0, color))
+    s.face(i, i + 1, i + 2)
+    s.face(i, i + 2, i + 3)
+}
+/// Add a flat triangle between three points. Seen from its front, they go against the clock.
+pub fn Shape3.triangle(mut s: Shape3, a: V3, b: V3, c: V3, color: u32) {
+    let n = b.sub(a).cross(c.sub(a)).unit()
+    let i = s.point(corner(a, n, 0.0, 1.0, color))
+    let _ = s.point(corner(b, n, 1.0, 1.0, color))
+    let _ = s.point(corner(c, n, 0.5, 0.0, color))
+    s.face(i, i + 1, i + 2)
+}
+
+/// A box of this width, height and depth around (0, 0, 0).
+pub fn Shape3.box(w: f32, h: f32, d: f32) -> Shape3 {
+    let s = Shape3 {}
+    let (x, y, z) = (w * 0.5, h * 0.5, d * 0.5)
+    let p = [v3(-x, -y, z), v3(x, -y, z), v3(x, y, z), v3(-x, y, z), v3(-x, -y, -z), v3(x, -y, -z), v3(x, y, -z), v3(-x, y, -z)]
+    for f in [[0u64, 1, 2, 3], [5, 4, 7, 6], [1, 5, 6, 2], [4, 0, 3, 7], [3, 2, 6, 7], [4, 5, 1, 0]] { s.quad(p[f[0]], p[f[1]], p[f[2]], p[f[3]], WHITE) }
+    s
+}
+/// A ball around (0, 0, 0). `parts` is how many sides it has around: 12 is good for small ones.
+pub fn Shape3.ball(r: f32, parts: u32) -> Shape3 {
+    let s = Shape3 {}
+    let n = std.num.max(parts, 3)
+    let rows = std.num.max(n / 2, 2)
+    for j in 0..rows + 1 {
+        let (low, high) = std.f32.sin_cos(j.to_f32() / rows.to_f32() * std.f32.PI)
+        for i in 0..n + 1 {
+            let (a, b) = std.f32.sin_cos(i.to_f32() / n.to_f32() * TAU)
+            let way = v3(a * low, high, b * low)
+            let _ = s.point(corner(way.mul(r), way, i.to_f32() / n.to_f32(), j.to_f32() / rows.to_f32(), WHITE))
+        }
+    }
+    s.net(0, n, rows)
+    s
+}
+/// Triangles between rows of corners: `rows` rows, with `n` parts each. The next row lies under the one before it.
+/// Triangles without a size stay out.
+fn Shape3.net(mut s: Shape3, first: u32, n: u32, rows: u32) {
+    for j in 0..rows { for i in 0..n {
+        let a = first + j * (n + 1) + i
+        let b = a + n + 1
+        if !s.empty(a, b, b + 1) { s.face(a, b, b + 1) }
+        if !s.empty(a, b + 1, a + 1) { s.face(a, b + 1, a + 1) }
+    } }
+}
+/// Whether two of these corners are at the same place.
+fn Shape3.empty(s: Shape3, a: u32, b: u32, c: u32) -> bool {
+    let (p, q, r) = (s.points[a.to_u64()].at(), s.points[b.to_u64()].at(), s.points[c.to_u64()].at())
+    p.far(q) < 1.0e-6 || q.far(r) < 1.0e-6 || p.far(r) < 1.0e-6
+}
+/// A cylinder around (0, 0, 0) with one radius at the bottom and one at the top. With 0 at the top, it is a cone.
+pub fn Shape3.cylinder(bottom: f32, top: f32, h: f32, parts: u32) -> Shape3 {
+    let s = Shape3 {}
+    let n = std.num.max(parts, 3)
+    let y = h * 0.5
+    for j in 0..2u32 {
+        for i in 0..n + 1 {
+            let (a, b) = std.f32.sin_cos(i.to_f32() / n.to_f32() * TAU)
+            let r = if j == 0 { top } else { bottom }
+            let up = if j == 0 { y } else { -y }
+            let _ = s.point(corner(v3(a * r, up, b * r), v3(a * h, bottom - top, b * h).unit(), i.to_f32() / n.to_f32(), j.to_f32(), WHITE))
+        }
+    }
+    s.net(0, n, 1)
+    for j in 0..2u32 {
+        let r = if j == 0 { top } else { bottom }
+        if r <= 0.0 { continue }
+        let (up, way): (f32, f32) = if j == 0 { (y, 1.0) } else { (-y, -1.0) }
+        let first = s.point(corner(v3(0.0, up, 0.0), v3(0.0, way, 0.0), 0.5, 0.5, WHITE))
+        for i in 0..n + 1 {
+            let (a, b) = std.f32.sin_cos(i.to_f32() / n.to_f32() * TAU)
+            let k = s.point(corner(v3(a * r, up, b * r), v3(0.0, way, 0.0), 0.5 + a * 0.5, 0.5 + b * 0.5, WHITE))
+            if i > 0 { if j == 0 { s.face(first, k - 1, k) } else { s.face(first, k, k - 1) } }
+        }
+    }
+    s
+}
+/// Flat ground of this width and depth around (0, 0, 0), in `parts` by `parts` pieces. The image goes over it one time.
+pub fn Shape3.plane(w: f32, d: f32, parts: u32) -> Shape3 {
+    let s = Shape3 {}
+    let n = std.num.max(parts, 1)
+    for j in 0..n + 1 { for i in 0..n + 1 {
+        let (u, v) = (i.to_f32() / n.to_f32(), j.to_f32() / n.to_f32())
+        let _ = s.point(corner(v3((u - 0.5) * w, 0.0, (v - 0.5) * d), UP, u, v, WHITE))
+    } }
+    s.net(0, n, n)
+    s
+}
+
+/// The same shape in another colour.
+pub fn Shape3.painted(move s: Shape3, c: Color) -> Shape3 {
+    let color = pack(c)
+    for i in 0..s.points.len() { s.points[i].color = color }
+    move s
+}
+/// Add another shape to this one, at a place. The tint of the place multiplies its colours.
+pub fn Shape3.add(mut s: Shape3, other: Shape3, p: Place3) {
+    let first = s.points.len().to_u32()
+    let m = p.matrix()
+    // A stretched surface leans the other way, so its direction gets the opposite stretch.
+    let (x, y, z) = (p.stretch.x * p.size, p.stretch.y * p.size, p.stretch.z * p.size)
+    for v in other.points {
+        let n = p.turn.apply(v3(if x != 0.0 { v.nx / x } else { 0.0 }, if y != 0.0 { v.ny / y } else { 0.0 }, if z != 0.0 { v.nz / z } else { 0.0 })).unit()
+        s.points.push(corner(m.point(v.at()), n, v.u, v.v, tinted(v.color, p.tint)))
+    }
+    // A mirrored shape needs its corners in the other order.
+    let turned = x * y * z < 0.0
+    for i in 0..other.order.len() / 3 {
+        let (a, b, c) = (first + other.order[i * 3], first + other.order[i * 3 + 1], first + other.order[i * 3 + 2])
+        if turned { s.face(a, c, b) } else { s.face(a, b, c) }
+    }
+}
+/// Work out the directions of the surface again, from the triangles around each corner. Triangles that share a corner look round there.
+pub fn Shape3.smooth(mut s: Shape3) {
+    let sums = Vec.filled<V3>(s.points.len(), V3 {})
+    for i in 0..s.order.len() / 3 {
+        let (a, b, c) = (s.order[i * 3].to_u64(), s.order[i * 3 + 1].to_u64(), s.order[i * 3 + 2].to_u64())
+        let p = s.points[a].at()
+        // A large triangle counts more.
+        let n = s.points[b].at().sub(p).cross(s.points[c].at().sub(p))
+        for k in [a, b, c] { sums[k] = sums[k].add(n) }
+    }
+    for i in 0..sums.len() {
+        let n = sums[i].unit()
+        s.points[i].nx = n.x
+        s.points[i].ny = n.y
+        s.points[i].nz = n.z
+    }
+}
+/// The box around the shape.
+pub fn Shape3.bounds(s: Shape3) -> Box3 { bounds_of(s.points) }
+fn bounds_of(points: Vec<Vertex>) -> Box3 {
+    if points.len() == 0 { return Box3 {} }
+    let low = points[0].at()
+    let high = low
+    for p in points {
+        low = V3 { x: std.f32.min(low.x, p.x), y: std.f32.min(low.y, p.y), z: std.f32.min(low.z, p.z) }
+        high = V3 { x: std.f32.max(high.x, p.x), y: std.f32.max(high.y, p.y), z: std.f32.max(high.z, p.z) }
+    }
+    Box3.of(low, high)
+}
+
+/// Where a ray hits a shape first, when the shape is at this place.
+pub fn Shape3.hit(s: Shape3, p: Place3, r: Ray) -> Option<Hit> {
+    let m = p.matrix()
+    let back = m.inverse()
+    // The way keeps its length in the space of the shape, so distances along the ray stay the same.
+    let own = Ray { from: back.point(r.from), way: back.arrow(r.way) }
+    let (near, far) = own.through(s.bounds())
+    if near > far { return .None }
+    let best: f32 = -1.0
+    let which: u64 = 0
+    for i in 0..s.order.len() / 3 {
+        let t = own.triangle(s.points[s.order[i * 3].to_u64()].at(), s.points[s.order[i * 3 + 1].to_u64()].at(), s.points[s.order[i * 3 + 2].to_u64()].at())
+        if t >= 0.0 && (best < 0.0 || t < best) {
+            best = t
+            which = i * 3
+        }
+    }
+    if best < 0.0 { return .None }
+    let (a, b, c) = (m.point(s.points[s.order[which].to_u64()].at()), m.point(s.points[s.order[which + 1].to_u64()].at()), m.point(s.points[s.order[which + 2].to_u64()].at()))
+    let n = b.sub(a).cross(c.sub(a)).unit()
+    .Some(Hit { at: r.from.plus(r.way, best), normal: if n.dot(r.way) > 0.0 { n.mul(-1.0) } else { n }, far: best * r.way.len() })
+}
+
+/// Whether every triangle has its front outside. The shape must be round, without dents, with its middle at (0, 0, 0).
+fn Shape3.looks_out(s: Shape3) -> bool {
+    for i in 0..s.order.len() / 3 {
+        let (a, b, c) = (s.points[s.order[i * 3].to_u64()], s.points[s.order[i * 3 + 1].to_u64()], s.points[s.order[i * 3 + 2].to_u64()])
+        let n = b.at().sub(a.at()).cross(c.at().sub(a.at()))
+        if n.dot(a.at().add(b.at()).add(c.at())) <= 0.0 || n.dot(a.normal()) <= 0.0 || !close(a.normal().len(), 1.0) { return false }
+    }
+    true
+}
+
+test "ready shapes show their front" {
+    let all = [Shape3.box(1.0, 2.0, 3.0), Shape3.ball(2.0, 12), Shape3.cylinder(1.0, 0.5, 2.0, 9), Shape3.cylinder(1.0, 0.0, 2.0, 9)]
+    for s in all { assert s.looks_out() && s.order.len() > 0 }
+    let b = all[0].bounds()
+    assert near3(b.half, v3(0.5, 1.0, 1.5)) && near3(b.middle, V3 {}) && all[0].order.len() == 36
+    let p = Shape3.plane(4.0, 6.0, 3)
+    assert p.order.len() == 54 && near3(p.bounds().half, v3(2.0, 0.0, 3.0))
+    for i in 0..18u64 {
+        let (a, b, c) = (p.points[p.order[i * 3].to_u64()].at(), p.points[p.order[i * 3 + 1].to_u64()].at(), p.points[p.order[i * 3 + 2].to_u64()].at())
+        assert b.sub(a).cross(c.sub(a)).y > 0.0
+    }
+}
+test "a shape in another shape" {
+    let s = Shape3 {}
+    s.add(Shape3.ball(1.0, 10).painted(hex(0x804020)), Place3 { stretch: v3(-1.0, 2.0, 1.0), turn: Turn.angles(0.3, 0.2, 0.9), tint: hex(0x80FFFF).bits() })
+    assert s.looks_out() && s.points[0].color == 0xFF204040
+    let was = s.points.clone()
+    s.smooth()
+    // Away from the seam, a ball looks the same with directions from its triangles.
+    let k = 11 * 2 + 4
+    assert was[k].normal().dot(s.points[k].normal()) > 0.97
+}
+test "a ray hits a shape" {
+    let s = Shape3.box(2.0, 2.0, 2.0)
+    let p = Place3 { at: v3(0.0, 1.0, -10.0), turn: Turn.angles(std.f32.HALF_PI, 0.0, 0.0), size: 2.0 }
+    let .Some(h) = s.hit(p, Ray { from: v3(0.5, 1.5, 0.0), way: v3(0.0, 0.0, -2.0) }) else {
+        assert false
+        return
+    }
+    assert near3(h.at, v3(0.5, 1.5, -8.0)) && near3(h.normal, v3(0.0, 0.0, 1.0)) && close(h.far, 8.0)
+    assert s.hit(p, Ray { from: v3(5.0, 1.5, 0.0), way: v3(0.0, 0.0, -1.0) }) is .None
+    assert Shape3 {}.hit(p, Ray { from: V3 {}, way: UP }) is .None
+}

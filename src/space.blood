@@ -1,0 +1,445 @@
+/// The numbers of 3D: points, turns, places and matrices. x goes right, y goes up, and z comes to you.
+namespace b2d
+
+/// A point in space, or a direction.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct V3 { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 }
+
+const UP: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }
+
+/// A point from its three numbers.
+@inline pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+/// The sum of two points.
+@inline pub fn V3.add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+/// The way from `b` to this point.
+@inline pub fn V3.sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+/// This point, `k` times as far away from the middle of the world.
+@inline pub fn V3.mul(a: V3, k: f32) -> V3 { V3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+/// This point and `k` times another one: `at.plus(speed, dt)`.
+@inline pub fn V3.plus(a: V3, b: V3, k: f32) -> V3 { V3 { x: a.x + b.x * k, y: a.y + b.y * k, z: a.z + b.z * k } }
+/// How much two directions go the same way. For directions of length 1, it is the cosine of the angle between them.
+@inline pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+/// The direction that stands on both of these: the thumb of the right hand, when its fingers go from `a` to `b`.
+@inline pub fn V3.cross(a: V3, b: V3) -> V3 { V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+/// How long it is.
+@inline pub fn V3.len(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+/// How far it is to another point.
+@inline pub fn V3.far(a: V3, b: V3) -> f32 { a.sub(b).len() }
+/// The same direction with length 1. A direction without length stays as it is.
+pub fn V3.unit(a: V3) -> V3 {
+    let n = a.len()
+    if n > 0.0 { a.mul(1.0 / n) } else { a }
+}
+/// A point between this one (0) and another (1).
+@inline pub fn V3.mix(a: V3, b: V3, k: f32) -> V3 { a.plus(b.sub(a), k) }
+
+/// How a thing is turned. It is a quaternion: four numbers that work well for turns in space.
+/// `b2d.Turn {}` does not turn at all.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct Turn { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, w: f32 = 1.0 }
+
+/// A turn by an angle around a direction. When the direction comes to you, it goes against the clock.
+pub fn Turn.around(axis: V3, angle: f32) -> Turn {
+    let a = axis.unit()
+    let (s, c) = sin_cos(angle * 0.5)
+    Turn { x: a.x * s, y: a.y * s, z: a.z * s, w: c }
+}
+/// A turn from three angles: `yaw` turns to the left, `pitch` turns the front down, and `roll` leans to the right.
+/// The front of a thing is where z goes. First comes the roll, then the pitch, then the yaw.
+pub fn Turn.angles(yaw: f32, pitch: f32, roll: f32) -> Turn {
+    let (sy, cy) = sin_cos(yaw * 0.5)
+    let (sx, cx) = sin_cos(pitch * 0.5)
+    let (sz, cz) = sin_cos(roll * 0.5)
+    Turn {
+        x: cy * sx * cz + sy * cx * sz
+        y: sy * cx * cz - cy * sx * sz
+        z: cy * cx * sz - sy * sx * cz
+        w: cy * cx * cz + sy * sx * sz
+    }
+}
+/// The turn that brings the front of a thing, which is where z goes, to `front`, with its head as near to `up` as it can be.
+pub fn Turn.facing(front: V3, up: V3) -> Turn {
+    let z = front.unit()
+    let side = up.cross(z)
+    // Straight up or down, each side is as good as the other.
+    if side.dot(side) < 1.0e-10 { side = V3 { x: 1.0 }.cross(z) }
+    if side.dot(side) < 1.0e-10 { side = V3 { z: 1.0 }.cross(z) }
+    let x = side.unit()
+    let y = z.cross(x)
+    Turn.sides(x, y, z)
+}
+/// The turn that brings the direction `a` to the direction `b` on the shortest way.
+pub fn Turn.between(a: V3, b: V3) -> Turn {
+    let (p, q) = (a.unit(), b.unit())
+    let w = p.dot(q) + 1.0
+    if w < 1.0e-5 {
+        // They go against each other: half a turn around any direction that stands on them.
+        let side = if std.f32.abs(p.x) < 0.8 { V3 { x: 1.0 } } else { UP }
+        return Turn.around(p.cross(side), std.f32.PI)
+    }
+    let c = p.cross(q)
+    Turn { x: c.x, y: c.y, z: c.z, w }.unit()
+}
+/// A turn from where it brings the three directions. They stand on each other and have length 1.
+fn Turn.sides(x: V3, y: V3, z: V3) -> Turn {
+    let sum = x.x + y.y + z.z
+    if sum > 0.0 {
+        let s = std.f32.sqrt(sum + 1.0) * 2.0
+        return Turn { x: (y.z - z.y) / s, y: (z.x - x.z) / s, z: (x.y - y.x) / s, w: s * 0.25 }.unit()
+    }
+    if x.x > y.y && x.x > z.z {
+        let s = std.f32.sqrt(std.f32.max(1.0 + x.x - y.y - z.z, 1.0e-12)) * 2.0
+        return Turn { x: s * 0.25, y: (y.x + x.y) / s, z: (z.x + x.z) / s, w: (y.z - z.y) / s }.unit()
+    }
+    if y.y > z.z {
+        let s = std.f32.sqrt(std.f32.max(1.0 + y.y - x.x - z.z, 1.0e-12)) * 2.0
+        return Turn { x: (y.x + x.y) / s, y: s * 0.25, z: (z.y + y.z) / s, w: (z.x - x.z) / s }.unit()
+    }
+    let s = std.f32.sqrt(std.f32.max(1.0 + z.z - x.x - y.y, 1.0e-12)) * 2.0
+    Turn { x: (z.x + x.z) / s, y: (z.y + y.z) / s, z: s * 0.25, w: (x.y - y.x) / s }.unit()
+}
+/// First this turn, then another one.
+pub fn Turn.then(a: Turn, b: Turn) -> Turn {
+    Turn {
+        x: b.w * a.x + b.x * a.w + b.y * a.z - b.z * a.y
+        y: b.w * a.y - b.x * a.z + b.y * a.w + b.z * a.x
+        z: b.w * a.z + b.x * a.y - b.y * a.x + b.z * a.w
+        w: b.w * a.w - b.x * a.x - b.y * a.y - b.z * a.z
+    }
+}
+/// The turn that takes this one back.
+@inline pub fn Turn.back(a: Turn) -> Turn { Turn { x: -a.x, y: -a.y, z: -a.z, w: a.w } }
+/// Turn a point or a direction.
+pub fn Turn.apply(a: Turn, v: V3) -> V3 {
+    let q = V3 { x: a.x, y: a.y, z: a.z }
+    let t = q.cross(v).mul(2.0)
+    v.plus(t, a.w).add(q.cross(t))
+}
+/// The same turn with length 1. Many turns after each other lose a little of it.
+pub fn Turn.unit(a: Turn) -> Turn {
+    let n = std.f32.sqrt(a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w)
+    if !(n > 0.0) { return Turn {} }
+    let k = 1.0 / n
+    Turn { x: a.x * k, y: a.y * k, z: a.z * k, w: a.w * k }
+}
+/// A turn between this one (0) and another (1), on the short way.
+pub fn Turn.mix(a: Turn, b: Turn, k: f32) -> Turn {
+    let same = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+    let to = if same < 0.0 { -k } else { k }
+    let from = 1.0 - k
+    Turn { x: a.x * from + b.x * to, y: a.y * from + b.y * to, z: a.z * from + b.z * to, w: a.w * from + b.w * to }.unit()
+}
+/// How large the turn is, in radians: 0 to half a turn.
+pub fn Turn.angle(a: Turn) -> f32 {
+    2.0 * std.f32.atan2(std.f32.sqrt(a.x * a.x + a.y * a.y + a.z * a.z), std.f32.abs(a.w))
+}
+
+/// Where a thing is, how it is turned and how large it is. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Place3 {
+    at: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    turn: Turn = Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    /// Its size against the mesh.
+    size: f32 = 1.0
+    /// Its size on each of its sides, for a box that is wider than high.
+    stretch: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }
+    /// Its colour, from `Color.bits`. White leaves the mesh as it is.
+    tint: u32 = 0xFFFFFFFF
+}
+/// The matrix that brings a thing to this place.
+pub fn Place3.matrix(p: Place3) -> Mat4 {
+    let q = p.turn
+    let (x2, y2, z2) = (q.x * 2.0, q.y * 2.0, q.z * 2.0)
+    let (xx, yy, zz) = (q.x * x2, q.y * y2, q.z * z2)
+    let (xy, xz, yz) = (q.x * y2, q.x * z2, q.y * z2)
+    let (wx, wy, wz) = (q.w * x2, q.w * y2, q.w * z2)
+    let (sx, sy, sz) = (p.size * p.stretch.x, p.size * p.stretch.y, p.size * p.stretch.z)
+    Mat4 { m: [
+        (1.0 - yy - zz) * sx, (xy + wz) * sx, (xz - wy) * sx, 0.0
+        (xy - wz) * sy, (1.0 - xx - zz) * sy, (yz + wx) * sy, 0.0
+        (xz + wy) * sz, (yz - wx) * sz, (1.0 - xx - yy) * sz, 0.0
+        p.at.x, p.at.y, p.at.z, 1.0
+    ] }
+}
+
+/// A matrix with four rows and four columns. The numbers lie column by column, as OpenGL wants them.
+@derive(Copy)
+pub struct Mat4 { m: [f32; 16] }
+
+/// The matrix that changes nothing.
+pub fn Mat4.none() -> Mat4 { Mat4 { m: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] } }
+/// First this matrix, then another one.
+pub fn Mat4.then(a: Mat4, b: Mat4) -> Mat4 {
+    let to: [f32; 16] = [0.0; 16]
+    for c in 0..4u64 {
+        let (x, y, z, w) = (a.m[c * 4], a.m[c * 4 + 1], a.m[c * 4 + 2], a.m[c * 4 + 3])
+        for r in 0..4u64 { to[c * 4 + r] = b.m[r] * x + b.m[4 + r] * y + b.m[8 + r] * z + b.m[12 + r] * w }
+    }
+    Mat4 { m: to }
+}
+/// Where a point goes.
+pub fn Mat4.point(a: Mat4, v: V3) -> V3 {
+    V3 {
+        x: a.m[0] * v.x + a.m[4] * v.y + a.m[8] * v.z + a.m[12]
+        y: a.m[1] * v.x + a.m[5] * v.y + a.m[9] * v.z + a.m[13]
+        z: a.m[2] * v.x + a.m[6] * v.y + a.m[10] * v.z + a.m[14]
+    }
+}
+/// Where a direction goes: the place of the matrix does not count.
+pub fn Mat4.arrow(a: Mat4, v: V3) -> V3 {
+    V3 { x: a.m[0] * v.x + a.m[4] * v.y + a.m[8] * v.z, y: a.m[1] * v.x + a.m[5] * v.y + a.m[9] * v.z, z: a.m[2] * v.x + a.m[6] * v.y + a.m[10] * v.z }
+}
+/// The place of the matrix: where the point (0, 0, 0) goes.
+@inline pub fn Mat4.at(a: Mat4) -> V3 { V3 { x: a.m[12], y: a.m[13], z: a.m[14] } }
+/// Where a point goes with a matrix that makes far things small. The last number is how far the point is in front of the camera.
+pub fn Mat4.project(a: Mat4, v: V3) -> (V3, f32) {
+    let w = a.m[3] * v.x + a.m[7] * v.y + a.m[11] * v.z + a.m[15]
+    let p = a.point(v)
+    if w == 0.0 { return (p, 0.0) }
+    (p.mul(1.0 / w), w)
+}
+/// The matrix that takes this one back. A matrix that makes everything flat has none, and gives `none`.
+pub fn Mat4.inverse(a: Mat4) -> Mat4 {
+    let m = a.m
+    // The parts of two rows, first of the left half, then of the right half.
+    let s0 = m[0] * m[5] - m[4] * m[1]
+    let s1 = m[0] * m[6] - m[4] * m[2]
+    let s2 = m[0] * m[7] - m[4] * m[3]
+    let s3 = m[1] * m[6] - m[5] * m[2]
+    let s4 = m[1] * m[7] - m[5] * m[3]
+    let s5 = m[2] * m[7] - m[6] * m[3]
+    let c5 = m[10] * m[15] - m[14] * m[11]
+    let c4 = m[9] * m[15] - m[13] * m[11]
+    let c3 = m[9] * m[14] - m[13] * m[10]
+    let c2 = m[8] * m[15] - m[12] * m[11]
+    let c1 = m[8] * m[14] - m[12] * m[10]
+    let c0 = m[8] * m[13] - m[12] * m[9]
+    let d = s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0
+    if d == 0.0 || std.f32.is_nan(d) { return Mat4.none() }
+    let k = 1.0 / d
+    Mat4 { m: [
+        (m[5] * c5 - m[6] * c4 + m[7] * c3) * k, (m[2] * c4 - m[1] * c5 - m[3] * c3) * k, (m[13] * s5 - m[14] * s4 + m[15] * s3) * k, (m[10] * s4 - m[9] * s5 - m[11] * s3) * k
+        (m[6] * c2 - m[4] * c5 - m[7] * c1) * k, (m[0] * c5 - m[2] * c2 + m[3] * c1) * k, (m[14] * s2 - m[12] * s5 - m[15] * s1) * k, (m[8] * s5 - m[10] * s2 + m[11] * s1) * k
+        (m[4] * c4 - m[5] * c2 + m[7] * c0) * k, (m[1] * c2 - m[0] * c4 - m[3] * c0) * k, (m[12] * s4 - m[13] * s2 + m[15] * s0) * k, (m[9] * s2 - m[8] * s4 - m[11] * s0) * k
+        (m[5] * c1 - m[4] * c3 - m[6] * c0) * k, (m[0] * c3 - m[1] * c1 + m[2] * c0) * k, (m[13] * s1 - m[12] * s3 - m[14] * s0) * k, (m[8] * s3 - m[9] * s1 + m[10] * s0) * k
+    ] }
+}
+/// The matrix of a camera at `eye` that looks at `target`.
+pub fn Mat4.look(eye: V3, target: V3, up: V3) -> Mat4 {
+    // The camera looks against its z.
+    let q = Turn.facing(eye.sub(target), up)
+    let (x, y, z) = (q.apply(V3 { x: 1.0 }), q.apply(UP), q.apply(V3 { z: 1.0 }))
+    Mat4 { m: [x.x, y.x, z.x, 0.0, x.y, y.y, z.y, 0.0, x.z, y.z, z.z, 0.0, -x.dot(eye), -y.dot(eye), -z.dot(eye), 1.0] }
+}
+/// The matrix of a lens: `fov` is the angle that it sees from the bottom to the top, and `wide` is its width against its height.
+/// It sees things from `near` to `far`.
+pub fn Mat4.lens(fov: f32, wide: f32, near: f32, far: f32) -> Mat4 {
+    let k = 1.0 / std.f32.tan(fov * 0.5)
+    Mat4 { m: [k / wide, 0.0, 0.0, 0.0, 0.0, k, 0.0, 0.0, 0.0, 0.0, (far + near) / (near - far), -1.0, 0.0, 0.0, 2.0 * far * near / (near - far), 0.0] }
+}
+/// The matrix of a lens that shows near and far things in the same size: `w` and `h` are what it sees.
+pub fn Mat4.flat(w: f32, h: f32, near: f32, far: f32) -> Mat4 {
+    Mat4 { m: [2.0 / w, 0.0, 0.0, 0.0, 0.0, 2.0 / h, 0.0, 0.0, 0.0, 0.0, 2.0 / (near - far), 0.0, 0.0, 0.0, (far + near) / (near - far), 1.0] }
+}
+
+/// A box around something: its middle, and how far it goes to each side.
+@derive(Copy)
+pub struct Box3 { middle: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }, half: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 } }
+/// The box between two corners.
+pub fn Box3.of(low: V3, high: V3) -> Box3 { Box3 { middle: low.mix(high, 0.5), half: high.sub(low).mul(0.5) } }
+/// How far its corners are from its middle.
+@inline pub fn Box3.reach(r: Box3) -> f32 { r.half.len() }
+/// A box around this one after a matrix.
+pub fn Box3.moved(r: Box3, m: Mat4) -> Box3 {
+    let h = r.half
+    let a = m.m
+    Box3 { middle: m.point(r.middle), half: V3 {
+        x: std.f32.abs(a[0]) * h.x + std.f32.abs(a[4]) * h.y + std.f32.abs(a[8]) * h.z
+        y: std.f32.abs(a[1]) * h.x + std.f32.abs(a[5]) * h.y + std.f32.abs(a[9]) * h.z
+        z: std.f32.abs(a[2]) * h.x + std.f32.abs(a[6]) * h.y + std.f32.abs(a[10]) * h.z
+    } }
+}
+/// A box around both of these.
+fn Box3.with(a: Box3, b: Box3) -> Box3 {
+    let (p, q, r, s) = (a.middle.sub(a.half), b.middle.sub(b.half), a.middle.add(a.half), b.middle.add(b.half))
+    Box3.of(V3 { x: std.f32.min(p.x, q.x), y: std.f32.min(p.y, q.y), z: std.f32.min(p.z, q.z) }, V3 { x: std.f32.max(r.x, s.x), y: std.f32.max(r.y, s.y), z: std.f32.max(r.z, s.z) })
+}
+
+/// What a camera sees: six walls. Each one is a direction to the inside and a distance.
+@derive(Copy)
+struct Sight { walls: [f32; 24] }
+/// The walls of a camera from its matrix.
+fn Mat4.sight(a: Mat4) -> Sight {
+    let m = a.m
+    let to: [f32; 24] = [0.0; 24]
+    for i in 0..6u64 {
+        let row = i / 2
+        let sign: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let v = [m[3] + sign * m[row], m[7] + sign * m[4 + row], m[11] + sign * m[8 + row], m[15] + sign * m[12 + row]]
+        let n = std.f32.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+        let k = if n > 0.0 { 1.0 / n } else { 1.0 }
+        for j in 0..4u64 { to[i * 4 + j] = v[j] * k }
+    }
+    Sight { walls: to }
+}
+/// Whether a box can be in the picture. A box beside a corner of the picture can count as inside.
+fn Sight.has(s: Sight, r: Box3) -> bool {
+    let (c, h) = (r.middle, r.half)
+    for i in 0..6u64 {
+        let (x, y, z, w) = (s.walls[i * 4], s.walls[i * 4 + 1], s.walls[i * 4 + 2], s.walls[i * 4 + 3])
+        if x * c.x + y * c.y + z * c.z + w + std.f32.abs(x) * h.x + std.f32.abs(y) * h.y + std.f32.abs(z) * h.z < 0.0 { return false }
+    }
+    true
+}
+/// Whether a ball can be in the picture.
+fn Sight.has_ball(s: Sight, c: V3, r: f32) -> bool {
+    for i in 0..6u64 { if s.walls[i * 4] * c.x + s.walls[i * 4 + 1] * c.y + s.walls[i * 4 + 2] * c.z + s.walls[i * 4 + 3] < -r { return false } }
+    true
+}
+
+/// A line from a point into a direction, for `hit`.
+@derive(Copy)
+pub struct Ray { from: V3, way: V3 }
+/// What a ray hits first: the point, the direction that stands on the surface there, and how far away it is.
+@derive(Copy)
+pub struct Hit { at: V3, normal: V3, far: f32 }
+
+/// How far it is along a ray to a triangle, or a negative number. It counts from both sides.
+fn Ray.triangle(r: Ray, a: V3, b: V3, c: V3) -> f32 {
+    let e = b.sub(a)
+    let f = c.sub(a)
+    let p = r.way.cross(f)
+    let d = e.dot(p)
+    if std.f32.abs(d) < 1.0e-12 { return -1.0 }
+    let k = 1.0 / d
+    let t = r.from.sub(a)
+    let u = t.dot(p) * k
+    if !(u >= 0.0 && u <= 1.0) { return -1.0 }
+    let q = t.cross(e)
+    let v = r.way.dot(q) * k
+    if !(v >= 0.0 && u + v <= 1.0) { return -1.0 }
+    f.dot(q) * k
+}
+/// Where a ray goes into a box and out of it, counted along the ray. It misses the box when the first number is larger.
+fn Ray.through(r: Ray, box: Box3) -> (f32, f32) {
+    let near: f32 = 0.0
+    let far: f32 = 1.0e30
+    let (o, w, c, h) = ([r.from.x, r.from.y, r.from.z], [r.way.x, r.way.y, r.way.z], [box.middle.x, box.middle.y, box.middle.z], [box.half.x, box.half.y, box.half.z])
+    for i in 0..3u64 {
+        let d = c[i] - o[i]
+        if std.f32.abs(w[i]) < 1.0e-12 {
+            if std.f32.abs(d) > h[i] { return (1.0, 0.0) }
+            continue
+        }
+        let k = 1.0 / w[i]
+        let (a, b) = ((d - h[i]) * k, (d + h[i]) * k)
+        near = std.f32.max(near, std.f32.min(a, b))
+        far = std.f32.min(far, std.f32.max(a, b))
+    }
+    (near, far)
+}
+
+// Tests.
+
+fn close(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.0005 }
+fn near3(a: V3, b: V3) -> bool { a.far(b) < 0.001 }
+
+test "directions and lengths" {
+    let (x, y, z) = (v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0))
+    assert near3(x.cross(y), z) && near3(y.cross(z), x) && near3(z.cross(x), y)
+    assert close(v3(2.0, 3.0, 6.0).len(), 7.0) && close(v3(2.0, 3.0, 6.0).unit().len(), 1.0)
+    assert V3 {}.unit() == V3 {}
+    assert near3(x.mix(y, 0.25), v3(0.75, 0.25, 0.0)) && close(x.plus(y, 2.0).dot(y), 2.0)
+}
+
+test "turns go the way that the text tells" {
+    let quarter = std.f32.HALF_PI
+    let (x, y, z) = (v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0))
+    assert near3(Turn.around(y, quarter).apply(z), x)
+    assert near3(Turn.angles(quarter, 0.0, 0.0).apply(z), x)
+    assert near3(Turn.angles(0.0, quarter, 0.0).apply(z), v3(0.0, -1.0, 0.0))
+    assert near3(Turn.angles(0.0, 0.0, quarter).apply(y), v3(-1.0, 0.0, 0.0))
+    let all = Turn.around(z, 0.3).then(Turn.around(x, 0.5)).then(Turn.around(y, 0.7))
+    let same = Turn.angles(0.7, 0.5, 0.3)
+    let v = v3(1.0, 2.0, 3.0)
+    assert near3(all.apply(v), same.apply(v)) && near3(same.back().apply(same.apply(v)), v)
+    assert close(Turn.around(v, 1.2).angle(), 1.2) && close(Turn.around(v, -1.2).angle(), 1.2)
+}
+
+test "turns that look at something" {
+    let r = Random.new(5)
+    for _ in 0..500u32 {
+        let front = v3(r.range(-1.0, 1.0), r.range(-1.0, 1.0), r.range(-1.0, 1.0)).unit()
+        let q = Turn.facing(front, UP)
+        assert near3(q.apply(v3(0.0, 0.0, 1.0)), front)
+        // The head never points down, and the side stays level.
+        assert q.apply(UP).y >= -0.001 && std.f32.abs(q.apply(v3(1.0, 0.0, 0.0)).y) < 0.001
+        let to = v3(r.range(-1.0, 1.0), r.range(-1.0, 1.0), r.range(-1.0, 1.0)).unit()
+        assert near3(Turn.between(front, to).apply(front), to)
+    }
+    for way in [UP, UP.mul(-1.0)] { assert near3(Turn.facing(way, UP).apply(v3(0.0, 0.0, 1.0)), way) }
+    assert near3(Turn.between(UP, UP.mul(-1.0)).apply(UP), UP.mul(-1.0))
+}
+
+test "a turn between two turns" {
+    let (a, b) = (Turn.angles(0.2, 0.0, 0.0), Turn.angles(1.0, 0.0, 0.0))
+    assert close(a.mix(b, 0.5).angle(), 0.6) && close(a.mix(b, 0.0).angle(), 0.2) && close(a.mix(b, 1.0).angle(), 1.0)
+    // The same turn has two forms, and the way between them is always the short one.
+    let other = Turn { x: -b.x, y: -b.y, z: -b.z, w: -b.w }
+    assert close(a.mix(other, 0.5).angle(), 0.6)
+}
+
+test "a place and its matrix are the same" {
+    let p = Place3 { at: v3(3.0, -1.0, 2.0), turn: Turn.angles(0.4, -0.8, 1.9), size: 2.0, stretch: v3(1.0, 0.5, 3.0) }
+    let m = p.matrix()
+    let v = v3(0.3, 0.7, -0.2)
+    let by_hand = p.turn.apply(v3(v.x * 2.0, v.y, v.z * 6.0)).add(p.at)
+    assert near3(m.point(v), by_hand) && near3(m.at(), p.at)
+    assert near3(m.inverse().point(by_hand), v)
+    let both = m.then(m.inverse())
+    for i in 0..16u64 { assert close(both.m[i], Mat4.none().m[i]) }
+    let q = Place3 { at: v3(0.0, 5.0, 0.0), turn: Turn.angles(1.0, 0.0, 0.0) }.matrix()
+    assert near3(m.then(q).point(v), q.point(m.point(v)))
+    // A flat matrix can not go back.
+    assert Place3 { size: 0.0 }.matrix().inverse().m[0] == 1.0
+}
+
+test "the camera and its lens" {
+    let view = Mat4.look(v3(0.0, 2.0, 10.0), v3(0.0, 2.0, 0.0), UP)
+    assert near3(view.point(v3(0.0, 2.0, 0.0)), v3(0.0, 0.0, -10.0)) && near3(view.point(v3(1.0, 3.0, 5.0)), v3(1.0, 1.0, -5.0))
+    let all = view.then(Mat4.lens(std.f32.HALF_PI, 2.0, 1.0, 100.0))
+    // With a quarter of a turn, it sees as high as things are far away.
+    let (p, far) = all.project(v3(0.0, 12.0, 0.0))
+    assert close(p.y, 1.0) && close(p.x, 0.0) && close(far, 10.0)
+    assert close(all.project(v3(0.0, 2.0, 9.0)).0.z, -1.0) && close(all.project(v3(0.0, 2.0, -90.0)).0.z, 1.0)
+    let back = all.inverse()
+    let v = v3(1.5, 2.5, -30.0)
+    let (q, _) = all.project(v)
+    assert back.project(q).0.far(v) < 0.05
+}
+
+test "what the camera does not see" {
+    let s = Mat4.look(V3 {}, v3(0.0, 0.0, -1.0), UP).then(Mat4.lens(std.f32.HALF_PI, 1.0, 1.0, 100.0)).sight()
+    let one = v3(1.0, 1.0, 1.0)
+    assert s.has(Box3 { middle: v3(0.0, 0.0, -10.0), half: one })
+    assert !s.has(Box3 { middle: v3(0.0, 0.0, 10.0), half: one }) && !s.has(Box3 { middle: v3(0.0, 0.0, -110.0), half: one })
+    assert !s.has(Box3 { middle: v3(20.0, 0.0, -10.0), half: one }) && s.has(Box3 { middle: v3(11.5, 0.0, -10.0), half: one })
+    assert !s.has(Box3 { middle: v3(0.0, -20.0, -10.0), half: one }) && s.has(Box3 { middle: v3(0.0, -20.0, -10.0), half: v3(1.0, 30.0, 1.0) })
+    assert s.has_ball(v3(12.0, 0.0, -10.0), 2.0) && !s.has_ball(v3(14.0, 0.0, -10.0), 2.0)
+    // A turned box gets larger, never smaller.
+    let r = Box3 { middle: v3(1.0, 0.0, 0.0), half: v3(2.0, 1.0, 1.0) }.moved(Place3 { turn: Turn.angles(std.f32.HALF_PI, 0.0, 0.0) }.matrix())
+    assert near3(r.middle, v3(0.0, 0.0, -1.0)) && near3(r.half, v3(1.0, 1.0, 2.0))
+}
+
+test "a ray and a triangle" {
+    let (a, b, c) = (v3(0.0, 0.0, -5.0), v3(4.0, 0.0, -5.0), v3(0.0, 4.0, -5.0))
+    let r = Ray { from: v3(1.0, 1.0, 0.0), way: v3(0.0, 0.0, -1.0) }
+    assert close(r.triangle(a, b, c), 5.0) && close(r.triangle(a, c, b), 5.0)
+    assert Ray { from: v3(3.0, 3.0, 0.0), ..r }.triangle(a, b, c) < 0.0
+    assert Ray { from: v3(1.0, 1.0, -9.0), ..r }.triangle(a, b, c) < 0.0
+    assert Ray { way: v3(1.0, 0.0, 0.0), ..r }.triangle(a, b, c) < 0.0
+    let (near, far) = r.through(Box3 { middle: v3(1.0, 1.0, -4.0), half: v3(1.0, 1.0, 1.0) })
+    assert close(near, 3.0) && close(far, 5.0)
+    let (n, f) = r.through(Box3 { middle: v3(9.0, 1.0, -4.0), half: v3(1.0, 1.0, 1.0) })
+    assert n > f
+}
