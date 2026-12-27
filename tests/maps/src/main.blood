@@ -1,0 +1,117 @@
+/// Loads the maps that `make.py` wrote, and compares them. With a name it only draws this one.
+namespace maps
+
+fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.01 }
+
+/// What must be the same in every kind of file.
+fn look(mut m: b2d.TileMap, name: str) {
+    assert m.tile_w == 16.0 && m.tile_h == 16.0 && m.layers.len() == 5
+    let ground = m.layer("ground") ?? 99
+    assert ground == 1 && m.layer("no") is .None
+    assert m.tile(ground, 5, 22) == 1 && m.tile(ground, 5, 23) == 2 && m.tile(ground, 12, 23) == 4 && m.tile(ground, 5, 5) == 0
+    assert m.tile(ground, -1, 0) == 0 && m.tile(ground, 40, 0) == 0 && m.tile(ground, 0, 30) == 0 && m.tile(9, 0, 0) == 0
+    assert m.tile(ground, 24, 21) == 7 | b2d.TILE_MIRROR
+    let top = m.layer("turned") ?? 99
+    for i in 0..8u32 { assert m.tile(top, 4 + i.to_i32() * 2, 4) == 3 | (if i & 1 != 0 { b2d.TILE_MIRROR } else { 0 }) | (if i & 2 != 0 { b2d.TILE_FLIP } else { 0 }) | (if i & 4 != 0 { b2d.TILE_TURN } else { 0 }) }
+    assert near(m.layers[top].color.a, 0.4) && near(m.layers[top].color.g, 192.0 / 255.0) && m.layers[top].x == 8.0 && m.layers[top].y == 16.0
+    assert !m.layers[4].visible && m.layers[0].near_x == 0.5 && m.layers[0].near_y == 1.0
+    assert (m.facts.number("gravity") ?? 0.0) == 9.5 && m.facts.flag("night") && !m.facts.flag("day") && (m.facts.text("note") ?? "") == "two\nlines & \"more\""
+    if m.facts.color("sky") is .Some(c) { assert near(c.r, 16.0 / 255.0) && near(c.b, 64.0 / 255.0) && c.a == 1.0 } else { assert false }
+    assert m.back is .Some(_)
+    // Objects.
+    assert m.objects.len() == 7
+    let hero = m.objects_of("hero")
+    assert hero.len() == 1 && m.objects[hero[0]].x == 48.0 && m.objects[hero[0]].outline == .Point
+    let coin = m.object("coin") ?? 0
+    assert m.objects[coin].y == 268.0 && m.objects[coin].tile == 8 && m.objects[coin].outline == .Picture
+    let (mx, my) = m.objects[coin].middle()
+    assert mx == 216.0 && my == 284.0
+    let door = m.object("door") ?? 0
+    assert m.objects[door].kind.eq("door") && (m.objects[door].facts.text("to") ?? "") == "cave" && (m.objects[door].facts.number("cost") ?? 0.0) == 12.0 && m.objects[door].facts.has("lock.open") && !m.objects[door].facts.flag("lock.open")
+    let way = m.object("way") ?? 0
+    assert m.objects[way].outline == .Line && m.objects[way].points == [100.0, 100.0, 150.0, 110.0, 200.0, 79.5]
+    assert m.objects[m.object("pond") ?? 0].outline == .Round && m.objects[m.object("sign") ?? 0].text.eq("Hello <you>")
+    assert m.tile_kind(2).eq("earth") && m.tile_kind(7).eq("slope") && m.tile_kind(1).eq("") && m.tile_kind(999).eq("") && m.tile_facts(2).flag("solid")
+    // Walls: the upper row by its shape, the earth by its fact, and water is none.
+    assert m.is_solid(5, 22) && m.is_solid(5, 29) && !m.is_solid(12, 23) && !m.is_solid(5, 21) && !m.is_solid(20, 21) && !m.is_solid(-5, 0) && !m.is_solid(5, 900)
+    let boxes = m.boxes()
+    let area: f32 = 0.0
+    for (x, y, w, h) in boxes { area += w * h }
+    let n: f32 = 0.0
+    for y in m.top..m.top + m.h.to_i32() { for x in m.left..m.left + m.w.to_i32() { if m.is_solid(x, y) { n += 1.0 } } }
+    assert area == n * 256.0 && boxes.len() <= 7
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    let args = std.os.args()
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Maps", width: 640, height: 480, filter: .Sharp, vsync: false })?
+        defer g.close()
+        if args.len() > 0 {
+            let m = g.load_map(args[0])?
+            while g.next() {
+                if m.back is .Some(c) { g.clear(c) }
+                g.push()
+                if args.len() > 1 { g.scale(1.37, 1.37); g.move_by(-33.3, -41.7); g.turn(0.05) }
+                g.map(mut m)
+                if args.len() > 1 {
+                    g.color(b2d.hex(0xFF3060))
+                    for (x, y, w, h) in m.boxes() { g.rect_line(x, y, w, h, 0.0) }
+                }
+                g.pop()
+            }
+            return
+        }
+        let names = ["csv.tmx", "csv.tmj", "base64.tmx", "base64.tmj", "zlib.tmx", "zlib.tmj", "gzip.tmx", "gzip.tmj", "tags.tmx", "endless.tmx", "endless2.tmx", "endless.tmj", "endless2.tmj", "zstd.tmx", "zstd.tmj"]
+        for n in names {
+            if n.starts_with("zstd") && (try b2d.read_file("maps/$n")) is .Err(_) { continue }
+            let m = g.load_map("maps/$n")?
+            look(mut m, n)
+            let _ = g.next()
+            g.map(mut m)
+            let _ = g.next()
+            g.free_map(move m)
+        }
+        for n in ["half", "nothing", "number", "far", "large", "zero", "hex", "text", "wrong", "lost", "first"] {
+            if (try g.load_map("maps/bad-$n.tmx")) is .Ok(_) { fail b2d.Error.BadMap { path: "bad-$n.tmx", why: "it is broken, but it loads" } }
+        }
+        assert (try g.load_map("maps/none.tmx")) is .Err(b2d.Error.NoFile { .. })
+        for n in ["odd-empty", "odd-short"] {
+            let m = g.load_map("maps/$n.tmx")?
+            let _ = g.next()
+            g.map(mut m)
+            if m.boxes().len() >= 9 { fail b2d.Error.BadMap { path: n.clone(), why: "it has ${m.boxes().len()} boxes, ${m.w} by ${m.h}" } }
+        }
+        // A ball falls on the slope, rolls down to the left, and over the ground. Then it falls into the pond, which has no wall.
+        let m = g.load_map("maps/csv.tmx")?
+        let w = b2d.World.open(0.0, 600.0)
+        let walls = m.add_to(mut w, b2d.Solid {})
+        // Two slopes on the ground, and the same two on the hidden layer: hidden walls stop things too.
+        assert walls.len() == m.boxes().len() + 4
+        let ball = w.add_circle(332.0, 300.0, 6.0, b2d.Solid {})
+        let rolled = false
+        for _ in 0..900u32 {
+            w.step(1.0 / 60.0)
+            let (x, y) = (w.x(ball), w.y(ball))
+            if x > 262.0 && x < 314.0 {
+                rolled = true
+                assert std.f32.abs(y - 346.0) < 1.5
+            }
+        }
+        assert rolled && w.x(ball) > 160.0 && w.x(ball) < 256.0 && std.f32.abs(w.y(ball) - 394.0) < 1.5
+        w.close()
+        // A map that the game makes, larger than one block, with a tile that changes.
+        let made = b2d.TileMap.new(200, 90, 8.0, 8.0)
+        let first = made.add_tiles(mut g, b2d.read_pixels("maps/hills.png")?, 8, 8)
+        let l = made.add_layer("a")
+        for y in 0..90i32 { for x in 0..200i32 { made.set_tile(l, x, y, first + ((x + y) % 48).to_u32()) } }
+        for f in 0..5u32 { let _ = g.next(); g.map(mut made); made.set_tile(l, 70, 70, first + f) }
+        assert made.tile(l, 70, 70) == first + 4 && !made.is_solid(70, 70)
+        made.set_solid(first + 4, true)
+        assert made.is_solid(70, 70)
+        // Far away, turned, and without a size: nothing to see, and nothing breaks.
+        let _ = g.next()
+        for (s, x) in [(1.0f32, 1.0e9f32), (0.0, 0.0), (0.00001, 0.0), (1000000.0, 5.0)] { g.push(); g.scale(s, s); g.move_by(x, x); g.map(mut made); g.pop() }
+        std.sys.Stdio.write_out("maps ok\n")?
+    }
+}

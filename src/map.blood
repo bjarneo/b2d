@@ -1,0 +1,1124 @@
+/// Maps of tiles: from files of Tiled, or made by the game.
+namespace b2d
+
+/// Small facts that somebody gave to a map, a layer, a tile or an object in the editor.
+pub struct Facts { priv all: Vec<(str, str)> }
+/// Whether there is a fact with this name.
+pub fn Facts.has(f: Facts, name: str) -> bool {
+    for a in f.all { if a.0.eq(name) { return true } }
+    false
+}
+/// A fact as text. The field `b` of a fact `a` that has fields is `a.b`.
+pub fn Facts.text(f: Facts, name: str) -> Option<str> {
+    for a in f.all { if a.0.eq(name) { return .Some(a.1.clone()) } }
+    .None
+}
+/// A fact as a number.
+pub fn Facts.number(f: Facts, name: str) -> Option<f32> {
+    let .Some(s) = f.text(name) else { return .None }
+    let v = std.num.parse_f32(s.trim()) ?? 0.0 / 0.0
+    if v == v { .Some(v) } else { .None }
+}
+/// Whether a fact is there and true.
+pub fn Facts.flag(f: Facts, name: str) -> bool { if f.text(name) is .Some(s) { s.eq("true") || s.eq("1") } else { false } }
+/// A fact as a colour.
+pub fn Facts.color(f: Facts, name: str) -> Option<Color> { if f.text(name) is .Some(s) { color_of(s) } else { .None } }
+/// The names of all facts.
+pub fn Facts.names(f: Facts) -> Vec<str> {
+    let all: Vec<str> = []
+    for a in f.all { all.push(a.0.clone()) }
+    all
+}
+fn Facts.new() -> Facts { Facts { all: [] } }
+
+/// What an object on a map is.
+@derive(Copy, Eq)
+pub enum Outline {
+    Box
+    Point
+    Round
+    /// A closed line: `points` has its corners.
+    Polygon
+    /// An open line, such as a way for a guard.
+    Line
+    /// Text to read.
+    Text
+    /// A picture: `tile` is its number.
+    Picture
+}
+
+/// An object that somebody put on a map: a door, a foe, the place where the player starts.
+pub struct MapObject {
+    id: u32
+    name: str
+    /// The class that it has in the editor.
+    kind: str
+    /// The layer on which it is.
+    layer: u64
+    outline: Outline
+    /// Its top left. For a turned one, the point that it turns around.
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    /// Clockwise, in radians.
+    angle: f32
+    /// The corners of a line, x and y in turn, on the map.
+    points: Vec<f32>
+    text: str
+    tile: u32
+    visible: bool
+    facts: Facts
+}
+/// The middle of an object.
+pub fn MapObject.middle(o: MapObject) -> (f32, f32) {
+    let (c, s) = (std.f32.cos(o.angle), std.f32.sin(o.angle))
+    (o.x + (o.w * c - o.h * s) * 0.5, o.y + (o.w * s + o.h * c) * 0.5)
+}
+
+/// What a layer has.
+@derive(Copy, Eq)
+pub enum LayerKind { Tiles, Objects, Picture }
+
+/// One layer of a map.
+pub struct MapLayer {
+    name: str
+    /// The class that it has in the editor.
+    class: str
+    kind: LayerKind
+    visible: bool
+    /// It tints the layer. Change `color.a` to fade a roof when the player goes in.
+    color: Color
+    /// How far it is moved, in pixels.
+    x: f32
+    y: f32
+    /// How quickly it goes by when the camera moves: 0.5 is far away, 0 goes with the camera, and more than 1 is near.
+    near_x: f32
+    near_y: f32
+    facts: Facts
+    // Tiles: the first cell, and how many there are.
+    priv left: i32
+    priv top: i32
+    priv w: u32
+    priv h: u32
+    priv cells: Vec<u32>
+    priv blocks: Vec<TileBlock>
+    /// The file of its picture.
+    priv picture: str
+    priv image: Option<Image>
+    priv repeat_x: bool
+    priv repeat_y: bool
+}
+/// A part of a layer that the graphics card keeps. `at` counts from 1.
+struct TileBlock { at: u32, state: u8, seen: u64, moving: Vec<(i32, i32, u32)> }
+const NEW: u8 = 0
+const BAKED: u8 = 1
+/// So many cells on each side of a block.
+const SPAN: u64 = 64
+
+/// What the map knows about one tile.
+struct TileInfo {
+    image: Option<Image>
+    w: f32
+    h: f32
+    /// How far its picture is moved from the cell.
+    x: f32
+    y: f32
+    kind: u32
+    facts: u32
+    /// Its pictures in `films`, from 1. 0 is a tile that does not move.
+    film: u32
+    solid: bool
+    /// Its own shapes, for tiles that are only partly solid: 1 is the first one in `shapes`.
+    shape: u32
+    shapes: u32
+    /// The point on which objects with this tile stand, from its top left (0, 0) to its bottom right (1, 1).
+    stand: Option<(f32, f32)>
+}
+struct Film { shots: Vec<(u32, f32)>, long: f32 }
+
+/// A map: its layers, its objects and its tiles.
+pub struct TileMap {
+    /// How many cells there are. A map without an end has as many as somebody painted.
+    w: u32
+    h: u32
+    /// The first cell. It is less than 0 only on maps without an end.
+    left: i32
+    top: i32
+    /// The size of a cell in pixels.
+    tile_w: f32
+    tile_h: f32
+    /// The cells are diamonds.
+    diamond: bool
+    back: Option<Color>
+    layers: Vec<MapLayer>
+    objects: Vec<MapObject>
+    facts: Facts
+    priv tiles: Vec<TileInfo>
+    priv films: Vec<Film>
+    priv shapes: Vec<Vec<f32>>
+    priv kinds: Vec<str>
+    priv notes: Vec<Facts>
+    /// How far the largest tile reaches out of its cell: to the left, up, right and down.
+    priv out: [f32; 4]
+    priv walls: Vec<u64>
+    priv walls_new: bool
+    priv origin_x: f32
+    priv origin_y: f32
+    priv back_rows: bool
+    priv back_columns: bool
+    /// Places in the engine's list of layers that this map can use again.
+    priv spare: Vec<u32>
+    priv kept: u64
+    /// The last frame that made a block.
+    priv frame: u64
+}
+/// A tile is mirrored from left to right, from top to bottom, or its sides change places.
+pub const TILE_MIRROR: u32 = 0x80000000
+pub const TILE_FLIP: u32 = 0x40000000
+pub const TILE_TURN: u32 = 0x20000000
+const TILE_ID: u32 = 0x0FFFFFFF
+
+/// More cells than this are not a map but a mistake.
+const CELLS_MOST: u64 = 67108864
+const TILES_MOST: u64 = 1048576
+
+/// An empty map for a game that makes its own. Add tiles, then layers.
+pub fn TileMap.new(w: u32, h: u32, tile_w: f32, tile_h: f32) -> TileMap {
+    TileMap {
+        w: std.num.max(w, 1), h: std.num.max(h, 1), left: 0, top: 0, tile_w: std.f32.max(tile_w, 1.0), tile_h: std.f32.max(tile_h, 1.0), diamond: false, back: .None, layers: [], objects: [], facts: Facts.new()
+        tiles: [no_tile()], films: [], shapes: [], kinds: [""], notes: [Facts.new()], out: [0.0; 4], walls: [], walls_new: true, origin_x: 0.0, origin_y: 0.0, back_rows: false, back_columns: false, spare: [], kept: 0, frame: 0
+    }
+}
+fn no_tile() -> TileInfo { TileInfo { image: .None, w: 0.0, h: 0.0, x: 0.0, y: 0.0, kind: 0, facts: 0, film: 0, solid: false, shape: 0, shapes: 0, stand: .None } }
+fn a_layer(name: str, kind: LayerKind) -> MapLayer {
+    MapLayer {
+        name: name.clone(), class: "", kind, visible: true, color: Color { r: 1.0, g: 1.0, b: 1.0 }, x: 0.0, y: 0.0, near_x: 1.0, near_y: 1.0, facts: Facts.new()
+        left: 0, top: 0, w: 0, h: 0, cells: [], blocks: [], picture: "", image: .None, repeat_x: false, repeat_y: false
+    }
+}
+/// Add the pictures of a sheet, row by row. Returns the number of the first tile: the others follow it.
+pub fn TileMap.add_tiles(mut m: TileMap, mut g: Game, sheet: Pixels, w: u32, h: u32) -> u32 needs { Host } {
+    let first = m.tiles.len().to_u32()
+    if w == 0 || h == 0 || sheet.w < w || sheet.h < h { return first }
+    let (across, down) = (sheet.w / w, sheet.h / h)
+    let page = Page.new()
+    let n = least(across.to_u64() * down.to_u64(), TILES_MOST - least(m.tiles.len(), TILES_MOST))
+    for i in 0..n {
+        let k = i.to_u32()
+        m.tiles.push(TileInfo { w: w.to_f32(), h: h.to_f32(), ..no_tile() })
+        page.add(mut m, mut g, sheet, (k % across) * w, (k / across) * h, w, h, first + k)
+    }
+    page.done(mut m, mut g)
+    m.measure()
+    first
+}
+/// Say that a tile stops things. `boxes` and `is_solid` use it.
+pub fn TileMap.set_solid(mut m: TileMap, tile: u32, solid: bool) {
+    if (tile & TILE_ID).to_u64() < m.tiles.len() { m.tiles[(tile & TILE_ID).to_u64()].solid = solid }
+    m.walls_new = true
+}
+/// Add an empty layer of tiles over the others. Returns its number.
+pub fn TileMap.add_layer(mut m: TileMap, name: str) -> u64 {
+    let l = MapLayer { left: m.left, top: m.top, w: m.w, h: m.h, cells: Vec.filled<u32>(m.w.to_u64() * m.h.to_u64(), 0), blocks: blocks_for(m.w, m.h), ..a_layer(name, .Tiles) }
+    m.layers.push(move l)
+    m.layers.len() - 1
+}
+fn blocks_for(w: u32, h: u32) -> Vec<TileBlock> {
+    let all: Vec<TileBlock> = []
+    for _ in 0..((w.to_u64() + SPAN - 1) / SPAN) * ((h.to_u64() + SPAN - 1) / SPAN) { all.push(TileBlock { at: 0, state: NEW, seen: 0, moving: [] }) }
+    all
+}
+
+/// The number of the layer with this name.
+pub fn TileMap.layer(m: TileMap, name: str) -> Option<u64> {
+    for i in 0..m.layers.len() { if m.layers[i].name.eq(name) { return .Some(i) } }
+    .None
+}
+/// The number of the first object with this name.
+pub fn TileMap.object(m: TileMap, name: str) -> Option<u64> {
+    for i in 0..m.objects.len() { if m.objects[i].name.eq(name) { return .Some(i) } }
+    .None
+}
+/// The numbers of all objects of this kind.
+pub fn TileMap.objects_of(m: TileMap, kind: str) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for i in 0..m.objects.len() { if m.objects[i].kind.eq(kind) { all.push(i) } }
+    all
+}
+
+/// The place of a cell in the list of a layer.
+@inline
+fn MapLayer.at(l: MapLayer, x: i32, y: i32) -> u64 {
+    let (cx, cy) = (x.to_i64() - l.left.to_i64(), y.to_i64() - l.top.to_i64())
+    if cx < 0 || cy < 0 || cx >= l.w.to_i64() || cy >= l.h.to_i64() { return NOWHERE }
+    (cy * l.w.to_i64() + cx).to_u64()
+}
+/// The tile in a cell of a layer. 0 is no tile. The upper bits tell how it is turned: `TILE_MIRROR`, `TILE_FLIP` and `TILE_TURN`.
+pub fn TileMap.tile(m: TileMap, layer: u64, x: i32, y: i32) -> u32 {
+    if layer >= m.layers.len() { return 0 }
+    let i = m.layers[layer].at(x, y)
+    if i == NOWHERE || i >= m.layers[layer].cells.len() { 0 } else { m.layers[layer].cells[i] }
+}
+/// Put another tile into a cell. 0 takes the tile away.
+pub fn TileMap.set_tile(mut m: TileMap, layer: u64, x: i32, y: i32, tile: u32) {
+    if layer >= m.layers.len() { return }
+    let i = m.layers[layer].at(x, y)
+    if i == NOWHERE || i >= m.layers[layer].cells.len() { return }
+    if m.layers[layer].cells[i] == tile { return }
+    m.layers[layer].cells[i] = tile
+    let across = (m.layers[layer].w.to_u64() + SPAN - 1) / SPAN
+    let (cx, cy) = (i % m.layers[layer].w.to_u64(), i / m.layers[layer].w.to_u64())
+    m.layers[layer].blocks[cy / SPAN * across + cx / SPAN].state = NEW
+    m.walls_new = true
+}
+/// The class that a tile has in the editor.
+pub fn TileMap.tile_kind(m: TileMap, tile: u32) -> str { m.kinds[m.info(tile).kind.to_u64()].clone() }
+/// The facts of a tile.
+pub fn TileMap.tile_facts(m: TileMap, tile: u32) -> view Facts from { m } { m.notes[m.info(tile).facts.to_u64()] }
+/// The picture of a tile, as it is without a turn.
+pub fn TileMap.tile_image(m: TileMap, tile: u32) -> Option<Image> { m.info(tile).image }
+@inline
+fn TileMap.info(m: TileMap, tile: u32) -> TileInfo from { m } {
+    let i = (tile & TILE_ID).to_u64()
+    m.tiles[if i < m.tiles.len() { i } else { 0 }]
+}
+
+/// The cell at a point of the map.
+pub fn TileMap.cell_at(m: TileMap, x: f32, y: f32) -> (i32, i32) {
+    if m.diamond {
+        let u = x / m.tile_w * 2.0
+        let v = y / m.tile_h * 2.0
+        return (cell_number((v + u) * 0.5), cell_number((v - u) * 0.5))
+    }
+    (cell_number(x / m.tile_w), cell_number(y / m.tile_h))
+}
+fn cell_number(v: f32) -> i32 { if v > -1.0e9 && v < 1.0e9 { std.f32.floor(v).to_i32() } else { -1000000000 } }
+/// The top left of a cell on the map. For diamonds, the top of the box around it.
+pub fn TileMap.place_of(m: TileMap, x: i32, y: i32) -> (f32, f32) {
+    let (cx, cy) = (x.to_f32(), y.to_f32())
+    if m.diamond { ((cx - cy - 1.0) * m.tile_w * 0.5, (cx + cy) * m.tile_h * 0.5) } else { (cx * m.tile_w, cy * m.tile_h) }
+}
+
+// Walls.
+
+fn TileMap.find_walls(mut m: TileMap) {
+    if !m.walls_new { return }
+    m.walls_new = false
+    let n = m.w.to_u64() * m.h.to_u64()
+    m.walls = Vec.filled<u64>(n / 64 + 1, 0)
+    for l in 0..m.layers.len() {
+        if m.layers[l].kind != .Tiles { continue }
+        let all_solid = m.layers[l].facts.flag("solid")
+        let (w, h) = (m.layers[l].w.to_u64(), m.layers[l].h.to_u64())
+        let (dx, dy) = ((m.layers[l].left - m.left).to_i64(), (m.layers[l].top - m.top).to_i64())
+        for y in 0..h {
+            let to = y.to_i64() + dy
+            if to < 0 || to >= m.h.to_i64() { continue }
+            for x in 0..w {
+                let t = m.layers[l].cells[y * w + x] & TILE_ID
+                if t == 0 || t.to_u64() >= m.tiles.len() { continue }
+                if !(m.tiles[t.to_u64()].solid || (all_solid && m.tiles[t.to_u64()].shapes == 0)) { continue }
+                let cx = x.to_i64() + dx
+                if cx < 0 || cx >= m.w.to_i64() { continue }
+                let i = to.to_u64() * m.w.to_u64() + cx.to_u64()
+                m.walls[i / 64] |= 1 << (i % 64)
+            }
+        }
+    }
+}
+/// Whether a cell stops things. A tile is solid when it has the fact `solid`, when its layer has it, or when the editor gave it a shape that
+/// fills it. Outside of the map nothing is solid.
+pub fn TileMap.is_solid(mut m: TileMap, x: i32, y: i32) -> bool {
+    m.find_walls()
+    m.wall(x.to_i64() - m.left.to_i64(), y.to_i64() - m.top.to_i64())
+}
+@inline
+fn TileMap.wall(m: TileMap, x: i64, y: i64) -> bool {
+    if x < 0 || y < 0 || x >= m.w.to_i64() || y >= m.h.to_i64() { return false }
+    let i = y.to_u64() * m.w.to_u64() + x.to_u64()
+    m.walls[i / 64] >> (i % 64) & 1 != 0
+}
+/// All solid cells, joined to few large boxes: x, y, width and height on the map.
+pub fn TileMap.boxes(mut m: TileMap) -> Vec<(f32, f32, f32, f32)> {
+    m.find_walls()
+    let all: Vec<(f32, f32, f32, f32)> = []
+    if m.diamond { return all }
+    let (w, h) = (m.w.to_u64(), m.h.to_u64())
+    let left = m.walls.clone()
+    for y in 0..h {
+        let x: u64 = 0
+        while x < w {
+            let i = y * w + x
+            // 64 empty cells at once.
+            if i % 64 == 0 && left[i / 64] == 0 && x + 64 <= w { x += 64; continue }
+            if left[i / 64] >> (i % 64) & 1 == 0 { x += 1; continue }
+            let end = x + 1
+            while end < w && left[(y * w + end) / 64] >> ((y * w + end) % 64) & 1 != 0 { end += 1 }
+            // How far down is the whole row solid?
+            let low = y + 1
+            while low < h {
+                let whole_row = true
+                for k in x..end { if left[(low * w + k) / 64] >> ((low * w + k) % 64) & 1 == 0 { whole_row = false; break } }
+                if !whole_row { break }
+                low += 1
+            }
+            for r in y..low { for k in x..end { left[(r * w + k) / 64] &= ~(1 << ((r * w + k) % 64)) } }
+            all.push(((x.to_i64() + m.left.to_i64()).to_f32() * m.tile_w, (y.to_i64() + m.top.to_i64()).to_f32() * m.tile_h, (end - x).to_f32() * m.tile_w, (low - y).to_f32() * m.tile_h))
+            x = end
+        }
+    }
+    all
+}
+/// Give the solid parts of the map to a world: few large boxes, and the shapes of tiles that are only partly solid. Returns the bodies.
+pub fn TileMap.add_to(mut m: TileMap, mut world: World, s: Solid) -> Vec<Body> needs { Host } {
+    let s = Solid { motion: .Fixed, ..s }
+    let all: Vec<Body> = []
+    for (x, y, w, h) in m.boxes() { all.push(world.add_box(x + w * 0.5, y + h * 0.5, w, h, s)) }
+    if m.diamond { return all }
+    for l in 0..m.layers.len() {
+        if m.layers[l].kind != .Tiles { continue }
+        for i in 0..m.layers[l].cells.len() {
+            let t = m.layers[l].cells[i]
+            if t == 0 { continue }
+            let q = (t & TILE_ID).to_u64()
+            if q >= m.tiles.len() { continue }
+            let (from, n, solid) = (m.tiles[q].shape, m.tiles[q].shapes, m.tiles[q].solid)
+            if n == 0 || solid { continue }
+            let w = m.layers[l].w.to_u64()
+            let x = ((i % w).to_i64() + m.layers[l].left.to_i64()).to_f32() * m.tile_w
+            let y = ((i / w).to_i64() + m.layers[l].top.to_i64()).to_f32() * m.tile_h
+            for k in from - 1..from - 1 + n {
+                let p = m.shapes[k.to_u64()].clone()
+                turn_points(mut p, t, m.tile_w, m.tile_h)
+                // Points on one line are no shape.
+                let b = world.body(x, y, s)
+                if Box.polygon(b.id, p, raw(s)) != 0 { all.push(b) } else { world.remove(b) }
+            }
+        }
+    }
+    all
+}
+/// Turn points in a tile as the tile is turned.
+fn turn_points(mut p: Vec<f32>, tile: u32, w: f32, h: f32) {
+    for i in 0..p.len() / 2 {
+        let (x, y) = (p[i * 2], p[i * 2 + 1])
+        if tile & TILE_TURN != 0 { let t = x; x = y; y = t }
+        if tile & TILE_MIRROR != 0 { x = w - x }
+        if tile & TILE_FLIP != 0 { y = h - y }
+        p[i * 2] = x
+        p[i * 2 + 1] = y
+    }
+}
+
+// Pictures of tiles. All tiles of a sheet go to a new image, where each one has a border of its own last pixels. So no tile shows a line of
+// its neighbour, in every zoom, and a map needs few textures.
+
+struct Page { bytes: Vec<u8>, w: u32, h: u32, x: u32, y: u32, row: u32, waits: Vec<(u32, u32, u32, u32, u32)> }
+const SHEET_WIDE: u32 = 2048
+const SHEET_HIGH: u32 = 8192
+const BORDER: u32 = 2
+fn Page.new() -> Page { Page { bytes: [], w: SHEET_WIDE, h: 0, x: 0, y: 0, row: 0, waits: [] } }
+/// Copy one tile, with its border, for tile number `to`.
+fn Page.add(mut p: Page, mut m: TileMap, mut g: Game, from: Pixels, x: u32, y: u32, w: u32, h: u32, to: u32) needs { Host } {
+    let (bw, bh) = (w + BORDER * 2, h + BORDER * 2)
+    if bh > 16000 || bw > 16000 { return }
+    if bw > p.w {
+        p.done(mut m, mut g)
+        p.w = bw
+    }
+    if p.x + bw > p.w { p.x = 0; p.y += p.row; p.row = 0 }
+    if p.y + bh > SHEET_HIGH && p.y > 0 {
+        p.done(mut m, mut g)
+        p.w = if bw > SHEET_WIDE { bw } else { SHEET_WIDE }
+    }
+    if bh > p.row { p.row = bh }
+    let row_bytes = p.w.to_u64() * 4
+    let need = (p.y + p.row).to_u64() * row_bytes
+    if p.bytes.len() < need {
+        // Twice as much, so that many small images do not copy all bytes each time.
+        let more = std.num.max(need - p.bytes.len(), least(p.bytes.len(), 16777216) / row_bytes * row_bytes)
+        p.bytes.resize_u8(p.bytes.len() + more, 0)
+    }
+    for r in 0..bh {
+        // The last row and the last column again, `BORDER` times.
+        let sy = y + (if r < BORDER { 0 } else if r - BORDER >= h { h - 1 } else { r - BORDER })
+        let at = ((p.y + r).to_u64() * p.w.to_u64() + p.x.to_u64()) * 4
+        let start = (sy.to_u64() * from.w.to_u64() + x.to_u64()) * 4
+        for c in 0..bw {
+            let sx = (if c < BORDER { 0 } else if c - BORDER >= w { w - 1 } else { c - BORDER }).to_u64()
+            for k in 0..4u64 { p.bytes[at + c.to_u64() * 4 + k] = from.bytes[start + sx * 4 + k] }
+        }
+    }
+    p.waits.push((to, p.x + BORDER, p.y + BORDER, w, h))
+    p.x += bw
+}
+/// The page is full: make its image, and tell the tiles where they are.
+fn Page.done(mut p: Page, mut m: TileMap, mut g: Game) needs { Host } {
+    if p.waits.len() == 0 { return }
+    let high = p.y + p.row
+    p.bytes.truncate(high.to_u64() * p.w.to_u64() * 4)
+    let bytes = std.mem.replace(mut p.bytes, [])
+    let i = g.make_image(p.w, high, move bytes)
+    // The border is good for one step to a smaller picture.
+    Gl.tex_param(TEXTURE, 0x813D, 1)
+    for w in p.waits { m.tiles[w.0.to_u64()].image = .Some(i.part(w.1.to_f32(), w.2.to_f32(), w.3.to_f32(), w.4.to_f32())) }
+    p.waits.clear()
+    p.x = 0
+    p.y = 0
+    p.row = 0
+}
+/// How far tiles reach out of their cells.
+fn TileMap.measure(mut m: TileMap) {
+    let out: [f32; 4] = [0.0; 4]
+    for t in m.tiles {
+        if t.image is .None { continue }
+        // The bottom left of a picture stands in the bottom left of its cell.
+        out[0] = std.f32.max(out[0], -t.x)
+        out[1] = std.f32.max(out[1], t.h - m.tile_h - t.y)
+        out[2] = std.f32.max(out[2], t.x + t.w - m.tile_w)
+        out[3] = std.f32.max(out[3], t.y)
+    }
+    m.out = out
+}
+
+// Drawing.
+
+/// The part of the map that is on the screen, with the transform in use.
+fn Game.map_view(g: Game) -> Zone {
+    let m = g.m
+    let k = m.a * m.d - m.b * m.c
+    if std.f32.abs(k) < 1.0e-12 { return Zone { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    let (x0, y0, x1, y1) = (1.0e30f32, 1.0e30f32, -1.0e30f32, -1.0e30f32)
+    for i in 0..4u32 {
+        let px = (if i & 1 == 0 { 0.0 } else { g.target.w.to_f32() }) - m.x
+        let py = (if i & 2 == 0 { 0.0 } else { g.target.h.to_f32() }) - m.y
+        let x = (px * m.d - py * m.c) / k
+        let y = (py * m.a - px * m.b) / k
+        x0 = std.f32.min(x0, x)
+        x1 = std.f32.max(x1, x)
+        y0 = std.f32.min(y0, y)
+        y1 = std.f32.max(y1, y)
+    }
+    Zone { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+/// Draw a map with the transform in use: move and scale the camera before. What is not on the screen costs nothing.
+pub fn Game.map(mut g: Game, mut m: TileMap) needs { Host } { for i in 0..m.layers.len() { g.map_layer(mut m, i) } }
+/// Draw one layer of a map. Use it to draw your figures between two layers.
+pub fn Game.map_layer(mut g: Game, mut m: TileMap, layer: u64) needs { Host } {
+    if layer >= m.layers.len() || !m.layers[layer].visible { return }
+    let (c, l_x, l_y, near_x, near_y, kind) = (m.layers[layer].color, m.layers[layer].x, m.layers[layer].y, m.layers[layer].near_x, m.layers[layer].near_y, m.layers[layer].kind)
+    if !(c.a > 0.0) { return }
+    let v = g.map_view()
+    if v.w <= 0.0 { return }
+    // A layer that is far away follows the camera a part of its way.
+    let dx = l_x + (v.x + v.w * 0.5 - m.origin_x) * (1.0 - near_x)
+    let dy = l_y + (v.y + v.h * 0.5 - m.origin_y) * (1.0 - near_y)
+    let color = g.color
+    let u = unpack(color)
+    g.color = pack(Color { r: u.r * c.r, g: u.g * c.g, b: u.b * c.b, a: u.a * c.a })
+    g.push()
+    g.move_by(dx, dy)
+    let v = Zone { x: v.x - dx, y: v.y - dy, ..v }
+    match kind {
+        .Tiles => g.draw_cells(mut m, layer, v)
+        .Objects => for i in 0..m.objects.len() { if m.objects[i].layer == layer && m.objects[i].tile != 0 && m.objects[i].visible { g.draw_object(m, i, v) } }
+        .Picture => if m.layers[layer].image is .Some(i) { g.draw_wide(i, v, m.layers[layer].repeat_x, m.layers[layer].repeat_y) }
+    }
+    g.pop()
+    g.color = color
+}
+/// Draw the picture of a layer, one time or as often as it fits.
+fn Game.draw_wide(mut g: Game, i: Image, v: Zone, across: bool, down: bool) needs { Host } {
+    if i.w < 1.0 || i.h < 1.0 { return }
+    let (x0, n) = if across { (std.f32.floor(v.x / i.w), std.f32.ceil(v.w / i.w) + 1.0) } else { (0.0f32, 1.0f32) }
+    let (y0, k) = if down { (std.f32.floor(v.y / i.h), std.f32.ceil(v.h / i.h) + 1.0) } else { (0.0f32, 1.0f32) }
+    if n * k > 100000.0 { return }
+    for y in 0..k.to_u32() { for x in 0..n.to_u32() { g.image(i, (x0 + x.to_f32()) * i.w, (y0 + y.to_f32()) * i.h) } }
+}
+fn Game.draw_object(mut g: Game, m: TileMap, i: u64, v: Zone) needs { Host } {
+    let (t, x, y, w, h, angle) = (m.objects[i].tile, m.objects[i].x, m.objects[i].y, m.objects[i].w, m.objects[i].h, m.objects[i].angle)
+    let far = w + h
+    if x + far < v.x || y + far < v.y || x - far > v.x + v.w || y - far > v.y + v.h { return }
+    let t = m.film_now(t, g.time)
+    let q = m.info(t)
+    let .Some(p) = q.image else { return }
+    g.push()
+    g.move_by(x, y)
+    g.turn(angle)
+    g.s.pick(p.t)
+    let o = tile_one(p, t, 0.0, 0.0, w / q.w, h / q.h)
+    let r = g.m
+    g.s.put(One {
+        a: r.a * o.a + r.c * o.b, b: r.b * o.a + r.d * o.b, c: r.a * o.c + r.c * o.d, d: r.b * o.c + r.d * o.d, x: r.a * o.x + r.c * o.y + r.x, y: r.b * o.x + r.d * o.y + r.y
+        q0: o.q0, q1: o.q1, color: g.color, kind: g.s.slot | g.flags
+    })
+    g.pop()
+}
+/// The picture that a tile shows at this time.
+fn TileMap.film_now(m: TileMap, t: u32, time: f64) -> u32 {
+    let f = m.info(t).film
+    if f == 0 { return t }
+    let k = (f - 1).to_u64()
+    let at = (time % m.films[k].long.to_f64()).to_f32()
+    for s in m.films[k].shots {
+        if at < s.1 { return s.0 | (t & ~TILE_ID) }
+        at -= s.1
+    }
+    t
+}
+/// The quad of a tile whose picture has its top left here. Only exact numbers, so two tiles touch without a gap.
+@inline
+fn tile_one(p: Image, t: u32, x: f32, y: f32, sx: f32, sy: f32) -> One {
+    let (w, h) = (p.w * sx, p.h * sy)
+    let o = One { a: w, b: 0.0, c: 0.0, d: h, x, y, q0: p.q0, q1: p.q1, color: WHITE, kind: 0 }
+    if t & (TILE_MIRROR | TILE_FLIP | TILE_TURN) == 0 { return o }
+    // With a turn, the width of the picture goes down.
+    let (bw, bh) = if t & TILE_TURN != 0 { (h, w) } else { (w, h) }
+    if t & TILE_TURN != 0 { o.a = 0.0; o.b = w; o.c = h; o.d = 0.0 }
+    if t & TILE_MIRROR != 0 { o.a = 0.0 - o.a; o.c = 0.0 - o.c; o.x += bw }
+    if t & TILE_FLIP != 0 { o.b = 0.0 - o.b; o.d = 0.0 - o.d; o.y += bh }
+    o
+}
+/// Where the picture of a tile goes for a cell.
+@inline
+fn TileMap.tile_place(m: TileMap, q: TileInfo, x: i32, y: i32) -> (f32, f32) {
+    let (px, py) = m.place_of(x, y)
+    (px + q.x, py + m.tile_h - q.h + q.y)
+}
+
+fn Game.draw_cells(mut g: Game, mut m: TileMap, layer: u64, v: Zone) needs { Host } {
+    let (lw, lh) = (m.layers[layer].w.to_u64(), m.layers[layer].h.to_u64())
+    if lw == 0 || lh == 0 || g.s.keeping { return }
+    let (across, down) = ((lw + SPAN - 1) / SPAN, (lh + SPAN - 1) / SPAN)
+    let (left, top) = (m.layers[layer].left, m.layers[layer].top)
+    // The blocks that can be on the screen.
+    let (bx0, bx1, by0, by1) = (0u64, across, 0u64, down)
+    if !m.diamond {
+        let wide = m.tile_w * SPAN.to_f32()
+        let high = m.tile_h * SPAN.to_f32()
+        let (x0, y0) = (left.to_f32() * m.tile_w, top.to_f32() * m.tile_h)
+        bx0 = block_number((v.x - m.out[2] - x0) / wide, across)
+        bx1 = block_number((v.x + v.w + m.out[0] - x0) / wide + 1.0, across)
+        by0 = block_number((v.y - m.out[3] - y0) / high, down)
+        by1 = block_number((v.y + v.h + m.out[1] - y0) / high + 1.0, down)
+    }
+    let now = g.frames
+    let wash = g.color
+    let busy = false
+    for r in by0..by1 { for c in bx0..bx1 {
+        let by = if m.back_rows { by0 + by1 - 1 - r } else { r }
+        let bx = if m.back_columns { bx0 + bx1 - 1 - c } else { c }
+        if m.diamond {
+            // The box around the diamond of the whole block.
+            let (cx, cy) = ((left + (bx * SPAN).to_i32()).to_f32(), (top + (by * SPAN).to_i32()).to_f32())
+            let n = SPAN.to_f32()
+            let (w, h) = (m.tile_w * 0.5, m.tile_h * 0.5)
+            let z = Zone { x: (cx - cy - n) * w - m.out[0], y: (cx + cy) * h - m.out[1], w: n * 2.0 * w + m.out[0] + m.out[2], h: n * 2.0 * h + m.out[1] + m.out[3] }
+            if z.x > v.x + v.w || z.y > v.y + v.h || z.x + z.w < v.x || z.y + z.h < v.y { continue }
+        }
+        let b = by * across + bx
+        if m.layers[layer].blocks[b].state == NEW {
+            busy = true
+            g.bake_block(mut m, layer, b, bx, by)
+        }
+        m.layers[layer].blocks[b].seen = now
+        if m.layers[layer].blocks[b].at != 0 { g.layer(Layer { at: (m.layers[layer].blocks[b].at - 1).to_u64() }) }
+        let n = m.layers[layer].blocks[b].moving.len()
+        for i in 0..n {
+            let (x, y, t) = m.layers[layer].blocks[b].moving[i]
+            let t = m.film_now(t, g.time)
+            let q = m.info(t)
+            let .Some(p) = q.image else { continue }
+            let (px, py) = m.tile_place(q, x, y)
+            if px > v.x + v.w || py > v.y + v.h || px + q.w + q.h < v.x || py + q.w + q.h < v.y { continue }
+            g.s.pick(p.t)
+            let o = tile_one(p, t, px, py, 1.0, 1.0)
+            let k = g.m
+            g.s.put(One {
+                a: k.a * o.a + k.c * o.b, b: k.b * o.a + k.d * o.b, c: k.a * o.c + k.c * o.d, d: k.b * o.c + k.d * o.d, x: k.a * o.x + k.c * o.y + k.x, y: k.b * o.x + k.d * o.y + k.y
+                q0: o.q0, q1: o.q1, color: wash, kind: g.s.slot | g.flags
+            })
+        }
+    } }
+    // In a quiet frame, prepare one block beside the picture. Then the camera finds it ready.
+    if busy { m.frame = now }
+    if m.frame != now && !m.diamond && bx1 > bx0 && by1 > by0 {
+        for by in std.num.max(by0, 1) - 1..least(by1 + 1, down) {
+            for bx in std.num.max(bx0, 1) - 1..least(bx1 + 1, across) {
+                if busy || m.layers[layer].blocks[by * across + bx].state != NEW { continue }
+                busy = true
+                m.frame = now
+                m.layers[layer].blocks[by * across + bx].seen = now
+                g.bake_block(mut m, layer, by * across + bx, bx, by)
+            }
+        }
+    }
+    if m.kept > 512 && now % 64 == 0 { g.forget_blocks(mut m, now) }
+}
+fn block_number(v: f32, n: u64) -> u64 { if !(v > 0.0) { 0 } else if v >= n.to_f32() { n } else { v.to_u64() } }
+/// Give back the memory of blocks that nobody saw for a long time.
+fn Game.forget_blocks(mut g: Game, mut m: TileMap, now: u64) needs { Host } {
+    for l in 0..m.layers.len() {
+        for b in 0..m.layers[l].blocks.len() {
+            let at = m.layers[l].blocks[b].at
+            if at == 0 || m.layers[l].blocks[b].seen + 300 > now { continue }
+            g.free_layer(Layer { at: (at - 1).to_u64() })
+            m.spare.push(at - 1)
+            m.kept -= 1
+            m.layers[l].blocks[b].at = 0
+            m.layers[l].blocks[b].state = NEW
+        }
+    }
+}
+/// Put the tiles of a block into the memory of the graphics card.
+fn Game.bake_block(mut g: Game, mut m: TileMap, layer: u64, b: u64, bx: u64, by: u64) needs { Host } {
+    let ones: Vec<One> = Vec.with_capacity(SPAN * SPAN + 1)
+    let moving: Vec<(i32, i32, u32)> = []
+    let parts: Vec<Segment> = []
+    let slots: Vec<Texture> = []
+    let from: u64 = 0
+    let (lw, lh) = (m.layers[layer].w.to_u64(), m.layers[layer].h.to_u64())
+    let (left, top) = (m.layers[layer].left, m.layers[layer].top)
+    // Tiles that stay in their cells can come in any order. Then 256 quads that lie together in memory also lie together on the map.
+    let small = !m.diamond && m.out[0] <= 0.0 && m.out[1] <= 0.0 && m.out[2] <= 0.0 && m.out[3] <= 0.0
+    for i in 0..SPAN * SPAN {
+        let (cx, cy) = if small { ((i / 256 % 4) * 16 + i % 16, (i / 1024) * 16 + i / 16 % 16) } else { (if m.back_columns { SPAN - 1 - i % SPAN } else { i % SPAN }, if m.back_rows { SPAN - 1 - i / SPAN } else { i / SPAN }) }
+        let (x, y) = (bx * SPAN + cx, by * SPAN + cy)
+        if x >= lw || y >= lh { continue }
+        let t = m.layers[layer].cells[y * lw + x]
+        if t & TILE_ID == 0 || (t & TILE_ID).to_u64() >= m.tiles.len() { continue }
+        let (tx, ty) = (left + x.to_i32(), top + y.to_i32())
+        if m.info(t).film != 0 { moving.push((tx, ty, t)); continue }
+        let .Some(p) = m.info(t).image else { continue }
+        let slot: u64 = 0
+        while slot < slots.len() && slots[slot].id != p.t.id { slot += 1 }
+        if slot == slots.len() {
+            if slot == SLOTS {
+                parts.push(Segment { from, n: ones.len() - from, blend: 0x10303, slots: std.mem.replace(mut slots, []) })
+                from = ones.len()
+                slot = 0
+            }
+            slots.push(p.t)
+        }
+        let (px, py) = m.tile_place(m.info(t), tx, ty)
+        ones.push(One { kind: slot.to_u32(), ..tile_one(p, t, px, py, 1.0, 1.0) })
+    }
+    if ones.len() > from { parts.push(Segment { from, n: ones.len() - from, blend: 0x10303, slots: move slots }) }
+    let old = m.layers[layer].blocks[b].at
+    if old != 0 {
+        g.free_layer(Layer { at: (old - 1).to_u64() })
+        m.spare.push(old - 1)
+        m.kept -= 1
+        m.layers[layer].blocks[b].at = 0
+    }
+    if ones.len() > 0 {
+        let to = if m.spare.len() > 0 { (m.spare.pop() ?? 0).to_u64() } else { NOWHERE }
+        m.layers[layer].blocks[b].at = g.keep_ones(move ones, move parts, 1.0, to).to_u32() + 1
+        m.kept += 1
+    }
+    m.layers[layer].blocks[b].moving = move moving
+    m.layers[layer].blocks[b].state = BAKED
+}
+/// Give the memory of a map on the graphics card back. Do not draw it after that.
+pub fn Game.free_map(mut g: Game, move m: TileMap) needs { Host } {
+    let m = move m
+    for l in m.layers { for b in l.blocks { if b.at != 0 { g.free_layer(Layer { at: (b.at - 1).to_u64() }) } } }
+    let gone: Vec<u32> = []
+    for t in m.tiles {
+        if t.image is .Some(i) {
+            if gone.contains(i.t.id) { continue }
+            gone.push(i.t.id)
+            g.drop_texture(i.t.id)
+        }
+    }
+}
+
+// Files.
+
+/// `#RRGGBB` or `#AARRGGBB`.
+fn color_of(s: str) -> Option<Color> {
+    let h = if s.starts_with("#") { s[1..s.len()].clone() } else { s.clone() }
+    if h.len() != 6 && h.len() != 8 { return .None }
+    let v = std.num.parse_i64_radix(h, 16) ?? -1
+    if v < 0 { return .None }
+    let c = hex((v & 0xFFFFFF).to_u32())
+    .Some(if h.len() == 8 { c.with_alpha((v >> 24).to_f32() / 255.0) } else { c })
+}
+/// The facts of a tag. A value that is a class gives its fields with a dot.
+fn Tree.facts(t: Tree, tag: u32) -> Facts {
+    let f = Facts.new()
+    t.take_facts(tag, "", mut f, 0)
+    f
+}
+fn Tree.take_facts(t: Tree, tag: u32, before: str, mut to: Facts, deep: u64) {
+    let .Some(p) = t.kid(tag, "properties") else { return }
+    if deep > 16 { return }
+    for k in t.tags[p.to_u64()].kids {
+        let name = "${before}${t.get(k, "name")}"
+        if t.kid(k, "properties") is .Some(_) { t.take_facts(k, "${name}.", mut to, deep + 1) } else {
+            // A value with more than one line stands between the tags.
+            to.all.push((name, if t.has(k, "value") { t.get(k, "value") } else { t.text(k) }))
+        }
+    }
+}
+fn Tree.class_of(t: Tree, i: u32) -> str {
+    let c = t.get(i, "class")
+    if c.len() > 0 { c } else { t.get(i, "type") }
+}
+
+/// Load a map of Tiled: `.tmx`, `.tmj` or `.json`, with the tilesets and the images that it names.
+pub fn Game.load_map(mut g: Game, path: str) -> TileMap needs { Host } fails { Error } {
+    let .Some(t) = tree_of(read_file(path)?) else { fail .BadMap { path: path.clone(), why: "it is not XML and not JSON" } }
+    let .Some(m) = t.kid(0, "map") else { fail .BadMap { path: path.clone(), why: "it has no map" } }
+    let map = map_of(t, m, path)?
+    let page = Page.new()
+    for k in t.tags[m.to_u64()].kids {
+        if !t.is_a(k, "tileset") { continue }
+        let first = t.whole(k, "firstgid", 0)
+        let from = t.get(k, "source")
+        if from.len() == 0 { map.take_tileset(mut g, t, k, first, path, mut page)?; continue }
+        let there = beside(path, from)
+        let .Some(own) = tree_of(read_file(there)?) else { fail .BadMap { path: there, why: "it is not XML and not JSON" } }
+        let .Some(s) = own.kid(0, "tileset") else { fail .BadMap { path: there, why: "it has no tileset" } }
+        map.take_tileset(mut g, own, s, first, there, mut page)?
+    }
+    page.done(mut map, mut g)
+    map.measure()
+    for l in 0..map.layers.len() {
+        if map.layers[l].picture.len() == 0 { continue }
+        map.layers[l].image = .Some(g.load_image(beside(path, map.layers[l].picture))?)
+    }
+    map.find_objects()
+    map
+}
+
+/// All of a map that is not a picture.
+fn map_of(t: Tree, m: u32, path: str) -> TileMap fails { Error } {
+    let bad = path.clone()
+    let form = t.get(m, "orientation")
+    let diamond = form.eq("isometric")
+    if !diamond && form.len() > 0 && !form.eq("orthogonal") { fail .BadMap { path: bad, why: "b2d has no maps with this form: $form" } }
+    let (w, h) = (t.whole(m, "width", 0), t.whole(m, "height", 0))
+    let (tw, th) = (t.number(m, "tilewidth", 0.0), t.number(m, "tileheight", 0.0))
+    if !(tw >= 1.0 && th >= 1.0) { fail .BadMap { path: bad, why: "its tiles have no size" } }
+    if w.to_u64() * h.to_u64() > CELLS_MOST { fail .BadMap { path: bad, why: "it is too large" } }
+    let map = TileMap.new(w, h, tw, th)
+    map.diamond = diamond
+    map.back = color_of(t.get(m, "backgroundcolor"))
+    map.facts = t.facts(m)
+    map.origin_x = t.number(m, "parallaxoriginx", 0.0)
+    map.origin_y = t.number(m, "parallaxoriginy", 0.0)
+    let order = t.get(m, "renderorder")
+    map.back_rows = order.ends_with("-up")
+    map.back_columns = order.starts_with("left")
+    let endless = t.get(m, "infinite").eq("1") || t.get(m, "infinite").eq("true")
+    map.take_layers(t, m, a_layer("", .Tiles), 0, path)?
+    if endless {
+        // The map is as large as all of its layers together.
+        let (x0, y0, x1, y1) = (2000000000i32, 2000000000i32, -2000000000i32, -2000000000i32)
+        for l in map.layers {
+            if l.kind != .Tiles || l.w == 0 || l.h == 0 { continue }
+            x0 = std.num.min(x0, l.left)
+            y0 = std.num.min(y0, l.top)
+            x1 = std.num.max(x1, l.left + l.w.to_i32())
+            y1 = std.num.max(y1, l.top + l.h.to_i32())
+        }
+        if x1 > x0 {
+            if (x1 - x0).to_u64() * (y1 - y0).to_u64() > CELLS_MOST { fail .BadMap { path: bad, why: "its parts are too far from each other" } }
+            map.left = x0
+            map.top = y0
+            map.w = (x1 - x0).to_u32()
+            map.h = (y1 - y0).to_u32()
+        }
+    }
+    map
+}
+/// Take the layers in a tag, and those in its groups. A group changes the layers in it.
+fn TileMap.take_layers(mut m: TileMap, t: Tree, tag: u32, up: MapLayer, deep: u64, path: str) fails { Error } {
+    if deep > 32 { fail .BadMap { path: path.clone(), why: "its groups are too deep" } }
+    for k in t.tags[tag.to_u64()].kids {
+        let group = t.is_a(k, "group")
+        let kind = if t.is_a(k, "layer") { LayerKind.Tiles } else if t.is_a(k, "objectgroup") { LayerKind.Objects } else if t.is_a(k, "imagelayer") { LayerKind.Picture } else if group { LayerKind.Objects } else { continue }
+        let l = a_layer(t.get(k, "name"), kind)
+        l.class = t.class_of(k)
+        // In JSON, the type of a layer tells its kind.
+        if l.class.eq("tilelayer") || l.class.eq("objectgroup") || l.class.eq("imagelayer") || l.class.eq("group") { l.class = "" }
+        let seen = t.get(k, "visible")
+        l.visible = up.visible && !seen.eq("0") && !seen.eq("false")
+        let tint = color_of(t.get(k, "tintcolor")) ?? Color { r: 1.0, g: 1.0, b: 1.0 }
+        l.color = Color { r: up.color.r * tint.r, g: up.color.g * tint.g, b: up.color.b * tint.b, a: up.color.a * tint.a * t.number(k, "opacity", 1.0) }
+        l.x = up.x + t.number(k, "offsetx", 0.0)
+        l.y = up.y + t.number(k, "offsety", 0.0)
+        l.near_x = up.near_x * t.number(k, "parallaxx", 1.0)
+        l.near_y = up.near_y * t.number(k, "parallaxy", 1.0)
+        l.facts = t.facts(k)
+        if group {
+            m.take_layers(t, k, l, deep + 1, path)?
+            continue
+        }
+        match kind {
+            .Tiles => m.take_cells(t, k, mut l, path)?
+            .Objects => {
+                for o in t.tags[k.to_u64()].kids { if t.is_a(o, "object") { m.objects.push(object_of(t, o, m.layers.len())) } }
+            }
+            .Picture => {
+                l.repeat_x = t.get(k, "repeatx").eq("1") || t.get(k, "repeatx").eq("true")
+                l.repeat_y = t.get(k, "repeaty").eq("1") || t.get(k, "repeaty").eq("true")
+                if t.kid(k, "image") is .Some(i) { l.picture = t.get(i, "source") }
+            }
+        }
+        m.layers.push(move l)
+    }
+}
+/// The numbers of the tiles in a tag, as many as `n`.
+fn cells_of(t: Tree, tag: u32, encoding: str, compression: str, n: u64, path: str) -> Vec<u32> fails { Error } {
+    if t.tags[tag.to_u64()].cells.len() > 0 {
+        let all = t.tags[tag.to_u64()].cells.clone()
+        while all.len() > n { let _ = all.pop() ?? 0 }
+        while all.len() < n { all.push(0) }
+        return all
+    }
+    let all: Vec<u32> = Vec.with_capacity(n)
+    let b: [u8] = t.tags[tag.to_u64()].text
+    if encoding.eq("csv") {
+        let i: u64 = 0
+        while i < b.len() && all.len() < n {
+            while i < b.len() && (b[i] < '0' || b[i] > '9') { i += 1 }
+            if i >= b.len() { break }
+            let v: u64 = 0
+            while i < b.len() && b[i] >= '0' && b[i] <= '9' {
+                if v <= 0xFFFFFFFF { v = v * 10 + (b[i] - '0').to_u64() }
+                i += 1
+            }
+            all.push(least(v, 0xFFFFFFFF).to_u32())
+        }
+    } else if b.len() > 0 {
+        // Take out the space, because a file has some around the text.
+        let clean: Vec<u8> = Vec.with_capacity(b.len())
+        for c in b { if c > 32 { clean.push(c) } }
+        let raw = try { std.enc.base64_decode_vec(clean, std.enc.Base64.Standard)? } catch { _ => fail .BadMap { path: path.clone(), why: "the tiles of a layer are not Base64" } }
+        let most = n * 4
+        let out = if compression.eq("zlib") {
+            try { std.compress.deflate.inflate_zlib(raw, std.compress.deflate.Options { max_out: most })? } catch { _ => fail .BadMap { path: path.clone(), why: "the tiles of a layer are not zlib" } }
+        } else if compression.eq("gzip") {
+            try { std.compress.gzip.decompress(raw, most)? } catch { _ => fail .BadMap { path: path.clone(), why: "the tiles of a layer are not gzip" } }
+        } else if compression.eq("zstd") {
+            try { std.compress.zstd.decompress(raw, most)? } catch { _ => fail .BadMap { path: path.clone(), why: "the tiles of a layer are not zstd" } }
+        } else if compression.len() == 0 { raw } else { fail .BadMap { path: path.clone(), why: "b2d does not know this compression: $compression" } }
+        for i in 0..least(out.len() / 4, n) { all.push(out[i * 4].to_u32() | (out[i * 4 + 1].to_u32() << 8) | (out[i * 4 + 2].to_u32() << 16) | (out[i * 4 + 3].to_u32() << 24)) }
+    }
+    while all.len() < n { all.push(0) }
+    all
+}
+fn TileMap.take_cells(m: TileMap, t: Tree, tag: u32, mut l: MapLayer, path: str) fails { Error } {
+    let .Some(d) = t.kid(tag, "data") else {
+        l.w = m.w
+        l.h = m.h
+        l.cells = Vec.filled<u32>(m.w.to_u64() * m.h.to_u64(), 0)
+        l.blocks = blocks_for(l.w, l.h)
+        return
+    }
+    let (encoding, compression) = (t.get(d, "encoding"), t.get(d, "compression"))
+    let chunks: Vec<u32> = []
+    for k in t.tags[d.to_u64()].kids { if t.is_a(k, "chunk") { chunks.push(k) } }
+    if chunks.len() == 0 {
+        l.w = t.whole(tag, "width", m.w)
+        l.h = t.whole(tag, "height", m.h)
+        let n = l.w.to_u64() * l.h.to_u64()
+        if n > CELLS_MOST { fail .BadMap { path: path.clone(), why: "a layer is too large" } }
+        l.cells = cells_of(t, d, encoding, compression, n, path)?
+        l.blocks = blocks_for(l.w, l.h)
+        return
+    }
+    let (x0, y0, x1, y1) = (1.0e9f32, 1.0e9f32, -1.0e9f32, -1.0e9f32)
+    for k in chunks {
+        let (x, y) = (t.number(k, "x", 0.0), t.number(k, "y", 0.0))
+        x0 = std.f32.min(x0, x)
+        y0 = std.f32.min(y0, y)
+        x1 = std.f32.max(x1, x + t.whole(k, "width", 0).to_f32())
+        y1 = std.f32.max(y1, y + t.whole(k, "height", 0).to_f32())
+    }
+    if !((x1 - x0) * (y1 - y0) <= CELLS_MOST.to_f32()) { fail .BadMap { path: path.clone(), why: "its parts are too far from each other" } }
+    l.left = x0.to_i32()
+    l.top = y0.to_i32()
+    l.w = (x1 - x0).to_u32()
+    l.h = (y1 - y0).to_u32()
+    l.cells = Vec.filled<u32>(l.w.to_u64() * l.h.to_u64(), 0)
+    l.blocks = blocks_for(l.w, l.h)
+    for k in chunks {
+        let (cw, ch) = (t.whole(k, "width", 0).to_u64(), t.whole(k, "height", 0).to_u64())
+        let (cx, cy) = ((t.number(k, "x", 0.0) - x0).to_u64(), (t.number(k, "y", 0.0) - y0).to_u64())
+        let all = cells_of(t, k, encoding, compression, cw * ch, path)?
+        for y in 0..ch { for x in 0..cw { l.cells[(cy + y) * l.w.to_u64() + cx + x] = all[y * cw + x] } }
+    }
+}
+/// Numbers in pairs: `x,y x,y`.
+fn points_of(s: str) -> Vec<f32> {
+    let all: Vec<f32> = []
+    let from: u64 = 0
+    for i in 0..s.len() + 1 {
+        if i < s.len() && s.byte(i) != ' ' && s.byte(i) != ',' { continue }
+        if i > from {
+            let v = std.num.parse_f32(s[from..i]) ?? 0.0
+            all.push(if v > -16777216.0 && v < 16777216.0 { v } else { 0.0 })
+        }
+        from = i + 1
+    }
+    if all.len() % 2 == 1 { let _ = all.pop() ?? 0.0 }
+    all
+}
+fn object_of(t: Tree, i: u32, layer: u64) -> MapObject {
+    let o = MapObject {
+        id: t.whole(i, "id", 0), name: t.get(i, "name"), kind: t.class_of(i), layer, outline: .Box, x: t.number(i, "x", 0.0), y: t.number(i, "y", 0.0), w: std.f32.max(t.number(i, "width", 0.0), 0.0), h: std.f32.max(t.number(i, "height", 0.0), 0.0)
+        angle: t.number(i, "rotation", 0.0) * 0.017453293, points: [], text: "", tile: t.whole(i, "gid", 0), visible: !t.get(i, "visible").eq("0") && !t.get(i, "visible").eq("false"), facts: t.facts(i)
+    }
+    if t.kid(i, "ellipse") is .Some(_) { o.outline = .Round }
+    if t.kid(i, "point") is .Some(_) { o.outline = .Point }
+    if t.kid(i, "text") is .Some(k) { o.outline = .Text; o.text = t.text(k) }
+    let line = t.kid(i, "polyline")
+    let k = t.kid(i, "polygon") ?? line ?? 0
+    if k != 0 {
+        o.outline = if line is .Some(_) { .Line } else { .Polygon }
+        o.points = points_of(t.get(k, "points"))
+        // The file has them from the place of the object. A game wants to know where they are.
+        let (c, s) = (std.f32.cos(o.angle), std.f32.sin(o.angle))
+        for p in 0..o.points.len() / 2 {
+            let (x, y) = (o.points[p * 2], o.points[p * 2 + 1])
+            o.points[p * 2] = o.x + x * c - y * s
+            o.points[p * 2 + 1] = o.y + x * s + y * c
+        }
+    }
+    if o.tile & TILE_ID != 0 { o.outline = .Picture } else { o.tile = 0 }
+    o
+}
+/// Objects with a picture stand on their bottom left in the file, or where their tileset says. Here, every object has its top left.
+fn TileMap.find_objects(mut m: TileMap) {
+    for i in 0..m.objects.len() {
+        if m.objects[i].tile == 0 { continue }
+        let q = (m.objects[i].tile & TILE_ID).to_u64()
+        if q >= m.tiles.len() { m.objects[i].tile = 0; continue }
+        let (ax, ay) = m.tiles[q].stand ?? (if m.diamond { (0.5f32, 1.0f32) } else { (0.0f32, 1.0f32) })
+        if m.objects[i].w == 0.0 { m.objects[i].w = m.tiles[q].w }
+        if m.objects[i].h == 0.0 { m.objects[i].h = m.tiles[q].h }
+        let (dx, dy, a) = (-ax * m.objects[i].w, -ay * m.objects[i].h, m.objects[i].angle)
+        let (c, s) = (std.f32.cos(a), std.f32.sin(a))
+        m.objects[i].x += dx * c - dy * s
+        m.objects[i].y += dx * s + dy * c
+        // The class of a tile is also the class of its objects.
+        if m.objects[i].kind.len() == 0 { m.objects[i].kind = m.kinds[m.tiles[q].kind.to_u64()].clone() }
+    }
+}
+/// The pixels of an image in a tag. One colour can be clear.
+fn sheet_pixels(t: Tree, i: u32, path: str) -> Pixels needs { Host } fails { Error } {
+    let from = t.get(i, "source")
+    if from.len() == 0 { fail .BadMap { path: path.clone(), why: "an image is not in its own file" } }
+    let p = read_pixels(beside(path, from))?
+    if color_of(t.get(i, "trans")) is .Some(c) {
+        let key = pack(c)
+        for k in 0..p.bytes.len() / 4 {
+            if p.bytes[k * 4] == (key & 255).to_u8() && p.bytes[k * 4 + 1] == ((key >> 8) & 255).to_u8() && p.bytes[k * 4 + 2] == ((key >> 16) & 255).to_u8() { for q in 0..4u64 { p.bytes[k * 4 + q] = 0 } }
+        }
+    }
+    p
+}
+fn TileMap.take_tileset(mut m: TileMap, mut g: Game, t: Tree, s: u32, first: u32, path: str, mut page: Page) needs { Host } fails { Error } {
+    let (tw, th) = (t.whole(s, "tilewidth", 0), t.whole(s, "tileheight", 0))
+    if first == 0 || first.to_u64() > TILES_MOST { fail .BadMap { path: path.clone(), why: "a tileset has no first number" } }
+    let (ox, oy) = if t.kid(s, "tileoffset") is .Some(o) { (t.number(o, "x", 0.0), t.number(o, "y", 0.0)) } else { (0.0f32, 0.0f32) }
+    let word = t.get(s, "objectalignment")
+    let stand: Option<(f32, f32)> = if word.len() == 0 || word.eq("unspecified") { .None } else {
+        .Some((if word.contains("left") { 0.0 } else if word.contains("right") { 1.0 } else { 0.5 }, if word.contains("top") { 0.0 } else if word.contains("bottom") { 1.0 } else { 0.5 }))
+    }
+    if t.kid(s, "image") is .Some(i) {
+        if tw == 0 || th == 0 { fail .BadMap { path: path.clone(), why: "the tiles of a tileset have no size" } }
+        let p = sheet_pixels(t, i, path)?
+        let (margin, gap) = (least(t.whole(s, "margin", 0).to_u64(), 65536).to_u32(), least(t.whole(s, "spacing", 0).to_u64(), 65536).to_u32())
+        if tw <= 16000 && th <= 16000 {
+            let y = margin
+            let to = first
+            while y + th <= p.h {
+                let x = margin
+                while x + tw <= p.w && to.to_u64() < TILES_MOST {
+                    m.room_for(to)
+                    m.tiles[to.to_u64()] = TileInfo { w: tw.to_f32(), h: th.to_f32(), x: ox, y: oy, stand, ..no_tile() }
+                    page.add(mut m, mut g, p, x, y, tw, th, to)
+                    to += 1
+                    x += tw + gap
+                }
+                y += th + gap
+            }
+        }
+    }
+    for k in t.tags[s.to_u64()].kids {
+        if !t.is_a(k, "tile") { continue }
+        let to = first.to_u64() + t.whole(k, "id", 0).to_u64()
+        if to >= TILES_MOST { continue }
+        let fresh = to >= m.tiles.len()
+        m.room_for(to.to_u32())
+        if fresh { m.tiles[to] = TileInfo { x: ox, y: oy, stand, ..no_tile() } }
+        if t.kid(k, "image") is .Some(i) {
+            let p = sheet_pixels(t, i, path)?
+            // A tile can be a part of its image.
+            let (x, y) = (std.num.min(t.whole(k, "x", 0), p.w), std.num.min(t.whole(k, "y", 0), p.h))
+            let (w, h) = (std.num.min(t.whole(k, "width", p.w), p.w - x), std.num.min(t.whole(k, "height", p.h), p.h - y))
+            if w > 0 && h > 0 {
+                m.tiles[to] = TileInfo { w: w.to_f32(), h: h.to_f32(), x: ox, y: oy, stand, ..no_tile() }
+                page.add(mut m, mut g, p, x, y, w, h, to.to_u32())
+            }
+        }
+        m.take_tile(t, k, to, first)
+    }
+}
+fn TileMap.room_for(mut m: TileMap, tile: u32) { while m.tiles.len() <= tile.to_u64() { m.tiles.push(no_tile()) } }
+/// What the editor knows about one tile: its class, facts, shapes and pictures.
+fn TileMap.take_tile(mut m: TileMap, t: Tree, k: u32, to: u64, first: u32) {
+    let kind = t.class_of(k)
+    if kind.len() > 0 {
+        let at = NOWHERE
+        for i in 0..m.kinds.len() { if m.kinds[i].eq(kind) { at = i } }
+        if at == NOWHERE { m.kinds.push(kind); at = m.kinds.len() - 1 }
+        m.tiles[to].kind = at.to_u32()
+    }
+    if t.kid(k, "properties") is .Some(_) {
+        m.notes.push(t.facts(k))
+        m.tiles[to].facts = (m.notes.len() - 1).to_u32()
+    }
+    if t.kid(k, "animation") is .Some(a) {
+        let f = Film { shots: [], long: 0.0 }
+        for q in t.tags[a.to_u64()].kids {
+            let one = first.to_u64() + t.whole(q, "tileid", 0).to_u64()
+            let time = std.f32.max(t.number(q, "duration", 100.0), 1.0) * 0.001
+            if one >= TILES_MOST { continue }
+            f.shots.push((one.to_u32(), time))
+            f.long += time
+        }
+        if f.shots.len() > 0 {
+            m.films.push(move f)
+            m.tiles[to].film = m.films.len().to_u32()
+        }
+    }
+    let (w, h) = (if m.tiles[to].w > 0.0 { m.tiles[to].w } else { m.tile_w }, if m.tiles[to].h > 0.0 { m.tiles[to].h } else { m.tile_h })
+    if t.kid(k, "objectgroup") is .Some(all) {
+        let from = m.shapes.len()
+        for q in t.tags[all.to_u64()].kids {
+            if !t.is_a(q, "object") { continue }
+            let o = object_of(t, q, 0)
+            let p: Vec<f32> = if o.outline is .Polygon { o.points.clone() } else if o.outline is .Round {
+                let c: Vec<f32> = []
+                for i in 0..8u32 { let a = i.to_f32() * 0.7853982; c.push(o.x + o.w * (0.5 + 0.5 * std.f32.cos(a))); c.push(o.y + o.h * (0.5 + 0.5 * std.f32.sin(a))) }
+                c
+            } else if o.outline is .Box {
+                if o.x <= 0.5 && o.y <= 0.5 && o.x + o.w >= w - 0.5 && o.y + o.h >= h - 0.5 && o.angle == 0.0 { m.tiles[to].solid = true; continue }
+                let (c, s) = (std.f32.cos(o.angle), std.f32.sin(o.angle))
+                [o.x, o.y, o.x + o.w * c, o.y + o.w * s, o.x + o.w * c - o.h * s, o.y + o.w * s + o.h * c, o.x - o.h * s, o.y + o.h * c]
+            } else { continue }
+            if p.len() >= 6 && p.len() <= 16 { m.shapes.push(p) }
+        }
+        m.tiles[to].shape = from.to_u32() + 1
+        m.tiles[to].shapes = (m.shapes.len() - from).to_u32()
+    }
+    let f = m.tiles[to].facts.to_u64()
+    if m.notes[f].flag("solid") { m.tiles[to].solid = true } else if m.notes[f].has("solid") { m.tiles[to].solid = false; m.tiles[to].shapes = 0 }
+}

@@ -10,11 +10,12 @@ Start with [Get started](getting-started.md). After that, read the pages in any 
 4. [Input](input.md): keys, the mouse, gamepads and fingers.
 5. [Animation](animation.md): sprites, clips, springs, and files of Aseprite.
 6. [Menus](menus.md): buttons, settings, lists and bags.
-7. [Sound](sound.md): sounds and music.
-8. [Physics](physics.md): things that fall, hit and join.
-9. [3D](3d.md): scenes, ground, models, light and shadows.
-10. [More tools](tools.md): particles, random numbers, saved files, pictures and films.
-11. [Examples](../examples/README.md): ten games, and what each one shows.
+7. [Maps](maps.md): maps of the editor Tiled, objects and walls.
+8. [Sound](sound.md): sounds and music.
+9. [Physics](physics.md): things that fall, hit and join.
+10. [3D](3d.md): scenes, ground, models, light and shadows.
+11. [More tools](tools.md): particles, random numbers, saved files, pictures and films.
+12. [Examples](../examples/README.md): ten games, and what each one shows.
 
 ## Finish
 

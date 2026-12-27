@@ -244,6 +244,8 @@ pub enum Error {
     BadFile { path: str }
     /// The model cannot be used, and why.
     BadModel { path: str, why: str }
+    /// The map cannot be used, and why.
+    BadMap { path: str, why: str }
     /// The shader has a mistake: the message of the graphics driver.
     BadShader { why: str }
 }

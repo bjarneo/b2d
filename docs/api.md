@@ -693,6 +693,183 @@ fn follow(at: f32, goal: f32, half: f32, dt: f32) -> f32
 fn turn_between(from: f32, to: f32) -> f32
 ```
 
+## Maps of tiles
+
+```text
+/// Small facts that somebody gave to a map, a layer, a tile or an object in the editor.
+struct Facts { .. }
+
+/// Whether there is a fact with this name.
+fn Facts.has(f: Facts, name: str) -> bool
+
+/// A fact as text. The field `b` of a fact `a` that has fields is `a.b`.
+fn Facts.text(f: Facts, name: str) -> Option<str>
+
+/// A fact as a number.
+fn Facts.number(f: Facts, name: str) -> Option<f32>
+
+/// Whether a fact is there and true.
+fn Facts.flag(f: Facts, name: str) -> bool
+
+/// A fact as a colour.
+fn Facts.color(f: Facts, name: str) -> Option<Color>
+
+/// The names of all facts.
+fn Facts.names(f: Facts) -> Vec<str>
+
+/// What an object on a map is.
+enum Outline {
+    Box
+    Point
+    Round
+    /// A closed line: `points` has its corners.
+    Polygon
+    /// An open line, such as a way for a guard.
+    Line
+    /// Text to read.
+    Text
+    /// A picture: `tile` is its number.
+    Picture
+}
+
+/// An object that somebody put on a map: a door, a foe, the place where the player starts.
+struct MapObject {
+    id: u32
+    name: str
+    /// The class that it has in the editor.
+    kind: str
+    /// The layer on which it is.
+    layer: u64
+    outline: Outline
+    /// Its top left. For a turned one, the point that it turns around.
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    /// Clockwise, in radians.
+    angle: f32
+    /// The corners of a line, x and y in turn, on the map.
+    points: Vec<f32>
+    text: str
+    tile: u32
+    visible: bool
+    facts: Facts
+}
+
+/// The middle of an object.
+fn MapObject.middle(o: MapObject) -> (f32, f32)
+
+/// What a layer has.
+enum LayerKind { Tiles, Objects, Picture }
+
+/// One layer of a map.
+struct MapLayer {
+    name: str
+    /// The class that it has in the editor.
+    class: str
+    kind: LayerKind
+    visible: bool
+    /// It tints the layer. Change `color.a` to fade a roof when the player goes in.
+    color: Color
+    /// How far it is moved, in pixels.
+    x: f32
+    y: f32
+    /// How quickly it goes by when the camera moves: 0.5 is far away, 0 goes with the camera, and more than 1 is near.
+    near_x: f32
+    near_y: f32
+    facts: Facts
+    // Tiles: the first cell, and how many there are.
+}
+
+/// A map: its layers, its objects and its tiles.
+struct TileMap {
+    /// How many cells there are. A map without an end has as many as somebody painted.
+    w: u32
+    h: u32
+    /// The first cell. It is less than 0 only on maps without an end.
+    left: i32
+    top: i32
+    /// The size of a cell in pixels.
+    tile_w: f32
+    tile_h: f32
+    /// The cells are diamonds.
+    diamond: bool
+    back: Option<Color>
+    layers: Vec<MapLayer>
+    objects: Vec<MapObject>
+    facts: Facts
+}
+
+/// A tile is mirrored from left to right, from top to bottom, or its sides change places.
+const TILE_MIRROR: u32 = 0x80000000
+const TILE_FLIP: u32 = 0x40000000
+const TILE_TURN: u32 = 0x20000000
+
+/// An empty map for a game that makes its own. Add tiles, then layers.
+fn TileMap.new(w: u32, h: u32, tile_w: f32, tile_h: f32) -> TileMap
+
+/// Add the pictures of a sheet, row by row. Returns the number of the first tile: the others follow it.
+fn TileMap.add_tiles(mut m: TileMap, mut g: Game, sheet: Pixels, w: u32, h: u32) -> u32
+
+/// Say that a tile stops things. `boxes` and `is_solid` use it.
+fn TileMap.set_solid(mut m: TileMap, tile: u32, solid: bool)
+
+/// Add an empty layer of tiles over the others. Returns its number.
+fn TileMap.add_layer(mut m: TileMap, name: str) -> u64
+
+/// The number of the layer with this name.
+fn TileMap.layer(m: TileMap, name: str) -> Option<u64>
+
+/// The number of the first object with this name.
+fn TileMap.object(m: TileMap, name: str) -> Option<u64>
+
+/// The numbers of all objects of this kind.
+fn TileMap.objects_of(m: TileMap, kind: str) -> Vec<u64>
+
+/// The tile in a cell of a layer. 0 is no tile. The upper bits tell how it is turned: `TILE_MIRROR`, `TILE_FLIP` and `TILE_TURN`.
+fn TileMap.tile(m: TileMap, layer: u64, x: i32, y: i32) -> u32
+
+/// Put another tile into a cell. 0 takes the tile away.
+fn TileMap.set_tile(mut m: TileMap, layer: u64, x: i32, y: i32, tile: u32)
+
+/// The class that a tile has in the editor.
+fn TileMap.tile_kind(m: TileMap, tile: u32) -> str
+
+/// The facts of a tile.
+fn TileMap.tile_facts(m: TileMap, tile: u32) -> view Facts from
+
+/// The picture of a tile, as it is without a turn.
+fn TileMap.tile_image(m: TileMap, tile: u32) -> Option<Image>
+
+/// The cell at a point of the map.
+fn TileMap.cell_at(m: TileMap, x: f32, y: f32) -> (i32, i32)
+
+/// The top left of a cell on the map. For diamonds, the top of the box around it.
+fn TileMap.place_of(m: TileMap, x: i32, y: i32) -> (f32, f32)
+
+/// Whether a cell stops things. A tile is solid when it has the fact `solid`, when its layer has it, or when the editor gave it a shape that
+/// fills it. Outside of the map nothing is solid.
+fn TileMap.is_solid(mut m: TileMap, x: i32, y: i32) -> bool
+
+/// All solid cells, joined to few large boxes: x, y, width and height on the map.
+fn TileMap.boxes(mut m: TileMap) -> Vec<(f32, f32, f32, f32)>
+
+/// Give the solid parts of the map to a world: few large boxes, and the shapes of tiles that are only partly solid. Returns the bodies.
+fn TileMap.add_to(mut m: TileMap, mut world: World, s: Solid) -> Vec<Body>
+
+/// Draw a map with the transform in use: move and scale the camera before. What is not on the screen costs nothing.
+fn Game.map(mut g: Game, mut m: TileMap)
+
+/// Draw one layer of a map. Use it to draw your figures between two layers.
+fn Game.map_layer(mut g: Game, mut m: TileMap, layer: u64)
+
+/// Give the memory of a map on the graphics card back. Do not draw it after that.
+fn Game.free_map(mut g: Game, move m: TileMap)
+
+/// Load a map of Tiled: `.tmx`, `.tmj` or `.json`, with the tilesets and the images that it names.
+fn Game.load_map(mut g: Game, path: str) -> TileMap fails
+```
+
 ## Menus
 
 ```text
@@ -2073,6 +2250,8 @@ enum Error {
     BadFile { path: str }
     /// The model cannot be used, and why.
     BadModel { path: str, why: str }
+    /// The map cannot be used, and why.
+    BadMap { path: str, why: str }
     /// The shader has a mistake: the message of the graphics driver.
     BadShader { why: str }
 }
