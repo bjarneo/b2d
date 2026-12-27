@@ -1,0 +1,107 @@
+/// Textures for meshes: they repeat, and they stay clean when you look along them.
+namespace b2d
+
+/// How a texture covers a mesh. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Coat {
+    /// It starts again at its edges, such as snow or bricks. Without this, its edges go on for ever.
+    repeat: bool = true
+    /// Square pixels, as pixel art wants.
+    sharp: bool = false
+    /// How clean it stays when you look along it, from 1 to 16. More costs more, and a chip can have a smaller limit.
+    slant: f32 = 4.0
+    /// It has empty parts, and its look has the cover `Holes`: leaves, fences. This keeps thin parts visible from far away.
+    holes: bool = false
+}
+
+/// Load a texture for meshes from an image file.
+pub fn Game.load_texture(mut g: Game, path: str, how: Coat) -> Image needs { Host } fails { Error } {
+    let p = read_pixels(path)?
+    g.make_texture(p.w, p.h, move p.bytes, how)
+}
+/// A texture for meshes from its pixels: 4 bytes each, red, green, blue and alpha.
+pub fn Game.make_texture(mut g: Game, w: u32, h: u32, move pixels: Vec<u8>, how: Coat) -> Image needs { Host } {
+    assert w > 0 && h > 0 && pixels.len() == w.to_u64() * h.to_u64() * 4 && w <= 16383 && h <= 16383
+    for i in 0..pixels.len() / 4 {
+        let a = pixels[i * 4 + 3].to_u32()
+        if a != 255 { for k in 0..3 { pixels[i * 4 + k] = ((pixels[i * 4 + k].to_u32() * a + 127) / 255).to_u8() } }
+    }
+    let id: u32 = 0
+    Gl.new_textures(1, mut id)
+    edit_texture(id)
+    let levels: i32 = 1
+    while std.num.max(w, h) >> levels.to_u32() != 0 { levels += 1 }
+    Gl.tex_storage(TEXTURE, levels, 0x8058, w.to_i32(), h.to_i32())
+    Gl.tex_sub(TEXTURE, 0, 0, 0, w.to_i32(), h.to_i32(), 0x1908, 0x1401, pixels)
+    if levels > 1 { Gl.tex_mips(TEXTURE) }
+    if how.holes {
+        let part = opaque(pixels, 1.0)
+        let small = pixels
+        let (a, b) = (w, h)
+        for level in 1..levels {
+            small = halved(small, a, b)
+            a = std.num.max(a / 2, 1)
+            b = std.num.max(b / 2, 1)
+            Gl.tex_sub(TEXTURE, level, 0, 0, a.to_i32(), b.to_i32(), 0x1908, 0x1401, thicker(small, part))
+        }
+    }
+    Gl.tex_param(TEXTURE, 0x2801, if how.sharp { 0x2702 } else { 0x2703 })
+    Gl.tex_param(TEXTURE, 0x2800, if how.sharp { 0x2600 } else { 0x2601 })
+    let edge = if how.repeat { 0x2901 } else { 0x812F }
+    Gl.tex_param(TEXTURE, 0x2802, edge)
+    Gl.tex_param(TEXTURE, 0x2803, edge)
+    g.start_3d()
+    let slant = std.f32.min(how.slant, g.stage.slant)
+    if slant > 1.0 && !how.sharp { Gl.tex_param(TEXTURE, 0x84FE, slant.to_i32()) }
+    let t = Texture { id, w: w.to_f32(), h: h.to_f32() }
+    Image { t, q0: 0, q1: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, ox: 0.0, oy: 0.0, anchor: CORNER }.part(0.0, 0.0, t.w, t.h)
+}
+
+/// Which part of a picture you do not see through, when its alpha is this many times as large.
+fn opaque(pixels: Vec<u8>, k: f32) -> f32 {
+    let n: u64 = 0
+    for i in 0..pixels.len() / 4 { if pixels[i * 4 + 3].to_f32() * k >= 127.5 { n += 1 } }
+    n.to_f32() / (pixels.len() / 4).to_f32()
+}
+/// A picture of half the size.
+fn halved(p: Vec<u8>, w: u32, h: u32) -> Vec<u8> {
+    let (a, b) = (std.num.max(w / 2, 1), std.num.max(h / 2, 1))
+    let to: Vec<u8> = Vec.with_capacity(a.to_u64() * b.to_u64() * 4)
+    for y in 0..b { for x in 0..a {
+        let (x0, x1) = ((x * 2).to_u64(), std.num.min(x * 2 + 1, w - 1).to_u64())
+        let (y0, y1) = ((y * 2).to_u64() * w.to_u64(), std.num.min(y * 2 + 1, h - 1).to_u64() * w.to_u64())
+        for k in 0..4u64 { to.push(((p[(y0 + x0) * 4 + k].to_u32() + p[(y0 + x1) * 4 + k].to_u32() + p[(y1 + x0) * 4 + k].to_u32() + p[(y1 + x1) * 4 + k].to_u32() + 2) / 4).to_u8()) }
+    } }
+    to
+}
+/// Make a small copy of leaves cover as much as the large one: thin parts would disappear without this.
+fn thicker(p: Vec<u8>, part: f32) -> Vec<u8> {
+    let (low, high) = (1.0f32, 8.0f32)
+    for _ in 0..10u32 {
+        let k = (low + high) * 0.5
+        if opaque(p, k) < part { low = k } else { high = k }
+    }
+    if opaque(p, 1.0) >= part { high = 1.0 }
+    let to: Vec<u8> = Vec.with_capacity(p.len())
+    for i in 0..p.len() / 4 {
+        let a = p[i * 4 + 3].to_f32()
+        // The colour grows together with alpha, so that it stays the same colour.
+        let k = if a > 0.0 { std.f32.min(high, 255.0 / a) } else { 1.0 }
+        for c in 0..4u64 { to.push(std.f32.min(p[i * 4 + c].to_f32() * k + 0.5, 255.0).to_u8()) }
+    }
+    to
+}
+
+test "small copies of leaves stay thick" {
+    let p: Vec<u8> = []
+    let r = Random.new(4)
+    for _ in 0..64 * 64u32 { let on: u8 = if r.chance(0.4) { 255 } else { 0 }; for _ in 0..4u32 { p.push(on) } }
+    let part = opaque(p, 1.0)
+    let small = halved(p, 64, 64)
+    assert small.len() == 32 * 32 * 4 && opaque(halved(small, 32, 32), 1.0) < 0.3
+    let thick = thicker(halved(small, 32, 32), part)
+    assert std.f32.abs(opaque(thick, 1.0) - part) < 0.08
+    for i in 0..thick.len() / 4 { assert thick[i * 4] == thick[i * 4 + 3] }
+    // A picture of one pixel in one direction.
+    assert halved(Vec.filled<u8>(3 * 4, 9), 3, 1).len() == 4
+}

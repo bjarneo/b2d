@@ -103,7 +103,7 @@ pub struct Mesh { priv at: u32 }
 
 /// What b2d knows of a mesh.
 @derive(Copy)
-struct Held3 { points: u32, order: u32, first: u64, n: u32, kind: u32, bones: bool, box: Box3, look: Look }
+struct Held3 { points: u32, order: u32, first: u64, n: u32, kind: u32, bones: bool, ends: bool, box: Box3, look: Look, far: Far }
 
 /// One copy of a mesh for the graphics card: its matrix row by row, its colour, how it looks, and its part of a texture.
 @repr(C) @derive(Copy)
@@ -138,6 +138,8 @@ struct Order {
     /// It is in the picture.
     seen: bool
 }
+/// The things that you see through.
+const THROUGH: u32 = 24
 /// What one draw shows: copies that lie side by side.
 @derive(Copy)
 struct Bunch { state: u32, image: u32, mesh: u32, first: u32, n: u32, far: f32 }
@@ -169,6 +171,10 @@ struct Stage {
     own: Option<Canvas>
     vao: u32
     vao_bones: u32
+    /// The mesh of `sprites`.
+    square: Option<Mesh>
+    /// How clean the chip can keep a texture that you look along.
+    slant: f32
     turn: u64
     scenes: [u32; 8]
     copies: [u32; 8]
@@ -200,7 +206,7 @@ struct Stage {
 
 fn Stage.new() -> Stage {
     Stage {
-        ready: false, open: false, deep: false, clean: false, window: 0, own: .None, vao: 0, vao_bones: 0, turn: 0, scenes: [0; 8], copies: [0; 8], meshes: [], programs: [], depths: []
+        ready: false, open: false, deep: false, clean: false, window: 0, own: .None, vao: 0, vao_bones: 0, square: .None, slant: 1.0, turn: 0, scenes: [0; 8], copies: [0; 8], meshes: [], programs: [], depths: []
         camera: Camera3 {}, to_screen: Mat4.none(), sight: Sight { walls: [0.0; 24] }, sun: Sun {}, fog: .None, lamps: [], orders: [], records: [], sorted: [], bunches: []
         now_program: 0, now_state: 0, now_image: 0, now_mesh: 0, drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
     }
@@ -248,6 +254,7 @@ fn Game.start_3d(mut g: Game) needs { Host } {
         if bones { g.stage.vao_bones = vao } else { g.stage.vao = vao }
     }
     Gl.bind_vao(g.s.vao)
+    g.stage.slant = Shim.slant()
     for i in 0..TURNS {
         Gl.new_buffers(1, mut g.stage.scenes[i])
         Gl.new_buffers(1, mut g.stage.copies[i])
@@ -264,7 +271,7 @@ fn Game.keep_mesh(mut g: Game, s: Shape3, pulls: [Pull], look: Look) -> Mesh nee
     let order: u32 = 0
     Gl.new_buffers(1, mut points)
     Gl.new_buffers(1, mut order)
-    g.stage.meshes.push(Held3 { points, order, first: 0, n: 0, kind: 0x1403, bones: pulls.len() > 0, box: Box3 {}, look })
+    g.stage.meshes.push(Held3 { points, order, first: 0, n: 0, kind: 0x1403, bones: pulls.len() > 0, ends: false, box: Box3 {}, look, far: Far {} })
     let m = Mesh { at: (g.stage.meshes.len() - 1).to_u32() }
     g.fill_mesh(m, s, pulls, STATIC_DRAW)
     m
@@ -284,7 +291,8 @@ pub fn Game.change_mesh(mut g: Game, m: Mesh, s: Shape3) needs { Host } { g.fill
 /// Give the memory of a mesh back. After that, it draws nothing.
 pub fn Game.free_mesh(mut g: Game, m: Mesh) needs { Host } {
     let h = g.stage.meshes[m.at.to_u64()]
-    if h.points != 0 { Gl.delete_buffers(2, [h.points, h.order]) }
+    if h.points == 0 { return }
+    Gl.delete_buffers(2, [h.points, h.order])
     g.stage.meshes[m.at.to_u64()] = Held3 { points: 0, order: 0, n: 0, ..h }
 }
 /// The box around a mesh.
@@ -357,19 +365,45 @@ fn Image.part3(i: Image) -> (u32, u32) {
 }
 
 /// Draw a mesh at a place, as it looks since `make_mesh`.
-pub fn Game.mesh(mut g: Game, m: Mesh, p: Place3) { g.mesh_as(m, p, g.stage.meshes[m.at.to_u64()].look) }
+pub fn Game.mesh(mut g: Game, m: Mesh, p: Place3) {
+    assert g.stage.open
+    g.stage.put(m.at, p, g.stage.meshes[m.at.to_u64()].look, false)
+}
 /// Draw a mesh at a place with another look.
 pub fn Game.mesh_as(mut g: Game, m: Mesh, p: Place3, look: Look) {
     assert g.stage.open
-    let h = g.stage.meshes[m.at.to_u64()]
+    g.stage.put(m.at, p, look, true)
+}
+
+/// Whether something in this box matters for the scene.
+fn Stage.sees(s: Stage, box: Box3) -> bool { s.sight.has(box) }
+/// Put one copy of a mesh into the scene, unless nobody sees it. With `own`, a simpler mesh for far away gets this look too.
+fn Stage.put(mut s: Stage, m: u32, p: Place3, look: Look, own: bool) {
+    let mesh = m
+    let h = s.meshes[m.to_u64()]
     let to = p.matrix()
     let box = h.box.moved(to)
-    let seen = g.stage.sight.has(box)
-    if h.n == 0 || !seen { return }
-    g.stage.records.push(look.record(to, p.tint))
-    let far = if look.cover is .Solid | .Holes { std.f32.max(box.middle.far(g.stage.camera.eye) - box.reach(), 0.0) } else { box.middle.far(g.stage.camera.eye) }
+    let seen = s.sees(box)
+    if !seen { return }
+    let far = box.middle.far(s.camera.eye)
+    let l = look
+    if h.ends {
+        let .Some(other) = s.mesh_at(m, far) else { return }
+        if other != m {
+            mesh = other
+            if !own { l = s.meshes[other.to_u64()].look }
+        }
+    }
+    let first = s.records.len().to_u32()
+    s.records.push(l.record(to, p.tint))
+    s.wait(mesh, l, first, 1, far, box.reach(), seen)
+}
+/// Let copies wait for `end_3d`. Their middle is `far` away, and none of them reaches farther from it than `reach`.
+fn Stage.wait(mut s: Stage, mesh: u32, look: Look, first: u32, n: u32, far: f32, reach: f32, seen: bool) {
+    let state = look.state()
     let image = match look.image { .Some(i) => i.t.id, .None => 0u32 }
-    g.stage.orders.push(Order { state: look.state(), image, mesh: m.at, first: (g.stage.records.len() - 1).to_u32(), n: 1, far, seen })
+    // Solid things count from their near side.
+    s.orders.push(Order { state, image, mesh, first, n, far: if state & THROUGH == 0 { std.f32.max(far - reach, 0.0) } else { far }, seen })
 }
 
 /// Which of two orders comes first when all copies that look the same must lie side by side.
@@ -379,7 +413,6 @@ fn Order.before(a: Order, b: Order) -> Ordering {
     if a.mesh != b.mesh { return if a.mesh < b.mesh { .Less } else { .Greater } }
     a.far.cmp(b.far)
 }
-const THROUGH: u32 = 24
 /// Bring the scene into the order for the graphics card: solid things from near to far, because near things hide far ones.
 /// Then everything that you see through, from far to near.
 fn Stage.sort(mut s: Stage) {
@@ -593,7 +626,7 @@ fn Game.draw_bunch(mut g: Game, b: Bunch, scene: u32) needs { Host } {
     let h = g.stage.meshes[b.mesh.to_u64()]
     let state = b.state | scene | (if h.bones { WITH_BONES } else { 0 })
     let id = g.program_3d(state)
-    if id == 0 { return }
+    if id == 0 || h.n == 0 { return }
     if id != g.stage.now_program {
         g.stage.now_program = id
         Gl.use_program(id)

@@ -133,6 +133,7 @@ pub shareable extern service Shim {
     fn light_value(full: u32, i: i32, x: f32, y: f32, z: f32, w: f32) = "b2d_light_value"
     fn mesh_put(buffer: u32, points: [Vertex], pulls: [Pull], usage: u32) = "b2d_mesh_put"
     fn mesh_order(buffer: u32, order: [u32], points: u64, usage: u32) -> u32 = "b2d_mesh_order"
+    fn slant() -> f32 = "b2d_slant"
     fn say(text: [u8]) = "b2d_say"
     fn check() -> bool = "b2d_check"
     fn check_start() = "b2d_check_start"

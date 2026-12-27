@@ -57,6 +57,14 @@ unsigned b2d_mesh_order(unsigned buffer, const unsigned *order, unsigned long n,
 	return 0x1403;
 }
 
+/* How clean the chip can keep a texture that you look along: 1 is not at all. */
+extern void glGetFloatv(GLenum, float *);
+float b2d_slant(void) {
+	float most = 1;
+	if (SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic")) glGetFloatv(0x84FF, &most);
+	return most;
+}
+
 /* A message for the person who makes the game. */
 void b2d_say(const char *text, unsigned long n) { SDL_Log("b2d: %.*s", (int)n, text); }
 

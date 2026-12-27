@@ -165,6 +165,91 @@ fn changes() needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
     say("changes: ok")
 }
 
+/// A texture of 4 by 4 pixels: its left half is red and its right half is green. With `holes`, the lower half is empty.
+fn stripes(mut g: b2d.Game, how: b2d.Coat, holes: bool) -> b2d.Image needs { b2d.Host } {
+    let p: Vec<u8> = []
+    for y in 0..4u32 { for x in 0..4u32 {
+        let c = b2d.hex(if x < 2 { RED } else { GREEN })
+        for v in [c.r, c.g, c.b, if holes && y > 1 { 0.0 } else { 1.0 }] { p.push((v * 255.0 + 0.5).to_u8()) }
+    } }
+    g.make_texture(4, 4, move p, how)
+}
+
+/// Where a point at the depth of the target is on a window of 640 by 360.
+fn pixel(x: f32, y: f32) -> (f32, f32) { (320.0 + x * 36.0, 180.0 - y * 36.0) }
+/// Textures, many copies, pictures that look at the camera, and things that you see through.
+fn many() needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let g = b2d.open(b2d.Setup { title: "Space", width: 640, height: 360, background: b2d.hex(BACK), depth: true })?
+    defer g.close()
+    while g.next() && g.time() < 0.3 {}
+    let shine = b2d.Look { glow: 1.0 }
+    let again = stripes(mut g, b2d.Coat { sharp: true }, false)
+    let ends = stripes(mut g, b2d.Coat { sharp: true, repeat: false }, false)
+    let leaves = stripes(mut g, b2d.Coat { sharp: true, holes: true }, true)
+    // A square of 2 by 2 units that shows its texture two times in each direction.
+    let two = b2d.Shape3 {}
+    for (x, y) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] { let _ = two.point(b2d.corner(b2d.v3(x, y, 0.0), b2d.v3(0.0, 0.0, 1.0), x + 1.0, 1.0 - y, 0xFFFFFFFF)) }
+    two.face(0, 1, 2)
+    two.face(0, 2, 3)
+    let a = g.make_mesh(two, b2d.Look { image: .Some(again), ..shine })
+    let b = g.make_mesh(two, b2d.Look { image: .Some(ends), ..shine })
+    let c = g.make_mesh(two, b2d.Look { image: .Some(leaves), cover: .Holes, ..shine })
+    // Only a part of an image, and a 2D image: the right half is green.
+    let d = g.make_mesh(b2d.Shape3.plane(2.0, 2.0, 1), b2d.Look { image: .Some(again.part(2.0, 0.0, 2.0, 4.0)), ..shine })
+    let veil = g.make_mesh(b2d.Shape3.box(2.0, 2.0, 0.1), b2d.Look { color: b2d.Color { r: 0.0, g: 0.0, b: 1.0, a: 0.5 }, cover: .Clear, ..shine })
+    let light = g.make_mesh(b2d.Shape3.box(2.0, 2.0, 0.1), b2d.Look { color: b2d.hex(0x202020), cover: .Add, ..shine })
+    let box = g.make_mesh(b2d.Shape3.box(0.5, 0.5, 0.5), plain(RED))
+    let small = g.make_mesh(b2d.Shape3.box(0.5, 0.5, 0.5), plain(GREEN))
+    g.far(box, b2d.Far { mesh: .Some(small), from: 18.0, end: 60.0 })
+    let places: Vec<b2d.Place3> = []
+    for i in 0..400u32 { places.push(b2d.Place3 { at: b2d.v3((i % 20).to_f32() * 10.0 - 100.0, -4.0, (i / 20).to_f32() * -10.0), tint: 0xFFFFFFFF }) }
+    let boxes = g.make_copies(box, places)
+    assert boxes.len() == 400
+    for frame in 0..3u32 {
+        let _ = g.next()
+        g.begin_3d(straight())
+        g.mesh(a, b2d.Place3 { at: b2d.v3(-7.0, 3.0, 0.0) })
+        g.mesh(b, b2d.Place3 { at: b2d.v3(-4.0, 3.0, 0.0) })
+        g.mesh(c, b2d.Place3 { at: b2d.v3(-1.0, 3.0, 0.0) })
+        g.mesh(d, b2d.Place3 { at: b2d.v3(2.0, 3.0, 0.0), turn: b2d.Turn.angles(0.0, std.f32.PI * 0.5, 0.0) })
+        // From near to far in the code. b2d draws the far one first.
+        g.mesh(veil, b2d.Place3 { at: b2d.v3(5.0, 3.0, 1.0), size: 0.5, tint: b2d.hex(0xFFFFFF).bits() })
+        g.mesh(a, b2d.Place3 { at: b2d.v3(5.0, 3.0, 0.0), tint: b2d.hex(0xFF0000).bits() })
+        g.mesh(light, b2d.Place3 { at: b2d.v3(-7.0, 0.0, 0.0) })
+        g.sprites(b2d.Look { image: .Some(ends.anchored(0.5, 1.0)), ..shine }, .Camera, [b2d.Spot3 { at: b2d.v3(-4.0, -1.0, 0.0), size: 2.0 }, b2d.Spot3 { at: b2d.v3(-1.0, 0.0, 0.0), size: 2.0, angle: std.f32.PI }])
+        g.sprites(b2d.Look { color: b2d.Color { r: 1.0, g: 1.0, b: 1.0, a: 0.5 }, cover: .Clear, ..shine }, .Upright, [b2d.Spot3 { at: b2d.v3(3.0, 0.0, 1.0), size: 1.0, tint: b2d.hex(0x0000FF).bits() }, b2d.Spot3 { at: b2d.v3(3.0, 0.0, 0.0), size: 2.0, tint: b2d.hex(0xFF0000).bits() }])
+        g.copies(boxes)
+        g.end_3d()
+        if frame < 2 { continue }
+        let s = look(mut g, "many")?
+        for (x, y, c, what) in [
+            (-7.75f32, 3.5f32, RED, "a texture that repeats"), (-7.25, 3.5, GREEN, "its right half"), (-6.75, 2.5, RED, "it repeats"), (-6.25, 2.5, GREEN, "its last part")
+            (-4.75, 3.5, RED, "a texture that ends"), (-4.25, 3.5, GREEN, "its right half"), (-3.75, 3.5, GREEN, "its edge goes on"), (-3.25, 2.5, GREEN, "and on")
+            (-1.75, 3.75, RED, "leaves"), (-1.75, 3.25, BACK, "a hole"), (-0.25, 2.75, GREEN, "leaves again")
+            (1.25, 3.0, GREEN, "a part of a texture"), (2.75, 3.0, GREEN, "all of the part"), (-7.0, 0.0, 0xA0A8B0, "light on light"), (-7.0, 1.2, BACK, "beside the light")
+            (-4.5, 0.5, RED, "a picture"), (-3.5, 0.5, GREEN, "its right half"), (-4.5, -0.9, RED, "it stands on its place"), (-4.5, -1.1, BACK, "nothing below it")
+            (-1.5, -0.5, GREEN, "a turned picture"), (-0.5, -0.5, RED, "its other half"), (-0.5, -1.9, RED, "it hangs"), (2.4, 0.0, 0xC04448, "half red")
+        ] {
+            let (px, py) = pixel(x, y)
+            s.check(px, py, b2d.hex(c), "many: ${what}")
+        }
+        // Red over the background, then blue over it: the near one comes last.
+        let (px, py) = pixel(3.0, 0.0)
+        s.check(px, py, b2d.Color { r: 0.5 * 0.5 + 0.25 * 0.502, g: 0.25 * 0.533, b: 0.25 * 0.565 + 0.5, a: 1.0 }, "many: far before near")
+        let (vx, vy) = pixel(5.2, 3.4)
+        s.check(vx, vy, b2d.Color { r: 0.439, g: 0.0, b: 0.5, a: 1.0 }, "many: a veil over red")
+        // The boxes on the ground: red ones, then simpler green ones, then nothing.
+        s.check(320.0, 180.0 + 144.0, b2d.hex(RED), "many: a copy")
+        s.check(320.0, 180.0 + 360.0 / 20.0 * 4.0, b2d.hex(GREEN), "many: a copy from far away")
+        s.check(320.0, 180.0 + 360.0 / 70.0 * 4.0, b2d.hex(BACK), "many: too far away")
+    }
+    let _ = g.next()
+    let n = g.stats()
+    // All copies of the box are one draw, and those of the simpler box are another one.
+    assert n.draws_3d == 10 && n.triangles < 1500
+    say("many: ok")
+}
+
 pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
     provide { b2d.Host } {
         window("deep", b2d.Setup { width: 640, height: 360, depth: true })?
@@ -177,6 +262,7 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
         beside("deep", b2d.Setup { depth: true })?
         beside("plain", b2d.Setup {})?
         changes()?
+        many()?
     }
     say("space ok")
 }

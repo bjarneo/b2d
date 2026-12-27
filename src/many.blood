@@ -1,0 +1,220 @@
+/// Many things with few orders to the graphics card: copies of a mesh, and pictures that look at the camera.
+namespace b2d
+
+/// What b2d shows instead of a mesh that is far away.
+@derive(Copy)
+pub struct Far {
+    /// A mesh with fewer triangles, or none.
+    mesh: Option<Mesh> = .None
+    /// It takes the place of the mesh from this distance on.
+    from: f32 = 60.0
+    /// Nothing is there from this distance on. 0 is no limit.
+    end: f32 = 0.0
+}
+/// Tell b2d what to show when a mesh is far away. The simpler mesh can have a simpler one again.
+/// Do this before `make_copies`.
+pub fn Game.far(mut g: Game, m: Mesh, how: Far) {
+    let i = m.at.to_u64()
+    // Two meshes that point at each other would never end.
+    let next = how.mesh
+    for _ in 0..16u32 { if next is .Some(n) { assert n != m; next = g.stage.meshes[n.at.to_u64()].far.mesh } }
+    g.stage.meshes[i].far = how
+    g.stage.meshes[i].ends = how.mesh.is_some() || how.end > 0.0
+}
+/// The mesh to show at a distance, or none.
+fn Stage.mesh_at(s: Stage, m: u32, far: f32) -> Option<u32> {
+    let now = m
+    while s.meshes[now.to_u64()].ends {
+        let f = s.meshes[now.to_u64()].far
+        if f.end > 0.0 && far >= f.end { return .None }
+        let .Some(next) = f.mesh else { break }
+        if far < f.from { break }
+        now = next.at
+    }
+    .Some(now)
+}
+
+/// Draw a mesh at many places, all in one order to the graphics card. For things that stay where they are, `make_copies` costs less.
+pub fn Game.meshes(mut g: Game, m: Mesh, places: [Place3]) {
+    assert g.stage.open
+    let look = g.stage.meshes[m.at.to_u64()].look
+    for p in places { g.stage.put(m.at, p, look, false) }
+}
+
+/// Copies of a mesh that stay where they are, such as trees. Put them into a `Copies` once, and draw all of them with `g.copies`.
+pub struct Copies { priv groups: Vec<Flock>, priv forms: Vec<Form>, priv n: u64 }
+/// Copies that are near each other: b2d skips them together when they are not in the picture.
+@derive(Copy)
+struct Flock { box: Box3, first: u32, n: u32 }
+/// How all copies look from near, or with one of the simpler meshes.
+struct Form { mesh: u32, look: Look, records: Vec<Record> }
+const FLOCK: u64 = 24
+
+/// Get many copies of a mesh ready.
+pub fn Game.make_copies(g: Game, m: Mesh, places: [Place3]) -> Copies {
+    let all: Vec<Place3> = []
+    for p in places { all.push(p) }
+    let groups: Vec<Flock> = []
+    let box = g.stage.meshes[m.at.to_u64()].box
+    gather(mut all, 0, all.len(), box, mut groups)
+    let forms: Vec<Form> = []
+    let next: Option<Mesh> = .Some(m)
+    while next is .Some(now) {
+        let h = g.stage.meshes[now.at.to_u64()]
+        let records: Vec<Record> = Vec.with_capacity(all.len())
+        for p in all { records.push(h.look.record(p.matrix(), p.tint)) }
+        forms.push(Form { mesh: now.at, look: h.look, records: move records })
+        next = h.far.mesh
+    }
+    Copies { groups: move groups, forms: move forms, n: places.len() }
+}
+/// Cut a part of a list of places in two on its longer side, until few are left that lie near each other.
+fn gather(mut all: Vec<Place3>, from: u64, end: u64, box: Box3, mut to: Vec<Flock>) {
+    if from >= end { return }
+    let (low, high) = (all[from].at, all[from].at)
+    for i in from..end {
+        let p = all[i].at
+        low = v3(std.f32.min(low.x, p.x), std.f32.min(low.y, p.y), std.f32.min(low.z, p.z))
+        high = v3(std.f32.max(high.x, p.x), std.f32.max(high.y, p.y), std.f32.max(high.z, p.z))
+    }
+    if end - from <= FLOCK {
+        let around = box.moved(all[from].matrix())
+        for i in from..end { around = around.with(box.moved(all[i].matrix())) }
+        to.push(Flock { box: around, first: from.to_u32(), n: (end - from).to_u32() })
+        return
+    }
+    let size = high.sub(low)
+    let part = all.slice_mut(from, end)
+    if size.x >= size.z && size.x >= size.y { part.sort_by { a, b => a.at.x.cmp(b.at.x) } } else if size.z >= size.y { part.sort_by { a, b => a.at.z.cmp(b.at.z) } } else { part.sort_by { a, b => a.at.y.cmp(b.at.y) } }
+    // Full groups in the first half.
+    let half = from + ((end - from) / FLOCK + 1) / 2 * FLOCK
+    gather(mut all, from, half, box, mut to)
+    gather(mut all, half, end, box, mut to)
+}
+/// How many copies there are.
+pub fn Copies.len(c: Copies) -> u64 { c.n }
+
+/// Draw all copies that are in the picture.
+pub fn Game.copies(mut g: Game, c: Copies) {
+    assert g.stage.open
+    for f in c.groups {
+        let seen = g.stage.sees(f.box)
+        if !seen { continue }
+        let eye = g.stage.camera.eye
+        let (middle, reach) = (f.box.middle.far(eye), f.box.reach())
+        let near = g.stage.mesh_at(c.forms[0].mesh, std.f32.max(middle - reach, 0.0))
+        // Most groups look the same from their near side to their far side.
+        let same = near == g.stage.mesh_at(c.forms[0].mesh, middle + reach)
+        if same && near is .None { continue }
+        for k in 0..c.forms.len() {
+            let mesh = c.forms[k].mesh
+            if same && near != .Some(mesh) { continue }
+            let first = g.stage.records.len().to_u32()
+            for i in f.first.to_u64()..(f.first + f.n).to_u64() {
+                let r = c.forms[k].records[i]
+                if same || g.stage.mesh_at(c.forms[0].mesh, v3(r.xw, r.yw, r.zw).far(eye)) == .Some(mesh) { g.stage.records.push(r) }
+            }
+            let n = g.stage.records.len().to_u32() - first
+            if n > 0 { g.stage.wait(mesh, c.forms[k].look, first, n, middle, reach, seen) }
+        }
+    }
+}
+
+/// A picture in the world that always looks at the camera.
+@derive(Copy)
+pub struct Spot3 {
+    /// Where the anchor of the image goes: `image.anchored(0.5, 1.0)` stands on this point.
+    at: V3
+    /// Its height. The width follows from the image.
+    size: f32 = 1.0
+    /// Clockwise, in radians.
+    angle: f32 = 0.0
+    tint: u32 = 0xFFFFFFFF
+}
+/// How to show pictures that look at the camera.
+@derive(Copy, Eq)
+pub enum Facing {
+    /// Always the front, from each side and from above: snow, sparks, smoke.
+    Camera
+    /// It turns to the camera, but it stays upright: far trees, people at the edge of the road.
+    Upright
+}
+
+/// Draw many pictures that look at the camera, all in one order to the graphics card. `look` needs an image.
+/// Without `Solid` and `Holes`, the far ones come first.
+pub fn Game.sprites(mut g: Game, look: Look, how: Facing, spots: [Spot3]) needs { Host } {
+    assert g.stage.open
+    if spots.len() == 0 { return }
+    let mesh = g.square()
+    let c = g.stage.camera
+    let q = Turn.facing(c.eye.sub(c.target), c.up)
+    let (right, top, back) = (q.apply(V3 { x: 1.0 }), q.apply(UP), q.apply(V3 { z: 1.0 }))
+    if how is .Upright {
+        top = UP
+        right = UP.cross(back).unit()
+        back = right.cross(UP)
+    }
+    let (wide, ox, oy) = match look.image { .Some(i) => (i.w / i.h, i.ox / i.h, i.oy / i.h), .None => (1.0f32, 0.5f32, 0.5f32) }
+    let first = g.stage.records.len().to_u32()
+    let plain = look.record(Mat4.none(), WHITE)
+    let color = pack(look.color)
+    let (low, high) = (1.0e30f32, 0.0f32)
+    // How far an edge can be from the place.
+    let reach = std.f32.max(ox, wide - ox) + std.f32.max(oy, 1.0 - oy)
+    for p in spots {
+        if !g.stage.sight.has_ball(p.at, p.size * reach) { continue }
+        let (x, y) = (right, top)
+        if p.angle != 0.0 {
+            let (s, k) = sin_cos(p.angle)
+            x = right.mul(k).plus(top, -s)
+            y = top.mul(k).plus(right, s)
+        }
+        x = x.mul(p.size * wide)
+        y = y.mul(p.size)
+        // The mesh goes from 0 to 1, and the anchor goes to the place.
+        let at = p.at.plus(x, -ox / wide).plus(y, oy - 1.0)
+        let far = p.at.sub(c.eye).dot(back) * -1.0
+        low = std.f32.min(low, far)
+        high = std.f32.max(high, far)
+        g.stage.records.push(Record { xx: x.x, xy: y.x, xz: back.x, xw: at.x, yx: x.y, yy: y.y, yz: back.y, yw: at.y, zx: x.z, zy: y.z, zz: back.z, zw: at.z, color: if p.tint == WHITE { color } else { tinted(color, p.tint) }, ..plain })
+    }
+    let n = g.stage.records.len().to_u32() - first
+    if n == 0 { return }
+    if look.cover is .Clear && n > 1 {
+        let eye = c.eye
+        let some = g.stage.records.slice_mut(first.to_u64(), (first + n).to_u64())
+        some.sort_by { a, b => v3(a.xw, a.yw, a.zw).sub(eye).dot(back).cmp(v3(b.xw, b.yw, b.zw).sub(eye).dot(back)) }
+    }
+    g.stage.wait(mesh.at, Look { both_sides: false, ..look }, first, n, (low + high) * 0.5, (high - low) * 0.5, true)
+}
+/// The mesh of a picture: a square from 0 to 1. Its light is that of the ground below it.
+fn Game.square(mut g: Game) -> Mesh needs { Host } {
+    if g.stage.square is .Some(m) { return m }
+    let s = Shape3 {}
+    for (x, y) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] { let _ = s.point(corner(v3(x, y, 0.0), UP, x, 1.0 - y, WHITE)) }
+    s.face(0, 1, 2)
+    s.face(0, 2, 3)
+    let m = g.make_mesh(s, Look {})
+    g.stage.square = .Some(m)
+    m
+}
+
+test "copies in groups" {
+    let r = Random.new(8)
+    let all: Vec<Place3> = []
+    for i in 0..1000u32 { all.push(Place3 { at: v3(r.range(-200.0, 200.0), r.range(0.0, 9.0), r.range(-50.0, 50.0)), tint: i }) }
+    let groups: Vec<Flock> = []
+    gather(mut all, 0, all.len(), Box3 { half: v3(1.0, 2.0, 1.0) }, mut groups)
+    let seen = Vec.filled<bool>(1000, false)
+    let n: u32 = 0
+    for f in groups {
+        assert f.first == n && f.n <= 24 && f.box.half.x < 40.0
+        n += f.n
+        for i in f.first..f.first + f.n {
+            let p = all[i.to_u64()]
+            assert !seen[p.tint.to_u64()] && std.f32.abs(p.at.x - f.box.middle.x) <= f.box.half.x - 0.99
+            seen[p.tint.to_u64()] = true
+        }
+    }
+    assert n == 1000 && groups.len() < 50
+}
