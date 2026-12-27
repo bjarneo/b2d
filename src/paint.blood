@@ -464,8 +464,9 @@ pub fn Game.line(mut g: Game, x0: f32, y0: f32, x1: f32, y1: f32) needs { Host }
     let dy = y1 - y0
     let len = std.f32.sqrt(dx * dx + dy * dy)
     // Half the width, along the line and across it.
-    let ux = if len > 0.0 { dx / len * half } else { half }
-    let uy = if len > 0.0 { dy / len * half } else { 0.0 }
+    let inv = if len > 0.0 { half / len } else { 0.0 }
+    let ux = if len > 0.0 { dx * inv } else { half }
+    let uy = dy * inv
     let ax = dx + ux * 2.0
     let ay = dy + uy * 2.0
     let bx = uy * -2.0

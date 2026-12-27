@@ -186,21 +186,23 @@ fn Game.dye(mut g: Game, c: Color) { g.color = pack(Color { a: c.a * g.menu.soli
 const DRAWN: u32 = 0
 const DRAW: u32 = 1
 const KEEP: u32 = 2
-/// Draw a part that is at rest. `state` is all that changes its look. After `DRAW`, draw it. After `KEEP`, draw it and call `rested`.
+/// Draw a part that is at rest. `tag` is `tag_of(label)`, and `state` is all that changes its look.
+/// Omits `(z.x, z.y)` from the cache key so scrolled, sliding, and repeated widgets share cached quads with a simple `(dx, dy)` shift.
 @overflow(wrap)
-fn Game.at_rest(mut g: Game, p: Part, label: str, state: u64) -> u32 needs { Host } {
-    if p.held || g.s.keeping || g.menu.style.button_image is .Some(_) || g.menu.moves(p.id) { return DRAW }
-    let place = std.hash.mix64(two(p.z.x, p.z.y)) ^ two(p.z.w, p.z.h)
-    let look = std.hash.mix64((place * 0xD6E8FEB86659FD93) ^ state) ^ two(g.menu.solid, g.menu.k)
-    let key = hash_of(label, (look * 0x9E3779B97F4A7C15) ^ (g.menu.looks << 8) ^ (g.flags.to_u64() << 40) ^ (if p.hot { 1 } else { 0 }) ^ (if p.focus { 2 } else { 0 })) | 1
-    if g.write_again(key, label) { return DRAWN }
+fn Game.at_rest(mut g: Game, p: Part, label: str, tag: u64, state: u64) -> u32 needs { Host } {
+    if p.held || g.s.keeping || g.menu.style.button_image is .Some(_) || (g.menu.glides.len() != 0 && g.menu.moves(p.id)) { return DRAW }
+    let size = two(p.z.w, p.z.h)
+    let look = ((size * 0xD6E8FEB86659FD93) ^ state ^ two(g.menu.solid, g.menu.k))
+    let mix = ((look ^ (look >> 32)) * 0x9E3779B97F4A7C15) ^ tag ^ (g.menu.looks << 8) ^ (g.flags.to_u64() << 40) ^ (if p.hot { 1 } else { 0 }) ^ (if p.focus { 2 } else { 0 })
+    let key = (std.hash.mix64(mix) & 0xFFFFFFFFFFFFFFFE) | 1
+    if g.write_again(key, label, p.z.x, p.z.y) { return DRAWN }
     if !g.is_known(key) { return DRAW }
     g.menu.rest = key
     g.start_writing()
     KEEP
 }
 @inline
-fn Game.rested(mut g: Game, how: u32, label: str) needs { Host } { if how == KEEP { g.keep_written(g.menu.rest, label) } }
+fn Game.rested(mut g: Game, how: u32, label: str, z: Zone) needs { Host } { if how == KEEP { g.keep_written(g.menu.rest, label, z.x, z.y) } }
 
 /// Text in one line of a zone, in pixels. What is too long gets smaller, and then it is cut.
 fn Game.words(mut g: Game, s: str, z: Zone, size: f32, align: Align, c: Color) needs { Host } {
@@ -212,8 +214,9 @@ fn Game.words(mut g: Game, s: str, z: Zone, size: f32, align: Align, c: Color) n
 fn Game.words_in(mut g: Game, s: str, z: Zone, f: Font, align: Align) needs { Host } {
     g.font = Font { size: std.f32.max(std.f32.floor(f.size + 0.5), 1.0), ..f }
     let y = std.f32.floor(z.y + (z.h - g.line_height()) * 0.5 + 0.5)
-    let key = g.words_key(s, z.x, y, z.w, match align { .Left => 1, .Center => 2, .Right => 3 })
-    if g.write_again(key, s) { return }
+    let sub_x = (std.f32.floor(z.x * 4.0 + 0.5).to_i32() & 3).to_u64()
+    let key = g.words_key(s, z.w, sub_x, match align { .Left => 1, .Center => 2, .Right => 3 })
+    if g.write_again(key, s, z.x, y) { return }
     let again = g.is_known(key)
     let l = g.fit_line(s, 0, z.w)
     for _ in 0..3u32 {
@@ -229,13 +232,13 @@ fn Game.words_in(mut g: Game, s: str, z: Zone, f: Font, align: Align) needs { Ho
         g.strike(g.font.face, g.font_pixels())
         g.run(s, mut from, l.end, match align { .Left => z.x, .Center => std.f32.floor(z.x + (z.w - l.width) * 0.5), .Right => z.x + z.w - l.width }, y)
     }
-    if again { g.keep_written(key, s) }
+    if again { g.keep_written(key, s, z.x, y) }
 }
 /// As `text_key`, but shorter: menus draw in whole pixels, and nothing moves or turns them.
 @inline @overflow(wrap)
-fn Game.words_key(g: Game, s: str, x: f32, y: f32, width: f32, way: u64) -> u64 {
-    let place = std.hash.mix64(two(x, y)) ^ two(width, g.font.size)
-    hash_of(s, (place * 0xD6E8FEB86659FD93) ^ (g.color.to_u64() | (g.font.face.to_u64() << 40) | (way << 60))) | 1
+fn Game.words_key(g: Game, s: str, width: f32, sub_x: u64, way: u64) -> u64 {
+    let place = two(width, g.font.size) * 0xD6E8FEB86659FD93
+    hash_of(s, (place ^ (place >> 32)) ^ (g.color.to_u64() | (g.font.face.to_u64() << 40) | (sub_x << 56) | (way << 60))) | 1
 }
 /// Draw as much of a line as fits, and three dots.
 fn Game.cut_line(mut g: Game, s: str, x: f32, y: f32, width: f32) needs { Host } {
@@ -451,9 +454,15 @@ pub fn Game.row(mut g: Game, parts: [f32]) needs { Host } {
     let p = g.menu.piles.len() - 1
     if g.menu.piles[p].left != 0 { g.menu.end_row(p) }
     let n = least(parts.len(), 8)
-    for i in 0..n { g.menu.piles[p].parts[i] = if parts[i] > 0.0 { parts[i] } else { 0.001 } }
+    let all: f32 = 0.0
+    for i in 0..n {
+        let w = if parts[i] > 0.0 { parts[i] } else { 0.001 }
+        g.menu.piles[p].parts[i] = w
+        all += w
+    }
     g.menu.piles[p].left = n.to_u32()
     g.menu.piles[p].many = n.to_u32()
+    g.menu.piles[p].inv_all = if all > 0.0 { 1.0 / all } else { 1.0 }
     g.menu.piles[p].row_x = g.menu.piles[p].x
     g.menu.piles[p].row_h = 0.0
 }
@@ -600,17 +609,18 @@ fn tag_of(label: str) -> u64 { hash_of(label, 3) }
 pub fn Game.button(mut g: Game, label: str) -> bool needs { Host } {
     g.menu_ready()
     let z = g.menu.put(g.menu.px(g.menu.style.row))
-    let p = g.menu.knob(z, tag_of(label), 0, false)
+    let tag = tag_of(label)
+    let p = g.menu.knob(z, tag, 0, false)
     if p.seen {
-        let b = g.brush()
-        let rest = g.at_rest(p, label, 1)
+        let rest = g.at_rest(p, label, tag, 1)
         if rest != DRAWN {
+            let b = g.brush()
             let z = g.plate(p, false, false)
             let pad = g.menu.px(12.0)
             g.words(label, Zone { x: z.x + pad, w: z.w - pad * 2.0, ..z }, g.menu.px(g.menu.style.text), .Center, g.menu.style.ink)
-            g.rested(rest, label)
+            g.rested(rest, label, p.z)
+            g.brush_back(b)
         }
-        g.brush_back(b)
     }
     p.hit
 }
@@ -618,16 +628,15 @@ pub fn Game.button(mut g: Game, label: str) -> bool needs { Host } {
 pub fn Game.button_with(mut g: Game, label: str, i: Item) -> bool needs { Host } {
     g.menu_ready()
     let z = g.menu.put(g.menu.px(if i.height > 0.0 { i.height } else { g.menu.style.row }))
-    let p = g.menu.knob(z, tag_of(label), if i.main { IS_MAIN } else { 0 }, i.off)
+    let tag = tag_of(label)
+    let p = g.menu.knob(z, tag, if i.main { IS_MAIN } else { 0 }, i.off)
     if !p.seen { return p.hit }
-    let b = g.brush()
     let rest = if i.picture is .Some(_) { DRAW } else {
-        g.at_rest(p, label, hash_of(i.note, 2) ^ (if i.main { 1 } else { 0 }) ^ (if i.on { 2 } else { 0 }) ^ (if i.off { 4 } else { 0 }) ^ (match i.align { .Left => 8, .Center => 16, .Right => 24 }))
+        let note_h = if i.note.len() > 0 { hash_of(i.note, 2) } else { 0x5A5A5A5A }
+        g.at_rest(p, label, tag, note_h ^ (if i.main { 1 } else { 0 }) ^ (if i.on { 2 } else { 0 }) ^ (if i.off { 4 } else { 0 }) ^ (match i.align { .Left => 8, .Center => 16, .Right => 24 }))
     }
-    if rest == DRAWN {
-        g.brush_back(b)
-        return p.hit
-    }
+    if rest == DRAWN { return p.hit }
+    let b = g.brush()
     let solid = g.menu.solid
     if i.off { g.menu.solid *= 0.42 }
     let z = g.plate(p, i.on, i.main)
@@ -649,7 +658,7 @@ pub fn Game.button_with(mut g: Game, label: str, i: Item) -> bool needs { Host }
     }
     g.words(label, in, g.menu.px(g.menu.style.text), i.align, ink)
     g.menu.solid = solid
-    g.rested(rest, label)
+    g.rested(rest, label, p.z)
     g.brush_back(b)
     p.hit
 }
@@ -667,19 +676,17 @@ fn Game.with_label(mut g: Game, label: str, z: Zone) -> Zone needs { Host } {
 pub fn Game.toggle(mut g: Game, label: str, mut on: bool) -> bool needs { Host } {
     g.menu_ready()
     let z = g.menu.put(g.menu.px(g.menu.style.row))
-    let p = g.menu.knob(z, tag_of(label), 0, false)
+    let tag = tag_of(label)
+    let p = g.menu.knob(z, tag, 0, false)
     let own = p.id ^ (1 << 60)
     if p.hit {
         g.menu.start(own, if on { 1.0 } else { 0.0 })
         on = !on
     }
     if p.seen {
+        let rest = g.at_rest(p, label, tag, if on { 3 } else { 4 })
+        if rest == DRAWN { return p.hit }
         let b = g.brush()
-        let rest = g.at_rest(p, label, if on { 3 } else { 4 })
-        if rest == DRAWN {
-            g.brush_back(b)
-            return p.hit
-        }
         let z = g.plate(p, false, false)
         let to = if on { 1.0 } else { 0.0 }
         let at = g.menu.glide(own, to, 18.0)
@@ -694,7 +701,7 @@ pub fn Game.toggle(mut g: Game, label: str, mut on: bool) -> bool needs { Host }
         g.dye(g.menu.style.ink.with_alpha(0.75).mix(g.menu.style.on_accent, at))
         let r = high * 0.5 - g.menu.px(4.0)
         g.circle(x + high * 0.5 + (wide - high) * at, y + high * 0.5, r)
-        g.rested(rest, label)
+        g.rested(rest, label, p.z)
         g.brush_back(b)
     }
     p.hit
@@ -718,7 +725,8 @@ fn Range.near(r: Range, v: f32) -> f32 {
 pub fn Game.slider(mut g: Game, label: str, mut v: f32, r: Range) -> bool needs { Host } {
     g.menu_ready()
     let z = g.menu.put(g.menu.px(g.menu.style.row))
-    let p = g.menu.knob(z, tag_of(label), SIDEWAYS | PULLS, false)
+    let tag = tag_of(label)
+    let p = g.menu.knob(z, tag, SIDEWAYS | PULLS, false)
     let was = v
     let all = r.to - r.from
     let pad = g.menu.px(15.0)
@@ -732,12 +740,10 @@ pub fn Game.slider(mut g: Game, label: str, mut v: f32, r: Range) -> bool needs 
         if v != was { g.menu_heard(HEARD_CHANGE) }
     }
     if p.seen {
+        let unit_h = if r.unit.len() > 0 { hash_of(r.unit, 5) } else { 0xA5A5A5A5 }
+        let rest = g.at_rest(p, label, tag, std.hash.mix64(two(v, r.from)) ^ two(r.to, r.step) ^ unit_h)
+        if rest == DRAWN { return v != was }
         let b = g.brush()
-        let rest = g.at_rest(p, label, std.hash.mix64(two(v, r.from)) ^ two(r.to, r.step) ^ hash_of(r.unit, 5))
-        if rest == DRAWN {
-            g.brush_back(b)
-            return v != was
-        }
         // It does not give way: the hand is on the number.
         let _ = g.plate(Part { held: false, ..p }, false, false)
         if label.len() > 0 { g.words(label, Zone { x: z.x + pad, w: wide - g.menu.px(8.0), ..z }, g.menu.px(g.menu.style.text), .Left, g.menu.style.ink) }
@@ -752,7 +758,7 @@ pub fn Game.slider(mut g: Game, label: str, mut v: f32, r: Range) -> bool needs 
         g.dye(g.menu.style.ink)
         g.circle(x + long * at, y + high * 0.5, g.menu.px(8.0) + g.menu.k * 2.0 * q)
         g.words(number_text(v, r), Zone { x: z.x + z.w - pad - number, w: number, ..z }, g.menu.px(g.menu.style.text * 0.88), .Right, g.menu.style.soft)
-        g.rested(rest, label)
+        g.rested(rest, label, p.z)
         g.brush_back(b)
     }
     v != was
@@ -771,7 +777,8 @@ pub fn Game.choice(mut g: Game, label: str, all: [str], mut at: u64) -> bool nee
     g.menu_ready()
     let z = g.menu.put(g.menu.px(g.menu.style.row))
     let n = all.len()
-    let p = g.menu.knob(z, tag_of(label), SIDEWAYS, n == 0)
+    let tag = tag_of(label)
+    let p = g.menu.knob(z, tag, SIDEWAYS, n == 0)
     if n == 0 { return false }
     let was = at
     if at >= n { at = n - 1 }
@@ -787,12 +794,9 @@ pub fn Game.choice(mut g: Game, label: str, all: [str], mut at: u64) -> bool nee
         if at != was { g.menu_heard(HEARD_CHANGE) }
     }
     if p.seen {
+        let rest = g.at_rest(p, label, tag, hash_of(all[at], 6))
+        if rest == DRAWN { return at != was }
         let b = g.brush()
-        let rest = g.at_rest(p, label, hash_of(all[at], 6))
-        if rest == DRAWN {
-            g.brush_back(b)
-            return at != was
-        }
         let _ = g.plate(p, false, false)
         if label.len() > 0 { g.words(label, Zone { x: z.x + pad, w: wide - g.menu.px(8.0), ..z }, g.menu.px(g.menu.style.text), .Left, g.menu.style.ink) }
         let side = g.menu.px(18.0)
@@ -801,7 +805,7 @@ pub fn Game.choice(mut g: Game, label: str, all: [str], mut at: u64) -> bool nee
         let y = std.f32.floor(z.y + z.h * 0.5)
         g.chevron(in.x + g.menu.px(6.0), y, -1.0)
         g.chevron(in.x + in.w - g.menu.px(6.0), y, 1.0)
-        g.rested(rest, label)
+        g.rested(rest, label, p.z)
         g.brush_back(b)
     }
     at != was
@@ -1143,7 +1147,7 @@ fn Game.thing(mut g: Game, i: Image, tint: Color, count: u32, z: Zone) needs { H
     g.fit_image(i, Zone { x: z.x + e, y: z.y + e, w: z.w - e * 2.0, h: z.w - e * 2.0 })
     if count < 2 { return }
     // The number and its shadow stay together, and nobody writes the number again.
-    let rest = g.at_rest(Part { id: 1, z, seen: true, hot: false, held: false, hit: false, focus: false }, "", count.to_u64() | (7 << 40))
+    let rest = g.at_rest(Part { id: 1, z, seen: true, hot: false, held: false, hit: false, focus: false }, "", 0x70000000000, count.to_u64() | (7 << 40))
     if rest == DRAWN { return }
     let size = std.f32.max(std.f32.floor(z.w * 0.27), 8.0)
     let low = Zone { x: z.x + 2.0, y: z.y + z.h - size * 1.35, w: z.w - size * 0.3 - 2.0, h: size * 1.3 }
@@ -1151,7 +1155,7 @@ fn Game.thing(mut g: Game, i: Image, tint: Color, count: u32, z: Zone) needs { H
     let by = std.f32.max(g.menu.px(1.0), 1.0)
     g.words(n, Zone { x: low.x + by, y: low.y + by, ..low }, size, .Right, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.8 })
     g.words(n, low, size, .Right, Color { r: 1.0, g: 1.0, b: 1.0 })
-    g.rested(rest, "")
+    g.rested(rest, "", z)
 }
 /// The grid is complete.
 pub fn Game.end_cells(mut g: Game) {

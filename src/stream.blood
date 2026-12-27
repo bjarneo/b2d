@@ -144,6 +144,26 @@ fn Stream.put_all(mut s: Stream, all: Vec<One>) needs { Host } {
     }
 }
 
+/// Add quads that are ready, shifted by `(dx, dy)` in screen pixels. None of them may belong to a pair.
+fn Stream.put_all_shifted(mut s: Stream, all: Vec<One>, dx: f32, dy: f32) needs { Host } {
+    if dx == 0.0 && dy == 0.0 {
+        s.put_all(all)
+        return
+    }
+    let at: u64 = 0
+    while at < all.len() {
+        if s.few >= FEW { s.spill() }
+        let n = least(FEW - s.few, all.len() - at)
+        let base = s.few
+        for i in 0..n {
+            let o = all[at + i]
+            s.ones[base + i] = One { x: o.x + dx, y: o.y + dy, ..o }
+        }
+        s.few += n
+        at += n
+    }
+}
+
 /// Add two quads that must lie side by side.
 @inline
 fn Stream.put_pair(mut s: Stream, o: One, rest: One) needs { Host } {

@@ -52,7 +52,9 @@ struct Type {
     pixels: Vec<u8>
     /// Texts that games drew more than once, as quads, by the number of the text and of all that it depends on.
     written: Vec<Written>
-    places: Map<u64, u64>
+    /// Flat power-of-two open-addressed lookup table from `Written.key` (`0` = empty) to index in `written`.
+    place_keys: Vec<u64>
+    place_vals: Vec<u32>
     /// The numbers of the last texts that were new.
     seen: [u64; 1024]
     /// Counts frames, to forget what is not drawn any more.
@@ -62,8 +64,8 @@ struct Type {
 }
 
 const NOWHERE: u64 = 0xFFFFFFFFFFFFFFFF
-/// A text as quads.
-struct Written { key: u64, text: str, frame: u64, ones: Vec<One> }
+/// A text as quads, anchored at screen pixels `(px, py)` so moving or scrolling it reuses the same quads.
+struct Written { key: u64, text: str, frame: u64, px: f32, py: f32, ones: Vec<One> }
 
 const UNKNOWN: f32 = 1000.0
 const NO_LETTER: Letter = Letter { there: 0, index: 0, q0: 0, q1: 0, w: 0.0, h: 0.0, left: 0.0, top: 0.0, advance: 0.0 }
@@ -72,7 +74,35 @@ const SMALL: u32 = 28
 const LARGE: u32 = 256
 
 fn Type.new() -> Type {
-    Type { faces: [], strikes: [], now: 0, t: Texture { id: 0, w: 1.0, h: 1.0 }, x: 1, y: 1, row: 0, size: 0, turns: 0, pixels: [], written: [], places: Map.new(), seen: [0; 1024], frame: 0, pairs: [] }
+    Type {
+        faces: [], strikes: [], now: 0, t: Texture { id: 0, w: 1.0, h: 1.0 }, x: 1, y: 1, row: 0, size: 0, turns: 0, pixels: []
+        written: [], place_keys: Vec.filled<u64>(1024, 0), place_vals: Vec.filled<u32>(1024, 0), seen: [0; 1024], frame: 0, pairs: []
+    }
+}
+@inline
+fn Type.clear_places(mut t: Type) {
+    for i in 0..t.place_keys.len() { t.place_keys[i] = 0 }
+}
+fn Type.put_place(mut t: Type, key: u64, val: u32) {
+    let cap = t.place_keys.len()
+    if (t.written.len() + 1) * 2 >= cap {
+        let next = cap * 2
+        t.place_keys = Vec.filled<u64>(next, 0)
+        t.place_vals = Vec.filled<u32>(next, 0)
+        let mask = next - 1
+        for i in 0..t.written.len() {
+            let wk = t.written[i].key
+            let s = wk & mask
+            while t.place_keys[s] != 0 && t.place_keys[s] != wk { s = (s + 1) & mask }
+            t.place_keys[s] = wk
+            t.place_vals[s] = i.to_u32()
+        }
+    }
+    let mask = t.place_keys.len() - 1
+    let s = key & mask
+    while t.place_keys[s] != 0 && t.place_keys[s] != key { s = (s + 1) & mask }
+    t.place_keys[s] = key
+    t.place_vals[s] = val
 }
 
 /// Load a font: TrueType or OpenType.
@@ -125,7 +155,7 @@ fn Game.make_page(mut g: Game, size: i32) needs { Host } {
     g.type.turns += 1
     g.type.strikes.clear()
     g.type.written.clear()
-    g.type.places.clear()
+    g.type.clear_places()
     g.type.seen = [0; 1024]
     g.type.now = 0
 }
@@ -254,25 +284,49 @@ fn Game.font_pixels(g: Game) -> u32 {
 // Most texts of a game are the same in the next frame: scores, menus, names. b2d keeps the quads of a text that it
 // sees for the second time, and then it only copies them.
 
-/// A number for a text and for all that changes how it looks.
-fn Game.text_key(g: Game, s: str, x: f32, y: f32, width: f32, way: u32) -> u64 {
+/// A number for a text and for all that changes how it looks, plus its screen anchor `(px, py)`.
+/// Omits `(x, y, m.x, m.y)` from the key so moving or scrolling text reuses cached quads by shifting `(dx, dy)`.
+@overflow(wrap)
+fn Game.text_key(mut g: Game, s: str, x: f32, y: f32, width: f32, way: u32) -> (u64, f32, f32) needs { Host } {
     let m = g.m
-    let a = two(x, y) ^ std.hash.mix64(two(m.a, m.b))
-    let b = std.hash.mix64(a) ^ two(m.c, m.d)
-    let c = std.hash.mix64(b) ^ two(m.x, m.y)
-    let d = std.hash.mix64(c) ^ two(g.font.size, width)
-    let e = std.hash.mix64(d) ^ (g.color.to_u64() | (g.flags.to_u64() << 32) | (g.font.face.to_u64() << 40) | (way.to_u64() << 60))
-    hash_of(s, std.hash.mix64(e)) | 1
+    let pixels = g.font_pixels()
+    let k = g.font.size / pixels.to_f32()
+    let flat = m.b == 0.0 && m.c == 0.0 && m.a > 0.0 && m.d > 0.0 && std.f32.abs(m.a * k - 1.0) < 0.02 && std.f32.abs(m.d * k - 1.0) < 0.02
+    let (px, py, sub_x) = if flat {
+        if g.type.faces.len() == 0 { let _ = g.type.add([]) }
+        let ascent = g.type.faces[g.font.face.to_u64()].ascent
+        let rx = m.a * x + m.x
+        let ry = std.f32.floor(m.d * (y + ascent * g.font.size) + m.y + 0.5)
+        if pixels <= SMALL {
+            let qi = std.f32.floor(rx * 4.0 + 0.5).to_i32()
+            ((qi >> 2).to_f32(), ry, (qi & 3).to_u64())
+        } else {
+            (std.f32.floor(rx + 0.5), ry, 0u64)
+        }
+    } else {
+        (m.a * x + m.c * y + m.x, m.b * x + m.d * y + m.y, 0u64)
+    }
+    let h0 = (two(m.a, m.b) * 0xD6E8FEB86659FD93) ^ two(m.c, m.d)
+    let h1 = ((h0 ^ (h0 >> 32)) * 0x9E3779B97F4A7C15) ^ two(g.font.size, width)
+    let meta = g.color.to_u64() | (g.flags.to_u64() << 32) | (g.font.face.to_u64() << 40) | (sub_x << 56) | (way.to_u64() << 60)
+    let seed = ((h1 ^ (h1 >> 32)) * 0xD6E8FEB86659FD93) ^ meta
+    (hash_of(s, seed ^ (seed >> 32)) | 1, px, py)
 }
-/// A number for a text. It reads the text where it is, without a copy.
+/// A number for a text. It reads the text where it is, without a copy, unrolling 8 bytes per step so LLVM folds them into a 64-bit load.
 @overflow(wrap)
 fn hash_of(s: str, seed: u64) -> u64 {
     let n = s.len()
     let h = seed ^ (n * 0x9E3779B97F4A7C15)
     let i: u64 = 0
     while i + 8 <= n {
-        let w: u64 = 0
-        for k in 0..8u64 { w |= s.byte(i + k).to_u64() << (k * 8) }
+        let w = s.byte(i).to_u64()
+            | (s.byte(i + 1).to_u64() << 8)
+            | (s.byte(i + 2).to_u64() << 16)
+            | (s.byte(i + 3).to_u64() << 24)
+            | (s.byte(i + 4).to_u64() << 32)
+            | (s.byte(i + 5).to_u64() << 40)
+            | (s.byte(i + 6).to_u64() << 48)
+            | (s.byte(i + 7).to_u64() << 56)
         h = (h ^ w) * 0xD6E8FEB86659FD93
         h ^= h >> 32
         i += 8
@@ -288,20 +342,27 @@ fn hash_of(s: str, seed: u64) -> u64 {
 }
 @inline fn two(a: f32, b: f32) -> u64 { std.f32.to_bits(a).to_u64() | (std.f32.to_bits(b).to_u64() << 32) }
 
-/// Draw a text that b2d kept. Returns false if there is none.
-fn Game.write_again(mut g: Game, key: u64, s: str) -> bool needs { Host } {
-    let at = g.type.places.get(key) ?? NOWHERE
-    if at == NOWHERE { return false }
+/// Draw a text or widget that b2d kept, shifted to `(px, py)`. Returns false if there is none.
+fn Game.write_again(mut g: Game, key: u64, s: str, px: f32, py: f32) -> bool needs { Host } {
+    let mask = g.type.place_keys.len() - 1
+    let slot = key & mask
+    let at = NOWHERE
+    loop {
+        let k = g.type.place_keys[slot]
+        if k == key { at = g.type.place_vals[slot].to_u64(); break }
+        if k == 0 { return false }
+        slot = (slot + 1) & mask
+    }
     if g.type.written[at].text != s { return false }
     g.type.written[at].frame = g.type.frame
     let n = g.type.written[at].ones.len()
     if n == 0 { return true }
     g.s.pick(g.type.t)
-    let slot = g.s.slot
-    if g.type.written[at].ones[0].kind & 255 != slot {
-        for i in 0..n { g.type.written[at].ones[i].kind = (g.type.written[at].ones[i].kind & 0xFFFFFF00) | slot }
+    let tex_slot = g.s.slot
+    if g.type.written[at].ones[0].kind & 255 != tex_slot {
+        for i in 0..n { g.type.written[at].ones[i].kind = (g.type.written[at].ones[i].kind & 0xFFFFFF00) | tex_slot }
     }
-    g.s.put_all(g.type.written[at].ones)
+    g.s.put_all_shifted(g.type.written[at].ones, px - g.type.written[at].px, py - g.type.written[at].py)
     true
 }
 /// Whether this text was new not long ago.
@@ -322,35 +383,51 @@ fn Game.start_writing(mut g: Game) needs { Host } {
     g.s.keeping = true
 }
 /// Keep them, and draw them.
-fn Game.keep_written(mut g: Game, key: u64, s: str) needs { Host } {
+fn Game.keep_written(mut g: Game, key: u64, s: str, px: f32, py: f32) needs { Host } {
     g.s.spill()
     g.s.keeping = false
     let ones = std.mem.replace(mut g.s.kept, [])
     g.s.put_all(ones)
-    let _ = g.type.places.insert(key, g.type.written.len())
-    g.type.written.push(Written { key, text: s.clone(), frame: g.type.frame, ones: move ones })
+    let idx = g.type.written.len().to_u32()
+    g.type.put_place(key, idx)
+    g.type.written.push(Written { key, text: s.clone(), frame: g.type.frame, px, py, ones: move ones })
 }
-/// Count a frame, and forget the texts that no frame of the last ones had.
+/// Count a frame, and forget the texts that no frame of the last ones had, in-place without reallocating.
 fn Type.next_frame(mut t: Type) {
     t.frame += 1
     if t.frame % 128 != 0 || t.written.len() == 0 { return }
-    let old = std.mem.replace(mut t.written, [])
-    t.places.clear()
-    for w in move old {
-        if w.frame + 64 < t.frame { continue }
-        let _ = t.places.insert(w.key, t.written.len())
-        t.written.push(move w)
+    let stale = false
+    for i in 0..t.written.len() {
+        if t.written[i].frame + 64 < t.frame { stale = true; break }
+    }
+    if !stale { return }
+    let kept: u64 = 0
+    for i in 0..t.written.len() {
+        if t.written[i].frame + 64 >= t.frame {
+            if kept != i { t.written.swap(kept, i) }
+            kept += 1
+        }
+    }
+    t.written.truncate(kept)
+    t.clear_places()
+    let mask = t.place_keys.len() - 1
+    for i in 0..kept {
+        let wk = t.written[i].key
+        let s = wk & mask
+        while t.place_keys[s] != 0 && t.place_keys[s] != wk { s = (s + 1) & mask }
+        t.place_keys[s] = wk
+        t.place_vals[s] = i.to_u32()
     }
 }
 
 /// Draw text. The point is its top left. `\n` starts a new line.
 pub fn Game.text(mut g: Game, s: str, x: f32, y: f32) needs { Host } {
-    let key = g.text_key(s, x, y, 0.0, 0)
-    if g.write_again(key, s) { return }
+    let (key, px, py) = g.text_key(s, x, y, 0.0, 0)
+    if g.write_again(key, s, px, py) { return }
     let again = g.is_known(key)
     if again { g.start_writing() }
     g.text_now(s, x, y)
-    if again { g.keep_written(key, s) }
+    if again { g.keep_written(key, s, px, py) }
 }
 fn Game.text_now(mut g: Game, s: str, x: f32, y: f32) needs { Host } {
     g.strike(g.font.face, g.font_pixels())
@@ -366,12 +443,12 @@ fn Game.text_now(mut g: Game, s: str, x: f32, y: f32) needs { Host } {
 
 /// Draw text in a column of this width. Lines that are too long continue on the next one.
 pub fn Game.text_in(mut g: Game, s: str, x: f32, y: f32, width: f32, align: Align) needs { Host } {
-    let key = g.text_key(s, x, y, width, match align { .Left => 1, .Center => 2, .Right => 3 })
-    if g.write_again(key, s) { return }
+    let (key, px, py) = g.text_key(s, x, y, width, match align { .Left => 1, .Center => 2, .Right => 3 })
+    if g.write_again(key, s, px, py) { return }
     let again = g.is_known(key)
     if again { g.start_writing() }
     g.text_in_now(s, x, y, width, align)
-    if again { g.keep_written(key, s) }
+    if again { g.keep_written(key, s, px, py) }
 }
 fn Game.text_in_now(mut g: Game, s: str, x: f32, y: f32, width: f32, align: Align) needs { Host } {
     let i: u64 = 0
@@ -398,54 +475,83 @@ fn Game.run(mut g: Game, s: str, mut i: u64, end: u64, x: f32, y: f32) needs { H
     // From the pixels of a letter to the game's units.
     let k = size / pixels.to_f32()
     let flat = m.b == 0.0 && m.c == 0.0 && m.a > 0.0 && m.d > 0.0 && std.f32.abs(m.a * k - 1.0) < 0.02 && std.f32.abs(m.d * k - 1.0) < 0.02
-    let small = pixels <= SMALL
     let color = g.color
     let base = y + face.ascent * size
     let pen = x
     let before: u32 = 0
     let last: u32 = 0
+    let turns = g.type.turns
+    let kind = GLYPH | g.s.slot | g.flags
+    if flat {
+        let py = std.f32.floor(m.d * base + m.y + 0.5)
+        let small = pixels <= SMALL
+        while i < end {
+            if s.byte(i) == '\n' { return }
+            let c = character(s, mut i)
+            let raw_px = m.a * pen + m.x
+            let sub: u32 = 0
+            let px: f32 = 0.0
+            if small {
+                let qi = std.f32.floor(raw_px * 4.0 + 0.5).to_i32()
+                px = (qi >> 2).to_f32()
+                sub = (qi & 3).to_u32()
+            } else {
+                px = std.f32.floor(raw_px + 0.5)
+            }
+            let l = g.letter(c, sub)
+            if g.type.turns != turns {
+                turns = g.type.turns
+                g.s.pick(g.type.t)
+                kind = GLYPH | g.s.slot | g.flags
+            }
+            if face.kerned && before != 0 {
+                let more = g.pair(at_face, last, c, before, l.index) * size
+                if more != 0.0 {
+                    pen += more
+                    px += std.f32.floor(m.a * more + 0.5)
+                }
+            }
+            before = l.index
+            last = c
+            if l.w > 0.0 {
+                g.s.put(One { a: l.w, b: 0.0, c: 0.0, d: l.h, x: px + l.left, y: py - l.top, q0: l.q0, q1: l.q1, color, kind })
+            }
+            pen += l.advance * size
+        }
+        return
+    }
+    let a = m.a * k
+    let b = m.b * k
+    let e = m.c * k
+    let f = m.d * k
+    let base_cx = m.c * base + m.x
+    let base_dy = m.d * base + m.y
     while i < end {
         if s.byte(i) == '\n' { return }
         let c = character(s, mut i)
-        let sub: u32 = 0
-        let px = m.a * pen + m.c * base + m.x
-        let py = m.b * pen + m.d * base + m.y
-        if flat {
-            // On whole pixels, or on quarters of one if the letters are small.
-            py = std.f32.floor(py + 0.5)
-            if small {
-                let q = std.f32.floor(px * 4.0 + 0.5)
-                px = std.f32.floor(q * 0.25)
-                sub = (q - px * 4.0).to_u32()
-            } else { px = std.f32.floor(px + 0.5) }
+        let px = m.a * pen + base_cx
+        let py = m.b * pen + base_dy
+        let l = g.letter(c, 0)
+        if g.type.turns != turns {
+            turns = g.type.turns
+            g.s.pick(g.type.t)
+            kind = GLYPH | g.s.slot | g.flags
         }
-        let turns = g.type.turns
-        let l = g.letter(c, sub)
-        if g.type.turns != turns { g.s.pick(g.type.t) }
         if face.kerned && before != 0 {
             let more = g.pair(at_face, last, c, before, l.index) * size
             if more != 0.0 {
                 pen += more
-                px += if flat { std.f32.floor(m.a * more + 0.5) } else { m.a * more }
-                py += if flat { 0.0 } else { m.b * more }
+                px += m.a * more
+                py += m.b * more
             }
         }
         before = l.index
         last = c
         if l.w > 0.0 {
-            let kind = GLYPH | g.s.slot | g.flags
-            if flat {
-                g.s.put(One { a: l.w, b: 0.0, c: 0.0, d: l.h, x: px + l.left, y: py - l.top, q0: l.q0, q1: l.q1, color, kind })
-            } else {
-                let a = m.a * k
-                let b = m.b * k
-                let e = m.c * k
-                let f = m.d * k
-                g.s.put(One {
-                    a: a * l.w, b: b * l.w, c: e * l.h, d: f * l.h, x: px + a * l.left - e * l.top, y: py + b * l.left - f * l.top
-                    q0: l.q0, q1: l.q1, color, kind
-                })
-            }
+            g.s.put(One {
+                a: a * l.w, b: b * l.w, c: e * l.h, d: f * l.h, x: px + a * l.left - e * l.top, y: py + b * l.left - f * l.top
+                q0: l.q0, q1: l.q1, color, kind
+            })
         }
         pen += l.advance * size
     }

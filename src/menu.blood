@@ -150,10 +150,11 @@ struct Pile {
     gap: f32
     /// The lowest point so far.
     low: f32
-    /// A row: how many parts are left, their weights, and where the next one starts.
+    /// A row: how many parts are left, their weights, the reciprocal of the sum of weights, and where the next one starts.
     left: u32
     parts: [f32; 8]
     many: u32
+    inv_all: f32
     row_x: f32
     row_h: f32
     /// The height of each part, in a list of equal rows.
@@ -763,7 +764,7 @@ fn Menu.prepare(mut m: Menu) {
     m.piles.push(pile_at(0, r.x, r.y, r.w, m.gap()))
 }
 fn pile_at(area: u32, x: f32, y: f32, w: f32, gap: f32) -> Pile {
-    Pile { area, from_x: x, from_y: y, x, y, w, gap, low: y, left: 0, parts: [0.0; 8], many: 0, row_x: 0.0, row_h: 0.0, each: 0.0 }
+    Pile { area, from_x: x, from_y: y, x, y, w, gap, low: y, left: 0, parts: [0.0; 8], many: 0, inv_all: 1.0, row_x: 0.0, row_h: 0.0, each: 0.0 }
 }
 @inline fn Menu.px(m: Menu, units: f32) -> f32 { std.f32.floor(units * m.k + 0.5) }
 fn Menu.gap(m: Menu) -> f32 { m.px(m.style.gap) }
@@ -818,14 +819,13 @@ fn Menu.put(mut m: Menu, h: f32) -> Zone {
     Zone { x: m.piles[p].x, y, w: m.piles[p].w, h: tall }
 }
 /// The next place in a row, without a height yet.
+@inline
 fn Menu.put_beside(mut m: Menu, p: u64) -> Zone {
     let i = m.piles[p].many - m.piles[p].left
-    let all: f32 = 0.0
-    for k in 0..m.piles[p].many { all += m.piles[p].parts[k.to_u64()] }
     let free = m.piles[p].w - m.piles[p].gap * (m.piles[p].many - 1).to_f32()
     let x = m.piles[p].row_x
     // The last one takes the rest, so that the right side is even.
-    let w = if m.piles[p].left == 1 { m.piles[p].x + m.piles[p].w - x } else { std.f32.floor(free * m.piles[p].parts[i.to_u64()] / all) }
+    let w = if m.piles[p].left == 1 { m.piles[p].x + m.piles[p].w - x } else { std.f32.floor(free * m.piles[p].parts[i.to_u64()] * m.piles[p].inv_all) }
     m.piles[p].row_x = x + w + m.piles[p].gap
     Zone { x, y: m.piles[p].y, w: std.f32.max(w, 1.0), h: 0.0 }
 }
@@ -1007,6 +1007,7 @@ test "rows share the width, and their end is even" {
     m.piles[p].left = 3
     m.piles[p].many = 3
     m.piles[p].parts = [1.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    m.piles[p].inv_all = 0.25
     m.piles[p].row_x = 10.0
     let a = m.put(20.0)
     let b = m.put(30.0)
