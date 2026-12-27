@@ -2,6 +2,8 @@
 
 Your game also runs on phones and tablets with Android 9 or later. You do not change the code: one command makes an app of it.
 
+![The game Hop on a phone: arrows at the left thumb, a jump button at the right thumb](images/android.jpg)
+
 ```sh
 python3 tools/android.py catch.main --files art -o catch.apk
 ```
