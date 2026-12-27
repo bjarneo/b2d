@@ -10,6 +10,26 @@ ffmpeg -y -loglevel error -i tone.wav tone.mp3
 ffmpeg -y -loglevel error -f lavfi -i color=red:size=32x16 -frames:v 1 art/deep/a.png
 cp tone.wav art/
 out=$(mktemp -d)
+
+# A game gets b2d from the net, where Blood has stricter rules. The last commit stands in for that here.
+if [ -d .git ]; then
+	mkdir -p "$out/catch/src"
+	git clone -q --bare . "$out/b2d.git"
+	git -C "$out/b2d.git" tag -f now HEAD > /dev/null
+	python3 - "$out" <<- 'end'
+		import re, sys
+		out = sys.argv[1]
+		code = [c for _, c in re.findall(r'```(\w+)\n(.*?)```', open('docs/getting-started.md').read(), re.S)]
+		package = next(c for c in code if c.startswith('Package'))
+		package = re.sub(r'url: ".*?", tag: ".*?"', f'url: "file://{out}/b2d.git", tag: "now"', package)
+		open(f'{out}/catch/package.blood', 'w').write(package)
+		open(f'{out}/catch/src/main.blood', 'w').write([c for c in code if c.startswith('namespace')][-1])
+	end
+	tool=$PWD/tools/android.py
+	(cd "$out/catch" && blood pkg lock > /dev/null && python3 "$tool" catch.main -o catch.apk)
+	echo "the game of Get started passed"
+fi
+
 check() { # the test, its last words, and its files
 	t=$1 words=$2 id=org.b2d.test.$1
 	shift 2

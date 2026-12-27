@@ -160,22 +160,25 @@ def libraries(tools):
 
 def compiler(tools, lib):
     """A compiler for `blood` that knows the libraries. A game is a program with `main`. Android wants a library
-    with `SDL_main`, so the last step makes that."""
+    with `SDL_main`, so the last step makes that. Its folder has the form of an NDK: `blood` lets a package from the net
+    read the headers in there, and no others."""
     text = f'''#!/bin/sh
 for a in "$@"; do case "$a" in -c|-S|-E|-fsyntax-only|--version|-v|-dump*|-print*) exec '{tools.bin}/clang' '-I{lib}/include' "$@" ;; esac; done
-exec '{tools.bin}/clang' "$@" -shared -Wl,-z,defs '-L{lib}/lib' -Wl,-soname,libmain.so -Wl,--defsym=SDL_main=main "-Wl,--version-script=${{0%/*}}/names"
+exec '{tools.bin}/clang' "$@" -shared -Wl,-z,defs '-L{lib}/lib' -Wl,-soname,libmain.so -Wl,--defsym=SDL_main=main "-Wl,--version-script=${{0%/*}}/../names"
 '''
     # `blood` keeps its work for one compiler at one place, so this has a place that stays.
     folder = CACHE / f'cc-{hashlib.sha256(text.encode()).hexdigest()[:12]}'
     if not folder.exists():
         new = Path(tempfile.mkdtemp(dir=CACHE))
+        for d in ('bin', 'lib'): (new / d).mkdir()
         (new / 'names').write_text('{ global: SDL_main; local: *; };\n')
-        (new / 'clang').write_text(text)
-        (new / 'clang').chmod(0o755)
-        (new / 'ld.lld').symlink_to(tools.bin / 'ld.lld')
+        (new / 'bin/clang').write_text(text)
+        (new / 'bin/clang').chmod(0o755)
+        for at, to in (('bin/ld.lld', tools.bin / 'ld.lld'), ('lib/clang', tools.bin.parent / 'lib/clang'), ('sysroot', tools.bin.parent / 'sysroot'), ('include', lib / 'include')):
+            (new / at).symlink_to(to)
         try: new.rename(folder)
         except OSError: shutil.rmtree(new)
-    return folder / 'clang'
+    return folder / 'bin/clang'
 
 
 def plain_icon():
