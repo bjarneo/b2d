@@ -1,0 +1,493 @@
+/// Physics in 3D: worlds with bodies that fall, hit each other and hang together. Distances are metres.
+namespace b2d
+
+/// Where something is and how it is turned.
+@repr(C) @derive(Copy)
+pub struct Stand3 { at: V3, turn: Turn }
+@repr(C) @derive(Copy)
+pub struct Pose3 { serial: u32, kind: u32, now: Stand3, was: Stand3 }
+@repr(C) @derive(Copy)
+pub struct RawSolid3 {
+    kind: u32, sensor: u32, upright: u32, bullet: u32
+    density: f32, friction: f32, bounce: f32, roll: f32, drag: f32, spin_drag: f32, gravity: f32, mass: f32
+    group: u32, hits: u32
+    belt: V3
+}
+@repr(C) @derive(Copy)
+pub struct RawPart3 { kind: u32, p: Stand3, a: f32, b: f32, c: f32 }
+@repr(C) @derive(Copy)
+pub struct RawSeek3 { hits: u32, skip: u32, sensors: u32 }
+@repr(C) @derive(Copy)
+pub struct RawHold3 { kind: u32, at: V3, axis: V3, low: f32, high: f32, stiff: f32 }
+
+/// A body in a world with 3D physics. It is small, so copy it freely. After `remove` it is nothing, and no longer moves.
+@repr(C) @derive(Copy, Eq)
+pub struct Body3 { priv at: u32 = 0xFFFFFFFF, priv serial: u32 = 0 }
+
+/// What a body in 3D is made of. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Solid3 {
+    motion: Motion = Motion.Free
+    turn: Turn = Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    /// How heavy it is for its size, in kilograms for each cubic metre. Wood has 500, water 1000, iron 7800.
+    density: f32 = 500.0
+    /// Its mass in kilograms, when the size must not decide it. 0 takes the density.
+    mass: f32 = 0.0
+    /// How well it holds on to others: ice has 0.03, wood 0.6, rubber 1.
+    friction: f32 = 0.6
+    /// How much it bounces: 0 is not at all, 1 is for ever.
+    bounce: f32 = 0.0
+    /// How quickly something round stops rolling, 0 to 1.
+    roll: f32 = 0.02
+    /// How quickly it loses speed, and how quickly it stops turning.
+    drag: f32 = 0.0
+    spin_drag: f32 = 0.05
+    /// How much gravity it feels.
+    gravity: f32 = 1.0
+    /// It never turns.
+    upright: bool = false
+    /// It does not stop others, but you hear who touches it: coins, doors and fields that hurt.
+    sensor: bool = false
+    /// It is quick, and must not pass through other bodies that move. Nothing passes through ground and walls, also without this.
+    bullet: bool = false
+    /// Its group, 0 to 31, and a bit for each group that it hits. Two bodies hit each other when both want to.
+    group: u32 = 0
+    hits: u32 = 0xFFFFFFFF
+    /// Its surface moves with this speed and takes along what lies on it, as a belt does.
+    belt: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+/// A simple form. The middle of it is the place of the body.
+@derive(Copy)
+pub enum Form3 {
+    /// A box with a width, a height and a depth.
+    Box { size: V3 }
+    Ball { r: f32 }
+    /// A stick with round ends that stands. The height is all of it, with the ends.
+    Capsule { r: f32, height: f32 }
+    /// A round thing that stands, with a radius below and above. With 0 above it is a cone. It has 16 sides.
+    Cylinder { bottom: f32, top: f32, height: f32 }
+}
+/// One part of a body that has many: a form, and where it is in the body.
+@derive(Copy)
+pub struct Part3 {
+    form: Form3
+    at: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    turn: Turn = Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+}
+
+/// Two bodies that began to touch.
+@repr(C) @derive(Copy)
+pub struct Touch3 {
+    a: Body3
+    b: Body3
+    /// Where, and the direction from `a` to `b`.
+    at: V3
+    normal: V3
+    /// How quickly they came together, in metres a second.
+    speed: f32
+}
+
+/// What a ray or a form on its way meets first.
+@repr(C) @derive(Copy)
+pub struct Seen3 {
+    body: Body3
+    /// Which triangle it is, on ground and meshes.
+    part: u32
+    /// The place, and the direction away from the surface.
+    at: V3
+    normal: V3
+    /// How far it is from the start. A form has gone this far when it stops.
+    far: f32
+}
+/// Whether a line of `rays` meets nothing.
+@inline pub fn Seen3.none(s: Seen3) -> bool { s.body.serial == 0 }
+
+/// A line from a point to a point, for `rays`.
+@repr(C) @derive(Copy)
+pub struct Line3 { from: V3, to: V3 }
+
+/// Who counts for a ray, a sweep or a look around. Leave out what is fine as it is.
+@derive(Copy)
+pub struct Seek3 {
+    /// A bit for each group that counts.
+    hits: u32 = 0xFFFFFFFF
+    /// This one does not count: whoever shoots does not hit themselves.
+    skip: Body3 = Body3 { at: 0xFFFFFFFF, serial: 0 }
+    /// Whether sensors count.
+    sensors: bool = false
+}
+
+pub linear struct World3 {
+    priv id: u32
+    /// Where every body is now and where it was one step ago. The number of a body is its place here.
+    priv poses: Vec<Pose3>
+    priv touches: Vec<Touch3>
+    priv parted: Vec<Body3>
+    /// Time that has passed and is not in the world yet.
+    priv late: f32
+    priv blend: f32
+}
+
+const NOBODY3: Body3 = Body3 { at: 0xFFFFFFFF, serial: 0 }
+const HERE: Stand3 = Stand3 { at: V3 { x: 0.0, y: 0.0, z: 0.0 }, turn: Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+
+/// Make a world with this gravity. On the earth it is `b2d.v3(0.0, -9.81, 0.0)`; many games feel better with more.
+pub fn World3.open(gravity: V3) -> World3 needs { Host } { World3.open_wide(gravity, 1) }
+/// The same for worlds with much in them: several cores work on it. The result is the same with each number of cores.
+pub fn World3.open_wide(gravity: V3, cores: i32) -> World3 needs { Host } {
+    World3 { id: Rock.world(gravity, cores), poses: [], touches: [], parted: [], late: 0.0, blend: 1.0 }
+}
+/// Give the world and its bodies back.
+pub fn World3.close(move w: World3) needs { Host } {
+    let World3 { id, .. } = move w
+    Rock.world_done(id)
+}
+/// Change the gravity of the world. It does not wake bodies that sleep.
+pub fn World3.set_gravity(mut w: World3, gravity: V3) needs { Host } { Rock.gravity(w.id, gravity) }
+
+fn raw3(s: Solid3) -> RawSolid3 {
+    RawSolid3 {
+        kind: match s.motion { .Free => 0, .Fixed => 1, .Driven => 2 }, sensor: if s.sensor { 1 } else { 0 }, upright: if s.upright { 1 } else { 0 }
+        bullet: if s.bullet { 1 } else { 0 }, density: s.density, friction: s.friction, bounce: s.bounce, roll: s.roll, drag: s.drag, spin_drag: s.spin_drag
+        gravity: s.gravity, mass: s.mass, group: s.group, hits: s.hits, belt: s.belt
+    }
+}
+fn Form3.raw(f: Form3, p: Stand3) -> RawPart3 {
+    match f {
+        .Box { size } => RawPart3 { kind: 0, p, a: size.x, b: size.y, c: size.z }
+        .Ball { r } => RawPart3 { kind: 1, p, a: r, b: 0.0, c: 0.0 }
+        .Capsule { r, height } => RawPart3 { kind: 2, p, a: r, b: height, c: 0.0 }
+        .Cylinder { bottom, top, height } => RawPart3 { kind: 3, p, a: bottom, b: height, c: top }
+    }
+}
+fn Seek3.raw(s: Seek3) -> RawSeek3 { RawSeek3 { hits: s.hits, skip: s.skip.at, sensors: if s.sensors { 1 } else { 0 } } }
+
+/// A body without a form yet.
+fn World3.body(mut w: World3, at: V3, turn: Turn, s: RawSolid3) -> Body3 needs { Host } {
+    let serial: u32 = 0
+    let p = Stand3 { at, turn }
+    let i = Rock.body(w.id, mut p, s, mut serial)
+    if serial == 0 { return NOBODY3 }
+    let pose = Pose3 { serial, kind: s.kind, now: p, was: p }
+    if i.to_u64() < w.poses.len() { w.poses[i.to_u64()] = pose } else { w.poses.push(pose) }
+    Body3 { at: i, serial }
+}
+/// The form is there: weigh it. When there was no form in it, there is no body.
+fn World3.ready(mut w: World3, b: Body3, good: bool, s: Solid3) -> Body3 needs { Host } {
+    if good { Rock.weigh(w.id, b.at, s.mass) } else { w.remove(b) }
+    if good { b } else { NOBODY3 }
+}
+
+/// Add a body with a form, and with its middle at a point.
+pub fn World3.add(mut w: World3, at: V3, form: Form3, s: Solid3) -> Body3 needs { Host } {
+    let r = raw3(s)
+    let b = w.body(at, s.turn, r)
+    w.ready(b, Rock.part(w.id, b.at, form.raw(HERE), r) != 0, s)
+}
+/// Add a box. `size` is its width, height and depth.
+pub fn World3.add_box(mut w: World3, at: V3, size: V3, s: Solid3) -> Body3 needs { Host } { w.add(at, .Box { size }, s) }
+/// Add a ball.
+pub fn World3.add_ball(mut w: World3, at: V3, r: f32, s: Solid3) -> Body3 needs { Host } { w.add(at, .Ball { r }, s) }
+/// Add a stick with round ends that stands. The height is all of it.
+pub fn World3.add_capsule(mut w: World3, at: V3, r: f32, height: f32, s: Solid3) -> Body3 needs { Host } { w.add(at, .Capsule { r, height }, s) }
+/// Add a round thing that stands, such as a barrel.
+pub fn World3.add_cylinder(mut w: World3, at: V3, r: f32, height: f32, s: Solid3) -> Body3 needs { Host } { w.add(at, .Cylinder { bottom: r, top: r, height }, s) }
+/// Add one body from many parts. Its place is the point (0, 0, 0) of the parts.
+pub fn World3.add_parts(mut w: World3, at: V3, parts: [Part3], s: Solid3) -> Body3 needs { Host } {
+    let r = raw3(s)
+    let b = w.body(at, s.turn, r)
+    let good = false
+    for p in parts { if Rock.part(w.id, b.at, p.form.raw(Stand3 { at: p.at, turn: p.turn }), r) != 0 { good = true } }
+    w.ready(b, good, s)
+}
+/// Add a form without dents around these points: a skin that is pulled tight. It keeps 48 corners at most.
+/// Points that lie on one line or in one plane give no body: `has` says no.
+pub fn World3.add_hull(mut w: World3, at: V3, points: [V3], s: Solid3) -> Body3 needs { Host } {
+    let r = raw3(s)
+    let b = w.body(at, s.turn, r)
+    w.ready(b, Rock.hull(w.id, b.at, points, 3, HERE, V3 { x: 1.0, y: 1.0, z: 1.0 }, r) != 0, s)
+}
+/// Add the triangles of a shape, as they are, at a place: buildings, rocks and rooms. Only their front holds things.
+/// The body stays where it is, or it is `.Driven`. It cannot be `.Free`: take `add_hull` or `add_parts` for that.
+pub fn World3.add_mesh(mut w: World3, p: Place3, shape: Shape3, s: Solid3) -> Body3 needs { Host } {
+    let r = RawSolid3 { kind: if s.motion == .Driven { 2 } else { 1 }, ..raw3(s) }
+    let b = w.body(p.at, p.turn, r)
+    w.ready(b, Rock.mesh(w.id, b.at, shape.points, 9, shape.order, p.stretch.mul(p.size), r) != 0, s)
+}
+/// Add ground. It holds things exactly where `make_ground` shows it, with its holes.
+pub fn World3.add_ground(mut w: World3, h: Heights, s: Solid3) -> Body3 needs { Host } {
+    let r = RawSolid3 { kind: 1, ..raw3(s) }
+    let b = w.body(V3 {}, Turn {}, r)
+    w.ready(b, Rock.ground(w.id, b.at, h.at, h.w, h.d, h.cell, h.x, h.z, r) != 0, s)
+}
+/// The ground has new heights: `n` by `m` points from the point (i, j). What lies there falls, or goes up with it.
+pub fn World3.change_ground(mut w: World3, ground: Body3, h: Heights, i: i32, j: i32, n: i32, m: i32) needs { Host } {
+    if w.has(ground) { let _ = Rock.ground_new(w.id, ground.at, h.at, i, j, n, m) }
+}
+
+/// The points of a shape, for `add_hull`.
+pub fn Shape3.corners(s: Shape3) -> Vec<V3> {
+    let to: Vec<V3> = []
+    to.reserve(s.points.len())
+    for p in s.points { to.push(p.at()) }
+    to
+}
+
+// A world of blocks.
+
+/// Add a world of blocks: cubes with sides of `size` metres that a player can dig and build. It is empty at first.
+/// The block (0, 0, 0) has its lowest corner at `at`. It keeps the blocks in pieces of 16 by 16 by 16.
+pub fn World3.add_blocks(mut w: World3, at: V3, size: f32, s: Solid3) -> Body3 needs { Host } {
+    let r = RawSolid3 { kind: 1, ..raw3(s) }
+    let b = w.body(at, s.turn, r)
+    w.ready(b, Rock.blocks(w.id, b.at, size, r) != 0, s)
+}
+/// Set one block or take it away. What stood on it falls. It says whether something changed.
+pub fn World3.set_block(mut w: World3, blocks: Body3, x: i32, y: i32, z: i32, on: bool) -> bool needs { Host } {
+    w.has(blocks) && Rock.block(w.id, blocks.at, x, y, z, if on { 1 } else { 0 }) != 0
+}
+/// Whether there is a block.
+pub fn World3.has_block(w: World3, blocks: Body3, x: i32, y: i32, z: i32) -> bool needs { Host } { w.has(blocks) && Rock.block_at(w.id, blocks.at, x, y, z) != 0 }
+/// Set a whole piece at once. The piece (px, py, pz) begins at the block (px * 16, py * 16, pz * 16). `cells` has 4096 bytes: the block
+/// (x, y, z) of the piece is number `(y * 16 + z) * 16 + x`, and everything but 0 is a block.
+pub fn World3.set_piece(mut w: World3, blocks: Body3, px: i32, py: i32, pz: i32, cells: [u8]) -> bool needs { Host } {
+    w.has(blocks) && Rock.piece(w.id, blocks.at, px, py, pz, cells) != 0
+}
+/// In which cell of the blocks a point lies.
+pub fn World3.cell(w: World3, blocks: Body3, point: V3) -> (i32, i32, i32) needs { Host } {
+    let x: i32 = 0
+    let y: i32 = 0
+    let z: i32 = 0
+    if w.has(blocks) { let _ = Rock.cell(w.id, blocks.at, point, mut x, mut y, mut z) }
+    (x, y, z)
+}
+/// The block that a ray met: the one to dig away.
+pub fn World3.block_of(w: World3, s: Seen3) -> (i32, i32, i32) needs { Host } { w.cell(s.body, s.at.plus(s.normal, -0.01)) }
+/// The free cell in front of the block that a ray met: the one to build in.
+pub fn World3.block_before(w: World3, s: Seen3) -> (i32, i32, i32) needs { Host } { w.cell(s.body, s.at.plus(s.normal, 0.01)) }
+
+// Bodies.
+
+/// Whether a body is still in the world.
+@inline
+pub fn World3.has(w: World3, b: Body3) -> bool { b.at.to_u64() < w.poses.len() && w.poses[b.at.to_u64()].serial == b.serial && b.serial != 0 }
+/// Take a body out of the world, with everything that holds it.
+pub fn World3.remove(mut w: World3, b: Body3) needs { Host } {
+    if !w.has(b) { return }
+    Rock.body_done(w.id, b.at)
+    w.poses[b.at.to_u64()].serial = 0
+}
+
+/// Let time pass: give it `game.dt()`. The world goes on in steps of 1/60 second. Then ask what happened with `touches`.
+pub fn World3.step(mut w: World3, dt: f32) needs { Host } {
+    w.touches.clear()
+    w.parted.clear()
+    if dt > 0.0 { w.late += dt }
+    let steps: u32 = 0
+    // At most 6 steps at a time, or a slow computer would never catch up.
+    while w.late >= STEP && steps < 6 {
+        w.late -= STEP
+        steps += 1
+        w.go()
+    }
+    if steps == 6 { w.late = 0.0 }
+    w.blend = w.late / STEP
+}
+/// Go on by exactly one step of 1/60 second, for a server, a replay or a test. `place` then gives the place after this step.
+pub fn World3.tick(mut w: World3) needs { Host } {
+    w.touches.clear()
+    w.parted.clear()
+    w.late = 0.0
+    w.blend = 1.0
+    w.go()
+}
+fn World3.go(mut w: World3) needs { Host } {
+    Rock.step(w.id, STEP, mut w.poses)
+    let n = Rock.touch_count(w.id)
+    if n > 0 {
+        let from = w.touches.len()
+        for _ in 0..n { w.touches.push(Touch3 { a: NOBODY3, b: NOBODY3, at: V3 {}, normal: V3 {}, speed: 0.0 }) }
+        let _ = Rock.touches(w.id, mut w.touches[from..])
+    }
+    let m = Rock.parted_count(w.id)
+    if m > 0 {
+        let from = w.parted.len()
+        for _ in 0..m { w.parted.push(NOBODY3) }
+        let _ = Rock.parted(w.id, mut w.parted[from..])
+    }
+}
+
+/// Who began to touch whom in the last `step`.
+pub fn World3.touches(w: World3) -> [Touch3] { w.touches }
+/// Who no longer touches whom since the last `step`: two bodies in turn. A body that you remove is not here.
+pub fn World3.parted(w: World3) -> [Body3] { w.parted }
+/// All bodies that a body touches now. For a sensor they are all that are in it.
+pub fn World3.touching(w: World3, b: Body3) -> Vec<Body3> needs { Host } {
+    if !w.has(b) { return [] }
+    let to = Vec.filled<Body3>(32, NOBODY3)
+    let n = Rock.touching(w.id, b.at, mut to).to_u64()
+    if n > to.len() {
+        to = Vec.filled<Body3>(n, NOBODY3)
+        n = std.num.min(Rock.touching(w.id, b.at, mut to).to_u64(), n)
+    }
+    to.truncate(n)
+    to
+}
+
+/// Where to draw a body, which is between two steps. Give it to `g.mesh`.
+pub fn World3.place(w: World3, b: Body3) -> Place3 {
+    if !w.has(b) { return Place3 {} }
+    let p = w.poses[b.at.to_u64()]
+    Place3 { at: p.was.at.mix(p.now.at, w.blend), turn: p.was.turn.mix(p.now.turn, w.blend) }
+}
+/// The places of many bodies at once: `to[i]` gets the place of `bodies[i]`, and keeps its size, its stretch and its colour.
+/// A body that is gone leaves its place as it was. Then draw all of them with `g.meshes`.
+pub fn World3.places(w: World3, bodies: [Body3], mut to: [Place3]) needs { Host } { Rock.places(w.poses, w.blend, bodies, mut to) }
+/// Where a body is, between two steps. For a walker it is the point between the feet.
+@inline pub fn World3.at(w: World3, b: Body3) -> V3 { w.place(b).at }
+/// How a body is turned.
+@inline pub fn World3.turn(w: World3, b: Body3) -> Turn { w.place(b).turn }
+
+/// Put a body somewhere else at once.
+pub fn World3.move_to(mut w: World3, b: Body3, at: V3, turn: Turn) needs { Host } {
+    if !w.has(b) { return }
+    let p = Stand3 { at, turn }
+    Rock.move_to(w.id, b.at, mut p)
+    w.poses[b.at.to_u64()].now = p
+    w.poses[b.at.to_u64()].was = p
+}
+/// Send a `.Driven` body to a place, where it arrives after so many seconds. It takes along what stands on it: lifts and doors.
+pub fn World3.glide_to(mut w: World3, b: Body3, at: V3, turn: Turn, seconds: f32) needs { Host } {
+    if !w.has(b) { return }
+    let steps = std.f32.min(std.f32.max(std.f32.round(seconds / STEP), 1.0), 1.0e6)
+    Rock.glide(w.id, b.at, w.poses[b.at.to_u64()].now, Stand3 { at, turn }, if steps >= 1.0 { steps.to_i32() } else { 1 })
+}
+
+/// The speed of a body in metres a second.
+pub fn World3.speed(w: World3, b: Body3) -> V3 needs { Host } {
+    let v = V3 {}
+    let spin = V3 {}
+    if w.has(b) { Rock.speed(w.id, b.at, mut v, mut spin) }
+    v
+}
+/// Set the speed of a body.
+pub fn World3.set_speed(mut w: World3, b: Body3, v: V3) needs { Host } { if w.has(b) { Rock.set_speed(w.id, b.at, v) } }
+/// How a body turns: around this direction, and its length is how quickly, in radians a second.
+pub fn World3.spin(w: World3, b: Body3) -> V3 needs { Host } {
+    let v = V3 {}
+    let spin = V3 {}
+    if w.has(b) { Rock.speed(w.id, b.at, mut v, mut spin) }
+    spin
+}
+/// Set how a body turns.
+pub fn World3.set_spin(mut w: World3, b: Body3, spin: V3) needs { Host } { if w.has(b) { Rock.set_spin(w.id, b.at, spin) } }
+/// Hit a body: its speed changes at once by this much. Heavy and light bodies change the same.
+pub fn World3.kick(mut w: World3, b: Body3, v: V3) needs { Host } { if w.has(b) { Rock.set_speed(w.id, b.at, w.speed(b).add(v)) } }
+/// The same at a point of the body, so that it also turns: what a bullet does.
+pub fn World3.kick_at(mut w: World3, b: Body3, point: V3, v: V3) needs { Host } { if w.has(b) { Rock.kick_at(w.id, b.at, point, v) } }
+/// Push a body for the next step: call it before each step, as wind and rockets do. It is measured as gravity is,
+/// so `0, 9.81, 0` lifts what a gravity of `0, -9.81, 0` pulls.
+pub fn World3.push(mut w: World3, b: Body3, a: V3) needs { Host } { if w.has(b) { Rock.push(w.id, b.at, a, STEP) } }
+/// Twist a body for the next step, around this direction.
+pub fn World3.twist(mut w: World3, b: Body3, torque: V3) needs { Host } { if w.has(b) { Rock.twist(w.id, b.at, torque) } }
+/// The mass of a body in kilograms. Ground has none.
+pub fn World3.mass(w: World3, b: Body3) -> f32 needs { Host } { if w.has(b) { Rock.mass(w.id, b.at) } else { 0.0 } }
+/// Whether a body lies still and costs no time. It wakes when something touches it.
+pub fn World3.sleeps(w: World3, b: Body3) -> bool needs { Host } { w.has(b) && Rock.sleeps(w.id, b.at) != 0 }
+/// Wake a body.
+pub fn World3.wake(mut w: World3, b: Body3) needs { Host } { if w.has(b) { Rock.wake(w.id, b.at) } }
+/// How many bodies are awake.
+pub fn World3.awake(w: World3) -> u32 needs { Host } { Rock.awake(w.id).to_u32() }
+/// Give a body another group, and other groups that it hits.
+pub fn World3.set_group(mut w: World3, b: Body3, group: u32, hits: u32) needs { Host } { if w.has(b) { Rock.groups(w.id, b.at, group, hits) } }
+
+// Look around.
+
+/// What a line from one point to another meets first.
+pub fn World3.ray(w: World3, from: V3, to: V3, s: Seek3) -> Option<Seen3> needs { Host } {
+    let out = Seen3 { body: NOBODY3, part: 0, at: V3 {}, normal: V3 {}, far: -1.0 }
+    if Rock.ray(w.id, from, to, s.raw(), mut out) != 0 { .Some(out) } else { .None }
+}
+/// Many rays at once, on all cores of the world: `to[i]` is what `lines[i]` meets first. `none` says that it meets nothing.
+pub fn World3.rays(w: World3, lines: [Line3], s: Seek3, mut to: [Seen3]) needs { Host } { Rock.rays(w.id, lines, s.raw(), mut to) }
+/// What a form meets first on its way from one point to another. A camera and a grenade are balls, and somebody who walks is a capsule.
+pub fn World3.sweep(w: World3, form: Form3, from: V3, to: V3, s: Seek3) -> Option<Seen3> needs { Host } {
+    let out = Seen3 { body: NOBODY3, part: 0, at: V3 {}, normal: V3 {}, far: -1.0 }
+    if Rock.sweep(w.id, form.raw(Stand3 { at: from, turn: Turn {} }), to, s.raw(), mut out) != 0 { .Some(out) } else { .None }
+}
+/// All bodies that touch a ball.
+pub fn World3.near(w: World3, at: V3, r: f32, s: Seek3) -> Vec<Body3> needs { Host } { w.inside(at, .Ball { r }, s) }
+/// All bodies that touch a form at a place. A cylinder counts as the box around it here.
+pub fn World3.inside(w: World3, at: V3, form: Form3, s: Seek3) -> Vec<Body3> needs { Host } {
+    let to = Vec.filled<Body3>(64, NOBODY3)
+    let p = form.raw(Stand3 { at, turn: Turn {} })
+    let n = Rock.near(w.id, p, s.raw(), mut to).to_u64()
+    if n > to.len() {
+        to = Vec.filled<Body3>(n, NOBODY3)
+        n = std.num.min(Rock.near(w.id, p, s.raw(), mut to).to_u64(), n)
+    }
+    to.truncate(n)
+    to
+}
+/// The body at a point.
+pub fn World3.find(w: World3, at: V3) -> Option<Body3> needs { Host } {
+    let to = [NOBODY3; 1]
+    if Rock.near(w.id, (Form3.Ball { r: 0.001 }).raw(Stand3 { at, turn: Turn {} }), Seek3 {}.raw(), mut to) > 0 { .Some(to[0]) } else { .None }
+}
+/// An explosion: everything in a ball flies away from its middle. `speed` is what something of 50 kilograms gets in the middle;
+/// heavy things get less. Walls do not stop it: ask with `near` and `ray` when they must.
+pub fn World3.blast(mut w: World3, at: V3, r: f32, speed: f32, s: Seek3) needs { Host } { Rock.blast(w.id, at, r, speed, s.raw()) }
+
+// Joints.
+
+/// How two bodies hold on to each other. Points and directions are those of the world at the moment of `join`.
+@derive(Copy)
+pub enum Hold3 {
+    /// They become one.
+    Weld { at: V3 }
+    /// They turn around a point: a shoulder. `axis` is the way of the arm. It leaves this way by up to `cone` radians, and turns
+    /// around itself by up to `twist` radians. Negative numbers have no limit. `stiff` is how hard it is to move, in newton metres.
+    Ball { at: V3, axis: V3, cone: f32, twist: f32, stiff: f32 }
+    /// They turn around a line, from `low` to `high` radians: a door or a knee. With `low` = `high` there is no limit.
+    Hinge { at: V3, axis: V3, low: f32, high: f32, stiff: f32 }
+    /// They slide along a line, from `low` to `high` metres.
+    Slide { at: V3, axis: V3, low: f32, high: f32, stiff: f32 }
+    /// Their middles never get further apart than now.
+    Rope
+    /// Their middles keep the distance of now.
+    Rod
+    /// The same, but it gives: swings in a second.
+    Spring { hertz: f32 }
+}
+/// A joint between two bodies. It is small, so copy it freely.
+@derive(Copy, Eq)
+pub struct Link3 { priv id: u64 = 0 }
+
+/// Join two bodies. The joint goes when one of them is removed. Joined bodies pass through each other,
+/// but not on ropes, rods and springs.
+pub fn World3.join(mut w: World3, a: Body3, b: Body3, how: Hold3) -> Link3 needs { Host } {
+    if !w.has(a) || !w.has(b) { return Link3 {} }
+    let none = RawHold3 { kind: 0, at: V3 {}, axis: UP, low: 0.0, high: 0.0, stiff: 0.0 }
+    let j = match how {
+        .Weld { at } => RawHold3 { at, ..none }
+        .Ball { at, axis, cone, twist, stiff } => RawHold3 { kind: 1, at, axis, low: cone, high: twist, stiff }
+        .Hinge { at, axis, low, high, stiff } => RawHold3 { kind: 2, at, axis, low, high, stiff }
+        .Slide { at, axis, low, high, stiff } => RawHold3 { kind: 3, at, axis, low, high, stiff }
+        .Rope => RawHold3 { kind: 4, ..none }
+        .Rod => RawHold3 { kind: 5, ..none }
+        .Spring { hertz } => RawHold3 { kind: 6, low: hertz, ..none }
+    }
+    Link3 { id: Rock.join(w.id, a.at, b.at, j) }
+}
+/// Whether a joint is still there.
+pub fn World3.joined(w: World3, l: Link3) -> bool needs { Host } { Rock.linked(l.id) != 0 }
+/// Break a joint.
+pub fn World3.unjoin(mut w: World3, l: Link3) needs { Host } { Rock.unjoin(l.id) }
+/// Give a hinge or a slide a motor: how quickly it goes, in radians or metres a second, and how strong it is, in newton metres
+/// or newton. With the speed 0 it is a brake, and with the strength 0 there is no motor.
+pub fn World3.motor(mut w: World3, l: Link3, speed: f32, strength: f32) needs { Host } { Rock.motor(l.id, speed, strength) }
+/// How far a hinge is turned, in radians, or how far a slide is out, in metres.
+pub fn World3.bend(w: World3, l: Link3) -> f32 needs { Host } { Rock.bend(l.id) }
+/// How hard a joint is pulled now, in newton. Break it with `unjoin` when that is too much.
+pub fn World3.strain(w: World3, l: Link3) -> f32 needs { Host } { Rock.strain(l.id) }

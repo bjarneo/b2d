@@ -1,0 +1,79 @@
+/// Walkers: players and everybody else who walks in a world with 3D physics.
+namespace b2d
+
+/// Somebody who walks. Leave out what is fine as it is: this is a grown person.
+@repr(C) @derive(Copy)
+pub struct Walker {
+    radius: f32 = 0.35
+    height: f32 = 1.8
+    /// The highest step that it takes without a jump.
+    step: f32 = 0.45
+    /// The steepest slope on which it stands, in radians. On a steeper one it slides down.
+    slope: f32 = 0.87
+    /// In kilograms. It decides who moves when the walker and a body meet.
+    mass: f32 = 80.0
+    /// How quickly it gets the speed that it wants on the ground, and in the air, in metres a second for each second.
+    grip: f32 = 60.0
+    air: f32 = 12.0
+    /// How hard it pushes things out of its way, in newton.
+    strength: f32 = 600.0
+    /// How much gravity it feels.
+    gravity: f32 = 1.0
+    /// Its group, 0 to 31, and a bit for each group that stops it.
+    group: u32 = 0
+    hits: u32 = 0xFFFFFFFF
+}
+
+/// All that a walker needs to go on from a moment, for a game that goes back in time: see `walker_state`.
+@repr(C) @derive(Copy)
+pub struct WalkerState { at: V3, speed: V3, turn: Turn, normal: V3, left: f32, sag: f32, ground: u32, priv floor: u32 }
+
+/// Add a walker with its feet at a point. It is a body, so `place`, `speed`, `kick`, `move_to`, `remove` and rays work with it.
+/// Its place is the point between its feet.
+pub fn World3.add_walker(mut w: World3, at: V3, how: Walker) -> Body3 needs { Host } {
+    let b = w.body(at, Turn {}, raw3(Solid3 { motion: .Driven, group: how.group, hits: how.hits }))
+    if !w.has(b) { return b }
+    if Rock.walker(w.id, b.at, how, Stand3 { at, turn: Turn {} }) == 0 {
+        w.remove(b)
+        return NOBODY3
+    }
+    w.poses[b.at.to_u64()].kind = 3
+    b
+}
+/// The speed that a walker wants, until you give another one. On the ground, y does not count.
+pub fn World3.walk(mut w: World3, b: Body3, speed: V3) needs { Host } { if w.has(b) { Rock.walk(w.id, b.at, speed) } }
+/// Jump so high, in metres. It works on the ground, and up to 0.1 second after its end. It says whether the walker jumps.
+pub fn World3.jump(mut w: World3, b: Body3, height: f32) -> bool needs { Host } { w.has(b) && Rock.jump(w.id, b.at, height) != 0 }
+/// Whether a walker stands on something.
+pub fn World3.stands(w: World3, b: Body3) -> bool needs { Host } { !(w.floor(b) is .None) }
+/// What a walker stands on: the body, the point and the direction away from the ground.
+pub fn World3.floor(w: World3, b: Body3) -> Option<Seen3> needs { Host } {
+    let to = Seen3 { body: NOBODY3, part: 0, at: V3 {}, normal: V3 {}, far: 0.0 }
+    if w.has(b) && Rock.stands(w.id, b.at, mut to) != 0 { .Some(to) } else { .None }
+}
+/// Let a walker fly or swim: then it feels no gravity, and the speed of `walk` goes up and down too. `grip` is how quickly it gets it.
+pub fn World3.fly(mut w: World3, b: Body3, on: bool) needs { Host } { if w.has(b) { Rock.fly(w.id, b.at, if on { 1 } else { 0 }) } }
+/// Turn a walker. It has no effect on where it goes. A floor that turns takes it along.
+pub fn World3.face(mut w: World3, b: Body3, turn: Turn) needs { Host } {
+    if !w.has(b) { return }
+    Rock.face(w.id, b.at, turn)
+    w.poses[b.at.to_u64()].now.turn = turn
+    w.poses[b.at.to_u64()].was.turn = turn
+}
+/// Give a walker another height, such as when it ducks. When there is no room above it, it stays as it is, and the answer is no.
+pub fn World3.resize(mut w: World3, b: Body3, height: f32) -> bool needs { Host } { w.has(b) && Rock.height(w.id, b.at, height) != 0 }
+
+/// Where a walker is and how it moves, to go back to this moment later. A game over a network does it for its own player.
+pub fn World3.walker_state(w: World3, b: Body3) -> Option<WalkerState> needs { Host } {
+    let s = WalkerState { at: V3 {}, speed: V3 {}, turn: Turn {}, normal: UP, left: 0.0, sag: 0.0, ground: 0, floor: 0 }
+    if w.has(b) && Rock.walker_state(w.id, b.at, mut s) != 0 { .Some(s) } else { .None }
+}
+/// Bring a walker back to a moment.
+pub fn World3.set_walker_state(mut w: World3, b: Body3, s: WalkerState) needs { Host } {
+    if !w.has(b) { return }
+    Rock.walker_set_state(w.id, b.at, s)
+    w.poses[b.at.to_u64()].now = Stand3 { at: s.at.plus(UP, -s.sag), turn: s.turn }
+    w.poses[b.at.to_u64()].was = w.poses[b.at.to_u64()].now
+}
+/// One step of 1/60 second for this walker alone, while the rest of the world stands still.
+pub fn World3.tick_walker(mut w: World3, b: Body3) needs { Host } { if w.has(b) { Rock.walker_alone(w.id, b.at, STEP, mut w.poses[b.at.to_u64()]) } }
