@@ -1,0 +1,84 @@
+/// Draws with each kind of short program that `B2D_GL=es` and Android have, and compares the colours with the right ones.
+/// The graphics driver says in the log when it refuses a program.
+namespace shaders
+
+fn rgb(r: u32, g: u32, b: u32) -> b2d.Color { b2d.hex(r * 65536 + g * 256 + b) }
+fn main_colour(i: u32) -> b2d.Color { rgb(40 + i * 25, 230 - i * 20, 90 + (i % 3) * 60) }
+/// What the shaders of this test do: the colours change places.
+fn turned(c: b2d.Color, way: u64) -> [f32; 3] { if way == 0 { [c.r, c.g, c.b] } else { [c.g, c.b, c.r] } }
+
+fn all_kinds(filter: b2d.Filter, name: str) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let g = b2d.open(b2d.Setup { title: "Shaders", width: 640, height: 360, filter })?
+    defer g.close()
+    // A phone needs a moment until the window has its last size.
+    while g.next() && g.time() < 0.5 {}
+    let own = g.make_shader("vec4 pixel(vec4 color, vec2 uv) { return color.gbra; }")?
+    let raw = g.make_shader("vec4 raw_pixel(vec4 image, vec4 brush, vec2 uv) { return (image * brush).gbra; }")?
+    let images: Vec<b2d.Image> = []
+    for i in 0..8u32 {
+        let c = main_colour(i)
+        let px: Vec<u8> = []
+        for _ in 0..256u32 { for v in [c.r, c.g, c.b, 1.0f32] { px.push((v * 255.0 + 0.5).to_u8()) } }
+        images.push(g.make_image(16, 16, px))
+    }
+    let _ = g.next()
+    let ground = rgb(200, 150, 100)
+    g.clear(ground)
+    let row: u32 = 0
+    for way in 0..3u64 { for count in [1u32, 3, 8] { for shapes in [false, true] { for multiply in [false, true] {
+        let x = (row % 2).to_f32() * 320.0
+        let y = (row / 2).to_f32() * 20.0
+        // A new part of the picture starts a new batch.
+        g.clip(x, y, 320.0, 20.0)
+        g.blend(if multiply { .Multiply } else { .Alpha })
+        if way == 1 { g.shader(own) } else if way == 2 { g.shader(raw) } else { g.no_shader() }
+        for i in 0..count { g.image(images[i.to_u64()], x + i.to_f32() * 20.0, y) }
+        if shapes {
+            g.color(main_colour(3))
+            g.rect(x + 200.0, y, 16.0, 16.0)
+            g.circle(x + 230.0, y + 8.0, 8.0)
+            g.color(rgb(255, 255, 255))
+        }
+        row += 1
+    } } } }
+    g.no_shader()
+    g.blend(.Alpha)
+    g.no_clip()
+    g.screenshot("${name}.png")?
+    let p = b2d.read_pixels("${name}.png")?
+    let wrong: u32 = 0
+    row = 0
+    for way in 0..3u64 { for count in [1u32, 3, 8] { for shapes in [false, true] { for multiply in [false, true] {
+        for i in 0..12u32 {
+            let is_image = i < count
+            if !is_image && !(shapes && i >= 10) { continue }
+            let x = (row % 2) * 320 + if is_image { i * 20 + 8 } else if i == 10 { 208 } else { 230 }
+            let y = (row / 2) * 20 + 8
+            let want = turned(main_colour(if is_image { i } else { 3 }), way)
+            let back = [ground.r, ground.g, ground.b]
+            // The window of a phone has more pixels than the picture.
+            let scale = std.f32.min(p.w.to_f32() / 640.0, p.h.to_f32() / 360.0)
+            let px = (x.to_f32() * scale).to_u64()
+            let py = (y.to_f32() * scale).to_u64()
+            for k in 0..3u64 {
+                let is = p.bytes[(py * p.w.to_u64() + px) * 4 + k].to_f32()
+                let should = want[k] * (if multiply { back[k] } else { 1.0 }) * 255.0
+                if std.f32.abs(is - should) > 2.5 {
+                    wrong += 1
+                    if wrong < 9 { let _ = try std.sys.Stdio.write_out("${name}: shader ${way}, ${count} images, shapes ${shapes}, multiply ${multiply}, thing ${i}: ${is} and not ${should}\n") }
+                }
+            }
+        }
+        row += 1
+    } } } }
+    let _ = try std.sys.Stdio.write_out("${name}: ${row} kinds drawn, ${wrong} colours are wrong\n")
+    assert wrong == 0
+}
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
+    provide { b2d.Host } {
+        all_kinds(.Smooth, "shaders-smooth")?
+        all_kinds(.Sharp, "shaders-sharp")?
+    }
+    let _ = try std.sys.Stdio.write_out("shaders ok\n")
+}

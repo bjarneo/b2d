@@ -473,7 +473,8 @@ struct TouchPad {
     arrows: bool = false
     /// The right stick, on the right half.
     right_stick: bool = false
-    /// The buttons A, B, X and Y that the game needs. They stand as on a gamepad.
+    /// The buttons A, B, X and Y that the game needs. They stand as on a gamepad. With a right stick they stand around it: the first one of the
+    /// list is above it, and the next ones are more to the left.
     buttons: Vec<PadButton> = []
     /// A small button at the top that is `Start`.
     start: bool = true

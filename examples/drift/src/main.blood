@@ -365,7 +365,9 @@ fn Race.draw_signs(r: Race, mut g: b2d.Game) needs { b2d.Host } {
     g.color(b2d.hex(0x10182A).with_alpha(0.62))
     g.round_rect(22.0, 20.0, 116.0 + small * 6.0, 92.0, 16.0)
     g.round_rect(W - 236.0, 20.0, 214.0, 168.0, 16.0)
-    g.round_rect(W - 206.0, H - 92.0, 184.0, 70.0, 16.0)
+    // The buttons of a touch screen need the corner below.
+    let (sx, sy) = if g.has_touch() { (W - 434.0, 20.0f32) } else { (W - 206.0, H - 92.0) }
+    g.round_rect(sx, sy, 184.0, 70.0, 16.0)
     g.color(b2d.hex(0xFFC93B))
     g.font_size(56.0)
     g.text("${n}", 42.0, 30.0)
@@ -377,9 +379,9 @@ fn Race.draw_signs(r: Race, mut g: b2d.Game) needs { b2d.Host } {
     let cents = ((t - std.f32.floor(t)) * 10.0).to_u32()
     g.text("${t.to_u32()}.${cents} s", 122.0, 40.0 + small * 1.45)
     g.font_size(36.0)
-    g.text_in("${(std.f32.hypot(c.vx, c.vy) * 0.36).to_u32()}", W - 206.0, H - 84.0, 174.0 - std.f32.max(15.0, g.readable()) * 2.7, .Right)
+    g.text_in("${(std.f32.hypot(c.vx, c.vy) * 0.36).to_u32()}", sx, sy + 8.0, 174.0 - std.f32.max(15.0, g.readable()) * 2.7, .Right)
     kit.font(mut g, 15.0)
-    g.text_in("km/h", W - 206.0, H - 47.0 - small * 0.83, 172.0, .Right)
+    g.text_in("km/h", sx, sy + 45.0 - small * 0.83, 172.0, .Right)
     g.text_in("Drift ${r.shown.to_u32()}", W - 236.0, 177.0 - small * 0.83, 214.0, .Center)
 
     // The whole road, small.

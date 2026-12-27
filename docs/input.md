@@ -83,7 +83,7 @@ They act as gamepad 0. Code for a gamepad needs no change. They are only there o
 | `left_stick: false` | No stick. |
 | `arrows: true` | Four arrows in place of the left stick, for a game that goes in steps. |
 | `right_stick: true` | A second stick, to aim. |
-| `buttons: [.A, .B]` | Up to four of `.A`, `.B`, `.X` and `.Y`. Of two, the first is nearest to the thumb. More stand as on a gamepad. |
+| `buttons: [.A, .B]` | Up to four of `.A`, `.B`, `.X` and `.Y`. Of two, the first is nearest to the thumb. More stand as on a gamepad. With a right stick, the first is above it and the next ones are more to the left. |
 | `start: false` | No pause button at the top. |
 
 `g.no_touch_pad()` takes them away, for a menu. A finger that is next to the controls is the mouse, and a short touch on the ground of a stick is a click.

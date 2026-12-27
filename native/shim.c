@@ -704,6 +704,15 @@ static int by_number(void) {
 	}
 	return yes;
 }
+/* The window closes: its programs and textures go with it. A game that opens again must make new ones. */
+void b2d_forget(void) {
+	for (int k = 0; k < lights.n; k++) { SDL_free(lights.all[k].vertex); SDL_free(lights.all[k].pixel); }
+	SDL_free(lights.all);
+	memset(&lights, 0, sizeof lights);
+	SDL_free(crates.all);
+	SDL_free(crates.mixed);
+	memset(&crates, 0, sizeof crates);
+}
 static GLenum light_part(GLenum kind, const char *src, int slots, int sharp, int multiply, int shapes) {
 	GLenum s = glCreateShader(kind);
 	char head[192];

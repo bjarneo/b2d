@@ -3,6 +3,7 @@
 #ifdef __ANDROID__
 #include <EGL/egl.h>
 #include <android/log.h>
+#include <jni.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -108,10 +109,67 @@ float b2d_thumb(unsigned long window) {
 	float k = SDL_GetWindowDisplayScale((SDL_Window *)window);
 	return k > 0 ? k : 1;
 }
+#ifdef __ANDROID__
+/* The number that a method without words gives, or 0. */
+static int ask(JNIEnv *j, jobject of, const char *name) {
+	jclass kind = (*j)->GetObjectClass(j, of);
+	jmethodID m = (*j)->GetMethodID(j, kind, name, "()I");
+	int n = m ? (*j)->CallIntMethod(j, of, m) : 0;
+	if ((*j)->ExceptionCheck(j)) { (*j)->ExceptionClear(j); n = 0; }
+	return n > 0 ? n : 0;
+}
+static jobject get(JNIEnv *j, jobject of, const char *name, const char *form) {
+	jobject o = 0;
+	jmethodID m = of ? (*j)->GetMethodID(j, (*j)->GetObjectClass(j, of), name, form) : 0;
+	if (m) o = (*j)->CallObjectMethod(j, of, m);
+	if ((*j)->ExceptionCheck(j)) { (*j)->ExceptionClear(j); o = 0; }
+	return o;
+}
+/* How far the camera hole and the round corners reach into the window from the left, the top, the right and the bottom, in pixels.
+   SDL also counts the bars and the buttons of the system. A game hides them, so their place is free. */
+static int edges(int e[4]) {
+	JNIEnv *j = (JNIEnv *)SDL_GetAndroidJNIEnv();
+	jobject all, hole;
+	int deep = 0;
+	if (!j || (*j)->PushLocalFrame(j, 32) < 0) return 0;
+	all = get(j, get(j, get(j, (jobject)SDL_GetAndroidActivity(), "getWindow", "()Landroid/view/Window;"), "getDecorView", "()Landroid/view/View;"),
+		"getRootWindowInsets", "()Landroid/view/WindowInsets;");
+	if (!all) { (*j)->PopLocalFrame(j, 0); return 0; }
+	hole = get(j, all, "getDisplayCutout", "()Landroid/view/DisplayCutout;");
+	e[0] = hole ? ask(j, hole, "getSafeInsetLeft") : 0;
+	e[1] = hole ? ask(j, hole, "getSafeInsetTop") : 0;
+	e[2] = hole ? ask(j, hole, "getSafeInsetRight") : 0;
+	e[3] = hole ? ask(j, hole, "getSafeInsetBottom") : 0;
+	if (SDL_GetAndroidSDKVersion() >= 31) {
+		jmethodID m = (*j)->GetMethodID(j, (*j)->GetObjectClass(j, all), "getRoundedCorner", "(I)Landroid/view/RoundedCorner;");
+		for (int i = 0; m && i < 4; i++) {
+			jobject c = (*j)->CallObjectMethod(j, all, m, i);
+			int r = c ? ask(j, c, "getRadius") : 0;
+			if (r > deep) deep = r;
+		}
+		if ((*j)->ExceptionCheck(j)) (*j)->ExceptionClear(j);
+	}
+	/* The corner of the rectangle that is left touches the round line. */
+	deep = deep * 3 / 10;
+	for (int i = 0; i < 4; i++) if (e[i] < deep) e[i] = deep;
+	(*j)->PopLocalFrame(j, 0);
+	return 1;
+}
+#endif
 /* The part of the window without a camera hole or round corners, in pixels: x, y, width and height. */
 void b2d_safe(unsigned long window, float *x, float *y, float *w, float *h) {
 	float k = SDL_GetWindowPixelDensity((SDL_Window *)window);
 	SDL_Rect r;
+#ifdef __ANDROID__
+	int e[4], wide, high;
+	if (SDL_GetWindowSizeInPixels((SDL_Window *)window, &wide, &high) && edges(e)) {
+		*x = (float)e[0];
+		*y = (float)e[1];
+		*w = (float)(wide - e[0] - e[2]);
+		*h = (float)(high - e[1] - e[3]);
+		return;
+	}
+#endif
 	if (k <= 0) k = 1;
 	if (!SDL_GetWindowSafeArea((SDL_Window *)window, &r)) {
 		r.x = r.y = 0;

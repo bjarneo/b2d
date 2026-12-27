@@ -45,11 +45,13 @@ check() { # the test, its last words, and its files
 	adb logcat -d -s b2d > "$out/$t.txt"
 	adb uninstall "$id" > /dev/null
 	if ! grep -q "$words" "$out/$t.txt"; then cat "$out/$t.txt"; echo "$t failed"; exit 1; fi
+	if grep -A3 'a short shader' "$out/$t.txt"; then echo "$t: the driver refused a short shader"; exit 1; fi
 	echo "$t passed"
 }
 check files 'files ok' --files art
 check sounds 'sound ok' --files tone.wav --files tone.ogg --files tone.mp3 --files workspace.blood
 check world 'physics ok'
 check crowds 'crowds ok'
+check shaders 'shaders ok'
 rm -r "$out"
 echo "all tests for Android passed"

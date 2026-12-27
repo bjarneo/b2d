@@ -289,6 +289,7 @@ pub fn Game.close(move g: Game) needs { Host } {
     Shim.film_end()
     audio.close()
     for f in type.faces { Shim.face_done(f.at) }
+    Shim.forget()
     let _ = Sdl.destroy_context(context)
     Sdl.destroy_window(window)
     Sdl.quit()
@@ -320,7 +321,7 @@ fn Game.measure(mut g: Game) needs { Host } {
     base.d = base.a
     base.scale = base.a
     g.base = base
-    g.glass.measure(g.window)
+    g.glass.measure(g.window, pw)
     g.aim(Target { fbo: 0, w: g.pw, h: g.ph })
 }
 

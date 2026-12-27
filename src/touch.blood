@@ -25,7 +25,8 @@ pub struct TouchPad {
     arrows: bool = false
     /// The right stick, on the right half.
     right_stick: bool = false
-    /// The buttons A, B, X and Y that the game needs. They stand as on a gamepad.
+    /// The buttons A, B, X and Y that the game needs. They stand as on a gamepad. With a right stick they stand around it: the first one of the
+    /// list is above it, and the next ones are more to the left.
     buttons: Vec<PadButton> = []
     /// A small button at the top that is `Start`.
     start: bool = true
@@ -52,14 +53,15 @@ struct Glass {
     leaves: bool
     /// A finger was there, and nobody used something else after it.
     used: bool
-    /// The part of the window that is good for controls, and the pixels of 1/160 inch.
+    /// The part of the window without holes and round corners, the width of the window, and the pixels of 1/160 inch.
     x: f32
     y: f32
     w: f32
     h: f32
+    wide: f32
     u: f32
 }
-fn Glass.new() -> Glass { Glass { held: [NO_FINGER; 10], pad: .None, phone: false, leaves: false, used: false, x: 0.0, y: 0.0, w: 0.0, h: 0.0, u: 1.0 } }
+fn Glass.new() -> Glass { Glass { held: [NO_FINGER; 10], pad: .None, phone: false, leaves: false, used: false, x: 0.0, y: 0.0, w: 0.0, h: 0.0, wide: 0.0, u: 1.0 } }
 
 /// A round control, in pixels.
 @derive(Copy)
@@ -68,6 +70,11 @@ fn Round.far(s: Round, x: f32, y: f32) -> f32 { std.f32.hypot(x - s.x, y - s.y) 
 
 const FACE: [(PadButton, f32, f32, str); 4] = [(.A, 0.0, 1.0, "A"), (.B, 1.0, 0.0, "B"), (.X, -1.0, 0.0, "X"), (.Y, 0.0, -1.0, "Y")]
 
+/// The place of a round control that is `d` units from a side of the window. A camera hole there takes only the room that it needs: the control
+/// starts next to it.
+fn Glass.from_left(q: Glass, d: f32, r: f32) -> f32 { std.f32.max(d * q.u, q.x + (r + 4.0) * q.u) }
+fn Glass.from_right(q: Glass, d: f32, r: f32) -> f32 { q.wide - std.f32.max(d * q.u, q.wide - q.x - q.w + (r + 4.0) * q.u) }
+
 /// Where a button is, or `.None` if the game does not have it.
 fn Glass.button(q: Glass, p: TouchPad, i: u64) -> Option<Round> {
     let (button, x, y, _) = FACE[i]
@@ -75,25 +82,30 @@ fn Glass.button(q: Glass, p: TouchPad, i: u64) -> Option<Round> {
     for b in p.buttons { if b == button { there = true } }
     if !there { return .None }
     let u = q.u
-    let right = q.x + q.w
     let low = q.y + q.h
-    // Above the right stick, in a row.
-    if p.right_stick { return .Some(Round { x: right - (44.0 + (3 - i).to_f32() * 74.0) * u, y: low - 236.0 * u, r: 31.0 * u }) }
+    if p.right_stick {
+        // Around the right stick, a short way for the thumb: the first of the list is above it, and the next ones are more to the left.
+        let place: f32 = 0.0
+        for b in p.buttons { if b == button { break } else { place += 1.0 } }
+        let s = q.rest(true)
+        let (side, up) = std.f32.sin_cos(place * 0.66)
+        return .Some(Round { x: s.x - side * 106.0 * u, y: s.y - up * 106.0 * u, r: 32.0 * u })
+    }
     match p.buttons.len() {
-        1 => .Some(Round { x: right - 84.0 * u, y: low - 88.0 * u, r: 44.0 * u })
+        1 => .Some(Round { x: q.from_right(94.0, 44.0), y: low - 80.0 * u, r: 44.0 * u })
         // Two: the one that comes first in the list is nearer to the thumb.
         2 => {
-            let first = p.buttons[0] == button
-            .Some(if first { Round { x: right - 138.0 * u, y: low - 68.0 * u, r: 38.0 * u } } else { Round { x: right - 58.0 * u, y: low - 122.0 * u, r: 38.0 * u } })
+            let side = q.from_right(66.0, 38.0)
+            .Some(if p.buttons[0] == button { Round { x: side - 80.0 * u, y: low - 62.0 * u, r: 38.0 * u } } else { Round { x: side, y: low - 116.0 * u, r: 38.0 * u } })
         }
-        _ => .Some(Round { x: right - (112.0 - x * 60.0) * u, y: low - (112.0 - y * 60.0) * u, r: 33.0 * u })
+        _ => .Some(Round { x: q.from_right(62.0, 33.0) - (1.0 - x) * 60.0 * u, y: low - (104.0 - y * 60.0) * u, r: 33.0 * u })
     }
 }
 /// The small button at the top.
-fn Glass.start(q: Glass) -> Round { Round { x: q.x + q.w - 34.0 * q.u, y: q.y + 34.0 * q.u, r: 20.0 * q.u } }
+fn Glass.start(q: Glass) -> Round { Round { x: q.from_right(42.0, 20.0), y: q.y + 28.0 * q.u, r: 20.0 * q.u } }
 /// Where a stick or the arrows rest.
 fn Glass.rest(q: Glass, right: bool) -> Round {
-    Round { x: if right { q.x + q.w - 112.0 * q.u } else { q.x + 112.0 * q.u }, y: q.y + q.h - 108.0 * q.u, r: 58.0 * q.u }
+    Round { x: if right { q.from_right(94.0, 58.0) } else { q.from_left(94.0, 58.0) }, y: q.y + q.h - 92.0 * q.u, r: 58.0 * q.u }
 }
 
 /// What a finger does that lands here.
@@ -252,8 +264,9 @@ fn Game.feel(mut g: Game, density: f32) {
 }
 
 /// The place for controls, after the window has a new size.
-fn Glass.measure(mut q: Glass, window: u64) needs { Host } {
+fn Glass.measure(mut q: Glass, window: u64, wide: f32) needs { Host } {
     q.u = Shim.thumb(window)
+    q.wide = wide
     Shim.safe(window, mut q.x, mut q.y, mut q.w, mut q.h)
 }
 
@@ -365,6 +378,7 @@ pub fn Game.safe_area(g: Game) -> (f32, f32, f32, f32) {
 fn a_phone(move p: TouchPad) -> Glass {
     let q = Glass.new()
     q.w = 900.0
+    q.wide = 900.0
     q.h = 400.0
     q.pad = .Some(move p)
     q
@@ -428,10 +442,26 @@ test "buttons stay on the screen and do not touch each other" {
         let .Some(p) = q.pad.clone() else { return }
         for i in 0..4u64 {
             let .Some(a) = q.button(p, i) else { continue }
+            assert a.far(q.start().x, q.start().y) > a.r + q.start().r
+            if twin { assert a.far(q.rest(true).x, q.rest(true).y) > a.r + q.rest(true).r }
             assert a.x + a.r <= 900.0 && a.y + a.r <= 400.0 && a.y - a.r >= 0.0 && a.x > 450.0
             for k in 0..i { if q.button(p, k) is .Some(b) { assert a.far(b.x, b.y) > a.r + b.r } }
         }
     } }
+}
+test "a camera hole moves the controls next to it" {
+    let q = a_phone(TouchPad { right_stick: true })
+    let (left, right) = (q.rest(false), q.rest(true))
+    assert left.x == 900.0 - right.x
+    // A small hole is outside of the stick already.
+    q.x = 30.0
+    q.w = 870.0
+    assert q.rest(false).x == left.x && q.rest(true).x == right.x
+    // The phone lies the other way round, and the hole is large.
+    q.x = 0.0
+    q.w = 800.0
+    let s = q.rest(true)
+    assert s.x + s.r < 800.0 && q.start().x + q.start().r < 800.0 && q.rest(false).x == left.x
 }
 test "the arrows know eight directions" {
     let q = a_phone(TouchPad { arrows: true })

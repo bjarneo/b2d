@@ -456,7 +456,7 @@ mediump vec4 b2d_pixel() {
     return vec4(kind_of == 1u ? b2d_pick(at).r : b2d_cover());
 }
 #else
-#define b2d_pixel() b2d_pick(at)
+mediump vec4 b2d_pixel() { return b2d_pick(at); } // Not a macro: the driver of Adreno chips refuses one without parameters.
 #endif
 #ifdef MULTIPLY
 #define RESULT(c) result = vec4((c).rgb + (1.0 - (c).a), 1.0)
