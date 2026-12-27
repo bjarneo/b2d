@@ -595,10 +595,11 @@ fn Glb.surface(g: Glb, m: GltfMaterial, how: Reading, desk: Desk, mut d: Draft) 
     let mode: u32 = match m.alphaMode { .Some(k) => if k.eq("BLEND") { 2 } else if k.eq("MASK") { 1 } else { 0 }, .None => 0 }
     if mode == 0 { color[3] = 1.0 }
     if mode == 2 { s.cover = .Clear } else if mode == 1 { s.cover = .Holes }
+    let glass = 0.0f32
     if m.extensions is .Some(more) { if more.KHR_materials_transmission is .Some(t) {
         // Glass: b2d mixes it with what is behind it.
-        let k = std.f32.min(std.f32.max(t.transmissionFactor ?? 0.0, 0.0), 1.0)
-        if k > 0.1 && mode != 1 { s.cover = .Clear; color[3] *= 1.0 - k * 0.7 }
+        glass = std.f32.min(std.f32.max(t.transmissionFactor ?? 0.0, 0.0), 1.0)
+        if glass > 0.1 && mode != 1 { s.cover = .Clear; color[3] *= 1.0 - glass * 0.7 }
     } }
     let cut = Cut3 {}
     let base = Picture3 { raw: NO_PART, how: Coat {}, across: 0x2901, down: 0x2901, full: false, alpha: 1.0, shine: NO_PART, shine_color: V3 {}, flat: WHITE }
@@ -610,7 +611,7 @@ fn Glb.surface(g: Glb, m: GltfMaterial, how: Reading, desk: Desk, mut d: Draft) 
         let raw = base.raw.to_u64()
         if mode == 1 {
             let edge = m.alphaCutoff ?? 0.5
-            if edge <= 0.004 || d.raws[raw].full { s.cover = .Solid } else { base.alpha = 0.5 / std.f32.min(edge, 1.0) }
+            if edge <= 0.004 || d.raws[raw].full { if glass > 0.1 { s.cover = .Clear; color[3] = 1.0 - glass * 0.7 } else { s.cover = .Solid } } else { base.alpha = 0.5 / std.f32.min(edge, 1.0) }
         } else if mode == 2 && color[3] >= 1.0 { if d.raws[raw].full { s.cover = .Solid } else if d.raws[raw].cut { s.cover = .Holes } }
         base.full = s.cover is .Solid || d.raws[raw].full
         base.how.holes = s.cover is .Holes
@@ -958,22 +959,29 @@ fn Piece3.sort(mut p: Piece3) {
 }
 fn Shape3.turn_around(mut s: Shape3) { for i in 0..s.order.len() / 3 { s.order.swap(i * 3 + 1, i * 3 + 2) } }
 
+/// The matrices from the meshes to the model at rest, for all bones.
+fn Draft.bones_at_rest(d: Draft, globals: Vec<Mat4>) -> Vec<Mat4> {
+    let to: Vec<Mat4> = Vec.with_capacity(d.bones.len())
+    for b in d.bones { to.push(b.back.then(globals[b.joint.to_u64()])) }
+    to
+}
 /// The matrix from a corner of a piece to the model at rest.
-fn Draft.rest_matrix(d: Draft, p: Piece3, i: u64, globals: Vec<Mat4>) -> Mat4 {
+fn Draft.rest_matrix(d: Draft, p: Piece3, i: u64, globals: Vec<Mat4>, bones: Vec<Mat4>) -> Mat4 {
+    if p.skin != NO_PART && p.pulls[i].pull == 255 { return bones[(d.skins[p.skin.to_u64()].first + (p.pulls[i].bones & 255)).to_u64()] }
     if p.skin == NO_PART { return globals[p.joint.to_u64()] }
     let to: [f32; 16] = [0.0; 16]
     let first = d.skins[p.skin.to_u64()].first
     for k in 0..4u32 {
         let w = (p.pulls[i].pull >> (k * 8)) & 255
         if w == 0 { continue }
-        let b = d.bones[(first + ((p.pulls[i].bones >> (k * 8)) & 255)).to_u64()]
-        let m = b.back.then(globals[b.joint.to_u64()])
+        let m = bones[(first + ((p.pulls[i].bones >> (k * 8)) & 255)).to_u64()]
         for q in 0..16u64 { to[q] += m.m[q] * w.to_f32() / 255.0 }
     }
     Mat4 { m: to }
 }
 /// All pieces at rest in the space of the model, joined when they look the same.
 fn Draft.frozen(d: Draft, globals: Vec<Mat4>) -> Vec<Piece3> {
+    let bones = d.bones_at_rest(globals)
     let to: Vec<Piece3> = []
     for p in d.pieces {
         let at = to.len()
@@ -982,7 +990,7 @@ fn Draft.frozen(d: Draft, globals: Vec<Mat4>) -> Vec<Piece3> {
         let first = to[at].shape.points.len().to_u32()
         for i in 0..p.shape.points.len() {
             let v = p.shape.points[i]
-            let m = d.rest_matrix(p, i, globals)
+            let m = d.rest_matrix(p, i, globals, bones)
             let (point, way) = (m.point(v.at()), m.arrow(v.normal()).unit())
             to[at].shape.points.push(corner(point, way, v.u, v.v, v.color))
         }
@@ -991,7 +999,7 @@ fn Draft.frozen(d: Draft, globals: Vec<Mat4>) -> Vec<Piece3> {
             let start = to[at].moves.len().to_u32()
             for i in k.first..k.first + k.n {
                 let v = p.moves[i.to_u64()]
-                let m = d.rest_matrix(p, v.corner.to_u64(), globals)
+                let m = d.rest_matrix(p, v.corner.to_u64(), globals, bones)
                 to[at].moves.push(KeyMove { corner: first + v.corner, at: m.arrow(v.at), normal: m.arrow(v.normal) })
             }
             to[at].keys.push(KeyPart { first: start, ..k })
@@ -1053,6 +1061,30 @@ fn Glb.needs(g: Glb, fine: bool) -> Vec<bool> {
     for m in g.materials { for s in m.slots(fine) { if (try g.image_of(s)) is .Ok(k) { if g.images[k] != NO_PART { to[g.images[k].to_u64()] = true } } } }
     for i in 0..to.len() { if g.names[i].is_empty() { to[i] = false } }
     to
+}
+/// The places of the corners when the shape keys are as in the file, or nothing when they change nothing.
+fn Piece3.bent(p: Piece3, keys: Vec<Key3>) -> Vec<V3> {
+    let to: Vec<V3> = []
+    for k in p.keys {
+        let much = keys[k.key.to_u64()].much
+        if much == 0.0 { continue }
+        if to.len() == 0 { for v in p.shape.points { to.push(v.at()) } }
+        for i in k.first..k.first + k.n { let m = p.moves[i.to_u64()]; to[m.corner.to_u64()] = to[m.corner.to_u64()].plus(m.at, much) }
+    }
+    to
+}
+/// The box around all corners at rest.
+fn Draft.bounds(d: Draft, globals: Vec<Mat4>) -> Box3 {
+    let bones = d.bones_at_rest(globals)
+    let (low, high) = (v3(1.0e30, 1.0e30, 1.0e30), v3(-1.0e30, -1.0e30, -1.0e30))
+    let any = false
+    for p in d.pieces { let bent = p.bent(d.keys); for i in 0..p.shape.points.len() {
+        let v = d.rest_matrix(p, i, globals, bones).point(if bent.len() > 0 { bent[i] } else { p.shape.points[i].at() })
+        low = v3(std.f32.min(low.x, v.x), std.f32.min(low.y, v.y), std.f32.min(low.z, v.z))
+        high = v3(std.f32.max(high.x, v.x), std.f32.max(high.y, v.y), std.f32.max(high.z, v.z))
+        any = true
+    } }
+    if any { Box3.of(low, high) } else { Box3 {} }
 }
 fn Draft.shape(d: Draft) -> Shape3 {
     let to = Shape3 {}

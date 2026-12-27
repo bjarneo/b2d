@@ -20,6 +20,8 @@ pub struct Model {
     priv rest: Vec<Mat4>
     /// No corner is farther than this from the bone that pulls most at it.
     priv thick: f32
+    priv box: Box3
+    priv count: u32
 }
 @derive(Copy)
 struct ModelPart { mesh: Mesh, joint: u32, skin: u32, finish: Finish3 }
@@ -82,6 +84,9 @@ fn Game.finish_model(mut g: Game, move d: Draft, look: Look) -> Model needs { Ho
     let whole: Vec<ModelPart> = []
     let faces: Vec<Face3> = []
     let thick = 0.0f32
+    let box = d.bounds(rest)
+    let count: u64 = 0
+    for p in d.pieces { count += p.shape.order.len() / 3 }
     for i in 0..d.pieces.len() + d.whole.len() {
         let still = i >= d.pieces.len()
         let none = Piece3 { shape: Shape3 {}, pulls: [], joint: 0, skin: NO_PART, surface: Surface3 {}, keys: [], moves: [] }
@@ -112,7 +117,7 @@ fn Game.finish_model(mut g: Game, move d: Draft, look: Look) -> Model needs { Ho
         parts.push(part)
     }
     let Draft { joints, names, bones, skins, motions, times, values, keys, much, .. } = move d
-    Model { joints, names, bones, skins, parts: move parts, whole: move whole, motions, times, values, keys, much, faces: move faces, rest: move rest, thick }
+    Model { joints, names, bones, skins, parts: move parts, whole: move whole, motions, times, values, keys, much, faces: move faces, rest: move rest, thick, box, count: count.to_u32() }
 }
 fn picked(images: Vec<Image>, i: u32) -> Option<Image> { if i == NO_PART { .None } else { .Some(images[i.to_u64()]) } }
 /// How far each shape key is in the file.
@@ -124,7 +129,7 @@ fn Draft.first_keys(d: Draft) -> Vec<f32> {
 /// The pixels of a picture. An image that nobody else needs moves out of the draft, so that a large one is there only once.
 fn Draft.pixels(mut d: Draft, i: u64) -> Pixels {
     let p = d.pictures[i]
-    let last = true
+    let last = p.shine != p.raw
     for k in i + 1..d.pictures.len() { if d.pictures[k].raw == p.raw || d.pictures[k].shine == p.raw { last = false } }
     let to = Pixels { w: 1, h: 1, bytes: [] }
     if p.raw != NO_PART {
@@ -193,6 +198,10 @@ fn Draft.thickness(d: Draft, p: Piece3, rest: Vec<Mat4>) -> f32 {
     most + key
 }
 
+/// The box around a model at rest, in the units of the file. With it, a game can bring files of any size to the size that it needs.
+pub fn Model.bounds(m: Model) -> Box3 { m.box }
+/// How many triangles a model has.
+pub fn Model.triangles(m: Model) -> u32 { m.count }
 /// The clip with this name, as Blender shows it.
 pub fn Model.clip(m: Model, name: str) -> Option<Clip> {
     for i in 0..m.motions.len() { if m.motions[i].name.eq(name) { return .Some(Clip { at: i.to_u32(), length: m.motions[i].length }) } }
@@ -580,7 +589,7 @@ test "a figure moves" {
     // The corners at the bottom are at most 1 from the root, and those at the top are 1.414 from the tip.
     assert close(thick, std.f32.sqrt(2.0))
     let Draft { joints, names, bones, skins, motions, times, values, keys, much, .. } = move d
-    let m = Model { joints, names, bones, skins, parts: [], whole: [], motions, times, values, keys, much, faces: [], rest, thick }
+    let m = Model { joints, names, bones, skins, parts: [], whole: [], motions, times, values, keys, much, faces: [], rest, thick, box: Box3 {}, count: 0 }
     let .Some(wave) = m.clip("wave") else {
         assert false
         return
@@ -626,7 +635,7 @@ test "a hand reaches a point" {
         let n = joints.len().to_u32()
         joints.push(Joint3 { up: if n == 0 { NO_PART } else { n - 1 }, all: 4 - n, rest: Limb { at: v3(0.0, y, 0.0), turn: Turn.angles(0.3, 0.2, 0.1), size: v3(1.0, 1.0, 1.0) } })
     }
-    let m = Model { joints: move joints, names: ["body", "arm", "low", "hand"], bones: [], skins: [], parts: [], whole: [], motions: [], times: [], values: [], keys: [], much: [], faces: [], rest: [], thick: 0.0 }
+    let m = Model { joints: move joints, names: ["body", "arm", "low", "hand"], bones: [], skins: [], parts: [], whole: [], motions: [], times: [], values: [], keys: [], much: [], faces: [], rest: [], thick: 0.0, box: Box3 {}, count: 0 }
     let s = m.stance()
     let shoulder = s.bone_at(m, 1)
     for way in [v3(1.0, 0.0, 0.0), v3(0.3, -1.0, 0.4), v3(0.0, 0.5, -0.7), v3(-0.4, 0.2, 0.1)] {

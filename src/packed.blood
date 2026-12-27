@@ -79,7 +79,7 @@ fn unpacked(d: [u8], kind: u32, filter: u32, n: u64, step: u64) -> Vec<u8> fails
                 if new && mode == 2 {
                     for i in 0..count { lanes[lane + i] = 0 }
                 } else if new && mode == 3 {
-                    if at + groups * 16 > end { fail cut_short() }
+                    if at + count > end { fail cut_short() }
                     for i in 0..count { lanes[lane + i] = d[at + i] }
                     at += count
                 } else {
@@ -125,7 +125,8 @@ fn unpacked(d: [u8], kind: u32, filter: u32, n: u64, step: u64) -> Vec<u8> fails
                     was[from + high] = (v >> 8).to_u8()
                 }
             } else if way & 15 == 2 {
-                let turn = way >> 4
+                // The file has the bits turned to the left.
+                let turn = (32 - (way >> 4)) & 31
                 let v = std.bytes.load_u32_le(was, from)
                 let p = put
                 for i in 0..count {

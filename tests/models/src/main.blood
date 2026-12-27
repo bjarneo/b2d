@@ -1,0 +1,10 @@
+/// Reads model files of all kinds, also broken ones, and looks at the pictures of them.
+namespace models
+
+fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("${text}\n") }
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { b2d.Error } {
+    provide { b2d.Host } {
+        if std.sys.Env.arg(0) is .Some(a) { if a.eq("sheet") { return sheet()? } }
+    }
+}
