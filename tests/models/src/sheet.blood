@@ -144,7 +144,7 @@ fn clip_sheet() needs { b2d.Host, std.sys.Stdio, std.sys.Env } fails { b2d.Error
                 g.clear(b2d.hex(0x6B7480))
                 g.begin_3d(b2d.Camera3 { eye: b2d.v3(std.f32.sin(round) * size * 2.6, size * 1.1, std.f32.cos(round) * size * 2.6), target: b2d.v3(0.0, size * 0.55, 0.0), fov: 0.62, near: 0.1, far: 100.0 })
                 g.figure(m, s, b2d.Place3 {})
-                if thing is .Some(t) { if hand is .Some(h) { g.model(t, s.hold(m, h, b2d.Place3 {})) } }
+                if thing is .Some(t) { if hand is .Some(h) { g.model(t, s.grip(m, h, b2d.Place3 {})) } }
                 g.end_3d()
                 g.end_canvas()
                 g.color(b2d.hex(0xFFFFFF))

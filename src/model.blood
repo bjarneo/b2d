@@ -505,6 +505,9 @@ pub fn Stance.hold(s: Stance, m: Model, bone: u32, p: Place3) -> Place3 {
     let now = s.limbs[i].turn.then(s.held(m, bone))
     Place3 { at: p.matrix().point(s.bone_at(m, bone)), turn: rest.back().then(now).then(p.turn).unit(), ..p }
 }
+/// Where something goes that lies in a bone and turns as the bone does, such as a weapon in a hand or a hat on a head.
+/// Its middle comes to the bone, and its x, y and z go along those of the bone.
+pub fn Stance.grip(s: Stance, m: Model, bone: u32, p: Place3) -> Place3 { Place3 { at: p.matrix().point(s.bone_at(m, bone)), turn: s.limbs[bone.to_u64()].turn.then(s.held(m, bone)).then(p.turn).unit(), ..p } }
 
 /// How many bones the shaders can see at the same time, and the size of that in numbers.
 const PAGE: u64 = 341
@@ -646,6 +649,10 @@ test "a figure moves" {
     s.rest(m)
     let p = s.hold(m, tip, Place3 { at: v3(5.0, 0.0, 0.0), turn: Turn.angles(1.0, 0.0, 0.0), size: 2.0 })
     assert near3(p.at, v3(5.0, 2.0, 0.0)) && near3(p.turn.apply(UP), UP) && p.size == 2.0
+    // A thing in a grip turns with the bone.
+    s.turn(m, tip, Turn.angles(0.0, 0.5, 0.0))
+    let q = s.grip(m, tip, Place3 { at: v3(5.0, 0.0, 0.0), size: 2.0 })
+    assert near3(q.at, v3(5.0, 2.0, 0.0)) && near3(q.turn.apply(UP), s.matrix(m, tip).arrow(UP))
 }
 test "a hand reaches a point" {
     let joints: Vec<Joint3> = []
