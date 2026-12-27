@@ -275,8 +275,8 @@ mediump float b2d_glitter(highp float far, vec3 to_eye) {
     highp float k = exp2(ceil(log2(max(far, 1.0) * fog.w * 128.0)));
     mediump vec3 g = texture(b2d_grain, at.xz / k).rgb * 2.0 - 1.0;
     mediump float s = max(dot(g, normalize(sun_way.xyz + to_eye)), 0.0);
-    s *= s; s *= s; s *= s; s *= s; s *= s;
-    return min(s * s * 3.0, 1.0) * clamp(1.2 - far * 0.012, 0.0, 1.0);
+    s *= s; s *= s; s *= s; s *= s; s *= s; s *= s;
+    return min(s * s * 3.0, 1.0) * clamp(1.2 - far * 0.02, 0.0, 1.0);
 }
 #endif
 #ifdef OWN_PIXEL

@@ -37,8 +37,32 @@ fn Stage.mesh_at(s: Stage, m: u32, far: f32) -> Option<u32> {
 /// Draw a mesh at many places, all in one order to the graphics card. For things that stay where they are, `make_copies` costs less.
 pub fn Game.meshes(mut g: Game, m: Mesh, places: [Place3]) {
     assert g.stage.open
-    let look = g.stage.meshes[m.at.to_u64()].look
-    for p in places { g.stage.put(m.at, p.matrix(), p.tint, look, false) }
+    let h = g.stage.meshes[m.at.to_u64()]
+    if h.ends {
+        // Each copy can need another mesh.
+        for p in places { g.stage.put(m.at, p.matrix(), p.tint, h.look, false) }
+        return
+    }
+    if h.n == 0 { return }
+    let first = g.stage.records.len().to_u32()
+    let (where, near, eye) = (0u32, 1.0e30f32, g.stage.camera.eye)
+    let plain = h.look.record(Mat4.none(), WHITE)
+    for p in places {
+        let to = p.matrix()
+        let box = h.box.moved(to)
+        let seen = g.stage.sees(box)
+        if seen == 0 { continue }
+        where |= seen
+        near = std.f32.min(near, box.middle.far(eye))
+        g.stage.records.push(plain.at(to, tinted(plain.color, p.tint)))
+    }
+    let n = g.stage.records.len().to_u32() - first
+    if n > 0 { g.stage.wait(m.at, h.look, first, n, near, h.box.reach(), where, 0) }
+}
+/// The same look at another place.
+@inline fn Record.at(r: Record, m: Mat4, color: u32) -> Record {
+    let a = m.m
+    Record { xx: a[0], xy: a[4], xz: a[8], xw: a[12], yx: a[1], yy: a[5], yz: a[9], yw: a[13], zx: a[2], zy: a[6], zz: a[10], zw: a[14], color, ..r }
 }
 
 /// Copies of a mesh that stay where they are, such as trees. Put them into a `Copies` once, and draw all of them with `g.copies`.

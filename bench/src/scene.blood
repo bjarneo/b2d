@@ -1,0 +1,64 @@
+/// How much work a scene in 3D is for the processor, in microseconds for one scene. Each part shows its triangles and draws.
+namespace bench.scene
+
+const FRAMES: u64 = 120
+
+/// What a part draws.
+struct Things { parts: Vec<b2d.Mesh>, tree: b2d.Mesh, places: Vec<b2d.Place3>, wood: b2d.Copies, hill: b2d.Ground, dots: Vec<b2d.Spot3>, dot: b2d.Image }
+
+fn things(mut g: b2d.Game) -> Things needs { b2d.Host } {
+    let r = b2d.Random.new(1)
+    let pixels: Vec<u8> = Vec.with_capacity(128 * 128 * 4)
+    for _ in 0..128 * 128u32 { let c = r.range(150.0, 255.0).to_u8(); for v in [c, c, c, 255u8] { pixels.push(v) } }
+    let image = g.make_texture(128, 128, move pixels, b2d.Coat {})
+    let look = b2d.Look { image: .Some(image) }
+    // 60 different meshes, with about 40,000 triangles together.
+    let parts: Vec<b2d.Mesh> = []
+    for i in 0..60u32 { parts.push(g.make_mesh(b2d.Shape3.ball(1.0 + i.to_f32() * 0.01, 27), look)) }
+    let tree = g.make_mesh(b2d.Shape3.cylinder(1.0, 0.0, 3.0, 12), look)
+    let places: Vec<b2d.Place3> = []
+    for _ in 0..1000u32 { places.push(b2d.Place3 { at: b2d.v3(r.range(-60.0, 60.0), 0.0, r.range(-120.0, -5.0)), turn: b2d.Turn.angles(r.range(0.0, 6.0), 0.0, 0.0), size: r.range(0.5, 2.0) }) }
+    let wood = g.make_copies(tree, places)
+    let heights = b2d.Heights.new(257, 257, 2.0)
+    heights.fill { x, z => b2d.noise(x * 0.03, z * 0.03, 5) * 12.0 - 14.0 }
+    let hill = g.make_ground(heights, look, b2d.Tiles { fine: 60.0 })
+    let dots: Vec<b2d.Spot3> = []
+    for _ in 0..1000u32 { dots.push(b2d.Spot3 { at: b2d.v3(r.range(-30.0, 30.0), r.range(-5.0, 20.0), r.range(-60.0, -5.0)), size: 0.3 }) }
+    Things { parts: move parts, tree, places: move places, wood: move wood, hill: move hill, dots: move dots, dot: g.soft_dot() }
+}
+
+fn draw(mut g: b2d.Game, t: Things, k: u64) needs { b2d.Host } {
+    g.begin_3d(b2d.Camera3 { eye: b2d.v3(0.0, 6.0, 12.0), target: b2d.v3(0.0, 2.0, -20.0), far: 600.0 })
+    g.fog(b2d.Fog { start: 20.0, end: 200.0 })
+    if k == 4 || k == 5 { g.shadows(b2d.Shadows { reach: 40.0, soft: k == 5 }) }
+    if k == 0 || k > 3 { for i in 0..t.parts.len() { g.mesh(t.parts[i], b2d.Place3 { at: b2d.v3((i % 10).to_f32() * 2.6 - 12.0, (i / 10).to_f32() * 2.4 - 4.0, -20.0) }) } }
+    if k == 1 { g.meshes(t.tree, t.places) }
+    if k == 2 || k > 3 { g.copies(t.wood) }
+    if k == 3 { g.sprites(b2d.Look { image: .Some(t.dot), cover: .Clear, glow: 1.0 }, .Camera, t.dots) }
+    if k > 3 { g.ground(t.hill) }
+    g.end_3d()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "bench", width: 640, height: 480, vsync: false, depth: true })?
+        defer g.close()
+        std.sys.Stdio.write_out("${g.graphics()}\n")?
+        let t = things(mut g)
+        let names = ["60 meshes, fog and a texture", "1000 copies that move", "1000 copies that stay", "1000 pictures from far to near", "all with hard shadows", "all with soft shadows"]
+        for k in 0..names.len() {
+            let (least, whole) = (1.0e18f64, 0.0f64)
+            for f in 0..FRAMES {
+                let _ = g.next()
+                let from = std.perf.now_ns()
+                draw(mut g, t, k)
+                let took = (std.perf.now_ns() - from).to_f64()
+                if f > 20 && took < least { least = took }
+                whole += g.stats().took.to_f64()
+            }
+            let _ = g.next()
+            let s = g.stats()
+            std.sys.Stdio.write_out("${names[k]}: ${(least / 100.0).to_u64().to_f64() / 10.0} us, ${s.triangles} triangles in ${s.draws_3d} draws, a frame in ${(whole / FRAMES.to_f64() * 100.0).to_u64().to_f64() / 100.0} ms\n")?
+        }
+    }
+}
