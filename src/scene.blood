@@ -749,15 +749,28 @@ fn Stage.arrange(mut s: Stage) needs { Host } {
         if o.far < s.groups[now].near { s.groups[now].near = o.far }
         s.keys.push(now << 16 | (std.f32.to_bits(o.far) >> 16).to_u64())
     }
-    // A handful of groups: the place of each one is how many come before it.
-    for i in 0..s.groups.len() {
-        let id: u32 = 0
-        let a = s.groups[i]
-        for k in 0..s.groups.len() {
-            let b = s.groups[k]
-            if b.map < a.map || (b.map == a.map && (b.near < a.near || (k < i && b.near == a.near))) { id += 1 }
+    // Sort groups by `(map, near)` using `Shim.sort` instead of O(G^2) pairwise ranking when there are many groups.
+    let gn = s.groups.len()
+    if gn <= 16 {
+        for i in 0..gn {
+            let id: u32 = 0
+            let a = s.groups[i]
+            for k in 0..gn {
+                let b = s.groups[k]
+                if b.map < a.map || (b.map == a.map && (b.near < a.near || (k < i && b.near == a.near))) { id += 1 }
+            }
+            s.groups[i].id = id
         }
-        s.groups[i].id = id
+    } else {
+        let gkeys: Vec<u64> = Vec.with_capacity(gn)
+        for i in 0..gn {
+            let a = s.groups[i]
+            let nb = std.f32.to_bits(std.f32.max(a.near, 0.0)).to_u64()
+            gkeys.push((a.map.to_u64() << 52) | (nb << 20) | i)
+        }
+        let granks = Vec.filled<u32>(gn, 0)
+        Shim.sort(gkeys, mut granks)
+        for r in 0..gn { s.groups[granks[r].to_u64()].id = r.to_u32() }
     }
     for i in 0..s.keys.len() { s.keys[i] = s.groups[s.keys[i] >> 16].id.to_u64() << 16 | (s.keys[i] & 0xFFFF) }
     s.rank()

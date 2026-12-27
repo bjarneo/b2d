@@ -45,6 +45,26 @@ extern int b2d_hides;
 #include "many.h"
 #undef IN
 #ifdef __x86_64__
+/* 256-entry branchless compaction table: for any 8-bit visibility mask, lists the set bit indices first for `vpermd`/`vpermps`. */
+static int compress_lut[256][8] __attribute__((aligned(32)));
+static const int tail_keep[9][8] __attribute__((aligned(32))) = {
+	{ 0, 0, 0, 0, 0, 0, 0, 0 },
+	{ -1, 0, 0, 0, 0, 0, 0, 0 },
+	{ -1, -1, 0, 0, 0, 0, 0, 0 },
+	{ -1, -1, -1, 0, 0, 0, 0, 0 },
+	{ -1, -1, -1, -1, 0, 0, 0, 0 },
+	{ -1, -1, -1, -1, -1, 0, 0, 0 },
+	{ -1, -1, -1, -1, -1, -1, 0, 0 },
+	{ -1, -1, -1, -1, -1, -1, -1, 0 },
+	{ -1, -1, -1, -1, -1, -1, -1, -1 }
+};
+static void init_compress_lut(void) {
+	for (int m = 0; m < 256; m++) {
+		int p = 0;
+		for (int k = 0; k < 8; k++) if (m >> k & 1) compress_lut[m][p++] = k;
+		while (p < 8) compress_lut[m][p++] = 0;
+	}
+}
 #define IN(name) name##_wide
 #define WIDE
 #ifdef __clang__
@@ -63,7 +83,10 @@ extern int b2d_hides;
 #undef WIDE
 static int wide(void) {
 	static int is = -1;
-	if (is < 0) is = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+	if (is < 0) {
+		is = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+		if (is) init_compress_lut();
+	}
 	return is;
 }
 #define BEST(name, ...) (wide() ? name##_wide(__VA_ARGS__) : name##_any(__VA_ARGS__))
@@ -113,142 +136,127 @@ void b2d_crowd_lay(unsigned long to, const Place *p, unsigned long n, const Skin
 #endif
 }
 
-/* 0: the box is outside of these walls. 1: a part of it is inside. 2: all of it is. */
-static unsigned touches(const Walls *w, const float *c, const float *h) {
-	F8 x, y, z, d;
-	memcpy(&x, w->x, 32); memcpy(&y, w->y, 32); memcpy(&z, w->z, 32); memcpy(&d, w->w, 32);
-	F8 at = x * c[0] + y * c[1] + z * c[2] + d;
-	F8 r = LARGER(x, -x) * h[0] + LARGER(y, -y) * h[1] + LARGER(z, -z) * h[2];
-	I8 out = at < -r, cut = at < r;
-	unsigned long a[4], b[4];
-	memcpy(a, &out, 32);
-	memcpy(b, &cut, 32);
-	if (a[0] | a[1] | a[2] | a[3]) return 0;
-	return b[0] | b[1] | b[2] | b[3] ? 1 : 2;
-}
 /* Which views see a box: bit 0 is the camera, and bit 1 is the first shadow map. */
 unsigned b2d_sees(const View *v, const float *box) {
-	unsigned to = touches(&v->picture, box, box + 3) != 0 && !HIDDEN(box, box + 3);
-	for (unsigned k = 0; k < v->maps; k++) if (touches(&v->map[k], box, box + 3)) to |= 2u << k;
+	unsigned to = BEST(touches, &v->picture, box, box + 3) != 0 && !HIDDEN(box, box + 3);
+	for (unsigned k = 0; k < v->maps; k++) if (BEST(touches, &v->map[k], box, box + 3)) to |= 2u << k;
 	return to;
 }
 /* How much of a box one view sees, as `touches` says. */
 unsigned b2d_holds(const View *v, unsigned which, const float *box) {
-	unsigned to = touches(which ? &v->map[which - 1] : &v->picture, box, box + 3);
+	unsigned to = BEST(touches, which ? &v->map[which - 1] : &v->picture, box, box + 3);
 	if (!to || which || !b2d_hides) return to;
 	/* Not all of the copies in a box are behind something, so look at the smaller boxes in it too. */
 	return b2d_hidden(box, box + 3) ? 0 : 1;
 }
 
-/* One copy with its matrix, row by row. Returns what it matters for, as b2d_sees does. */
-static unsigned seen_by(const Walls *w, const float *r, const float *c, const float *h) {
-	F8 x, y, z, d;
-	memcpy(&x, w->x, 32); memcpy(&y, w->y, 32); memcpy(&z, w->z, 32); memcpy(&d, w->w, 32);
-	F8 a = (x * r[0] + y * r[4] + z * r[8]) * h[0], b = (x * r[1] + y * r[5] + z * r[9]) * h[1], k = (x * r[2] + y * r[6] + z * r[10]) * h[2];
-	I8 out = x * c[0] + y * c[1] + z * c[2] + d < -(LARGER(a, -a) + LARGER(b, -b) + LARGER(k, -k));
-	unsigned long q[4];
-	memcpy(q, &out, 32);
-	return !(q[0] | q[1] | q[2] | q[3]);
-}
-static unsigned judge(const View *v, const float *box, Put *o) {
-	const float *r = o->row, *m = box, *h = box + 3;
-	float c[3], ax, ay, az;
-	for (int i = 0; i < 3; i++) c[i] = r[i * 4] * m[0] + r[i * 4 + 1] * m[1] + r[i * 4 + 2] * m[2] + r[i * 4 + 3];
-	unsigned seen = seen_by(&v->picture, r, c, h);
-	if (seen && __builtin_expect(b2d_hides, 0)) {
-		float wide[3];
-		for (int i = 0; i < 3; i++) wide[i] = fabsf(r[i * 4]) * h[0] + fabsf(r[i * 4 + 1]) * h[1] + fabsf(r[i * 4 + 2]) * h[2];
-		if (b2d_hidden(c, wide)) seen = 0;
-	}
-	for (unsigned k = 0; k < v->maps; k++) seen |= seen_by(&v->map[k], r, c, h) << (k + 1);
-	if (!seen) return 0;
-	ax = c[0] - v->eye[0]; ay = c[1] - v->eye[1]; az = c[2] - v->eye[2];
-	o->far = sqrtf(ax * ax + ay * ay + az * az);
-	/* How far a corner can be from the middle: the three sides are not longer than this. */
-	ax = 0;
-	for (int i = 0; i < 3; i++) ax += (r[i] * r[i] + r[i + 4] * r[i + 4] + r[i + 8] * r[i + 8]) * h[i] * h[i];
-	o->reach = sqrtf(ax);
-	return seen;
-}
-unsigned b2d_put3(const View *v, const Place *p, const float *box, const Skin *s, Put *o) {
-	const float *q = p->v + 3, *t = p->v + 8;
-	float x2 = q[0] + q[0], y2 = q[1] + q[1], z2 = q[2] + q[2];
-	float xx = q[0] * x2, yy = q[1] * y2, zz = q[2] * z2, xy = q[0] * y2, xz = q[0] * z2, yz = q[1] * z2, wx = q[3] * x2, wy = q[3] * y2, wz = q[3] * z2;
-	float sx = p->v[7] * t[0], sy = p->v[7] * t[1], sz = p->v[7] * t[2];
-	float *r = o->row;
-	unsigned tint;
-	r[0] = (1 - yy - zz) * sx; r[1] = (xy - wz) * sy; r[2] = (xz + wy) * sz; r[3] = p->v[0];
-	r[4] = (xy + wz) * sx; r[5] = (1 - xx - zz) * sy; r[6] = (yz - wx) * sz; r[7] = p->v[1];
-	r[8] = (xz - wy) * sx; r[9] = (yz + wx) * sy; r[10] = (1 - xx - yy) * sz; r[11] = p->v[2];
-	memcpy(&tint, p->v + 11, 4);
-	o->skin = *s;
-	o->skin.color = tinted(s->color, tint);
-	return judge(v, box, o);
-}
-/* The same from a matrix, column by column. */
-unsigned b2d_put3_matrix(const View *v, const float *m, unsigned tint, const float *box, const Skin *s, Put *o) {
-	for (int i = 0; i < 3; i++) for (int k = 0; k < 4; k++) o->row[i * 4 + k] = m[k * 4 + i];
-	o->skin = *s;
-	o->skin.color = tinted(s->color, tint);
-	return judge(v, box, o);
-}
+unsigned b2d_put3(const View *v, const Place *p, const float *box, const Skin *s, Put *o) { return BEST(put3, v, p, box, s, o); }
+unsigned b2d_put3_matrix(const View *v, const float *m, unsigned tint, const float *box, const Skin *s, Put *o) { return BEST(put3_matrix, v, m, tint, box, s, o); }
 
 /* Records in the order of a list. */
 void b2d_lay(unsigned long to, const float *from, unsigned long all, const unsigned *order, unsigned long n) {
-	float *out = (float *)to;
 	(void)all;
-	for (unsigned long i = 0; i < n; i++, out += 16) {
-		const float *r = from + order[i] * 16ul;
-#ifdef __x86_64__
-		for (int k = 0; k < 16; k += 4) _mm_stream_ps(out + k, _mm_loadu_ps(r + k));
-#else
-		memcpy(out, r, 64);
-#endif
-	}
+	BEST(copy_records, (float *)to, from, order, n);
 #ifdef __x86_64__
 	_mm_sfence();
 #endif
 }
 void b2d_fill(unsigned long to, const void *from, unsigned long n) { memcpy((void *)to, from, n); }
 
-/* Sort numbers of 64 bits, and tell where each one was. It goes over 8 bits at a time, and leaves out bits that are the same for all. */
+/* Sort numbers of 64 bits, and tell where each one was. First finds which bytes actually vary (no store-forwarding stalls on constant bytes),
+   builds histograms only for active bytes in one pass, reads directly from `keys` on pass 0, and skips writing keys on the last pass. */
 void b2d_sort(const unsigned long *keys, unsigned long n, unsigned *order, unsigned long room) {
 	unsigned long same = 0, first;
-	unsigned long *a, *b;
-	unsigned *x = order, *y;
 	(void)room;
 	if (!n) return;
-	first = keys[0];
-	for (unsigned long i = 0; i < n; i++) { order[i] = (unsigned)i; same |= keys[i] ^ first; }
-	if (!same) return;
 	if (n <= 48) {
+		order[0] = 0;
 		for (unsigned long i = 1; i < n; i++) {
-			unsigned v = order[i];
-			unsigned long k = i;
-			for (; k > 0 && keys[order[k - 1]] > keys[v]; k--) order[k] = order[k - 1];
-			order[k] = v;
+			unsigned long kv = keys[i], k = i;
+			for (; k > 0 && keys[order[k - 1]] > kv; k--) order[k] = order[k - 1];
+			order[k] = (unsigned)i;
 		}
 		return;
 	}
-	a = (unsigned long *)list(2, n * 5 + 2);
-	if (!a) return;
-	b = a + n;
-	y = (unsigned *)(b + n);
-	memcpy(a, keys, n * 8);
-	for (int shift = 0; shift < 64; shift += 8) {
-		unsigned count[256] = {0}, sum = 0;
-		if (!(same >> shift & 255)) continue;
-		for (unsigned long i = 0; i < n; i++) count[a[i] >> shift & 255]++;
-		for (int k = 0; k < 256; k++) { unsigned c = count[k]; count[k] = sum; sum += c; }
-		for (unsigned long i = 0; i < n; i++) {
-			unsigned to = count[a[i] >> shift & 255]++;
-			b[to] = a[i];
-			y[to] = x[i];
-		}
-		{ unsigned long *t = a; a = b; b = t; }
-		{ unsigned *t = x; x = y; y = t; }
+	first = keys[0];
+	for (unsigned long i = 1; i < n; i++) same |= keys[i] ^ first;
+	if (!same) {
+		for (unsigned long i = 0; i < n; i++) order[i] = (unsigned)i;
+		return;
 	}
-	if (x != order) memcpy(order, x, n * 4);
+	int passes[8], np = 0;
+	for (int p = 0; p < 8; p++) if (same >> (p * 8) & 255) passes[np++] = p * 8;
+	unsigned hist[8][256];
+	for (int pi = 0; pi < np; pi++) memset(hist[pi], 0, 256 * sizeof(unsigned));
+	if (np == 1) {
+		int s0 = passes[0];
+		unsigned *h0 = hist[0], sum = 0;
+		for (unsigned long i = 0; i < n; i++) h0[keys[i] >> s0 & 255]++;
+		for (int k = 0; k < 256; k++) { unsigned c = h0[k]; h0[k] = sum; sum += c; }
+		for (unsigned long i = 0; i < n; i++) order[h0[keys[i] >> s0 & 255]++] = (unsigned)i;
+		return;
+	}
+	if (np == 2) {
+		int s0 = passes[0], s1 = passes[1];
+		unsigned *h0 = hist[0], *h1 = hist[1];
+		for (unsigned long i = 0; i < n; i++) { unsigned long v = keys[i]; h0[v >> s0 & 255]++; h1[v >> s1 & 255]++; }
+	} else if (np == 3) {
+		int s0 = passes[0], s1 = passes[1], s2 = passes[2];
+		unsigned *h0 = hist[0], *h1 = hist[1], *h2 = hist[2];
+		for (unsigned long i = 0; i < n; i++) { unsigned long v = keys[i]; h0[v >> s0 & 255]++; h1[v >> s1 & 255]++; h2[v >> s2 & 255]++; }
+	} else if (np == 4) {
+		int s0 = passes[0], s1 = passes[1], s2 = passes[2], s3 = passes[3];
+		unsigned *h0 = hist[0], *h1 = hist[1], *h2 = hist[2], *h3 = hist[3];
+		for (unsigned long i = 0; i < n; i++) { unsigned long v = keys[i]; h0[v >> s0 & 255]++; h1[v >> s1 & 255]++; h2[v >> s2 & 255]++; h3[v >> s3 & 255]++; }
+	} else {
+		for (unsigned long i = 0; i < n; i++) {
+			unsigned long v = keys[i];
+			for (int pi = 0; pi < np; pi++) hist[pi][v >> passes[pi] & 255]++;
+		}
+	}
+	for (int pi = 0; pi < np; pi++) {
+		unsigned *h = hist[pi], sum = 0;
+		for (int k = 0; k < 256; k++) { unsigned c = h[k]; h[k] = sum; sum += c; }
+	}
+	/* Allocate scratch: two key arrays (if np > 2) and one index array. */
+	unsigned long *a = (unsigned long *)list(2, n * (np > 2 ? 5 : 3) + 2);
+	if (!a) return;
+	unsigned long *b = np > 2 ? a + n : 0;
+	unsigned *y = (unsigned *)(np > 2 ? b + n : a + n);
+	unsigned *dst_idx = (np & 1) ? y : order;
+	unsigned *src_idx = (np & 1) ? order : y;
+	/* Pass 0: read directly from `keys`, indices are implicitly 0..n-1. */
+	{
+		int shift = passes[0];
+		unsigned *h = hist[0];
+		for (unsigned long i = 0; i < n; i++) {
+			unsigned long v = keys[i];
+			unsigned to = h[v >> shift & 255]++;
+			a[to] = v;
+			dst_idx[to] = (unsigned)i;
+		}
+	}
+	unsigned long *src_k = a, *dst_k = b;
+	{ unsigned *t = src_idx; src_idx = dst_idx; dst_idx = t; }
+	/* Middle passes: scatter both keys and indices. */
+	for (int pi = 1; pi < np - 1; pi++) {
+		int shift = passes[pi];
+		unsigned *h = hist[pi];
+		for (unsigned long i = 0; i < n; i++) {
+			unsigned long v = src_k[i];
+			unsigned to = h[v >> shift & 255]++;
+			dst_k[to] = v;
+			dst_idx[to] = src_idx[i];
+		}
+		{ unsigned long *t = src_k; src_k = dst_k; dst_k = t; }
+		{ unsigned *t = src_idx; src_idx = dst_idx; dst_idx = t; }
+	}
+	/* Final pass: write only indices straight into `order`. */
+	{
+		int shift = passes[np - 1];
+		unsigned *h = hist[np - 1];
+		for (unsigned long i = 0; i < n; i++) order[h[src_k[i] >> shift & 255]++] = src_idx[i];
+	}
 }
 
 /* Which pictures that look at the camera it sees. With `sorted`, the far ones come first. Returns how many, and the least and the largest distance. */
@@ -258,8 +266,7 @@ unsigned b2d_spots3(const View *v, const float *way, const Spot3 *p, unsigned lo
 	*low = 1e30f;
 	*high = 0;
 	if (!a || !b || !far) return 0;
-	count = BEST(spots, &v->picture, v->eye, way, p, n, reach, a, far);
-	for (unsigned i = 0; i < count; i++) { if (far[i] < *low) *low = far[i]; if (far[i] > *high) *high = far[i]; }
+	count = BEST(spots, &v->picture, v->eye, way, p, n, reach, a, far, low, high);
 	if (!sorted || count < 2 || !(*high > *low)) return count;
 	/* 65,536 steps from far to near are finer than anybody sees. */
 	{
@@ -267,25 +274,28 @@ unsigned b2d_spots3(const View *v, const float *way, const Spot3 *p, unsigned lo
 		unsigned *key = (unsigned *)far;
 		float k = 65535.0f / (*high - *low), h = *high;
 		for (unsigned i = 0; i < count; i++) {
-			unsigned q = (unsigned)((h - far[i]) * k);
-			key[i] = q > 65535 ? 65535 : q;
-			first[key[i] & 255]++;
-			second[key[i] >> 8]++;
+			float qf = (h - far[i]) * k;
+			unsigned q = qf <= 0.0f ? 0u : qf >= 65535.0f ? 65535u : (unsigned)qf;
+			key[i] = q;
+			first[q & 255]++;
+			second[q >> 8]++;
 		}
 		for (int i = 0; i < 256; i++) { unsigned c = first[i]; first[i] = s; s += c; c = second[i]; second[i] = t; t += c; }
-		/* The key goes along in the upper half: 65,536 pictures or fewer fit into one number. */
 		unsigned long *both = (unsigned long *)list(2, (unsigned long)count * 2 + 2);
 		if (!both) return count;
 		for (unsigned i = 0; i < count; i++) both[first[key[i] & 255]++] = (unsigned long)key[i] << 32 | a[i];
 		for (unsigned i = 0; i < count; i++) b[second[both[i] >> 40 & 255]++] = (unsigned)both[i];
-		memcpy(a, b, count * 4ul);
+		/* Swap list pointers instead of copying `count * 4` bytes back into `a`. */
+		lists[0] = b; lists[1] = a;
+		{ unsigned long r = lists_room[0]; lists_room[0] = lists_room[1]; lists_room[1] = r; }
 	}
 	return count;
 }
 void b2d_spots3_lay(unsigned long to, const Spot3 *p, unsigned long n, unsigned long many) {
 	Spot3 *out = (Spot3 *)to;
+	const unsigned *idx = lists[0];
 	(void)n;
-	for (unsigned long i = 0; i < many; i++) out[i] = p[lists[0][i]];
+	for (unsigned long i = 0; i < many; i++) out[i] = p[idx[i]];
 }
 
 /* The skeletons of figures. A matrix has four columns with four numbers each. */
