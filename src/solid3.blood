@@ -129,7 +129,8 @@ pub linear struct World3 {
     priv blend: f32
 }
 
-const NOBODY3: Body3 = Body3 { at: 0xFFFFFFFF, serial: 0 }
+/// No body at all, for a place in your game that has none yet.
+pub const NOBODY3: Body3 = Body3 { at: 0xFFFFFFFF, serial: 0 }
 const HERE: Stand3 = Stand3 { at: V3 { x: 0.0, y: 0.0, z: 0.0 }, turn: Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
 
 /// Make a world with this gravity. On the earth it is `b2d.v3(0.0, -9.81, 0.0)`; many games feel better with more.
@@ -463,6 +464,8 @@ pub enum Hold3 {
 /// A joint between two bodies. It is small, so copy it freely.
 @derive(Copy, Eq)
 pub struct Link3 { priv id: u64 = 0 }
+/// No joint at all, for a place in your game that has none yet.
+pub const NO_LINK3: Link3 = Link3 { id: 0 }
 
 /// Join two bodies. The joint goes when one of them is removed. Joined bodies pass through each other,
 /// but not on ropes, rods and springs.

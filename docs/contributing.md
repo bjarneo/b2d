@@ -69,6 +69,6 @@ To find wrong calls of OpenGL, start a program with `B2D_CHECK=1`. The driver th
 - New functions start with a comment. `python3 tools/api.py` writes [the reference](api.md) from the comments.
 - `python3 tools/check_docs.py` compiles all code in the documentation.
 - An example is one file, plus `kit`. It has no image and no sound files, and it plays itself until somebody presses a key. Only `snow3d` has two files and a model.
-- Measure changes to drawing with `blood run bench.main --release`, and changes to 3D with `blood run bench.scene.main --release`.
+- Measure changes to drawing with `blood run bench.main --release`, changes to 3D with `blood run bench.scene.main --release`, and changes to the physics in 3D with `blood run bench.solid3.main --release`.
 
 What you send in gets the [MIT licence](../LICENSE) of b2d.

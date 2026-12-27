@@ -450,6 +450,7 @@ int b2d_solid_block(unsigned w, unsigned at, int x, int y, int z, int on) {
 	if (block_at(p->b, x & 15, y & 15, z & 15) == (on != 0)) return 0;
 	put_block(b, x, y, z, on);
 	p->b->count += on ? 1 : -1;
+	b2d_blocks_look(p->b, x & 15, y & 15, z & 15);
 	show_piece(t, p);
 	box = world_box(t, (b3Vec3){ (float)x * b->size, (float)y * b->size, (float)z * b->size }, (b3Vec3){ (float)(x + 1) * b->size, (float)(y + 1) * b->size, (float)(z + 1) * b->size });
 	grid_changed(s, t, box);
@@ -488,6 +489,7 @@ int b2d_solid_piece(unsigned w, unsigned at, int x, int y, int z, const unsigned
 		*mine = (*mine & ~(0xFFFFu << 1)) | rows[cy][cz] << 1;
 	}
 	p->b->count = count;
+	for (int k = 0; k < 64; k++) b2d_blocks_look(p->b, (k & 3) << 2, k >> 4 << 2, (k >> 2 & 3) << 2);
 	/* The pieces beside it. */
 	for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
 		Piece *o = dx || dy || dz ? piece_at(b, x + dx, y + dy, z + dz) : NULL;

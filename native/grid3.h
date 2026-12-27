@@ -15,6 +15,8 @@ typedef struct {
 	float size;
 	int x, y, z;
 	int count;
+	/* One bit for each 4 by 4 by 4 of them: is there a block? Rays go over the empty ones in one step. */
+	unsigned long long coarse;
 	unsigned rows[PIECE + 2][PIECE + 2]; /* [y + 1][z + 1], bit x + 1 */
 } Blocks;
 
@@ -31,6 +33,8 @@ typedef struct {
 
 static inline int block_at(const Blocks *b, int x, int y, int z) { return b->rows[y + 1][z + 1] >> (x + 1) & 1; }
 
+static inline int coarse_bit(int x, int y, int z) { return (y >> 2) << 4 | (z >> 2) << 2 | x >> 2; }
+
 b3Triangle b2d_grid_triangle(const b3HeightFieldData *h, int index);
 bool b2d_grid_neighbor(const b3HeightFieldData *h, int index, int edge, b3Vec3 *normal);
 bool b2d_grid_convex(const b3HeightFieldData *h, int index, int corner);
@@ -42,6 +46,8 @@ void b2d_grid_query(const b3HeightFieldData *h, b3AABB box, b3MeshQueryFcn *f, v
 
 /* Get the box around the grid ready, after its numbers are there. */
 void b2d_blocks_ready(Blocks *b);
+/* Look again at the 4 by 4 by 4 blocks around this one. */
+void b2d_blocks_look(Blocks *b, int x, int y, int z);
 void b2d_ground_ready(Ground *g, int i0, int j0, int i1, int j1);
 /* The height of the ground at a place, or -1e9. */
 float b2d_ground_height(const Ground *g, float x, float z);

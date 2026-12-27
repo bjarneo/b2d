@@ -137,7 +137,28 @@ static b3CastOutput block_ray(const Blocks *b, const b3RayCastInput *in) {
 		if (!block_at(b, p[0], p[1], p[2])) goto hit;
 	}
 	for (;;) {
-		int n = next[0] < next[1] ? next[0] < next[2] ? 0 : 2 : next[1] < next[2] ? 1 : 2, was;
+		int n, was;
+		if (!(b->coarse >> coarse_bit(c[0], c[1], c[2]) & 1)) {
+			/* Nothing here: to the end of these 4 by 4 by 4. */
+			float leave = FLT_MAX;
+			n = 0;
+			for (int k = 0; k < 3; k++) if (go[k]) {
+				float at = ((float)((c[k] & ~3) + (go[k] > 0 ? 4 : 0)) - from[k]) / way[k];
+				if (at < leave) leave = at, n = k;
+			}
+			if (!(leave <= end)) return out;
+			t = leave, last = n;
+			for (int k = 0; k < 3; k++) if (go[k]) {
+				int low = c[k] & ~3;
+				if (k == n) c[k] = go[k] > 0 ? low + 4 : low - 1;
+				else c[k] = cell(from[k] + way[k] * t, low, low + 3);
+			}
+			if (c[n] < 0 || c[n] > 15) return out;
+			for (int k = 0; k < 3; k++) if (go[k]) next[k] = ((float)(c[k] + (go[k] > 0)) - from[k]) / way[k];
+			if (block_at(b, c[0], c[1], c[2])) break;
+			continue;
+		}
+		n = next[0] < next[1] ? next[0] < next[2] ? 0 : 2 : next[1] < next[2] ? 1 : 2;
 		if (!(next[n] <= end)) return out;
 		was = block_at(b, c[0], c[1], c[2]);
 		t = next[n], last = n;
@@ -441,6 +462,13 @@ void b2d_blocks_ready(Blocks *b) {
 	head(&b->base, GRID_BLOCKS, 257, 129);
 	b->base.aabb.lowerBound = (b3Vec3){ (float)b->x * s, (float)b->y * s, (float)b->z * s };
 	b->base.aabb.upperBound = (b3Vec3){ (float)(b->x + 16) * s, (float)(b->y + 16) * s, (float)(b->z + 16) * s };
+}
+void b2d_blocks_look(Blocks *b, int x, int y, int z) {
+	unsigned long long bit = 1ull << coarse_bit(x, y, z);
+	unsigned any = 0;
+	x &= ~3, y &= ~3, z &= ~3;
+	for (int i = 1; i <= 4; i++) for (int j = 1; j <= 4; j++) any |= b->rows[y + i][z + j];
+	b->coarse = any >> (x + 1) & 15 ? b->coarse | bit : b->coarse & ~bit;
 }
 /* The fields of 8 by 8 cells that touch these points, and the box around all. */
 void b2d_ground_ready(Ground *g, int i0, int j0, int i1, int j1) {
