@@ -175,6 +175,8 @@ pub linear struct Net {
     /// This frame: the time of this computer, and the shared time.
     priv now: f64
     priv time: f64
+    /// The usual time between two frames.
+    priv beat: f64
     /// The shared time is that of this computer and this much more. It moves slowly to `shift_to`.
     priv shift: f64
     priv shift_to: f64
@@ -256,7 +258,7 @@ pub fn Net.open(move set: Lan) -> Net needs { Host } fails { Error } {
     let now = Wire.now()
     Net {
         wire, port, set: move set, tag, party: Party {}, status: .Alone, me: 0, host: 0, id: 0, secret: Wire.random(), secret_too: Wire.random(), links: [], folk: [], going: NO_TRY
-        now, time: 0.0, shift: -now, shift_to: -now, took: [9.0; 16], says: [0.0; 16], answers: 0, box: Inbox.new(), out: Outbox.new(), bytes: Vec.zeroed_u8(64 * 1280)
+        now, time: 0.0, beat: 0.016, shift: -now, shift_to: -now, took: [9.0; 16], says: [0.0; 16], answers: 0, box: Inbox.new(), out: Outbox.new(), bytes: Vec.zeroed_u8(64 * 1280)
         list: Vec.filled<RawSlip>(64, RawSlip { ip: 0, port: 0, at: 0, len: 0, when: 0.0 }), m: Message.new(), sent: 0.0
         finding: false, find_nonce: 0, find_at: 0.0, find_next: 0.0, knock_at: 0, knock_next: 0.0, cards: [], cards_next: 0.0, found: [], near_next: 0.0, answers_left: 0.0
         goodbyes: [], will: 0, heir_until: 0.0, alone_until: 0.0, knocked: [0.0; 64], awake: false, second_at: now, was: QUIET, traffic: QUIET
@@ -604,6 +606,7 @@ fn Net.send_out(mut n: Net) needs { Host } {
 fn Net.set_clock(mut n: Net) needs { Host } {
     let now = Wire.now()
     let step = std.f64.clamp(now - n.now, 0.0, 1.0) * 0.05
+    n.beat += (std.f64.clamp(now - n.now, 0.0, 0.1) - n.beat) * 0.1
     n.now = now
     let off = n.shift_to - n.shift
     if std.f64.abs(off) > 0.25 { n.shift = n.shift_to } else { n.shift += std.f64.clamp(off, -step, step) }
@@ -832,6 +835,7 @@ fn Net.tick(mut n: Net) needs { Host } {
         for i in 0..n.links.len() {
             if !n.links[i].on { continue }
             n.links[i].count_loss(now)
+            n.links[i].beat = n.beat
             if now - n.links[i].heard > patience || n.links[i].wait.len() > n.set.biggest * 4 + (1 << 24) {
                 n.goodbye(i, .Lost, GAME_ENDS)
                 n.link_ends(i.to_u32(), .Lost, GAME_ENDS)
@@ -918,7 +922,7 @@ fn Net.letter(mut n: Net, kind: u8, nonce: u64) -> u64 {
 }
 /// End a letter: it is `size` bytes long, and the last four tell whether it arrived whole.
 fn Net.end_letter(mut n: Net, start: u64, size: u64) needs { Host } {
-    if n.out.bytes.len() < start + size - 4 { n.out.bytes.resize(start + size - 4, 0) }
+    if n.out.bytes.len() + 4 < start + size { n.out.bytes.resize(start + size - 4, 0) }
     let seal = Wire.seal(EDITION.to_u64(), 0, n.out.bytes.view_range(start, n.out.bytes.len()))
     n.out.bytes.push_u32_le((seal & 0xFFFFFFFF).to_u32())
 }
@@ -1074,7 +1078,7 @@ fn Net.hear_letter(mut n: Net, s: RawSlip) needs { Host } {
             let cookie = n.cookie(s, nonce, 0)
             let start = n.letter(L_CHECK, nonce)
             n.out.bytes.push_u64_le(cookie)
-            n.end_letter(start, 0)
+            n.end_letter(start, 32)
             n.post(start, s.ip, s.port)
         }
         L_CHECK => {
@@ -1093,9 +1097,10 @@ fn Net.hear_letter(mut n: Net, s: RawSlip) needs { Host } {
         L_REFUSE => {
             if n.status != .Joining || nonce != n.going.nonce || s.ip != n.going.ip { return }
             let why = Why.of(n.m.u8())
-            if !n.m.ok() { return }
+            let asks_many = n.going.many > 1 && !n.going.known
+            if !n.m.ok() || (!asks_many && s.port != n.going.port) { return }
             // Another program of the same computer can still say yes.
-            if n.going.many > 1 && !n.going.known && n.now - n.going.began < 1.0 { n.going.why = why } else { n.refused(why) }
+            if asks_many && n.now - n.going.began < 1.0 { n.going.why = why } else { n.refused(why) }
         }
         _ => {}
     }
@@ -1111,7 +1116,7 @@ fn Net.no_place(n: Net, same: bool, fits: bool) -> Option<Why> {
 fn Net.refuse(mut n: Net, s: RawSlip, nonce: u64, why: Why) needs { Host } {
     let start = n.letter(L_REFUSE, nonce)
     n.out.bytes.push_byte(why.number())
-    n.end_letter(start, 0)
+    n.end_letter(start, 32)
     n.post(start, s.ip, s.port)
 }
 /// There is a game: put it into the list, or what is new about it.
@@ -1196,7 +1201,7 @@ fn Net.welcome(mut n: Net, i: u64) needs { Host } {
     n.out.bytes.push_byte(i.to_u8())
     n.out.bytes.push_byte(n.me.to_u8())
     n.out.bytes.push_u64_le((std.f64.max(Wire.now() + n.shift, 0.0) * 1000000.0).to_u64())
-    n.end_letter(start, 0)
+    n.end_letter(start, 32)
     n.post(start, n.links[i].ip, n.links[i].port)
 }
 /// The host lets us in.
@@ -1305,3 +1310,24 @@ fn Net.hear_orphan(mut n: Net, s: RawSlip, seal: u64) needs { Host } {
 const GAME_ENDS: u32 = 0
 const GAME_GOES_ON: u32 = 1
 const HOST_LIVES: u32 = 2
+
+test "an address is four numbers" {
+    assert read_address("192.168.1.20") == .Some((0xC0A80114, 0))
+    assert read_address(" 192.168.1.20:28701 ") == .Some((0xC0A80114, 28701))
+    for bad in ["", "1.2.3", "1.2.3.4.5", "1.2.3.256", "1.2.3.4:", "1.2.3.4:0", "1.2.3.4:65536", "1.2.3.4:99999999999", "a.b.c.d", "1..2.3", "1.2.3.4:5:6", "1.2.3.", ":1", "111111111111111111111.1.1.1"] {
+        assert read_address(bad) is .None
+    }
+    assert show_address(0xC0A80114).eq("192.168.1.20")
+}
+test "names have no signs that steer" {
+    assert clean("Bl\u{e5}\nb\u{202e}\u{7}\u{e6}r", 32).eq("Bl\u{e5}b\u{e6}r")
+    assert clean("\u{e5}\u{e5}\u{e5}", 5).len() == 4
+}
+test "a socket opens" {
+    provide { Host } {
+        let n = Net.open(Lan {})?
+        n.update()
+        assert n.status() == .Alone
+        n.close()
+    }
+}

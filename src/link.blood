@@ -23,9 +23,9 @@ const F_PINGS: u8 = 8
 /// The first byte of a packet between two who know each other, and of a letter between strangers.
 const FRIEND: u8 = 0xB3
 
-/// A piece of the safe bytes that is on the way: its place in the row of all bytes, and when it left in which packet.
+/// A piece of the safe bytes that is on the way: its place in the row of all bytes, when it left, and how often.
 @derive(Copy)
-struct Chunk { at: u64, len: u64, sent: f64, order: u32, times: u32, there: bool }
+struct Chunk { at: u64, len: u64, sent: f64, times: u32, there: bool }
 
 /// Packets that wait to go: all their bytes, and where each one goes.
 struct Outbox { bytes: std.bytes.Bytes, list: Vec<RawSlip> }
@@ -59,6 +59,7 @@ struct Link {
     /// The number of the next packet, of the newest that came, and a bit for each of the 64 up to that.
     sent: u32
     got: u32
+    stamp: u16
     seen: u64
     /// How many packets came in this second, and how many it should have been.
     count_at: f64
@@ -75,12 +76,14 @@ struct Link {
     first: u32
     next: u32
     flying: u32
-    /// The newest packet that is known to have arrived.
-    order_there: u32
+    /// When the newest packet left that arrived there. A piece that left before that is lost, if it is not there too.
+    there_at: f64
     /// How long a piece takes to be confirmed, how much that changes, and the shortest time.
     turn: f64
     sway: f64
     least: f64
+    /// The time between two frames of this program: a place that gets free waits so long for the next piece.
+    beat: f64
     /// How many pieces can be on the way, from how many arrived in a second.
     room: f64
     round_at: f64
@@ -88,6 +91,8 @@ struct Link {
     full: bool
     rates: [f64; 8]
     rate_at: u64
+    /// For how many turns it did not get quicker.
+    flat: u32
     /// Safe messages on their way in: the next piece, and those that came too early.
     want: u32
     early: Vec<std.bytes.Bytes>
@@ -131,9 +136,9 @@ struct Link {
 
 fn Link.new() -> Link {
     Link {
-        on: false, ip: 0, port: 0, nonce: 0, key: 0, key_too: 0, side: 0, heard: 0.0, spoke: 0.0, sent: 1, got: 0, seen: 0, count_at: 0.0, count_from: 0, count: 0, loss: 0.0, loss_there: 0.0
-        wait: std.bytes.Bytes.new(), gone: 0, cut: 0, pieces: [], first: 0, next: 0, flying: 0, order_there: 0, turn: 0.1, sway: 0.05, least: 0.1
-        room: 32.0, round_at: 0.0, round_n: 0, full: false, rates: [0.0; 8], rate_at: 0, want: 0, early: [], early_n: 0, owe: false, need: 0, need_shift: 0, msg: std.bytes.Bytes.new()
+        on: false, ip: 0, port: 0, nonce: 0, key: 0, key_too: 0, side: 0, heard: 0.0, spoke: 0.0, sent: 1, got: 0, stamp: 0, seen: 0, count_at: 0.0, count_from: 0, count: 0, loss: 0.0, loss_there: 0.0
+        wait: std.bytes.Bytes.new(), gone: 0, cut: 0, pieces: [], first: 0, next: 0, flying: 0, there_at: 0.0, turn: 0.1, sway: 0.05, least: 0.0, beat: 0.016
+        room: 32.0, round_at: 0.0, round_n: 0, full: false, rates: [0.0; 8], rate_at: 0, flat: 0, want: 0, early: [], early_n: 0, owe: false, need: 0, need_shift: 0, msg: std.bytes.Bytes.new()
         quick: std.bytes.Bytes.new(), part_out: 0, part_id: 0, part_got: 0, part_many: 0, part_len: 0, parts: std.bytes.Bytes.new(), asked: 0, asked_at: 0.0, ask_next: 0.0, asks: 0
         told: false, told_t: [0.0; 4], ping: 0.0, bye: .None, after: 0, broken: false, in_bytes: 0, out_bytes: 0, in_packets: 0, out_packets: 0, again: 0
     }
@@ -198,6 +203,7 @@ fn Link.put_quick(mut l: Link, route: u8, stamp: u16, bytes: [u8]) {
 /// How many bytes one part of `quick` has, the numbers before it included.
 @inline
 fn Link.quick_size(l: Link, at: u64) -> u64 {
+    if l.quick.byte(at) == F_PINGS { return l.quick.byte(at + 1).to_u64() * 4 + 2 }
     std.bytes.load_u16_le(l.quick.view_of(), at + 4).to_u64() + (if l.quick.byte(at) == F_PART { 9 } else { 6 })
 }
 
@@ -205,11 +211,13 @@ fn Link.quick_size(l: Link, at: u64) -> u64 {
 @inline
 fn Link.is_lost(l: Link, p: Chunk, now: f64) -> bool {
     let old = now - p.sent
-    if ahead(l.order_there, p.order) >= 3 && old > l.least * 0.5 { return true }
+    // Packets can overtake each other by a little.
+    if l.there_at - p.sent > l.least * 0.25 + 0.002 { return true }
     let slow = l.turn + std.f64.max(l.sway * 4.0, 0.02)
-    if old > slow * std.num.min(p.times, 8).to_f64() { return true }
-    // On a bad network a small piece goes three times at once: that is cheap, and nobody waits for it.
-    l.loss_there > 0.01 && p.len <= 200 && p.times < 3 && old > 0.012
+    if old > slow * std.num.min(p.times, 4).to_f64() { return true }
+    // On a bad network a small piece goes three times at once: that is cheap, and nobody waits for it. So does a large one
+    // that got lost before, because all others wait for it.
+    l.loss_there > 0.01 && old > 0.012 && (if p.len <= 200 { p.times < 3 } else { p.times == 2 || p.times == 3 })
 }
 
 /// Make the packets of this moment. `shared` is the shared time.
@@ -273,7 +281,7 @@ fn Link.pack(mut l: Link, now: f64, shared: f64, asks: bool, mut o: Outbox) need
                 let p = l.pieces[(again & 255).to_u64()]
                 if o.bytes.len() + 5 + p.len > most { break }
                 l.put_piece(again, p, mut o.bytes)
-                l.pieces[(again & 255).to_u64()] = Chunk { sent: now, order: l.sent, times: p.times + 1, ..p }
+                l.pieces[(again & 255).to_u64()] = Chunk { sent: now, times: p.times + 1, ..p }
                 l.again += 1
                 again += 1
                 left -= 1
@@ -288,7 +296,7 @@ fn Link.pack(mut l: Link, now: f64, shared: f64, asks: bool, mut o: Outbox) need
                 if free < 300 { break }
                 n = free - 5
             }
-            let p = Chunk { at: l.cut, len: n, sent: now, order: l.sent, times: 1, there: false }
+            let p = Chunk { at: l.cut, len: n, sent: now, times: 1, there: false }
             if l.pieces.len() == 0 { l.pieces = Vec.filled<Chunk>(FLIGHT, p) }
             l.pieces[(l.next & 255).to_u64()] = p
             l.put_piece(l.next, p, mut o.bytes)
@@ -333,10 +341,11 @@ fn Link.put_piece(l: Link, id: u32, p: Chunk, mut to: std.bytes.Bytes) {
     to.push_u16_le(p.len.to_u16())
     to.push_bytes(l.wait.view_range(p.at - l.gone, p.at - l.gone + p.len))
 }
-/// Which pieces came: all before `want`, and a bit for each one after it.
+/// When the newest packet left that is here, and which pieces came: all before `want`, and a bit for each one after it.
 @overflow(wrap)
 fn Link.put_ack(l: Link, mut to: std.bytes.Bytes) {
     to.push_byte(F_ACK)
+    to.push_u16_le(l.stamp)
     to.push_u16_le((l.want & 0xFFFF).to_u16())
     let n_at = to.len()
     to.push_byte(0)
@@ -364,9 +373,10 @@ fn Link.hear(mut l: Link, mut m: Message, when: f64, shared: f64, from: u32, big
     l.in_bytes += m.len()
     let _ = m.go(5)
     let id = widen(m.u16(), l.got)
-    let _ = m.u16()
+    let stamp = m.u16()
     let after = ahead(id, l.got)
     if after > 0 {
+        l.stamp = stamp
         l.seen = if after < 64 { (l.seen << after.to_u64()) | 1 } else { 1 }
         l.got = id
     } else {
@@ -380,7 +390,7 @@ fn Link.hear(mut l: Link, mut m: Message, when: f64, shared: f64, from: u32, big
     let newest = after > 0
     while m.left() > 0 {
         match m.u8() {
-            F_ACK => l.hear_ack(mut m, when)
+            F_ACK => l.hear_ack(mut m, when, shared)
             F_ASK_TIME => {
                 let asked = m.u64()
                 let ping = m.u16()
@@ -458,14 +468,16 @@ fn Link.hear(mut l: Link, mut m: Message, when: f64, shared: f64, from: u32, big
 
 /// The other side has these pieces.
 @overflow(wrap)
-fn Link.hear_ack(mut l: Link, mut m: Message, when: f64) {
+fn Link.hear_ack(mut l: Link, mut m: Message, when: f64, shared: f64) {
+    let there_at = when + from_stamp(m.u16(), shared) - shared
     let want = widen(m.u16(), l.first)
     let bytes = m.u8().to_u32()
-    if ahead(l.next, want) < 0 || bytes > 33 {
+    if ahead(l.next, want) < 0 || bytes > 32 {
         // It cannot have what never left. An old packet can say less than what is known.
         l.broken = true
         return
     }
+    if there_at <= when { l.there_at = std.f64.max(l.there_at, there_at) }
     while ahead(want, l.first) > 0 {
         l.arrived(l.first, when)
         l.first += 1
@@ -502,26 +514,36 @@ fn Link.arrived(mut l: Link, id: u32, when: f64) {
     if p.times == 1 {
         // Only a piece that went one time tells how long the way is.
         let took = std.f64.clamp(when - p.sent, 0.0, 5.0)
+        if l.least == 0.0 {
+            // The first one: it is all that is known.
+            l.turn = took
+            l.sway = took * 0.5
+            l.least = std.f64.max(took, 0.000001)
+        }
         l.sway += (std.f64.abs(took - l.turn) - l.sway) * 0.1
         l.turn += (took - l.turn) * 0.125
         l.least = std.f64.min(l.least, took)
-        if ahead(p.order, l.order_there) > 0 { l.order_there = p.order }
     }
 }
 /// How many pieces can be on the way: somewhat more than what arrives in the time of one turn. So the line is always
-/// busy, and its queue stays short for the quick messages. Lost packets do not count: Wi-Fi loses some at any speed.
+/// busy, and its queue stays short for the quick messages. Lost packets do not slow it down: Wi-Fi loses some at any speed.
 fn Link.measure(mut l: Link, when: f64) {
     let took = when - l.round_at
-    if took < std.f64.max(l.turn, 0.01) { return }
+    if took < std.f64.max(l.turn + l.beat, 0.01) { return }
     let rate = l.round_n.to_f64() / took
-    let best: f64 = 0.0
-    for r in l.rates { best = std.f64.max(best, r) }
-    if l.full || rate > best {
+    let was: f64 = 0.0
+    for r in l.rates { was = std.f64.max(was, r) }
+    if l.full || rate > was {
         l.rates[l.rate_at & 7] = rate
         l.rate_at += 1
-        best = 0.0
+        let best: f64 = 0.0
         for r in l.rates { best = std.f64.max(best, r) }
-        l.room = std.f64.clamp(best * l.least * 1.5 + 8.0, 32.0, FLIGHT.to_f64())
+        l.flat = if rate > was * 1.15 { 0 } else { l.flat + 1 }
+        // When a turn takes much longer than the shortest one, packets wait in a queue somewhere.
+        let free = l.turn < l.least * 1.5 + l.beat + 0.02
+        // At first, and in one of eight turns, it tries for more.
+        let many = if free && (l.flat < 3 || l.rate_at & 7 == 0) { best * (l.turn + l.beat) * 2.5 } else { best * (l.least + l.beat) * 1.5 }
+        l.room = std.f64.clamp(many / (if free { 1.0 - std.f64.min(l.loss_there.to_f64(), 0.3) } else { 1.0 }) + 8.0, 32.0, FLIGHT.to_f64())
     }
     l.least += (l.turn - l.least) * 0.02
     l.full = false
@@ -649,3 +671,61 @@ fn Inbox.put(mut b: Inbox, from: u32, route: u8, safe: bool, sent: f64, bytes: [
     b.list.push(Heard { what: .Raw, from, route, safe, why: .Left, at, len: bytes.len(), sent })
 }
 fn Inbox.tell(mut b: Inbox, what: What, who: u32, why: Why) { b.list.push(Heard { what, from: who, route: 0, safe: true, why, at: 0, len: 0, sent: 0.0 }) }
+
+/// Two connections with a network between them, in a time that this test makes itself.
+struct Pair { a: Link, b: Link, to_a: Vec<(f64, Vec<u8>)>, to_b: Vec<(f64, Vec<u8>)>, now: f64, r: Random, box_a: Inbox, box_b: Inbox, free: f64 }
+fn Pair.new(seed: u64) -> Pair {
+    Pair { a: Link.start(1, 1, 0, 5, 6, 0, 0.0), b: Link.start(2, 2, 0, 5, 6, 1, 0.0), to_a: [], to_b: [], now: 0.0, r: Random.new(seed), box_a: Inbox.new(), box_b: Inbox.new(), free: 0.0 }
+}
+/// One frame of 1/60 second: what came goes in, and what waits goes out.
+fn Pair.turn(mut p: Pair, bad: BadNet) needs { Host } {
+    p.now += 1.0 / 60.0
+    let m = Message.new()
+    for side in 0..2u32 {
+        let come = std.mem.replace(mut (if side == 0 { p.to_a } else { p.to_b }), [])
+        for c in come {
+            let (due, bytes) = c
+            if due > p.now { if side == 0 { p.to_a.push((due, bytes.clone())) } else { p.to_b.push((due, bytes.clone())) }; continue }
+            m.clear()
+            m.b.push_bytes(bytes)
+            if side == 0 { p.a.hear(mut m, due, due, 0, 1 << 22, mut p.box_a) } else { p.b.hear(mut m, due, due, 0, 1 << 22, mut p.box_b) }
+        }
+        let o = Outbox.new()
+        if side == 0 { p.a.count_loss(p.now); p.a.pack(p.now, p.now, false, mut o) } else { p.b.count_loss(p.now); p.b.pack(p.now, p.now, true, mut o) }
+        for s in o.list {
+            let due = p.now + bad.delay.to_f64() + p.r.range(0.0, bad.jitter + 0.0001).to_f64()
+            if bad.rate > 0.0 && side == 0 {
+                p.free = std.f64.max(p.free, p.now)
+                if p.free > p.now + 0.1 { continue }
+                p.free += (s.len + 28).to_f64() / bad.rate.to_f64()
+                due += p.free - p.now
+            }
+            if p.r.chance(bad.loss) { continue }
+            let bytes = o.bytes.view_range(s.at.to_u64(), (s.at + s.len).to_u64()).to_vec()
+            if side == 0 { p.to_b.push((due, move bytes)) } else { p.to_a.push((due, move bytes)) }
+        }
+    }
+}
+/// How many seconds a megabyte takes, and how many pieces went again.
+fn megabyte(bad: BadNet, seed: u64) -> (f64, u64) needs { Host } {
+    let p = Pair.new(seed)
+    for _ in 0..90u32 { p.turn(bad) }
+    let big: Vec<u8> = []
+    for i in 0..1000000u32 { big.push(((i * 7) >> 3 & 255).to_u8()) }
+    p.a.put_safe(0, big)
+    let begun = p.now
+    while p.box_b.list.len() == 0 && p.now - begun < 20.0 { p.turn(bad) }
+    assert p.box_b.list.len() == 1 && std.bytes.eq(p.box_b.bytes.view_of(), big)
+    (p.now - begun, p.a.again)
+}
+test "a megabyte arrives soon on each network" {
+    provide { Host } {
+        let (took, again) = megabyte(BadNet {}, 1)
+        assert took < 0.4 && again == 0
+        // A line of one megabyte in a second is busy, and little goes two times.
+        let (took, again) = megabyte(BadNet { rate: 1000000.0 }, 2)
+        assert took < 1.3 && again < 150
+        let (took, _) = megabyte(BadNet { delay: 0.1, loss: 0.2, jitter: 0.02 }, 3)
+        assert took < 5.0
+    }
+}
