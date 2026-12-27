@@ -1009,6 +1009,8 @@ fn Net.seek(mut n: Net) needs { Host } {
             let to = if c.here != 0 { LOCAL } else { c.all }
             if to != 0 { for p in 0..PORTS { n.post(start, to, n.set.port + p) } }
         }
+        // Ask those that it knows by themselves too: where nothing goes to all, the next turn through all addresses is seconds away.
+        for i in 0..n.found.len() { n.post(start, n.found[i].ip, n.found[i].port) }
     }
     if knock {
         // Some in each frame. A network of a home has up to 254 addresses.
@@ -1378,6 +1380,30 @@ test "a socket opens" {
         n.update()
         assert n.status() == .Alone
         n.close()
+    }
+}
+test "a game stays in the list where nothing goes to all" {
+    provide { Host } {
+        let host = Net.open(Lan { game: "quiet", knock: false })?
+        defer host.close()
+        let guest = Net.open(Lan { game: "quiet", knock: false })?
+        defer guest.close()
+        host.host(Party { name: "Here" })
+        guest.find()
+        guest.find_next = 0.0
+        guest.found.push(Found { name: "Here", about: "", players: 1, most: 16, open: true, fits: true, version: 0, ping: 0.0, address: "", ip: LOCAL, port: host.port, party: host.id, heard: Wire.now() })
+        let end = Wire.now() + 5.0
+        let least: u64 = 1
+        while Wire.now() < end {
+            // This computer has no card that reaches all.
+            guest.cards.clear()
+            guest.cards_next = 1.0e18
+            host.update()
+            guest.update()
+            least = std.num.min(least, guest.found.len())
+            Sdl.wait(2000000)
+        }
+        assert least == 1
     }
 }
 test "a member of the game cannot fill the memory of the host" {
