@@ -155,6 +155,12 @@ pub fn Shape3.painted(move s: Shape3, c: Color) -> Shape3 {
     for i in 0..s.points.len() { s.points[i].color = color }
     move s
 }
+/// The same shape at another place: moved, turned or stretched.
+pub fn Shape3.placed(s: Shape3, p: Place3) -> Shape3 {
+    let to = Shape3 {}
+    to.add(s, p)
+    to
+}
 /// Add another shape to this one, at a place. The tint of the place multiplies its colours.
 pub fn Shape3.add(mut s: Shape3, other: Shape3, p: Place3) {
     let first = s.points.len().to_u32()

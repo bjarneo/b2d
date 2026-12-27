@@ -376,6 +376,27 @@ pub fn Game.begin_3d(mut g: Game, c: Camera3) needs { Host } {
     g.stage.snow_at = 0
 }
 
+/// Where a point of the world is in the picture, in the units of 2D, and how far away it is. A point behind the camera has no place.
+/// It works at any time, for names over figures and for arrows at the edge.
+pub fn Game.to_screen(g: Game, c: Camera3, at: V3) -> Option<(f32, f32, f32)> {
+    let (x, y, w, h, tall) = g.view_3d()
+    let (p, far) = c.matrix(std.f32.max(w.to_f32(), 1.0) / tall, std.f32.max(h.to_f32(), 1.0) / tall).project(at)
+    if far <= 0.0 { return .None }
+    let base = if g.target.fbo == 0 { g.base } else { STILL }
+    let px = x.to_f32() + (p.x * 0.5 + 0.5) * w.to_f32()
+    let py = g.target.h.to_f32() - y.to_f32() - (p.y * 0.5 + 0.5) * h.to_f32()
+    .Some(((px - base.x) / base.a, (py - base.y) / base.d, far))
+}
+/// The ray from the camera through a point of the picture, such as the mouse. `Heights.hit` and `Shape3.hit` say what it meets.
+pub fn Game.ray(g: Game, c: Camera3, x: f32, y: f32) -> Ray {
+    let (left, low, w, h, tall) = g.view_3d()
+    let base = if g.target.fbo == 0 { g.base } else { STILL }
+    let u = ((x * base.a + base.x - left.to_f32()) / std.f32.max(w.to_f32(), 1.0) * 2.0 - 1.0) * w.to_f32() / tall
+    let v = ((g.target.h.to_f32() - y * base.d - base.y - low.to_f32()) / std.f32.max(h.to_f32(), 1.0) * 2.0 - 1.0) * h.to_f32() / tall
+    let k = std.f32.tan(c.fov * 0.5)
+    Ray { from: c.eye, way: Turn.facing(c.eye.sub(c.target), c.up).apply(v3(u * k, v * k, -1.0)).unit() }
+}
+
 /// The sun of this scene, and the light that comes from the sky and from the ground. Set it before the first mesh.
 pub fn Game.sun(mut g: Game, s: Sun) {
     g.stage.sun = s
@@ -641,7 +662,7 @@ pub fn Game.end_3d(mut g: Game) needs { Host } {
         Gl.buffer_new(UNIFORM, g.stage.pulls.len() * 4, g.stage.pulls, STREAM_DRAW)
     }
     // The shadows come first, so that a chip that draws in tiles does not have to leave the picture in the middle of it.
-    if g.stage.casts.len() > 0 { g.draw_map() }
+    if g.stage.shadows.is_some() { g.draw_map() }
     g.s.submit()
     if g.target.fbo == 0 && !g.window_is_deep() { g.draw_beside() } else { g.draw_scene() }
 }
