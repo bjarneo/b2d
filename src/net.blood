@@ -1331,3 +1331,49 @@ test "a socket opens" {
         n.close()
     }
 }
+test "a member of the game who sends rubbish hurts nobody" {
+    provide { Host } {
+        let r = Random.new(21)
+        let m = Message.new()
+        for round in 0..6u32 {
+            let a = Net.open(Lan { game: "rubbish" })?
+            defer a.close()
+            let b = Net.open(Lan { game: "rubbish" })?
+            defer b.close()
+            a.host(Party { pass_on: round % 2 == 0 })
+            assert b.join_at("127.0.0.1:${a.port}")
+            for _ in 0..400u32 {
+                a.update()
+                b.update()
+                if b.count() == 2 { break }
+                Sdl.wait(1000000)
+            }
+            assert b.count() == 2
+            for k in 0..4000u32 {
+                m.clear()
+                if r.chance(0.8) { m.put_u8(r.below(7).to_u8()) }
+                for _ in 0..r.below(20) { m.put_u8((if r.chance(0.6) { r.below(5) } else { r.below(256) }).to_u8()) }
+                let route = if r.chance(0.4) { SYSTEM } else if r.chance(0.2) { PINGS } else { r.below(256).to_u8() }
+                if r.chance(0.5) {
+                    a.box.put(1, route, r.chance(0.6), r.range(0.0, 100.0).to_f64(), m.b.view_of())
+                    a.sort_out(a.box.list.len() - 1)
+                } else {
+                    b.box.put(0, route, r.chance(0.6), r.range(0.0, 100.0).to_f64(), m.b.view_of())
+                    b.sort_out(b.box.list.len() - 1)
+                }
+                while a.next(mut m) is .Some(_) {}
+                while b.next(mut m) is .Some(_) {}
+                if k % 50 == 0 {
+                    a.update()
+                    b.update()
+                    assert b.count() <= 64 && a.count() <= 3 && b.players().len() == b.count().to_u64()
+                }
+            }
+            assert a.is_host()
+            // The host goes, and the guest has only the nonsense that it heard.
+            if b.status() == .Guest { b.link_ends(b.host, .Closed, GAME_GOES_ON) }
+            for _ in 0..70u32 { if b.status() == .Guest { b.next_reign(.Lost) } }
+            b.update()
+        }
+    }
+}

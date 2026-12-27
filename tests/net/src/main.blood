@@ -1,5 +1,5 @@
 /// Several players in one program, over 127.0.0.1: on a good network, on a bad one, and with strangers who send rubbish.
-/// `net host` and `net guest` are one player each, for a test with several programs.
+/// `net host` and `net guest` are one player each, for a test with several programs: see `several.sh`.
 namespace net
 
 /// What one player saw.
@@ -523,8 +523,63 @@ fn Band.letter(b: Band, k: u32) -> Vec<u8> needs { b2d.Host } {
     out.view_of().to_vec()
 }
 
-pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+/// One player in its own program. A host waits until all guests are gone. A guest finds the game by itself, and plays until some
+/// seconds after the first host fell away and another one took over.
+fn player(hosts: bool) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    let n = b2d.Net.open(b2d.Lan { game: "several", name: if hosts { "Host" } else { "Guest" }, patience: 2.0, port: 28750 })?
+    defer n.close()
+    if hosts { n.host(b2d.Party { name: "Several", most: 16, pass_on: true }) } else { n.find() }
+    let m = b2d.Message.new()
+    let next = Vec.filled<u32>(64, 0)
+    let (k, got, most, new_hosts, frame) = (0u32, 0u32, 0u32, 0u32, 0u32)
+    let begun = b2d.Wire.now()
+    let end = begun + 40.0
+    while b2d.Wire.now() < end {
+        n.update()
+        if n.status() == .Alone && !hosts && n.games().len() > 0 { let game = n.games()[0].address.clone(); assert n.join_at(game) }
+        while n.next(mut m) is .Some(news) {
+            match news {
+                .Joined { who } => { next[who.to_u64()] = 0 }
+                .Message { from } => {
+                    // In order and none missing, from the first one that this player heard.
+                    let i = from.to_u64()
+                    let v = m.u32()
+                    assert m.ok() && (next[i] == 0 || v == next[i])
+                    next[i] = v + 1
+                    got += 1
+                }
+                // What was on the way through the old host may be lost.
+                .NewHost { .. } => {
+                    new_hosts += 1
+                    for i in 0..64u64 { next[i] = 0 }
+                    end = b2d.Wire.now() + 3.0
+                }
+                .Refused { .. } => { assert false }
+                .Ended { .. } => { assert false }
+                _ => {}
+            }
+        }
+        if n.in_game() {
+            most = std.num.max(most, n.count())
+            if frame % 6 == 0 {
+                k += 1
+                m.clear()
+                m.put_u32(k)
+                n.send_all(m)
+            }
+        }
+        n.flush()
+        frame += 1
+        rest(16)
+    }
+    assert n.in_game() && new_hosts == 1
+    say("player ${n.me()} saw $most players, heard $got messages, and the new host is player ${n.host_player()}")?
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { b2d.Error, std.sys.IoError } {
+    let args = std.os.args()
     provide { b2d.Host } {
+        if args.len() > 0 { return player(args[0].eq("host"))? }
         search()?
         say("the list of games and the answers are right")?
         let (late, waited) = talk(4, 2.0, b2d.BadNet {})?
