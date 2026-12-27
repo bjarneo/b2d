@@ -27,6 +27,7 @@ You can also play them without the compiler. Each [release](https://github.com/b
 | Example | You play it with | What you learn |
 |---|---|---|
 | [snow3d](snow3d/src/main.blood) | Left, Right, Down, Space | Ground from heights, 990 trees, a figure with a skeleton, shadows, a trail, snow in the air |
+| [wreck3d](wreck3d/src/main.blood) | Arrow keys, Space, Shift | Physics in 3D: a truck, towers of stones, blasts, dolls that walk, fall and get up again |
 
 `snow3d` reads the model `data/rider.glb`. [`art/rider.py`](snow3d/art/rider.py) makes it with Blender. Start the game from the folder of b2d, so that it finds the file.
 

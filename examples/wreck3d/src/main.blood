@@ -522,7 +522,7 @@ pub fn main() fails { b2d.Error } {
             smoke.clear()
             for b in bits {
                 let k = b.age / b.long
-                if b.fire { fire.push(b2d.Spot3 { at: b.at, size: b.size * (1.3 - k), tint: b2d.hex(0xFFD98A).mix(b2d.hex(0xE8401C), k).with_alpha(1.0 - k).bits() }) } else { smoke.push(b2d.Spot3 { at: b.at, size: b.size * (0.7 + k * 1.8), tint: (if b.size > 1.0 { b2d.hex(0x4A4644) } else { b2d.hex(0xCDBB93) }).with_alpha(0.55 * (1.0 - k)).bits() }) }
+                if b.fire { fire.push(b2d.Spot3 { at: b.at, size: b.size * (1.3 - k), tint: b2d.hex(0xFFD98A).mix(b2d.hex(0xE8401C), k).with_alpha(1.0 - k).bits() }) } else { smoke.push(b2d.Spot3 { at: b.at, size: b.size * (0.7 + k * 1.8), tint: (if b.size > 1.0 { b2d.hex(0x4A4644) } else { b2d.hex(0xCDBB93) }).with_alpha((if b.size > 1.0 { 0.3 } else { 0.5 }) * (1.0 - k)).bits() }) }
             }
             g.sprites(b2d.Look { image: .Some(dot), cover: .Clear, glow: 0.6 }, .Camera, smoke)
             g.sprites(b2d.Look { image: .Some(dot), cover: .Add, glow: 1.0 }, .Camera, fire)
