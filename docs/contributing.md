@@ -27,7 +27,7 @@ sh tests/run.sh
 | `src/sprite.blood` | Sheets, clips, sprites, and helpers for movement |
 | `src/map.blood`, `tree.blood` | Maps of tiles, and the reader for their files in XML and JSON |
 | `src/path.blood` | Ways on a flat grid and in a world of blocks |
-| `src/light.blood`, `native/light.c` | The night: lamps, and walls that throw soft shadows |
+| `src/night.blood`, `native/night.c` | The night: lamps, and walls that throw soft shadows |
 | `src/action.blood` | Actions with names, their keys, and the page to change them |
 | `src/menu.blood`, `widgets.blood` | Menus: focus, scrolling and places, and the parts that the player sees |
 | `src/sound.blood` | Sounds and music |

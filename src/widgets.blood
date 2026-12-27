@@ -78,6 +78,8 @@ fn Game.menu_pixels(g: Game) -> f32 needs { Host } {
 /// Whether the player wants to leave this menu: Escape, B, or the Back button of a phone. In a text field, and while the player carries
 /// something, it only ends that.
 pub fn Game.menu_back(g: Game) -> bool {
+    // A menu that opened in this frame does not have the keys yet: the press that opened it, or closed the one above it, is not for it.
+    if g.menu.top != 0 && g.menu.top != g.menu.was_top { return false }
     if g.menu.was_top != 0 { return g.menu.back }
     g.pressed(.Escape) || g.any_pad(.B)
 }

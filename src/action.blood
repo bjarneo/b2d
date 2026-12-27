@@ -50,7 +50,7 @@ const MICE: [(Press, str); 7] = [
     (.Mouse(.Left), "Left Mouse"), (.Mouse(.Right), "Right Mouse"), (.Mouse(.Middle), "Middle Mouse"), (.Mouse(.Back), "Mouse 4"), (.Mouse(.Forward), "Mouse 5"), (.WheelUp, "Wheel Up"), (.WheelDown, "Wheel Down")
 ]
 /// The parts of a gamepad: the word in a file, and the names on three kinds of gamepads.
-const PARTS: [(Press, str, str, str, str); 25] = [
+const PRESSES: [(Press, str, str, str, str); 25] = [
     (.Pad(.A), "Pad A", "A", "Cross", "B"), (.Pad(.B), "Pad B", "B", "Circle", "A"), (.Pad(.X), "Pad X", "X", "Square", "Y"), (.Pad(.Y), "Pad Y", "Y", "Triangle", "X")
     (.Pad(.Back), "Pad Back", "View", "Share", "-"), (.Pad(.Guide), "Pad Guide", "Guide", "PS", "Home"), (.Pad(.Start), "Pad Start", "Menu", "Options", "+")
     (.Pad(.LeftStick), "Pad Left Stick", "L3", "L3", "L3"), (.Pad(.RightStick), "Pad Right Stick", "R3", "R3", "R3")
@@ -68,13 +68,13 @@ fn Press.on_pad(p: Press) -> bool { match p { .Key(_) => false, .Mouse(_) => fal
 fn Press.word(p: Press) -> str {
     if p is .Key(k) { for (key, word) in KEYS { if key == k { return word.clone() } } }
     for (one, word) in MICE { if one == p { return word.clone() } }
-    for (one, word, a, b, c) in PARTS { if one == p { return word.clone() } }
+    for (one, word, a, b, c) in PRESSES { if one == p { return word.clone() } }
     ""
 }
 fn press_of(s: str) -> Option<Press> {
     for (key, word) in KEYS { if word.eq(s) { return .Some(.Key(key)) } }
     for (one, word) in MICE { if word.eq(s) { return .Some(one) } }
-    for (one, word, a, b, c) in PARTS { if word.eq(s) { return .Some(one) } }
+    for (one, word, a, b, c) in PRESSES { if word.eq(s) { return .Some(one) } }
     .None
 }
 
@@ -229,7 +229,7 @@ pub fn Game.press_name(g: Game, p: Press, pad: u64) -> str needs { Host } { g.na
 /// 0 has the names of an Xbox controller, 1 those of a PlayStation controller, and 2 those of a Nintendo controller.
 fn Game.pad_kind(g: Game, pad: u64) -> u32 needs { Host } { if pad < 4 && g.in.pads[pad].id != 0 && g.in.pads[pad].id != TOUCH_ID { std.num.min(Shim.pad_kind(g.in.pads[pad].id), 2) } else { 0 } }
 fn Game.name_for(g: Game, p: Press, kind: u32) -> str needs { Host } {
-    for (one, word, a, b, c) in PARTS { if one == p { return if kind == 1 { b.clone() } else if kind == 2 { c.clone() } else { a.clone() } } }
+    for (one, word, a, b, c) in PRESSES { if one == p { return if kind == 1 { b.clone() } else if kind == 2 { c.clone() } else { a.clone() } } }
     if p is .Key(k) {
         for i in 0..SIGNS {
             if KEYS[i].0 != k { continue }
@@ -319,7 +319,7 @@ pub fn Game.draw_hint(mut g: Game, mut a: Actions, act: Action, x: f32, y: f32, 
 /// What the player pressed in this frame, for a place of this kind.
 fn Game.any_press(g: Game, pad: u64, for_pad: bool) -> Option<Press> {
     if for_pad {
-        for (p, w, a, b, c) in PARTS { if p != Press.Pad(.Guide) && g.pushed_now(p, pad) { return .Some(p) } }
+        for (p, w, a, b, c) in PRESSES { if p != Press.Pad(.Guide) && g.pushed_now(p, pad) { return .Some(p) } }
         return .None
     }
     for (k, w) in KEYS { if k != Key.Escape && g.pressed(k) { return .Some(.Key(k)) } }
@@ -388,7 +388,7 @@ test "each key and each button has its own word, and the word gives it back" {
         seen.push(w.clone())
     }
     for (p, w) in MICE { assert press_of(w) == Option<Press>.Some(p) && !p.on_pad(); for s in seen { assert !s.eq(w) }; seen.push(w.clone()) }
-    for (p, w, a, b, c) in PARTS { assert press_of(w) == Option<Press>.Some(p) && p.on_pad(); for s in seen { assert !s.eq(w) }; seen.push(w.clone()) }
+    for (p, w, a, b, c) in PRESSES { assert press_of(w) == Option<Press>.Some(p) && p.on_pad(); for s in seen { assert !s.eq(w) }; seen.push(w.clone()) }
     assert press_of("") is .None && press_of("a") is .None
 }
 test "the keys of the player come back from the text" {

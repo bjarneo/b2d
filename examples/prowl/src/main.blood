@@ -1,0 +1,977 @@
+/// Prowl: a cat steals the jewels of a museum at night. The guards have lamps, and they hear a cat that runs.
+/// It shows menus, own keys, a map from text, sprites with clips, ways for the guards, and a night with lamps.
+namespace prowl
+
+const W: f32 = 1280.0
+const H: f32 = 720.0
+const T: f32 = 48.0
+/// How far a guard sees, and half of the angle.
+const SIGHT: f32 = 330.0
+const HALF: f32 = 0.44
+
+/// `#` is a wall, `P` a plinth, `,` a carpet, `G` a jewel, `b` a cardboard box, `S` the start and `E` the flap for the cat.
+/// The digits are the places to which each guard walks.
+fn plan(level: u64) -> Vec<str> {
+    match level {
+        0 => [
+            "################################"
+            "#......#...........#...........#"
+            "#.S....#..P.....P..#..1.....1..#"
+            "#......#...........#....,,,....#"
+            "#......#.....G.....#...P,G,P...#"
+            "#..b...............#....,,,....#"
+            "#......#...........#..1.....1..#"
+            "#......#..P.....P..#...........#"
+            "#......#...........#####...#####"
+            "####.#######...########.....####"
+            "#..............................#"
+            "#..2.,,,,,,b,,,,,,,,,,,,..2....#"
+            "#..............................#"
+            "######...########..######...####"
+            "#........#......#..#...........#"
+            "#..G.....#..G...#..#...P...P...#"
+            "#...............#..#.....G.....#"
+            "#...P...........#..#...........#"
+            "#........#......#..E...........#"
+            "################################"
+        ]
+        1 => [
+            "######################################"
+            "#.....#..........#.........#.........#"
+            "#.S...#..1....1..#..G...P..#....G....#"
+            "#.....#..........#.........#..P...P..#"
+            "#.....#..P.,,.P..#.........#.........#"
+            "#..........,G.........b..............#"
+            "#.....#..P.,,.P..#.........#.2.....2.#"
+            "#.....#..........#..P...P..#.........#"
+            "###.###..1....1..#.........#.........#"
+            "#.....#..........####...#######...####"
+            "#.....####...#####..............#....#"
+            "#.....#..........#..3........3..#....#"
+            "#..P..#..b.......#..............#..P.#"
+            "#.....#..........#...P.,,,,.P...#....#"
+            "#.....#..P....P..#.....,GG,.....#....#"
+            "#..G..#..........#...P.,,,,.P...#..G.#"
+            "#.....#..........#..............#....#"
+            "#..................3........3........#"
+            "#.....#..........#..............#....#"
+            "#.....#...4..............b......4....#"
+            "#..P..#..........#..............#..E.#"
+            "#.....#..........#..............#....#"
+            "######################################"
+        ]
+        _ => [
+            "############################################"
+            "#.......#..............#.......#...........#"
+            "#.S.....#..1........1..#..G....#..5.....5..#"
+            "#.......#....P,,,,P....#.......#...........#"
+            "#..............,G,.........b.......P.G.P...#"
+            "#.......#....P,,,,P....#.......#...........#"
+            "#...b...#..1........1..#..P....#..5.....5..#"
+            "#.......#..............#.......#...........#"
+            "####.#######...#########...########...######"
+            "#..........................................#"
+            "#.2.,,,,,,,,,,,,,b,,,,,,,,,,,,,,,,,,,,,,.2.#"
+            "#..........................................#"
+            "###...######..######...######...#####...####"
+            "#........#......#...........#.......#......#"
+            "#..G.....#......#.3.......3.#..P.P..#..G...#"
+            "#........#...P..#...,,,,,...#.......#......#"
+            "#..P..P.........#..P,,G,,P..#...G...#..P...#"
+            "#........#...P..#...,,,,,...........#......#"
+            "#..b.....#......#...........#..P.P.........#"
+            "#........#..G...#.3.......3.#.......#......#"
+            "#........#......#...........#..b....#......#"
+            "###...#######.######..####################.#"
+            "#..........................................#"
+            "#.4....P.......P.....b....P.......P......4.#"
+            "#.....................................E....#"
+            "############################################"
+        ]
+    }
+}
+
+// Pictures: the game paints all of them when it starts.
+
+fn grain(x: f32, y: f32, big: f32, seed: u32) -> f32 { b2d.noise(x / big, y / big, seed) }
+fn shade(c: u32, k: f32) -> (f32, f32, f32) { (((c >> 16) & 255).to_f32() * k, ((c >> 8) & 255).to_f32() * k, (c & 255).to_f32() * k) }
+fn far(x: f32, y: f32) -> f32 { std.f32.sqrt(x * x + y * y) }
+
+const WALL: u32 = 8
+const CARPET: u32 = 24
+const PLINTH: u32 = 40
+const BOX: u32 = 43
+const FLAP: u32 = 44
+/// One pixel of a tile: its colour, and how solid it is. `mask` tells on which sides the same kind of tile goes on: up, right, down, left.
+fn tile_pixel(kind: u32, x: f32, y: f32) -> (f32, f32, f32, f32) {
+    let (cx, cy) = (x - 23.5, y - 23.5)
+    let edge = std.f32.min(std.f32.min(x, y), std.f32.min(47.0 - x, 47.0 - y))
+    if kind < 4 {
+        // Marble, with veins and dark joints.
+        let vein = std.f32.abs(grain(x + kind.to_f32() * 90.0, y, 17.0, 3) - 0.5)
+        let k = 0.95 + grain(x, y + kind.to_f32() * 50.0, 6.0, 4) * 0.1 - (if vein < 0.022 { 0.08 } else { 0.0 })
+        let (r, g, b) = shade(if kind < 2 { 0xC9C3B6 } else { 0x9497A3 }, if edge < 1.0 { k * 0.72 } else if edge < 2.0 { k * 1.05 } else { k })
+        return (r, g, b, 1.0)
+    }
+    if kind >= WALL && kind < WALL + 16 {
+        let mask = kind - WALL
+        let near: f32 = 99.0
+        if mask & 1 == 0 { near = std.f32.min(near, y) }
+        if mask & 2 == 0 { near = std.f32.min(near, 47.0 - x) }
+        if mask & 4 == 0 { near = std.f32.min(near, 47.0 - y) }
+        if mask & 8 == 0 { near = std.f32.min(near, x) }
+        let k = 0.93 + grain(x, y, 5.0, 8) * 0.14
+        let c: u32 = if near < 2.0 { 0xD8C7A0 } else if near < 9.0 { 0xA48D6B } else if near < 11.0 { 0x5B4B43 } else { 0x4A4F6B }
+        let (r, g, b) = shade(c, k)
+        return (r, g, b, 1.0)
+    }
+    if kind >= CARPET && kind < CARPET + 16 {
+        let mask = kind - CARPET
+        let near: f32 = 99.0
+        if mask & 1 == 0 { near = std.f32.min(near, y - 4.0) }
+        if mask & 2 == 0 { near = std.f32.min(near, 43.0 - x) }
+        if mask & 4 == 0 { near = std.f32.min(near, 43.0 - y) }
+        if mask & 8 == 0 { near = std.f32.min(near, x - 4.0) }
+        if near < 0.0 { return (0.0, 0.0, 0.0, 0.0) }
+        let weave = 0.92 + (if (x + y).to_u32() % 4 < 2 { 0.07 } else { 0.0 }) + grain(x, y, 9.0, 12) * 0.06
+        let star = std.f32.abs(cx) + std.f32.abs(cy)
+        let c: u32 = if near >= 3.0 && near < 5.5 { 0xE2B95C } else if near >= 99.0 - 60.0 && star > 11.0 && star < 14.0 { 0xD98A5A } else { 0xA8323E }
+        let (r, g, b) = shade(c, weave)
+        return (r, g, b, 1.0)
+    }
+    if kind >= PLINTH && kind < PLINTH + 3 {
+        if edge < 2.0 || (edge < 5.0 && far(std.f32.abs(cx) - 16.0, std.f32.abs(cy) - 16.0) > 7.0 && std.f32.abs(cx) > 16.0 && std.f32.abs(cy) > 16.0) { return (0.0, 0.0, 0.0, 0.0) }
+        let d = far(cx, cy)
+        let light = 1.0 - (cx + cy) * 0.006
+        if kind == PLINTH && d < 16.0 {
+            // A vase from above.
+            let c: u32 = if d < 5.0 { 0x1C2A44 } else if d < 7.5 { 0xF0E6CF } else if d < 11.0 { 0x2F69A8 } else if d < 12.5 { 0xF0E6CF } else { 0x2F69A8 }
+            let (r, g, b) = shade(c, light)
+            return (r, g, b, 1.0)
+        }
+        if kind == PLINTH + 1 {
+            // A plant.
+            let a = std.f32.atan2(cy, cx)
+            let leaf = 13.0 + 7.0 * std.f32.abs(std.f32.sin(a * 3.5))
+            if d < leaf {
+                let (r, g, b) = shade(if std.f32.abs(std.f32.cos(a * 3.5)) < 0.16 { 0x9AD07A } else { 0x4E9A56 }, light * (0.7 + d * 0.02))
+                return (r, g, b, 1.0)
+            }
+        }
+        if kind == PLINTH + 2 && std.f32.abs(cx) * 0.9 + std.f32.abs(cy) * 0.9 < 17.0 {
+            // A stone of an old temple.
+            let (r, g, b) = shade(if std.f32.abs(cx) < 2.0 || std.f32.abs(cy) < 2.0 { 0xE2B95C } else { 0x7C6A8E }, light)
+            return (r, g, b, 1.0)
+        }
+        let (r, g, b) = shade(if edge < 4.0 { 0xEDE6D6 } else if edge < 6.0 { 0xA59C8C } else { 0xD5CCBA }, 0.96 + grain(x, y, 4.0, 5) * 0.06)
+        return (r, g, b, 1.0)
+    }
+    if kind == BOX {
+        if edge < 1.0 { return (0.0, 0.0, 0.0, 0.0) }
+        // Four flaps that are open, and the dark inside.
+        let c: u32 = if edge < 2.0 { 0x7B5634 } else if edge < 9.0 { if std.f32.abs(std.f32.abs(cx) - std.f32.abs(cy)) < 1.0 { 0x7B5634 } else { 0xD0A06A } } else if edge < 11.0 { 0x8F6538 } else { 0x5A3F28 }
+        let (r, g, b) = shade(c, 0.95 + grain(x, y, 3.0, 6) * 0.08)
+        return (r, g, b, 1.0)
+    }
+    if kind == FLAP || kind == FLAP + 1 {
+        let d = far(cx, cy)
+        if d > 22.0 { return (0.0, 0.0, 0.0, 0.0) }
+        let c: u32 = if d > 18.0 { 0xE2B95C } else if kind == FLAP { if std.f32.abs(cx) < 1.5 || std.f32.abs(cy) < 1.5 { 0x3A2C22 } else { 0x8A6242 } } else { 0x1B3B36 }
+        let (r, g, b) = shade(c, 1.0)
+        return (r, g, b, 1.0)
+    }
+    (0.0, 0.0, 0.0, 0.0)
+}
+fn paint_tiles() -> b2d.Pixels {
+    let bytes: Vec<u8> = []
+    for y in 0..288u32 { for x in 0..384u32 {
+        let (r, g, b, a) = tile_pixel(y / 48 * 8 + x / 48, (x % 48).to_f32(), (y % 48).to_f32())
+        for v in [r, g, b, a * 255.0] { bytes.push(std.f32.min(std.f32.max(v, 0.0), 255.0).to_u8()) }
+    } }
+    b2d.Pixels { w: 384, h: 288, bytes: move bytes }
+}
+
+struct Looks { cat: b2d.Sheet, sits: b2d.ClipId, rests: b2d.ClipId, prowls: b2d.ClipId, guard: b2d.Sheet, stands: b2d.ClipId, walks: b2d.ClipId, step: u32, guard_step: u32 }
+
+/// The cat from above. It looks to the right.
+fn draw_cat(mut g: b2d.Game, walk: f32, tail: f32, strong: f32) needs { b2d.Host } {
+    let (fur, dark, pale) = (b2d.hex(0xF0A050), b2d.hex(0xB5642C), b2d.hex(0xFFF1DC))
+    // The tail, from thick to thin.
+    let (x, y) = (-15.0f32, 0.0f32)
+    for i in 0..14u32 {
+        let k = i.to_f32() / 13.0
+        g.color(if i > 10 { pale } else if i % 4 == 3 { dark } else { fur })
+        g.circle(x, y, 3.6 - k * 1.2)
+        let a = 3.1415927 + std.f32.sin(tail - k * 2.6) * 0.75 * (0.3 + k)
+        x += std.f32.cos(a) * 1.75
+        y += std.f32.sin(a) * 1.75
+    }
+    // The paws go in pairs.
+    for (px, py, phase) in [(10.0f32, 7.5f32, 0.0f32), (10.0, -7.5, 3.14), (-10.0, 7.5, 3.14), (-10.0, -7.5, 0.0)] {
+        g.color(pale)
+        g.ellipse(px + std.f32.sin(walk + phase) * 6.0 * strong, py, 4.6, 3.0)
+    }
+    g.color(dark)
+    g.ellipse(-3.0, 0.0, 17.6, 9.6)
+    g.color(fur)
+    g.ellipse(-3.0, 0.0, 16.6, 8.6)
+    g.color(dark)
+    g.line_width(2.2)
+    for i in 0..4u32 { let sx = -13.0 + i.to_f32() * 5.6; let h = 7.4 - std.f32.abs(sx + 4.0) * 0.28; g.line(sx, -h, sx + 1.5, -1.8); g.line(sx, h, sx + 1.5, 1.8) }
+    // The head with its ears.
+    let sway = std.f32.sin(walk) * 0.8 * strong
+    for side in [-1.0f32, 1.0] {
+        g.color(dark)
+        g.triangle(10.0, sway + side * 3.0, 17.5, sway + side * 5.0, 11.0, sway + side * 12.5)
+        g.color(b2d.hex(0xF7B9A8))
+        g.triangle(11.6, sway + side * 4.4, 15.6, sway + side * 5.4, 12.0, sway + side * 10.0)
+    }
+    g.color(dark)
+    g.circle(16.0, sway, 8.7)
+    g.color(fur)
+    g.circle(16.0, sway, 7.8)
+    g.color(pale)
+    g.ellipse(21.0, sway, 3.8, 4.4)
+    g.color(b2d.hex(0x5A2B2B))
+    g.circle(24.2, sway, 1.3)
+    g.color(dark)
+    g.line_width(1.6)
+    for d in [-2.6f32, 0.0, 2.6] { g.line(10.4, sway + d, 14.2, sway + d * 0.8) }
+}
+/// A guard from above, with a lamp in one hand.
+fn draw_guard(mut g: b2d.Game, walk: f32, strong: f32) needs { b2d.Host } {
+    let (coat, light, skin) = (b2d.hex(0x3E5C9A), b2d.hex(0x5E80C4), b2d.hex(0xF0BE98))
+    let s = std.f32.sin(walk) * strong
+    g.color(b2d.hex(0x2A2430))
+    g.ellipse(s * 10.0 + 1.0, 6.5, 7.5, 4.2)
+    g.ellipse(-s * 10.0 + 1.0, -6.5, 7.5, 4.2)
+    // The arm that swings, and the arm with the lamp.
+    g.color(coat)
+    g.line_width(7.5)
+    g.line(0.0, -14.0, 7.0 + s * 6.0, -15.0)
+    g.line(0.0, 14.0, 14.0, 11.5)
+    g.color(skin)
+    g.circle(8.5 + s * 6.0, -15.0, 3.6)
+    g.circle(15.5, 11.0, 3.8)
+    g.color(b2d.hex(0x23262E))
+    g.round_rect(15.0, 8.0, 12.0, 6.0, 2.0)
+    g.color(b2d.hex(0xFFF3C4))
+    g.round_rect(25.0, 7.0, 4.0, 8.0, 1.6)
+    g.color(b2d.hex(0x2C4274))
+    g.ellipse(-1.0, 0.0, 10.4, 18.4)
+    g.color(coat)
+    g.ellipse(-1.0, 0.0, 9.4, 17.4)
+    g.color(b2d.hex(0xE2B95C))
+    g.circle(-2.0, 13.0, 2.4)
+    g.circle(-2.0, -13.0, 2.4)
+    // The cap, with its peak in front.
+    g.color(b2d.hex(0x1D2A4C))
+    g.ellipse(8.0, 0.0, 6.0, 8.0)
+    g.color(b2d.hex(0x2C4274))
+    g.circle(1.0, 0.0, 10.6)
+    g.color(light)
+    g.circle(0.4, 0.0, 8.4)
+    g.color(b2d.hex(0xE2B95C))
+    g.circle(8.6, 0.0, 2.2)
+}
+/// Paint all pictures of the figures on two canvases, twice as large as they are on the screen.
+fn paint_figures(mut g: b2d.Game) -> Looks needs { b2d.Host } {
+    let pages = [g.make_canvas(1024, 512), g.make_canvas(1024, 512)]
+    for page in 0..2u64 {
+        g.begin_canvas(pages[page])
+        for i in 0..32u32 {
+            let turn = (i % 8).to_f32() / 8.0 * 6.2831855
+            let row = i / 8
+            g.push()
+            g.move_by((i % 8).to_f32() * 128.0 + 64.0, row.to_f32() * 128.0 + 64.0)
+            g.scale(2.0, 2.0)
+            if page == 0 { if row == 0 { draw_cat(mut g, 0.0, turn, 0.0) } else if row == 1 { draw_cat(mut g, turn, std.f32.sin(turn) * 0.6 + 0.8, 1.0) } else if row == 2 { g.scale(0.84, 0.84); draw_cat(mut g, 0.0, turn, 0.0) } }
+            else if row == 0 { draw_guard(mut g, 0.0, 0.0) } else if row == 1 { draw_guard(mut g, turn, 1.0) }
+            g.pop()
+        }
+        g.end_canvas()
+    }
+    let cat = b2d.Sheet.new(pages[0].image, 128.0, 128.0)
+    cat.anchored(0.5, 0.5)
+    let rests = cat.add("rest", 0, 7, 0.17, .Always)
+    let prowls = cat.add("prowl", 8, 15, 0.075, .Always)
+    let sits = cat.add("sit", 16, 23, 0.24, .Always)
+    let step = cat.mark(prowls, 1, "step")
+    let _ = cat.mark(prowls, 5, "step")
+    let guard = b2d.Sheet.new(pages[1].image, 128.0, 128.0)
+    guard.anchored(0.5, 0.5)
+    let stands = guard.add("stand", 0, 0, 0.5, .Always)
+    let walks = guard.add("walk", 8, 15, 0.09, .Always)
+    let guard_step = guard.mark(walks, 2, "step")
+    let _ = guard.mark(walks, 6, "step")
+    Looks { cat: move cat, sits, rests, prowls, guard: move guard, stands, walks, step, guard_step }
+}
+
+// The game.
+
+@derive(Copy, Eq)
+enum Mood { Walks, Looks, Hunts }
+struct Guard {
+    x: f32, y: f32, look: f32, round: Vec<(i32, i32)>, next: u64
+    mood: Mood, alarm: f32, wait: f32, lost: f32, goal_x: f32, goal_y: f32
+    way: Vec<(i32, i32)>, at: u64, sprite: b2d.Sprite, goes: bool
+}
+@derive(Copy)
+struct Jewel { x: f32, y: f32, kind: u64, taken: bool }
+@derive(Copy)
+struct Ring { x: f32, y: f32, age: f32, size: f32 }
+
+const INKS: [u32; 4] = [0x5CE1E6, 0xFF7AB6, 0x8CF28A, 0xFFD166]
+const STEP: u32 = 1
+const TOOK: u32 = 2
+const SAW: u32 = 4
+const CAUGHT: u32 = 8
+const OPENED: u32 = 16
+const LEFT: u32 = 32
+const BOOT: u32 = 64
+const HEARD: u32 = 128
+
+struct Museum {
+    level: u64
+    map: b2d.TileMap
+    things: u64
+    paths: b2d.Paths
+    /// The way to the cat, for all guards that hunt it.
+    hunt: b2d.Flow
+    hunt_age: f32
+    guards: Vec<Guard>
+    jewels: Vec<Jewel>
+    lamps: Vec<(f32, f32)>
+    boxes: Vec<(i32, i32)>
+    rings: Vec<Ring>
+    flap: (i32, i32)
+    first_tile: u32
+    x: f32, y: f32, look: f32, speed: f32, sprite: b2d.Sprite
+    hidden: bool
+    /// The end of a round: how long ago the cat was caught, or left.
+    caught: f32, out: f32
+    age: f32, cam_x: f32, cam_y: f32
+    // The cat that plays by itself.
+    plan: Vec<(i32, i32)>, plan_at: u64, plan_age: f32
+}
+fn middle(c: (i32, i32)) -> (f32, f32) { ((c.0.to_f32() + 0.5) * T, (c.1.to_f32() + 0.5) * T) }
+fn cell(x: f32, y: f32) -> (i32, i32) { (std.f32.floor(x / T).to_i32(), std.f32.floor(y / T).to_i32()) }
+
+/// What stands in the plan. Around it are only walls.
+fn sign(rows: Vec<str>, x: u64, y: u64) -> u8 { if y < rows.len() && x < rows[y].len() { rows[y].byte(x) } else { '#' } }
+/// On which sides one of two signs stands: 1 is up, 2 right, 4 down, 8 left.
+fn around(rows: Vec<str>, x: u64, y: u64, a: u8, b: u8) -> u32 {
+    let n: u32 = 0
+    let (up, right, down, left) = (if y > 0 { sign(rows, x, y - 1) } else { '#' }, sign(rows, x + 1, y), sign(rows, x, y + 1), if x > 0 { sign(rows, x - 1, y) } else { '#' })
+    if up == a || up == b { n |= 1 }
+    if right == a || right == b { n |= 2 }
+    if down == a || down == b { n |= 4 }
+    if left == a || left == b { n |= 8 }
+    n
+}
+fn Museum.open(mut g: b2d.Game, looks: Looks, tiles: b2d.Pixels, level: u64, mut night: b2d.Night) -> Museum needs { b2d.Host } {
+    let rows = plan(level)
+    let (w, h) = (rows[0].len(), rows.len())
+    let map = b2d.TileMap.new(w.to_u32(), h.to_u32(), T, T)
+    let first = map.add_tiles(mut g, tiles, 48, 48)
+    for i in 0..16u32 { map.set_solid(first + WALL + i, true) }
+    for i in 0..3u32 { map.set_solid(first + PLINTH + i, true) }
+    let (floor, carpet, things) = (map.add_layer("floor"), map.add_layer("carpet"), map.add_layer("things"))
+    let m = Museum {
+        level, map: move map, things, paths: b2d.Paths.new(1, 1), hunt: b2d.Flow.new(), hunt_age: 9.0, guards: [], jewels: [], lamps: [], boxes: [], rings: [], flap: (0, 0), first_tile: first
+        x: 0.0, y: 0.0, look: 0.0, speed: 0.0, sprite: looks.cat.sprite(looks.rests), hidden: false, caught: 0.0, out: 0.0, age: 0.0, cam_x: 0.0, cam_y: 0.0, plan: [], plan_at: 0, plan_age: 9.0
+    }
+    let points: Vec<(u8, i32, i32)> = []
+    for y in 0..h { for x in 0..w {
+        let c = sign(rows, x, y)
+        let (cx, cy) = (x.to_i32(), y.to_i32())
+        let (px, py) = middle((cx, cy))
+        if c == '#' { m.map.set_tile(floor, cx, cy, first + WALL + around(rows, x, y, '#', '#')); continue }
+        m.map.set_tile(floor, cx, cy, first + ((x + y) % 2 * 2 + (x * 7 + y * 3) % 2).to_u32())
+        if c == ',' || (c == 'G' && (sign(rows, x + 1, y) == ',' || sign(rows, x, y + 1) == ',')) || (c == 'b' && sign(rows, x + 1, y) == ',') { m.map.set_tile(carpet, cx, cy, first + CARPET + (around(rows, x, y, ',', 'G') | (if c == ',' { around(rows, x, y, 'b', 'b') } else { 0 }))) }
+        if c == 'P' { m.map.set_tile(things, cx, cy, first + PLINTH + ((x * 5 + y * 3 + level) % 3).to_u32()) }
+        if c == 'b' { m.map.set_tile(things, cx, cy, first + BOX); m.boxes.push((cx, cy)) }
+        if c == 'E' { m.map.set_tile(things, cx, cy, first + FLAP); m.flap = (cx, cy) }
+        if c == 'S' { m.x = px; m.y = py }
+        if c == 'G' { m.jewels.push(Jewel { x: px, y: py, kind: m.jewels.len() % 4, taken: false }) }
+        if c >= '1' && c <= '9' { points.push((c, cx, cy)) }
+        // Lamps hang on the walls, not too near to each other.
+        if y > 0 && sign(rows, x, y - 1) == '#' && (x * 13 + y * 7) % 3 == 0 {
+            let alone = true
+            for (lx, ly) in m.lamps { if far(lx - px, ly - py) < 430.0 { alone = false } }
+            if alone && far(px - m.x, py - m.y) > 200.0 { m.lamps.push((px, y.to_f32() * T + 5.0)) }
+        }
+    } }
+    // Each guard goes to the nearest of its places first, and so around.
+    for d in 1..10u8 {
+        let mine: Vec<(i32, i32)> = []
+        for (c, x, y) in points { if c == '0' + d { mine.push((x, y)) } }
+        if mine.len() == 0 { continue }
+        for i in 1..mine.len() {
+            let best = i
+            for k in i..mine.len() { if far((mine[k].0 - mine[i - 1].0).to_f32(), (mine[k].1 - mine[i - 1].1).to_f32()) < far((mine[best].0 - mine[i - 1].0).to_f32(), (mine[best].1 - mine[i - 1].1).to_f32()) { best = k } }
+            mine.swap(i, best)
+        }
+        let (x, y) = middle(mine[0])
+        m.guards.push(Guard { x, y, look: 0.0, round: move mine, next: 0, mood: .Walks, alarm: 0.0, wait: d.to_f32() * 0.3, lost: 0.0, goal_x: x, goal_y: y, way: [], at: 0, sprite: looks.guard.sprite(looks.stands), goes: false })
+    }
+    m.paths = m.map.paths()
+    night.clear_walls()
+    night.add_boxes(m.map.boxes())
+    m.cam_x = m.x
+    m.cam_y = m.y
+    m
+}
+
+/// Whether nothing solid is between two points.
+fn Museum.clear(mut m: Museum, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+    let n = (far(x1 - x0, y1 - y0) / 8.0).to_u32() + 1
+    for i in 0..n + 1 {
+        let k = i.to_f32() / n.to_f32()
+        let (cx, cy) = cell(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k)
+        if m.map.is_solid(cx, cy) { return false }
+    }
+    true
+}
+fn Museum.free(mut m: Museum, x: f32, y: f32) -> bool {
+    for (dx, dy) in [(-12.0f32, -12.0f32), (12.0, -12.0), (-12.0, 12.0), (12.0, 12.0)] { let (cx, cy) = cell(x + dx, y + dy); if m.map.is_solid(cx, cy) { return false } }
+    true
+}
+/// Whether a figure can walk straight from one point to another without a corner in its way.
+fn Museum.fits(mut m: Museum, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+    let n = (far(x1 - x0, y1 - y0) / 6.0).to_u32() + 1
+    for i in 0..n + 1 {
+        let k = i.to_f32() / n.to_f32()
+        if !m.free(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k) { return false }
+    }
+    true
+}
+/// The first point of a way to walk to. A way starts in the middle of a cell, and a figure that stands beside the middle can hang on a corner:
+/// then it goes to the middle first.
+fn Museum.first_point(mut m: Museum, way: Vec<(i32, i32)>, x: f32, y: f32) -> u64 {
+    if way.len() < 2 { return 0 }
+    let (tx, ty) = middle(way[1])
+    if m.fits(x, y, tx, ty) { 1 } else { 0 }
+}
+fn Museum.left_over(m: Museum) -> u32 {
+    let n: u32 = 0
+    for j in m.jewels { if !j.taken { n += 1 } }
+    n
+}
+
+/// Where the cat wants to go when nobody plays: to the nearest jewel, and not through the light of the guards.
+fn Museum.think(mut m: Museum, dt: f32) -> (f32, f32) {
+    m.plan_age += dt
+    let here = cell(m.x, m.y)
+    if m.plan_age > 0.35 {
+        m.plan_age = 0.0
+        for y in 0..m.map.h.to_i32() { for x in 0..m.map.w.to_i32() {
+            if m.paths.cost(x, y) == 0 { continue }
+            let (px, py) = middle((x, y))
+            let cost: u8 = 1
+            for q in m.guards {
+                let d = far(px - q.x, py - q.y)
+                let a = std.f32.abs(kit.turn_to(q.look, std.f32.atan2(py - q.y, px - q.x)))
+                if d < 110.0 { cost = 30 } else if d < SIGHT + 60.0 && a < 0.75 { cost = std.num.max(cost, 14) } else if d < 220.0 { cost = std.num.max(cost, 5) }
+            }
+            m.paths.set(x, y, cost)
+        } }
+        let (goal, near) = (m.flap, 1.0e9f32)
+        for j in m.jewels { if !j.taken && far(j.x - m.x, j.y - m.y) < near { near = far(j.x - m.x, j.y - m.y); goal = cell(j.x, j.y) } }
+        let _ = m.paths.find_to(mut m.plan, here.0, here.1, goal.0, goal.1)
+        let way = std.mem.take(mut m.plan)
+        m.plan_at = m.first_point(way, m.x, m.y)
+        m.plan = move way
+        // For the guards, all floors are the same.
+        for y in 0..m.map.h.to_i32() { for x in 0..m.map.w.to_i32() { if m.paths.cost(x, y) != 0 { m.paths.set(x, y, 1) } } }
+    }
+    while m.plan_at < m.plan.len() {
+        let (tx, ty) = middle(m.plan[m.plan_at])
+        let d = far(tx - m.x, ty - m.y)
+        if d > 7.0 { return ((tx - m.x) / d, (ty - m.y) / d) }
+        m.plan_at += 1
+    }
+    (0.0, 0.0)
+}
+
+/// One step of the game. Returns what there is to hear.
+fn Museum.step(mut m: Museum, looks: Looks, dt: f32, wish: Option<(f32, f32)>, runs: bool) -> u32 {
+    let heard: u32 = 0
+    m.age += dt
+    if m.caught > 0.0 { m.caught += dt }
+    if m.out > 0.0 { m.out += dt }
+    let hunted = false
+    for q in m.guards { if q.mood == Mood.Hunts { hunted = true } }
+    let (wx, wy) = if m.caught > 0.0 || m.out > 0.0 { (0.0f32, 0.0f32) } else { wish ?? m.think(dt) }
+    let runs = if wish is .None { hunted } else { runs }
+    let strong = std.f32.min(far(wx, wy), 1.0)
+    // The cat gets quick and slow softly.
+    m.speed = b2d.follow(m.speed, strong * (if runs { 225.0 } else { 128.0 }), 0.05, dt)
+    if strong > 0.1 {
+        m.look += kit.turn_to(m.look, std.f32.atan2(wy, wx)) * std.f32.min(dt * 13.0, 1.0)
+        let (nx, ny) = (m.x + wx / far(wx, wy) * m.speed * dt, m.y + wy / far(wx, wy) * m.speed * dt)
+        if m.free(nx, m.y) { m.x = nx }
+        if m.free(m.x, ny) { m.y = ny }
+    }
+    // A cat that sits still in a box cannot be seen.
+    let here = cell(m.x, m.y)
+    m.hidden = false
+    if strong < 0.1 { for b in m.boxes { if b == here { m.hidden = true } } }
+    if m.hidden {
+        let (bx, by) = middle(here)
+        m.x = b2d.follow(m.x, bx, 0.06, dt)
+        m.y = b2d.follow(m.y, by, 0.06, dt)
+    }
+    m.sprite.play(looks.cat, if m.hidden { looks.sits } else if strong > 0.1 { looks.prowls } else { looks.rests })
+    m.sprite.speed = if strong > 0.1 { m.speed / 128.0 } else { 1.0 }
+    if m.sprite.step(looks.cat, dt) & looks.step != 0 {
+        heard |= STEP
+        if runs {
+            m.rings.push(Ring { x: m.x, y: m.y, age: 0.0, size: 210.0 })
+            for i in 0..m.guards.len() {
+                if m.guards[i].mood == Mood.Hunts || far(m.guards[i].x - m.x, m.guards[i].y - m.y) > 210.0 { continue }
+                if m.guards[i].mood == Mood.Walks { heard |= HEARD }
+                m.guards[i].alarm = std.f32.max(m.guards[i].alarm, 0.4)
+                m.send(i, m.x, m.y)
+            }
+        }
+    }
+    for r in mut m.rings { r.age += dt }
+    m.rings.retain({ (r) -> bool => r.age < 0.7 })
+    // Jewels.
+    for i in 0..m.jewels.len() {
+        if m.jewels[i].taken || far(m.jewels[i].x - m.x, m.jewels[i].y - m.y) > 26.0 { continue }
+        m.jewels[i].taken = true
+        heard |= TOOK
+        m.plan_age = 9.0
+        if m.left_over() == 0 {
+            heard |= OPENED
+            let (things, tile) = (m.things, m.first_tile + FLAP + 1)
+            m.map.set_tile(things, m.flap.0, m.flap.1, tile)
+        }
+    }
+    if m.out == 0.0 && m.caught == 0.0 && m.left_over() == 0 && here == m.flap { m.out = 0.001; heard |= LEFT }
+    // The way to the cat is there for all guards at once.
+    m.hunt_age += dt
+    if hunted && m.hunt_age > 0.12 { m.hunt_age = 0.0; m.hunt.aim(m.paths, [here]) }
+    for i in 0..m.guards.len() { heard |= m.guard(i, looks, dt) }
+    let (lw, lh) = (m.map.w.to_f32() * T, m.map.h.to_f32() * T)
+    let ahead = m.speed * 0.45
+    m.cam_x = b2d.follow(m.cam_x, m.x + std.f32.cos(m.look) * ahead, 0.22, dt)
+    m.cam_y = b2d.follow(m.cam_y, m.y + std.f32.sin(m.look) * ahead, 0.22, dt)
+    m.cam_x = std.f32.min(std.f32.max(m.cam_x, W * 0.5), std.f32.max(lw - W * 0.5, W * 0.5))
+    m.cam_y = std.f32.min(std.f32.max(m.cam_y, H * 0.5), std.f32.max(lh - H * 0.5, H * 0.5))
+    heard
+}
+/// A guard goes to look at a place.
+fn Museum.send(mut m: Museum, i: u64, x: f32, y: f32) {
+    m.guards[i].mood = .Looks
+    m.guards[i].wait = 2.4
+    m.go(i, cell(x, y))
+}
+fn Museum.go(mut m: Museum, i: u64, to: (i32, i32)) {
+    let (cx, cy) = cell(m.guards[i].x, m.guards[i].y)
+    let (tx, ty) = m.paths.nearest(cx, cy, to.0, to.1) ?? (cx, cy)
+    let way = m.paths.find(cx, cy, tx, ty)
+    m.guards[i].at = m.first_point(way, m.guards[i].x, m.guards[i].y)
+    m.guards[i].way = move way
+}
+fn Museum.guard(mut m: Museum, i: u64, looks: Looks, dt: f32) -> u32 {
+    let heard: u32 = 0
+    let (x, y, look, mood) = (m.guards[i].x, m.guards[i].y, m.guards[i].look, m.guards[i].mood)
+    let (dx, dy) = (m.x - x, m.y - y)
+    let d = far(dx, dy)
+    let over = m.caught > 0.0 || m.out > 0.0
+    let sees = !over && d < SIGHT && (d < 34.0 || std.f32.abs(kit.turn_to(look, std.f32.atan2(dy, dx))) < HALF) && (!m.hidden || mood == Mood.Hunts) && m.clear(x, y, m.x, m.y)
+    if sees { m.guards[i].alarm += dt * (0.7 + 3.2 * (1.0 - d / SIGHT)) * (0.55 + m.level.to_f32() * 0.2) } else if mood != Mood.Hunts { m.guards[i].alarm = std.f32.max(m.guards[i].alarm - dt * 0.35, 0.0) }
+    if m.guards[i].alarm >= 1.0 && mood != Mood.Hunts {
+        mood = .Hunts
+        m.guards[i].lost = 0.0
+        m.hunt_age = 9.0
+        heard |= SAW
+    }
+    m.guards[i].alarm = std.f32.min(m.guards[i].alarm, 1.0)
+    let (gx, gy, speed) = (0.0f32, 0.0f32, 0.0f32)
+    if mood == Mood.Hunts {
+        if sees { m.guards[i].lost = 0.0; m.guards[i].goal_x = m.x; m.guards[i].goal_y = m.y } else { m.guards[i].lost += dt }
+        if sees && d < 27.0 { m.caught = 0.001; heard |= CAUGHT }
+        if m.guards[i].lost > 1.6 || over {
+            // The cat is gone. Look at the last place where it was.
+            m.guards[i].alarm = 0.6
+            m.send(i, m.guards[i].goal_x, m.guards[i].goal_y)
+            mood = .Looks
+        } else {
+            m.guards[i].mood = .Hunts
+            let (sx, sy) = if sees && d > 1.0 { (dx / d, dy / d) } else { m.hunt.steer(x / T, y / T) }
+            gx = sx
+            gy = sy
+            speed = 145.0 + m.level.to_f32() * 20.0
+        }
+    }
+    if mood != Mood.Hunts {
+        if m.guards[i].at < m.guards[i].way.len() {
+            let (tx, ty) = middle(m.guards[i].way[m.guards[i].at])
+            let far_off = far(tx - x, ty - y)
+            if far_off < 4.0 { m.guards[i].at += 1 } else {
+                gx = (tx - x) / far_off
+                gy = (ty - y) / far_off
+                speed = if mood == Mood.Looks { 112.0 } else { 78.0 }
+            }
+        } else {
+            // It stands and looks around, and then it goes on.
+            m.guards[i].wait -= dt
+            m.guards[i].look += std.f32.cos(m.guards[i].wait * 2.6) * 1.5 * dt
+            if m.guards[i].wait <= 0.0 {
+                m.guards[i].mood = .Walks
+                m.guards[i].wait = 0.9
+                m.guards[i].next = (m.guards[i].next + 1) % m.guards[i].round.len()
+                let to = m.guards[i].round[m.guards[i].next]
+                m.go(i, to)
+            }
+        }
+    }
+    let goes = speed > 0.0 && (gx != 0.0 || gy != 0.0)
+    if goes {
+        let turn = kit.turn_to(m.guards[i].look, std.f32.atan2(gy, gx))
+        m.guards[i].look += b2d.toward(0.0, turn, dt * (if mood == Mood.Hunts { 9.0 } else { 4.2 }))
+        // Nobody walks to one side while looking to the other one.
+        let k = std.f32.max(std.f32.cos(turn), 0.0) * speed * dt
+        if m.free(x + gx * k, y) { m.guards[i].x = x + gx * k }
+        if m.free(m.guards[i].x, y + gy * k) { m.guards[i].y = y + gy * k }
+    }
+    m.guards[i].sprite.play(looks.guard, if goes { looks.walks } else { looks.stands })
+    m.guards[i].sprite.speed = speed / 78.0
+    if m.guards[i].sprite.step(looks.guard, dt) & looks.guard_step != 0 && d < 420.0 { heard |= BOOT }
+    heard
+}
+
+// Drawing.
+
+fn figure(mut g: b2d.Game, s: b2d.Sheet, p: b2d.Sprite, x: f32, y: f32, look: f32, size: f32) needs { b2d.Host } {
+    g.push()
+    g.move_by(x, y)
+    g.turn(look)
+    g.scale(size * 0.5, size * 0.5)
+    g.sprite(s, p, 0.0, 0.0)
+    g.pop()
+}
+fn jewel(mut g: b2d.Game, x: f32, y: f32, r: f32, ink: b2d.Color) needs { b2d.Host } {
+    let white = b2d.hex(0xFFFFFF)
+    g.color(ink.mix(b2d.hex(0x101828), 0.35).with_alpha(ink.a))
+    g.polygon([x - r, y - r * 0.25, x - r * 0.5, y - r * 0.8, x + r * 0.5, y - r * 0.8, x + r, y - r * 0.25, x, y + r])
+    g.color(ink)
+    g.polygon([x - r * 0.5, y - r * 0.25, x - r * 0.25, y - r * 0.8, x + r * 0.25, y - r * 0.8, x + r * 0.5, y - r * 0.25, x, y + r])
+    g.color(ink.mix(white, 0.6).with_alpha(ink.a))
+    g.triangle(x - r * 0.5, y - r * 0.25, x + r * 0.5, y - r * 0.25, x, y - r * 0.8)
+}
+
+fn Museum.draw(mut m: Museum, mut g: b2d.Game, looks: Looks, mut night: b2d.Night, glow: b2d.Image, aside: f32) needs { b2d.Host } {
+    let t = g.time().to_f32()
+    // Outside of the museum it looks like the inside of a wall.
+    g.clear(b2d.hex(0x4A4F6B))
+    g.camera(m.cam_x - aside, m.cam_y, 1.0, 0.0)
+    g.map(mut m.map)
+    for r in m.rings {
+        g.color(b2d.hex(0xFFFFFF).with_alpha(0.35 * (1.0 - r.age / 0.7)))
+        g.line_width(2.5)
+        g.circle_line(r.x, r.y, r.size * b2d.Ease.Out.at(r.age / 0.7))
+    }
+    for i in 0..m.jewels.len() {
+        let j = m.jewels[i]
+        if j.taken { continue }
+        // A cushion under each jewel.
+        g.color(b2d.hex(0x5A2140))
+        g.round_rect(j.x - 15.0, j.y - 11.0, 30.0, 24.0, 8.0)
+        g.color(b2d.hex(0x8E3A66))
+        g.round_rect(j.x - 13.0, j.y - 10.0, 26.0, 20.0, 7.0)
+        jewel(mut g, j.x, j.y - 3.0 + std.f32.sin(t * 2.0 + i.to_f32()) * 1.5, 9.0, b2d.hex(INKS[j.kind]))
+        night.add(b2d.Torch { x: j.x, y: j.y, reach: 105.0, color: b2d.hex(INKS[j.kind]), power: 0.75 + std.f32.sin(t * 2.4 + i.to_f32() * 2.0) * 0.12, shadows: false })
+    }
+    let white = b2d.hex(0xFFFFFF)
+    for q in m.guards {
+        g.color(b2d.hex(0x000000).with_alpha(0.3))
+        g.ellipse(q.x + 2.0, q.y + 4.0, 17.0, 17.0)
+        g.color(white)
+        figure(mut g, looks.guard, q.sprite, q.x, q.y, q.look, 1.0)
+        let (c, s) = (std.f32.cos(q.look), std.f32.sin(q.look))
+        let angry = q.mood == Mood.Hunts
+        let ink = if angry { b2d.hex(0xFF8E6E) } else if q.mood == Mood.Looks { b2d.hex(0xFFD27A) } else { b2d.hex(0xFFECC2) }
+        // The lamp is in the right hand, in front of the guard.
+        let (lx, ly) = (q.x + c * 27.0 - s * 11.0, q.y + s * 27.0 + c * 11.0)
+        if m.clear(q.x, q.y, lx, ly) { night.add(b2d.Torch { x: lx, y: ly, reach: SIGHT + 20.0, color: ink, power: 1.55, size: 5.0, angle: q.look, wide: HALF * 2.3, flicker: 0.05 }) }
+        night.add(b2d.Torch { x: q.x + c * 14.0, y: q.y + s * 14.0, reach: 78.0, color: ink, power: 0.6, shadows: false })
+        // The guard stands in the light of others.
+        night.box_now(q.x - 7.0, q.y - 14.0, 14.0, 28.0, q.look)
+    }
+    if m.hidden {
+        g.color(white)
+        figure(mut g, looks.cat, m.sprite, m.x + 3.0, m.y, 0.0, 0.8)
+    } else {
+        g.color(b2d.hex(0x000000).with_alpha(0.28))
+        g.ellipse(m.x, m.y + 4.0, 15.0, 11.0)
+        g.color(white)
+        figure(mut g, looks.cat, m.sprite, m.x, m.y, m.look, 1.0)
+        night.box_now(m.x - 13.0, m.y - 5.0, 26.0, 10.0, m.look)
+    }
+    // A cat sees a little in the dark.
+    night.add(b2d.Torch { x: m.x, y: m.y, reach: 190.0, color: b2d.hex(0x9FC4FF), power: 0.62, size: 14.0, shadows: false })
+    for i in 0..m.lamps.len() {
+        let (x, y) = m.lamps[i]
+        night.add(b2d.Torch { x, y: y + 12.0, reach: 235.0, color: b2d.hex(0xFFB562), power: 1.0, size: 9.0, flicker: 0.16 })
+    }
+    let (fx, fy) = middle(m.flap)
+    if m.left_over() == 0 { night.add(b2d.Torch { x: fx, y: fy, reach: 200.0, color: b2d.hex(0x7CFFC4), power: 1.2 + std.f32.sin(t * 4.0) * 0.25, shadows: false }) }
+    g.night(mut night)
+
+    // What glows on its own.
+    g.blend(.Add)
+    for (x, y) in m.lamps {
+        g.color(b2d.hex(0xFFB562).with_alpha(0.5))
+        kit.light(mut g, glow, x, y + 4.0, 34.0)
+        g.color(b2d.hex(0xFFE9B8))
+        g.round_rect(x - 7.0, y - 1.0, 14.0, 6.0, 3.0)
+    }
+    for i in 0..m.jewels.len() {
+        let j = m.jewels[i]
+        if j.taken { continue }
+        g.color(b2d.hex(INKS[j.kind]).with_alpha(0.28))
+        kit.light(mut g, glow, j.x, j.y - 3.0, 30.0)
+        // A spark goes over it now and then.
+        let k = (t * 0.6 + i.to_f32() * 0.37) % 1.0
+        if k < 0.18 {
+            let s = std.f32.sin(k / 0.18 * 3.1415927) * 9.0
+            g.color(white)
+            g.line_width(1.6)
+            g.line(j.x + 4.0 - s, j.y - 8.0, j.x + 4.0 + s, j.y - 8.0)
+            g.line(j.x + 4.0, j.y - 8.0 - s, j.x + 4.0, j.y - 8.0 + s)
+        }
+    }
+    g.blend(.Alpha)
+    // Green eyes in the dark.
+    let (c, s) = (std.f32.cos(m.look), std.f32.sin(m.look))
+    if !m.hidden { for side in [-1.0f32, 1.0] { g.color(b2d.hex(0xC8FF7A)); g.circle(m.x + c * 20.0 - s * side * 3.4, m.y + s * 20.0 + c * side * 3.4, 1.5) } }
+    for q in m.guards {
+        if q.alarm < 0.03 { continue }
+        let (x, y) = (q.x, q.y - 38.0)
+        let hunts = q.mood == Mood.Hunts
+        let ink = if hunts { b2d.hex(0xFF5D52) } else { b2d.hex(0xFFD166) }
+        g.color(b2d.hex(0x0E1020).with_alpha(0.8))
+        g.circle(x, y, 14.0)
+        g.color(ink)
+        g.line_width(3.0)
+        g.arc(x, y, 12.0, -1.5707964, -1.5707964 + 6.2831855 * (if hunts { 1.0 } else { q.alarm }))
+        g.font_size(18.0)
+        g.text_in(if hunts { "!" } else { "?" }, x - 20.0, y - g.line_height() * 0.5, 40.0, .Center)
+    }
+    g.reset()
+}
+
+/// What stands at the edge of the picture.
+fn Museum.draw_edge(m: Museum, mut g: b2d.Game, lives: u32) needs { b2d.Host } {
+    for i in 0..m.jewels.len() {
+        let j = m.jewels[i]
+        jewel(mut g, 44.0 + i.to_f32() * 30.0, 42.0, 11.0, if j.taken { b2d.hex(INKS[j.kind]) } else { b2d.hex(0xFFFFFF).with_alpha(0.16) })
+    }
+    // Nine lives.
+    for i in 0..9u32 {
+        let x = W - 44.0 - i.to_f32() * 25.0
+        g.color(if i < lives { b2d.hex(0xF0A050) } else { b2d.hex(0xFFFFFF).with_alpha(0.14) })
+        g.circle(x, 43.0, 8.0)
+        g.triangle(x - 8.0, 42.0, x - 7.5, 31.0, x - 1.0, 36.5)
+        g.triangle(x + 8.0, 42.0, x + 7.5, 31.0, x + 1.0, 36.5)
+    }
+    if m.hidden {
+        g.color(b2d.hex(0xFFFFFF).with_alpha(0.85))
+        kit.font(mut g, 17.0)
+        g.text_in("Nobody sees a cat in a box", 0.0, H * 0.5 + 60.0, W, .Center)
+    }
+}
+
+@derive(Copy, Eq)
+enum Page { Title, Play, Pause, Keys, Settings, Lost, Won }
+
+fn clock(t: f32) -> str {
+    let s = std.f32.max(t, 0.0).to_u32()
+    "${s / 60}:${if s % 60 < 10 { "0" } else { "" }}${s % 60}"
+}
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Prowl", fit: .Scale { width: W, height: H }, background: b2d.hex(0x000000) })?
+        defer g.close()
+        g.touch_pad(b2d.TouchPad { buttons: [.B] })
+        let can = b2d.Actions.new()
+        let left = can.add("Left", [.Key(.A), .Key(.Left), .StickLeft(.Left), .Pad(.Left)])
+        let right = can.add("Right", [.Key(.D), .Key(.Right), .StickRight(.Left), .Pad(.Right)])
+        let up = can.add("Up", [.Key(.W), .Key(.Up), .StickUp(.Left), .Pad(.Up)])
+        let down = can.add("Down", [.Key(.S), .Key(.Down), .StickDown(.Left), .Pad(.Down)])
+        let run = can.add("Run", [.Key(.LeftShift), .Key(.Space), .Pad(.B), .Trigger(.Right)])
+        let stop = can.add("Pause", [.Key(.Escape), .Key(.P), .Pad(.Start)])
+        can.read((g.load("keys") ?? .None) ?? "")
+        let (loud, best) = (0.8f32, 0.0f32)
+        let kept = ((g.load("settings") ?? .None) ?? "").split(" ")
+        if kept.len() == 2 {
+            loud = std.f32.min(std.f32.max(std.num.parse_f32(kept[0]) ?? 0.8, 0.0), 1.0)
+            best = std.num.parse_f32(kept[1]) ?? 0.0
+        }
+        g.sound_volume(loud)
+
+        let room = b2d.Room { long: 1.4, echo: 0.4 }
+        let paw = kit.tone(mut g, kit.Tone { from: 180.0, to: 90.0, long: 0.05, hard: 0.0, noise: 0.7, volume: 0.12 })
+        let boot = kit.tone(mut g, kit.Tone { from: 130.0, to: 70.0, long: 0.09, hard: 0.1, noise: 0.5, volume: 0.22 })
+        let bell = kit.tone(mut g, kit.Tone { from: 1180.0, to: 1760.0, long: 0.45, hard: 0.0, volume: 0.3 })
+        let sting = kit.tone(mut g, kit.Tone { from: 420.0, to: 760.0, long: 0.28, hard: 0.8, volume: 0.26 })
+        let huh = kit.tone(mut g, kit.Tone { from: 260.0, to: 330.0, long: 0.16, hard: 0.35, volume: 0.24 })
+        let meow = kit.tone(mut g, kit.Tone { from: 820.0, to: 330.0, long: 0.55, hard: 0.25, volume: 0.34 })
+        let door = kit.tone(mut g, kit.Tone { from: 392.0, to: 784.0, long: 0.8, hard: 0.05, volume: 0.32 })
+        let tick = kit.tone(mut g, kit.Tone { from: 620.0, to: 620.0, long: 0.04, hard: 0.0, volume: 0.14 })
+        let tock = kit.tone(mut g, kit.Tone { from: 480.0, to: 720.0, long: 0.09, hard: 0.0, volume: 0.2 })
+        bell = g.echo_sound(bell, room)
+        sting = g.echo_sound(sting, room)
+        meow = g.echo_sound(meow, room)
+        door = g.echo_sound(door, room)
+        boot = g.echo_sound(boot, room)
+        g.menu_sounds(b2d.MenuSounds { step: .Some(tick), press: .Some(tock), change: .Some(tick), back: .Some(tick) })
+        g.menu_style(b2d.Style { title: 40.0, card: b2d.hex(0x10142A).with_alpha(0.93) })
+
+        let glow = kit.glow(mut g)
+        let looks = paint_figures(mut g)
+        let tiles = paint_tiles()
+        let night = g.make_night(b2d.hex(0x2A3560))?
+        night.deep = 11.0
+        night.haze = 0.05
+        let m = Museum.open(mut g, looks, tiles, 2, mut night)
+        let (page, back) = (Page.Title, Page.Title)
+        let (lives, total) = (9u32, 0.0f32)
+        let record = false
+        let aside: f32 = 230.0
+
+        while g.next() {
+            let plays = page == Page.Play
+            if plays && g.begins(can, stop) { page = .Pause; plays = false }
+            // Behind the title, the cat plays by itself.
+            let demo = page == Page.Title || (back == Page.Title && (page == Page.Keys || page == Page.Settings))
+            let heard: u32 = if plays { let (x, y) = g.steer(can, left, right, up, down); m.step(looks, g.dt(), .Some((x, y)), g.does(can, run)) } else if demo { m.step(looks, g.dt(), .None, false) } else { 0 }
+            if plays {
+                if m.caught == 0.0 && m.out == 0.0 { total += g.dt() }
+                if heard & STEP != 0 { g.play_with(paw, b2d.Play { volume: if g.does(can, run) { 1.6 } else { 0.7 }, pitch: 0.94 + g.random(0.0, 0.12) }) }
+                if heard & BOOT != 0 { g.play_with(boot, b2d.Play { pitch: 0.9 + g.random(0.0, 0.2) }) }
+                if heard & TOOK != 0 { g.play_with(bell, b2d.Play { pitch: 1.0 + (m.jewels.len().to_f32() - m.left_over().to_f32()) * 0.06 }); g.rumble(0, 0.3, 0.1) }
+                if heard & HEARD != 0 { g.play(huh) }
+                if heard & SAW != 0 { g.play(sting); g.rumble(0, 0.7, 0.25) }
+                if heard & OPENED != 0 { g.play(door); g.note("You have them all. Go to the flap for cats") }
+                if heard & CAUGHT != 0 { g.play(meow); lives -= 1 }
+                if heard & LEFT != 0 { g.play(door) }
+            }
+            let over = std.f32.max(m.caught, m.out)
+            if over > 1.1 {
+                // Behind the title, the second and the third museum take turns.
+                let next = if demo { 3 - m.level } else if m.out > 0.0 { m.level + 1 } else { m.level }
+                if plays && lives == 0 { page = .Lost } else if plays && next == 3 {
+                    page = .Won
+                    record = best == 0.0 || total < best
+                    if record { best = total }
+                    let _ = try g.save("settings", "$loud $best")
+                } else {
+                    g.free_map(move m.map)
+                    m = Museum.open(mut g, looks, tiles, std.num.min(next, 2), mut night)
+                    // The cat that plays by itself waits a little, so no two rounds are the same.
+                    if demo { m.plan_age = -g.random(0.0, 4.0) }
+                }
+            }
+
+            // The title stands on the left, so the picture moves to the right.
+            aside = b2d.follow(aside, if page == Page.Title { 230.0 } else { 0.0 }, 0.12, g.dt())
+            m.draw(mut g, looks, mut night, glow, aside)
+            // From black, and to black.
+            let dark = if over > 0.0 { over / 0.9 } else { 1.0 - m.age * 2.2 }
+            if dark > 0.0 { g.color(b2d.hex(0x05060C).with_alpha(std.f32.min(dark, 1.0))); g.rect(0.0, 0.0, W, H) }
+            if !demo { m.draw_edge(mut g, lives) }
+            if plays && m.level == 0 && total < 14.0 {
+                let x = 40.0f32
+                let fade = std.f32.min(std.f32.min(total * 2.0, 14.0 - total), 1.0)
+                kit.font(mut g, 18.0)
+                g.color(b2d.hex(0xFFFFFF).with_alpha(fade))
+                for (act, what) in [(left, ""), (up, ""), (down, ""), (right, "Walk. Nobody hears you"), (run, "Run. The guards hear it")] {
+                    g.color(b2d.hex(0xFFFFFF).with_alpha(fade))
+                    x += g.draw_hint(mut can, act, x, H - 62.0, 32.0) + 6.0
+                    if what.len() == 0 { continue }
+                    g.text(what, x + 4.0, H - 57.0)
+                    x += g.text_width(what) + 34.0
+                }
+            }
+
+            match page {
+                .Play => {}
+                .Title => {
+                    g.begin_menu("Prowl", b2d.Panel { x: 0.06, width: 370.0, dim: 0.25 })
+                    g.label_as("A cat, a museum, and all night", .Center, b2d.hex(0xB9BCCB))
+                    g.space(8.0)
+                    if g.button_with("Play", b2d.Item { main: true }) {
+                        g.free_map(move m.map)
+                        m = Museum.open(mut g, looks, tiles, 0, mut night)
+                        page = .Play
+                        lives = 9
+                        total = 0.0
+                    }
+                    if g.button("Keys") { page = .Keys; back = .Title }
+                    if g.button("Settings") { page = .Settings; back = .Title }
+                    if g.button("Quit") { g.quit() }
+                    if best > 0.0 { g.label_as("Your best night: ${clock(best)}", .Center, b2d.hex(0xF2B95E)) }
+                    g.end_menu()
+                }
+                .Pause => {
+                    g.begin_menu("Pause", b2d.Panel { width: 370.0, dim: 0.5 })
+                    if g.button_with("Go on", b2d.Item { main: true }) || g.menu_back() { page = .Play }
+                    if g.button("Keys") { page = .Keys; back = .Pause }
+                    if g.button("Settings") { page = .Settings; back = .Pause }
+                    if g.button("To the title") {
+                        g.free_map(move m.map)
+                        m = Museum.open(mut g, looks, tiles, 2, mut night)
+                        page = .Title
+                        back = .Title
+                    }
+                    g.end_menu()
+                }
+                .Keys => {
+                    g.begin_menu("Keys", b2d.Panel { width: 680.0, dim: 0.5 })
+                    if g.keys_page(mut can) { let _ = try g.save("keys", can.text()) }
+                    if g.button_with("Done", b2d.Item { main: true }) || g.menu_back() { page = back }
+                    g.end_menu()
+                }
+                .Settings => {
+                    g.begin_menu("Settings", b2d.Panel { width: 460.0, dim: 0.5 })
+                    if g.slider("Sound", mut loud, b2d.Range { step: 0.05 }) { g.sound_volume(loud) }
+                    let quick = night.detail < 0.45
+                    if g.toggle("Soft light for a small computer", mut quick) { night.detail = if quick { 0.33 } else { 0.5 } }
+                    g.space(6.0)
+                    if g.button_with("Done", b2d.Item { main: true }) || g.menu_back() {
+                        page = back
+                        let _ = try g.save("settings", "$loud $best")
+                    }
+                    g.end_menu()
+                }
+                _ => {
+                    let won = page == Page.Won
+                    g.begin_menu(if won { "The museum is empty" } else { "Nine lives are gone" }, b2d.Panel { width: 470.0, dim: 0.6 })
+                    g.label_as(if won { "All jewels in ${clock(total)}, with $lives lives left.${if record { " That is your best night." } else { "" }}" } else { "The guards gave you some milk and a new home." }, .Center, b2d.hex(0xC9CCDA))
+                    g.space(8.0)
+                    if g.button_with("Again", b2d.Item { main: true }) {
+                        g.free_map(move m.map)
+                        m = Museum.open(mut g, looks, tiles, 0, mut night)
+                        page = .Play
+                        lives = 9
+                        total = 0.0
+                    }
+                    if g.button("To the title") || g.menu_back() {
+                        g.free_map(move m.map)
+                        m = Museum.open(mut g, looks, tiles, 2, mut night)
+                        page = .Title
+                        back = .Title
+                    }
+                    g.end_menu()
+                }
+            }
+        }
+    }
+}

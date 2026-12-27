@@ -15,6 +15,8 @@ for (x, y) in p.find(0, 0, 40, 30) { score += 1 }
 
 `find` gives the cells where the figure turns, from the start to the goal. Between two of them it can go straight. The list is empty when there is no way.
 
+The way goes from the middle of a cell to the middle of the next one. A figure that stands beside the middle of its cell can hang on a corner when it goes to the second point at once. Let it go to the first point, the middle of its own cell, when something solid is near.
+
 - `across` is `true`: a figure goes in 8 directions, but never cuts the corner of a wall. Set it to `false` for 4 directions.
 - `room` is the space that a figure needs on each side of its middle, in cells. The usual value is 0.3.
 - `joined` tells quickly whether there is any way.

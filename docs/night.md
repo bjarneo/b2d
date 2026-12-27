@@ -63,4 +63,4 @@ Light goes `night.deep` units into a box, so that you see its sides. A lamp insi
 | All lamps stand, `detail` 0.33 | 0.04 ms | 0.18 ms |
 | All lamps stand, `detail` 1 | 0.04 ms | 0.71 ms |
 
-b2d keeps for each lamp how far it sees, and finds it again only when the lamp moves or a wall near it changes. So a lamp that moves costs about 0.02 ms on the processor. `blood run bench.light.main --release` measures it.
+b2d keeps for each lamp how far it sees, and finds it again only when the lamp moves or a wall near it changes. So a lamp that moves costs about 0.02 ms on the processor. `blood run bench.night.main --release` measures it.

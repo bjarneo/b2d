@@ -10,7 +10,7 @@ out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export XDG_DATA_HOME="$out/data"
 blood test b2d
 for t in pictures crowds shaders space sounds world files menus maps nights; do blood build $t.main --lto thin -o "$out/$t"; done
-games='hello orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d'
+games='hello prowl orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d'
 for e in $games; do blood build $e.main --lto thin -o "$out/$e"; done
 cd "$out"
 cp "$rider" .

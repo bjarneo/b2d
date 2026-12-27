@@ -103,6 +103,7 @@ if !g.in_menu() { x += 200.0 * g.dt() }
 ```
 
 - `menu_back` is Escape, B, or the Back button of a phone. In a text field it only ends the writing.
+- One press does one thing. The press that opens a menu does not close it again, and it does not close the menu below.
 - `in_menu` is `true` while a menu has the keys. Do not move the player then.
 - `Panel { aside: true }` makes a menu beside a game that goes on. It takes no keys, only the mouse and fingers.
 - `g.hand()` tells what the player used last, for the right help text.

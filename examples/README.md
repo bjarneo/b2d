@@ -30,6 +30,14 @@ You can also play them without the compiler. Each [release](https://github.com/b
 
 `snow3d` reads the model `data/rider.glb`. [`art/rider.py`](snow3d/art/rider.py) makes it with Blender. Start the game from the folder of b2d, so that it finds the file.
 
+## A game with menus
+
+| Game | You play it with | What you learn |
+|---|---|---|
+| [prowl](prowl/src/main.blood) | WASD, Shift, or keys that you choose | Menus, own keys, a map from text, sprites with clips, guards that find ways, a night with lamps |
+
+A cat steals the jewels of a museum at night. The guards see what is in the light of their lamps, and they hear a cat that runs. Nobody sees a cat that sits still in a box.
+
 ## Ten games
 
 | Game | You play it with | What you learn |

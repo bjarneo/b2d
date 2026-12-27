@@ -1,5 +1,5 @@
 /// What a night costs: 100 lamps and 500 walls in a window of 1920 by 1080, with the time of the graphics card.
-namespace bench.light
+namespace bench.night
 
 const LAMPS: u64 = 100
 

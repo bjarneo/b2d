@@ -205,7 +205,7 @@ pub shareable extern service Shim {
     fn act_frame() = "b2d_act_frame"
     fn key_name(code: u32, mut to: [u8]) -> u64 = "b2d_key_name"
     fn pad_kind(id: u32) -> u32 = "b2d_pad_kind"
-    // In `native/light.c`.
+    // In `native/night.c`.
     fn lamp_row(l: LampAt, walls: [Edge], squares: Squares, starts: [u32], list: [u32], mut seen: [u32], moving: [Edge], mut row: [u16]) -> u32 = "b2d_lamp_row"
     fn act(mut e: Event, w: i32, h: i32) -> bool = "b2d_act"
 }

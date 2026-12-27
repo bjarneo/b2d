@@ -188,6 +188,23 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { b2d.Error, std.sys.Io
                     g.text(what, x, g.height() - 50.0)
                     x += g.text_width(what) + 30.0
                 }
+            } else if page.eq("game") || page.eq("pause") || page.eq("sure") {
+                // One press opens one page or closes one page, never both.
+                if page.eq("game") && g.menu_back() { page = "pause"; said = "$said, pause" }
+                let both = page.eq("sure")
+                if !page.eq("game") {
+                    g.begin_menu("Pause", b2d.Panel { width: 300.0 })
+                    if g.button("Leave") { page = "sure" }
+                    if g.menu_back() && !both { page = "game"; said = "$said, on" }
+                    if g.menu_back() && both { said = "$said, wrong" }
+                    g.end_menu()
+                }
+                if both {
+                    g.begin_menu("Sure?", b2d.Panel { width: 260.0 })
+                    if g.button("Yes") { said = "$said, left" }
+                    if g.menu_back() { page = "pause"; said = "$said, no" }
+                    g.end_menu()
+                }
             } else if page.eq("ask") {
                 g.begin_menu("Start again?", b2d.Panel { width: 420.0, dim: 0.4 })
                 g.label_as("The old game will be lost.", .Center, b2d.hex(0xB9BCCB))

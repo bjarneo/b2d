@@ -25,4 +25,8 @@ t "keys Ada 0 2 70 90 true 2 | Jump, Space, W, Pad A, none, 0 jumps, back" "10:R
 t "keys Ada 0 2 70 90 true 2 | Jump, Down, W, Pad A, none, 1 jumps" "10:Return 20:Down 30:Down 40:Up" 50 keys
 t "keys Ada 0 2 70 90 true 2 | Jump, Backspace, W, Pad A, none, 0 jumps" "10:Return 20:Backspace" 40 keys
 t "keys Ada 0 2 70 90 true 2 | Jump, Space, W, Pad X, none, 1 jumps" "10:pad:Right 20:pad:Right 30:pad:A 40:pad:X 50:pad:X" 60 keys
+t "pause Ada 0 2 70 90 true 2 | , pause" "10:Escape" 30 game
+t "game Ada 0 2 70 90 true 2 | , pause, on" "10:Escape 20:Escape" 30 game
+t "pause Ada 0 2 70 90 true 2 | , pause" "10:pad:B" 30 game
+t "pause Ada 0 2 70 90 true 2 | , pause, no" "10:Escape 20:Return 30:Escape" 40 game
 exit $bad
