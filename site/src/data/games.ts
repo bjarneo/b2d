@@ -44,7 +44,7 @@ const inside: Game[] = list.map((g) => ({
   arm: `${files}/${g.id}-aarch64.b2d`,
   android: `${files}/${g.id}.apk`,
 }));
-// A game that you only get as a program: `scripts/media.sh` gets its files.
+// Games that you only get as a program: `scripts/media.sh` gets their files.
 const knut: Game = {
   id: 'knut',
   name: 'Kanada Knut',
@@ -55,4 +55,24 @@ const knut: Game = {
   linux: `${base}/media/kanada-knut-x86_64.b2d`,
   android: `${base}/media/kanada-knut.apk`,
 };
-export const games: Game[] = [inside[0], knut, ...inside.slice(1)];
+const raludo: Game = {
+  id: 'raludo',
+  name: 'RÅLUDO',
+  tile: 'RÅLUDO',
+  line: 'Ludo from Norway, gone wild. An elk runs over the board, and a kraken waits below.',
+  keys: 'Mouse, Space, 1 to 9, or fingers',
+  ink: '#ffd400',
+  linux: `${base}/media/raludo-x86_64.b2d`,
+  android: `${base}/media/raludo.apk`,
+};
+const cannon: Game = {
+  id: 'cannon',
+  name: 'Cannon',
+  tile: 'Cannon',
+  line: 'Small animals, 24 missions, and one very large gun. It is a bloody war.',
+  keys: 'WASD and mouse, a gamepad, or fingers',
+  ink: '#e2a45c',
+  linux: `${base}/media/cannon-x86_64.b2d`,
+  android: `${base}/media/cannon.apk`,
+};
+export const games: Game[] = [inside[0], knut, inside[1], raludo, inside[2], cannon, ...inside.slice(3)];

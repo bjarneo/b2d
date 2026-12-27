@@ -38,10 +38,10 @@ const first = games[0];
           <Icon name="left" class="size-4" /><Icon name="right" class="size-4" /><button type="button" data-auto class="hover:text-(--g)">It plays itself. Press a key.</button>
         </p>
       </div>
-      <div role="tablist" aria-label="Games" data-tiles class="grid translate-y-full grid-cols-8 gap-1 px-2.5 pb-3 transition duration-500 ease-out group-data-open/select:translate-y-0 md:flex md:h-[clamp(5.5rem,15svh,9rem)] md:gap-1.5 md:px-[2.2svh] md:pb-3 short:h-14">
+      <div role="tablist" aria-label="Games" data-tiles class="grid translate-y-full grid-cols-9 gap-1 px-2.5 pb-3 transition duration-500 ease-out group-data-open/select:translate-y-0 md:flex md:h-[clamp(5.5rem,15svh,9rem)] md:gap-1.5 md:px-[2.2svh] md:pb-3 short:h-14">
         {games.map((g, i) => (
           <button type="button" role="tab" aria-controls="game" aria-selected={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1} data-i={i} style={`--g:${g.ink}`}
-            class:list={[!g.code && 'max-md:col-span-2', 'group/tile relative h-14 min-w-0 -skew-x-14 overflow-hidden bg-coal transition-[flex-grow] duration-500 ease-out focus-visible:z-10 focus-visible:outline-offset-0 aria-selected:outline-3 aria-selected:outline-(--g) md:h-full md:flex-1 md:aria-selected:grow-[2.4]']}>
+            class:list={[g.id === 'knut' && 'max-md:col-span-2', 'group/tile relative h-14 min-w-0 -skew-x-14 overflow-hidden bg-coal transition-[flex-grow] duration-500 ease-out focus-visible:z-10 focus-visible:outline-offset-0 aria-selected:outline-3 aria-selected:outline-(--g) md:h-full md:flex-1 md:aria-selected:grow-[2.4]']}>
             <img src={`${base}/media/${g.id}-small.jpg`} alt="" loading="lazy" class="absolute inset-y-0 -left-1/4 h-full w-3/2 max-w-none skew-x-14 object-cover brightness-60 transition duration-300 group-hover/tile:brightness-100 group-aria-selected/tile:brightness-100" />
             <span class="absolute bottom-0 left-0 hidden bg-ink px-3 pt-0.5 pb-1 text-sm font-bold italic group-aria-selected/tile:bg-(--g) group-aria-selected/tile:text-ink md:group-aria-selected/tile:block xl:block"><span class="block skew-x-14">{g.tile}</span></span>
             <span class="sr-only md:hidden">{g.name}</span>
