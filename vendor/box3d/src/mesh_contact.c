@@ -1948,15 +1948,7 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 		float restitution = 0.0f;
 		float sampleCount = 0.0f;
 
-		const uint8_t* materialIndices;
-		if ( shapeA->type == b3_meshShape )
-		{
-			materialIndices = b3GetMeshMaterialIndices( shapeA->mesh.data );
-		}
-		else
-		{
-			materialIndices = b3GetHeightFieldMaterialIndices( shapeA->heightField );
-		}
+		const uint8_t* materialIndices = shapeA->type == b3_meshShape ? b3GetMeshMaterialIndices( shapeA->mesh.data ) : NULL;
 
 		for ( int i = 0; i < clusterCount; ++i )
 		{
@@ -1977,7 +1969,8 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 				}
 				else
 				{
-					materialIndex = materialIndices[triangleIndex >> 1];
+					// b2d: ground and blocks from a grid have no list of materials, and this knows it.
+					materialIndex = b3GetHeightFieldMaterial( shapeA->heightField, triangleIndex );
 				}
 
 				materialIndex = b3ClampInt( materialIndex, 0, shapeA->materialCount - 1 );
