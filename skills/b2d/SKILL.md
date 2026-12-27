@@ -1,11 +1,11 @@
 ---
 name: b2d
-description: Make, change, test and speed up 2D games with the b2d engine for Linux and Android. Use when a project depends on the package "b2d", when code calls b2d.open or b2d.Setup, or when the user asks for a b2d game, a .b2d file or an Android app of one.
+description: Make, change, test and speed up 2D and 3D games with the b2d engine for Linux and Android. Use when a project depends on the package "b2d", when code calls b2d.open or b2d.Setup, or when the user asks for a b2d game, a .b2d file or an Android app of one.
 ---
 
 # b2d
 
-b2d is a 2D game engine for Linux and Android. A game is a Blood program with one loop. The language is at https://blood-lang.org. b2d has its own API: do not use names from other engines.
+b2d is a game engine for 2D and 3D, on Linux and Android. A game is a Blood program with one loop. The language is at https://blood-lang.org. b2d has its own API: do not use names from other engines.
 
 ## Start a game
 
@@ -59,7 +59,7 @@ Then `blood pkg lock` one time, and `blood run`.
 
 - `provide { b2d.Host }` is only in `main`. Each other function that draws, loads or plays has `needs { b2d.Host }`.
 - Pass the game as `mut g: b2d.Game` and call with `f(mut g)`. A method call is `g.circle(..)`, without `mut`.
-- Write `defer g.close()` after `open`. Do the same for `b2d.World`.
+- Write `defer g.close()` after `open`. Do the same for `b2d.World`, `b2d.World3` and `b2d.Net`.
 - Numbers are `f32`: write `10.0`, not `10`.
 - Load images, sounds, fonts, canvases and shaders before the loop.
 - Multiply speeds by `g.dt()`.
@@ -70,6 +70,22 @@ Then `blood pkg lock` one time, and `blood run`.
 - Thousands of moving things: keep a `Vec<b2d.Spot>` and call `g.many(sheet, w, h, spots)` one time, not `g.place` for each.
 - Ground, walls and other things that do not change: draw them between `g.begin_layer()` and `g.end_layer()` before the loop, then call `g.layer(ground)` in each frame.
 - Look up names in [docs/api.md](../../docs/api.md). Do not guess them.
+
+## Menus, sprites, maps and ways
+
+- A menu is code in the loop: `g.begin_menu("Pause", b2d.Panel {})`, then `if g.button("Go on") { open = false }`, then `g.end_menu()`. It works with the mouse, the keys, a gamepad and fingers. `g.menu_back()` is Escape or B, and one press does one thing only. See [menus](../../docs/menus.md).
+- Own keys: `let jump = keys.add("Jump", [.Key(.Space)])` in a `b2d.Actions`, then `g.begins(keys, jump)`. `g.keys_page` is the page where the player changes them. See [input](../../docs/input.md).
+- Sprites: `g.load_sheet` reads the JSON of Aseprite, and `b2d.Sprite` plays clips. See [animation](../../docs/animation.md).
+- Maps: `g.load_map` reads Tiled files. `map.add_to(world)` makes its walls solid. See [maps](../../docs/maps.md).
+- Ways: `b2d.Paths` for one figure, `b2d.Flow` for hundreds with one goal, `b2d.Blocks` for worlds of blocks. A figure that asks for a new way walks to its first point first. See [ways](../../docs/paths.md).
+- Dark scenes: `g.make_night(dark)`, `night.add(b2d.Torch { .. })`, and `g.night(mut night)` after the scene. See [light and dark](../../docs/night.md).
+
+## Multiplayer
+
+- `b2d.Net.open(b2d.Lan { game: "mygame" })`, then in each frame: `n.update()`, `n.next(mut m)` until it gives `.None`, and `n.flush()` at the end.
+- `send`, `send_all` always arrive, in order: use them for what happened. `quick_all` can get lost: use it for places, 20 to 60 times a second. Show others with `b2d.Glide` or `b2d.Glide3`.
+- Each player moves only their own figure. The host decides all the rest. Look at `from`, and ask `m.ok()` before you use what you read.
+- Test with some programs on one computer: `B2D_NET=here`, or `B2D_NET=here,loss=5,delay=40,jitter=20` for a bad network. See [multiplayer](../../docs/multiplayer.md).
 
 ## 3D
 
@@ -94,6 +110,8 @@ while g.next() {
 - Trees and rocks: `g.make_copies` one time, then `g.copies`. Things that move: `g.meshes`. Smoke: `g.sprites`.
 - A figure: `g.load_model`, one `m.stance()` for each figure, then `s.play(m, clip, time, k)` and `g.figure(m, s, place)`.
 - `g.stats()` has `triangles` and `draws_3d`. For a handheld, stay near 40,000 triangles. `python3 tools/speed.py OLD NEW` compares the speed of two versions.
+- Physics in 3D: `b2d.World3`, in metres, y up. Players are `add_walker`, not capsules. Blocks are `add_blocks`. Draw many bodies with `places` and `g.meshes`. See [physics in 3D](../../docs/physics-3d.md).
+- Files: `.glb` and `.gltf`, see [models](../../docs/models.md).
 - All of it is in [docs/3d.md](../../docs/3d.md). [snow3d](../../examples/snow3d/src/main.blood) is a complete example.
 
 ## Test your work
@@ -105,7 +123,7 @@ blood build mygame.main -o mygame
 B2D_SHOT=60:frame.png SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy ./mygame
 ```
 
-This saves frame 60 and stops. The time step and the random numbers are the same each time, so two pictures can be compared. Nobody presses keys in this mode. To see a later part of the game, start the game in that part for the test, or let the game play itself as the examples do.
+This saves frame 60 and stops. The time step and the random numbers are the same each time, so two pictures can be compared. To see a later part of the game, press keys: `B2D_KEYS="30:Return 60:+D 120:-D 130:click"` ([all words](../../docs/tools.md)). Or start the game in that part, or let the game play itself as the examples do.
 
 `B2D_FILM` saves every frame, so you can see movement. `B2D_SIZE=640x360` makes it quick. This makes one sheet with every 60th picture of ten seconds:
 

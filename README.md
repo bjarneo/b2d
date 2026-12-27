@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<h3 align="center">A fast 2D game engine for Linux and Android.</h3>
+<h3 align="center">A fast game engine for 2D and 3D, on Linux and Android.</h3>
 
 <p align="center">
   <a href="https://bjarneo.github.io/b2d/">Web page</a> ·
@@ -70,6 +70,19 @@ Each one is a single file, and they share a small [kit](examples/kit/src/kit.blo
   </tr>
 </table>
 
+## And these show the rest
+
+<table>
+  <tr>
+    <td width="50%"><a href="examples/prowl/src/main.blood"><img src="docs/images/prowl.jpg" alt="A cat in a dark museum between the lamps of the guards"></a><br><b>Prowl</b> · menus, own keys, maps, guards that find ways, a night with lamps<br><code>blood run prowl.main --release</code></td>
+    <td width="50%"><a href="examples/floe/src/main.blood"><img src="docs/images/floe.jpg" alt="Penguins on a sheet of ice that breaks"></a><br><b>Floe</b> · two to eight people on one network<br><code>blood run floe.main --release</code></td>
+  </tr>
+  <tr>
+    <td><a href="examples/snow3d/src/main.blood"><img src="docs/images/snow3d.jpg" alt="A snowboarder on a hill with trees"></a><br><b>Snow</b> · 3D: a hill, 990 trees, a figure with bones<br><code>blood run snow3d.main --release</code></td>
+    <td><a href="examples/wreck3d/src/main.blood"><img src="docs/images/wreck3d.jpg" alt="A truck with a cannon, and a tower that blows up"></a><br><b>Wreck</b> · physics in 3D: a truck, towers and blasts<br><code>blood run wreck3d.main --release</code></td>
+  </tr>
+</table>
+
 New here? Read [hello](examples/hello/src/main.blood) first, then [tumble](examples/tumble/src/main.blood). The [guide to the examples](examples/README.md) tells what you learn from each game.
 
 ## What you get
@@ -79,8 +92,15 @@ New here? Read [hello](examples/hello/src/main.blood) first, then [tumble](examp
 | **[Drawing](docs/drawing.md)** | Circles, boxes, lines, arcs and polygons with smooth edges in every size. Images, sheets, crowds, layers, blend modes, a camera. |
 | **[Text](docs/drawing.md#text)** | Sharp in every zoom. A font is included. |
 | **[Canvases and shaders](docs/drawing.md#canvases)** | Draw on an image. Change each pixel with a few lines of GLSL. |
-| **[3D](docs/3d.md)** | Scenes with sun, lamps, fog and shadows. Metal, bumps, water and effects. Ground from heights, models with bones from Blender, thousands of trees, snow. |
+| **[Menus](docs/menus.md)** | Buttons, sliders, lists and bags, for the mouse, the keys, a gamepad and fingers. [Keys that the player chooses](docs/input.md). |
+| **[Animation](docs/animation.md)** | Sprites with clips, files of Aseprite, springs and smooth movement. |
+| **[Maps](docs/maps.md) and [ways](docs/paths.md)** | Maps of the editor Tiled. Figures find their way around walls and over blocks, alone or by the thousand. |
+| **[Light and dark](docs/night.md)** | Lamps, and walls that throw soft shadows. |
+| **[3D](docs/3d.md)** | Scenes with sun, lamps, fog and shadows. Metal, bumps, water and effects. Ground from heights, thousands of trees, fire and smoke, sounds in the world. |
+| **[Models](docs/models.md)** | `.glb` and `.gltf` files with bones, clips, faces and real surfaces. |
 | **[Physics](docs/physics.md)** | Bodies, joints, sensors, rays and groups. Box2D is inside. |
+| **[Physics in 3D](docs/physics-3d.md)** | Bodies, people who walk, cars, joints and worlds of blocks. Box3D is inside. |
+| **[Multiplayer](docs/multiplayer.md)** | Up to 64 players on one network. They find each other by themselves, and the game goes on when its host leaves. |
 | **[Sound](docs/sound.md)** | WAV, Ogg Vorbis, MP3, or numbers from your code. Loops, music that crossfades, and the echo of a room. |
 | **[Input](docs/input.md)** | Keyboard, mouse, up to four gamepads, and fingers. b2d draws a stick and buttons on a touch screen. |
 | **[Tools](docs/tools.md)** | Particles, random numbers, noise, saved files, screenshots and films. |
@@ -160,4 +180,4 @@ Found a problem, or made a game? [Open an issue](https://github.com/bjarneo/b2d/
 
 ## Licence
 
-b2d is free and open source, with the [MIT licence](LICENSE). It contains Box2D and the Vera font. [NOTICE](NOTICE) has their licences.
+b2d is free and open source, with the [MIT licence](LICENSE). It contains Box2D, Box3D and the Vera font. [NOTICE](NOTICE) has their licences.
