@@ -319,10 +319,10 @@ fn World3.go(mut w: World3) needs { Host } {
     }
 }
 
-/// Who began to touch whom in the last `step`.
-pub fn World3.touches(w: World3) -> [Touch3] { w.touches }
+/// Who began to touch whom in the last `step`. You can change the world in a loop over it.
+pub fn World3.touches(w: World3) -> Vec<Touch3> { w.touches.clone() }
 /// Who no longer touches whom since the last `step`: two bodies in turn. A body that you remove is not here.
-pub fn World3.parted(w: World3) -> [Body3] { w.parted }
+pub fn World3.parted(w: World3) -> Vec<Body3> { w.parted.clone() }
 /// All bodies that a body touches now. For a sensor they are all that are in it.
 pub fn World3.touching(w: World3, b: Body3) -> Vec<Body3> needs { Host } {
     if !w.has(b) { return [] }

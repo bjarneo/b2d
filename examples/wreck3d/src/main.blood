@@ -1,0 +1,542 @@
+/// A truck on green hills, and seven towers to wreck: with the truck itself, with iron balls and with red barrels that blow up.
+/// Wooden dolls live there. They run away, fly far, and get up again.
+/// Up and Down drive, Left and Right steer, Space shoots, and Shift is the hand brake.
+namespace wreck3d
+
+const AIR: u32 = 0xBFD9EE
+const SITES: u32 = 7
+/// The groups of the bodies: the land, the stones, the dolls and what the truck shoots.
+const LAND: u32 = 0
+const STONE: u32 = 1
+const DOLL: u32 = 2
+const TRUCK: u32 = 3
+const NOTHING: b2d.V3 = b2d.V3 { x: 0.0, y: 0.0, z: 0.0 }
+
+fn mix(a: f32, b: f32, k: f32) -> f32 { a + (b - a) * k }
+/// How far to go to a value in this time, so that it looks the same with each number of frames.
+fn ease(quick: f32, dt: f32) -> f32 { 1.0 - std.f32.exp(-quick * dt) }
+fn clamp(v: f32, low: f32, high: f32) -> f32 { std.f32.min(std.f32.max(v, low), high) }
+
+/// The middle of a tower: one in the middle of the land, and six around it.
+fn site(k: u32) -> (f32, f32) {
+    if k == 0 { return (0.0, 0.0) }
+    let (s, c) = std.f32.sin_cos(k.to_f32() * 1.0472 + 0.4)
+    (s * 58.0, c * 58.0)
+}
+fn wild(x: f32, z: f32) -> f32 { b2d.noise(x * 0.022 + 9.0, z * 0.022, 3) * 13.0 + b2d.noise(x * 0.09, z * 0.09, 4) * 1.6 }
+/// The hills. They are flat around each tower, and high at the edge of the land.
+fn hill(x: f32, z: f32) -> f32 {
+    let y = wild(x, z)
+    for k in 0..SITES {
+        let (sx, sz) = site(k)
+        let far = clamp((std.f32.hypot(x - sx, z - sz) - 9.0) / 13.0, 0.0, 1.0)
+        y = mix(wild(sx, sz), y, far * far * (3.0 - 2.0 * far))
+    }
+    let out = std.f32.max(std.f32.hypot(x, z) - 92.0, 0.0)
+    y + out * out * 0.009
+}
+
+// The stones, barrels and balls.
+
+/// A stone of a tower, and where it stood at first.
+@derive(Copy)
+struct Stone { body: b2d.Body3, first: b2d.V3, down: bool }
+/// A barrel, and how long until it blows up. A negative number is one that nobody has lit.
+@derive(Copy)
+struct Barrel { body: b2d.Body3, fuse: f32 }
+/// Bright sparks and dark smoke.
+@derive(Copy)
+struct Bit { at: b2d.V3, speed: b2d.V3, age: f32, long: f32, size: f32, fire: bool }
+
+struct Town {
+    stones: Vec<Stone>
+    /// The same stones as a list of bodies, and where to draw them: b2d fills the places in one call.
+    bodies: Vec<b2d.Body3>
+    places: Vec<b2d.Place3>
+    barrels: Vec<Barrel>
+    dolls: Vec<Doll>
+    down: u32
+}
+
+fn Town.stone(mut t: Town, mut w: b2d.World3, at: b2d.V3, yaw: f32, size: b2d.V3, color: u32) needs { b2d.Host } {
+    let b = w.add_box(at, size, b2d.Solid3 { density: 110.0, friction: 0.7, group: STONE })
+    w.move_to(b, at, b2d.Turn.angles(yaw, 0.0, 0.0))
+    // Each stone has a slightly different colour.
+    let shade = b2d.noise(at.x * 3.7, (at.y + at.z) * 2.9, 8) * 0.22
+    t.stones.push(Stone { body: b, first: at, down: false })
+    t.bodies.push(b)
+    t.places.push(b2d.Place3 { stretch: size, tint: b2d.hex(color).mix(b2d.hex(0x5A4636), shade).bits() })
+}
+fn Town.barrel(mut t: Town, mut w: b2d.World3, at: b2d.V3) needs { b2d.Host } {
+    t.barrels.push(Barrel { body: w.add_cylinder(at, 0.42, 1.1, b2d.Solid3 { density: 150.0, group: STONE }), fuse: -1.0 })
+}
+/// A round tower of stones with a floor and two dolls on top.
+fn Town.tower(mut t: Town, mut w: b2d.World3, at: b2d.V3) needs { b2d.Host } {
+    let high: u32 = 9
+    for y in 0..high { for i in 0..12u32 {
+        let yaw = (i.to_f32() + (y % 2).to_f32() * 0.5) * 0.5235988
+        let (s, c) = std.f32.sin_cos(yaw)
+        t.stone(mut w, at.add(b2d.v3(s * 2.75, 0.4 + y.to_f32() * 0.8, c * 2.75)), yaw, b2d.v3(1.32, 0.8, 0.75), if y % 3 == 2 { 0xE9C98F } else { 0xD8A86A })
+    } }
+    let top = high.to_f32() * 0.8
+    for i in 0..6u32 { t.stone(mut w, at.add(b2d.v3(i.to_f32() * 1.1 - 2.75, top + 0.1, 0.0)), 0.0, b2d.v3(1.08, 0.2, 6.6), 0x9C6B42) }
+    for i in 0..2u32 { t.dolls.push(Doll.new(mut w, at.add(b2d.v3(i.to_f32() * 2.0 - 1.0, top + 0.25, 0.0)), i.to_f32() * 1.4 - 0.7)) }
+}
+/// Floors on pillars. A push at the bottom is enough.
+fn Town.floors(mut t: Town, mut w: b2d.World3, at: b2d.V3) needs { b2d.Host } {
+    for y in 0..5u32 {
+        let low = y.to_f32() * 2.3
+        for i in 0..3u32 { for j in 0..3u32 { t.stone(mut w, at.add(b2d.v3(i.to_f32() * 2.4 - 2.4, low + 1.0, j.to_f32() * 2.4 - 2.4)), 0.0, b2d.v3(0.5, 2.0, 0.5), 0xF1EEE6) } }
+        for i in 0..3u32 { t.stone(mut w, at.add(b2d.v3(i.to_f32() * 1.9 - 1.9, low + 2.15, 0.0)), 0.0, b2d.v3(1.86, 0.3, 5.6), if y % 2 == 0 { 0xE4574C } else { 0x3F8FC4 }) }
+    }
+    t.dolls.push(Doll.new(mut w, at.add(b2d.v3(0.0, 11.55, 1.0)), 0.0))
+    t.barrel(mut w, at.add(b2d.v3(1.2, 0.55, 1.2)))
+    t.barrel(mut w, at.add(b2d.v3(-1.2, 2.85, 0.0)))
+}
+/// A wall with two layers, and barrels behind it.
+fn Town.wall(mut t: Town, mut w: b2d.World3, at: b2d.V3) needs { b2d.Host } {
+    for side in 0..2u32 { for y in 0..7u32 { for i in 0..8u32 {
+        let x = (i.to_f32() - 3.75 + (y % 2).to_f32() * 0.5) * 1.42
+        t.stone(mut w, at.add(b2d.v3(x, 0.35 + y.to_f32() * 0.7, side.to_f32() * 6.0 - 3.0)), 0.0, b2d.v3(1.38, 0.7, 0.8), if (y + i) % 2 == 0 { 0xB9BEC8 } else { 0xA3A9B6 })
+    } } }
+    for i in 0..5u32 { t.barrel(mut w, at.add(b2d.v3(i.to_f32() * 1.0 - 2.0, 0.55, 0.0))) }
+    for i in 0..4u32 { t.barrel(mut w, at.add(b2d.v3(i.to_f32() * 1.0 - 1.5, 1.65, 0.0))) }
+    for i in 0..3u32 { t.dolls.push(Doll.new(mut w, at.add(b2d.v3(i.to_f32() * 3.0 - 3.0, 0.1, 7.0)), 3.0)) }
+}
+/// Build all towers. What was there before goes away.
+fn Town.build(mut t: Town, mut w: b2d.World3, land: b2d.Heights) needs { b2d.Host } {
+    for b in t.bodies { w.remove(b) }
+    for b in t.barrels { w.remove(b.body) }
+    for d in t.dolls { d.leave(mut w) }
+    t.stones.clear()
+    t.bodies.clear()
+    t.places.clear()
+    t.barrels.clear()
+    t.dolls.clear()
+    t.down = 0
+    for k in 0..SITES {
+        let (x, z) = site(k)
+        let at = b2d.v3(x, land.height(x, z), z)
+        match k % 3 { 0 => t.tower(mut w, at), 1 => t.wall(mut w, at), _ => t.floors(mut w, at) }
+    }
+}
+/// An explosion: it throws what is near, lights other barrels, and makes fire and smoke.
+fn Town.boom(mut t: Town, mut g: b2d.Game, mut w: b2d.World3, at: b2d.V3, mut bits: Vec<Bit>) needs { b2d.Host } {
+    w.blast(at, 8.0, 34.0, b2d.Seek3 { hits: 1 << STONE | 1 << DOLL | 1 << TRUCK })
+    for i in 0..t.barrels.len() { if t.barrels[i].fuse < 0.0 && w.at(t.barrels[i].body).far(at) < 5.5 { t.barrels[i].fuse = g.random(0.08, 0.35) } }
+    for i in 0..t.dolls.len() { if t.dolls[i].lies < 0.0 && w.at(t.dolls[i].walker).far(at) < 7.0 { t.dolls[i].fall(mut w, w.at(t.dolls[i].walker).sub(at).unit().mul(9.0).add(b2d.v3(0.0, 5.0, 0.0))) } }
+    for i in 0..90u32 {
+        let way = b2d.v3(g.random(-1.0, 1.0), g.random(-0.2, 1.3), g.random(-1.0, 1.0))
+        bits.push(Bit { at: at.plus(way, 0.6), speed: way.mul(if i % 3 == 0 { 5.0 } else { 15.0 }), age: 0.0, long: if i % 3 == 0 { 2.2 } else { g.random(0.25, 0.8) }, size: if i % 3 == 0 { 2.2 } else { 0.9 }, fire: i % 3 != 0 })
+    }
+}
+
+// The dolls.
+
+/// Somebody made of wood: a walker while it stands, and ten parts on joints while it lies.
+@derive(Copy)
+struct Doll {
+    walker: b2d.Body3
+    parts: [b2d.Body3; 10]
+    /// How long it lies, or a negative number while it stands.
+    lies: f32
+    yaw: f32
+    stride: f32
+    /// How long it has no ground under its feet.
+    air: f32
+}
+/// The parts: the body, the head, and for each side the arm, the lower arm, the leg and the lower leg.
+const FORMS: [b2d.Form3; 10] = [
+    b2d.Form3.Box { size: b2d.V3 { x: 0.44, y: 0.62, z: 0.26 } }, b2d.Form3.Ball { r: 0.2 }
+    b2d.Form3.Capsule { r: 0.075, height: 0.42 }, b2d.Form3.Capsule { r: 0.075, height: 0.42 }, b2d.Form3.Capsule { r: 0.075, height: 0.42 }, b2d.Form3.Capsule { r: 0.075, height: 0.42 }
+    b2d.Form3.Capsule { r: 0.09, height: 0.48 }, b2d.Form3.Capsule { r: 0.09, height: 0.48 }, b2d.Form3.Capsule { r: 0.09, height: 0.48 }, b2d.Form3.Capsule { r: 0.09, height: 0.48 }
+]
+/// Where a part is, seen from the feet, and the joint above it. The arms and the legs swing by `swing`; `up` lifts the arms.
+fn joint_of(part: u32, swing: f32, up: f32) -> (b2d.V3, b2d.Turn, b2d.V3) {
+    let x = b2d.v3(1.0, 0.0, 0.0)
+    if part == 0 { return (b2d.v3(0.0, 1.13, 0.0), b2d.Turn {}, b2d.v3(0.0, 0.84, 0.0)) }
+    if part == 1 { return (b2d.v3(0.0, 1.64, 0.0), b2d.Turn {}, b2d.v3(0.0, 1.45, 0.0)) }
+    let left = if part % 2 == 0 { 1.0f32 } else { -1.0 }
+    let arm = part < 6
+    let root = if arm { b2d.v3(left * 0.31, 1.36, 0.0) } else { b2d.v3(left * 0.12, 0.84, 0.0) }
+    let long = if arm { 0.32f32 } else { 0.39 }
+    let first = if arm { swing * left - up } else { -swing * left }
+    let turn = b2d.Turn.around(x, first)
+    if part == 2 || part == 3 || part == 6 || part == 7 { return (root.add(turn.apply(b2d.v3(0.0, -long * 0.5, 0.0))), turn, root) }
+    let bend = root.add(turn.apply(b2d.v3(0.0, -long, 0.0)))
+    let lower = b2d.Turn.around(x, first + (if arm { -0.25 - up * 0.1 } else { 0.1 + std.f32.max(swing * left, 0.0) }))
+    (bend.add(lower.apply(b2d.v3(0.0, -long * 0.5, 0.0))), lower, bend)
+}
+
+fn Doll.new(mut w: b2d.World3, feet: b2d.V3, yaw: f32) -> Doll needs { b2d.Host } {
+    Doll { walker: w.add_walker(feet, b2d.Walker { radius: 0.3, height: 1.8, group: DOLL }), parts: [b2d.NOBODY3; 10], lies: -1.0, yaw, stride: 0.0, air: 0.0 }
+}
+fn Doll.leave(d: Doll, mut w: b2d.World3) needs { b2d.Host } {
+    w.remove(d.walker)
+    for p in d.parts { w.remove(p) }
+}
+/// Where to draw a part.
+fn Doll.part(d: Doll, w: b2d.World3, part: u32) -> b2d.Place3 {
+    if d.lies >= 0.0 { return w.place(d.parts[part.to_u64()]) }
+    let feet = w.at(d.walker)
+    let turn = b2d.Turn.angles(d.yaw, 0.0, 0.0)
+    let run = std.f32.min(d.stride, 1.0)
+    let (at, own, _) = joint_of(part, std.f32.sin(d.stride) * 0.8 * run, if d.stride == 0.0 { 2.6 } else { 0.0 })
+    b2d.Place3 { at: feet.add(turn.apply(at)), turn: turn.then(own) }
+}
+/// It falls: ten bodies on joints take the place of the walker.
+fn Doll.fall(mut d: Doll, mut w: b2d.World3, kick: b2d.V3) needs { b2d.Host } {
+    if d.lies >= 0.0 { return }
+    let feet = w.at(d.walker)
+    let speed = w.speed(d.walker).add(kick)
+    let turn = b2d.Turn.angles(d.yaw, 0.0, 0.0)
+    w.remove(d.walker)
+    for i in 0..10u32 {
+        let (at, own, joint) = joint_of(i, 0.2, 0.3)
+        let k = i.to_u64()
+        let b = w.add(feet.add(turn.apply(at)), FORMS[k], b2d.Solid3 { density: 450.0, friction: 0.8, group: DOLL, spin_drag: 0.6 })
+        w.move_to(b, feet.add(turn.apply(at)), turn.then(own))
+        w.set_speed(b, speed)
+        d.parts[k] = b
+        if i == 0 { continue }
+        let to = if i < 4 || i == 6 || i == 7 { 0u64 } else { k - 2 }
+        let hold = feet.add(turn.apply(joint))
+        let side = turn.apply(b2d.v3(1.0, 0.0, 0.0))
+        let way = turn.apply(b2d.v3(0.0, if i == 1 { 1.0 } else { -1.0 }, 0.0))
+        let _ = w.join(d.parts[to], b, match i {
+            1 => b2d.Hold3.Ball { at: hold, axis: way, cone: 0.6, twist: 0.8, stiff: 1.0 }
+            2 | 3 => b2d.Hold3.Ball { at: hold, axis: way, cone: 2.0, twist: 1.0, stiff: 0.6 }
+            4 | 5 => b2d.Hold3.Hinge { at: hold, axis: side, low: -2.2, high: 0.2, stiff: 0.6 }
+            6 | 7 => b2d.Hold3.Ball { at: hold, axis: way, cone: 1.1, twist: 0.5, stiff: 1.0 }
+            _ => b2d.Hold3.Hinge { at: hold, axis: side, low: -0.1, high: 2.2, stiff: 1.0 }
+        })
+    }
+    w.set_spin(d.parts[0], b2d.v3(speed.z, 0.0, -speed.x).mul(0.4))
+    d.lies = 0.0
+}
+/// It runs away from the truck, falls when the floor is gone, and gets up again.
+fn Doll.live(mut d: Doll, mut w: b2d.World3, danger: b2d.V3, dt: f32) needs { b2d.Host } {
+    if d.lies >= 0.0 {
+        d.lies += dt
+        if d.lies < 5.0 || w.speed(d.parts[0]).len() > 0.6 { return }
+        let at = w.at(d.parts[0])
+        for p in d.parts { w.remove(p) }
+        let next = Doll.new(mut w, at.sub(b2d.v3(0.0, 0.1, 0.0)), d.yaw)
+        d = next
+        return
+    }
+    let at = w.at(d.walker)
+    let away = b2d.v3(at.x - danger.x, 0.0, at.z - danger.z)
+    let speed = w.speed(d.walker)
+    // Somebody on a tower stays there and cheers.
+    if away.len() < 16.0 && std.f32.abs(at.y - danger.y) < 3.0 { w.walk(d.walker, away.unit().mul(6.5)) } else { w.walk(d.walker, b2d.V3 {}) }
+    let pace = std.f32.hypot(speed.x, speed.z)
+    if pace > 0.3 {
+        d.stride += pace * dt * 1.9
+        d.yaw += kit.turn_to(d.yaw, std.f32.atan2(speed.x, speed.z)) * ease(8.0, dt)
+    } else {
+        d.stride = 0.0
+        d.yaw += kit.turn_to(d.yaw, std.f32.atan2(-away.x, -away.z)) * ease(3.0, dt)
+    }
+    d.air = if w.stands(d.walker) { 0.0 } else { d.air + dt }
+    if d.air > 0.45 && speed.y < -4.0 { d.fall(mut w, b2d.V3 {}) }
+}
+
+// The truck.
+
+struct Truck { body: b2d.Body3, stuck: f32, back: f32, roof: f32, wait: f32, goal: u32 }
+
+fn Truck.new(mut w: b2d.World3, land: b2d.Heights) -> Truck needs { b2d.Host } {
+    let (x, z) = (0.0f32, 34.0f32)
+    let at = b2d.v3(x, land.height(x, z) + 1.3, z)
+    let body = w.add_parts(at, [
+        b2d.Part3 { form: .Box { size: b2d.v3(2.0, 0.6, 4.4) }, at: b2d.v3(0.0, 0.1, 0.0) }
+        b2d.Part3 { form: .Box { size: b2d.v3(1.8, 0.75, 1.5) }, at: b2d.v3(0.0, 0.75, 0.45) }
+    ], b2d.Solid3 { mass: 3000.0, friction: 0.3, group: TRUCK })
+    w.move_to(body, at, b2d.Turn.angles(3.14159, 0.0, 0.0))
+    for z in [1.45f32, -1.45] { for x in [0.95f32, -0.95] {
+        let _ = w.add_wheel(body, b2d.Wheel3 { at: b2d.v3(x, -0.2, z), radius: 0.5, travel: 0.45, hertz: 1.7, damping: 0.5, grip: 1.7, side: 0.9, motor: 3.0, fast: 26.0, steer: if z > 0.0 { 0.55 } else { 0.0 }, brake: 4.0, hand: if z > 0.0 { 0.0 } else { 8.0 } })
+    } }
+    Truck { body, stuck: 0.0, back: 0.0, roof: 0.0, wait: 0.0, goal: 0 }
+}
+fn Truck.ahead(t: Truck, w: b2d.World3) -> b2d.V3 { w.turn(t.body).apply(b2d.v3(0.0, 0.0, 1.0)) }
+
+/// Shoot at the tower that lies ahead, or straight on. The ball starts above the cabin.
+fn Truck.shoot(mut t: Truck, mut w: b2d.World3, land: b2d.Heights, mut balls: Vec<b2d.Body3>) needs { b2d.Host } {
+    let turn = w.turn(t.body)
+    let from = w.at(t.body).add(turn.apply(b2d.v3(0.0, 1.75, 0.4)))
+    let ahead = t.ahead(w)
+    let way = ahead.add(b2d.v3(0.0, 0.08, 0.0)).unit()
+    let near: f32 = 75.0
+    for k in 0..SITES {
+        let (x, z) = site(k)
+        let to = b2d.v3(x, land.height(x, z) + 3.2, z).sub(from)
+        let far = to.len()
+        // The ball falls on its way, so aim higher.
+        let time = far / 48.0
+        if far < near && far > 6.0 && to.unit().dot(ahead) > 0.93 { near = far; way = to.add(b2d.v3(0.0, 0.5 * 14.0 * time * time, 0.0)).unit() }
+    }
+    let ball = w.add_ball(from, 0.42, b2d.Solid3 { mass: 170.0, bounce: 0.2, roll: 0.02, bullet: true, group: TRUCK, hits: 1 << LAND | 1 << STONE | 1 << DOLL })
+    w.set_speed(ball, way.mul(48.0).add(w.speed(t.body)))
+    w.kick_at(t.body, from, way.mul(-0.6))
+    balls.push(ball)
+    // At most 24 of them: the oldest one goes.
+    if balls.len() > 24 {
+        w.remove(balls[0])
+        let _ = try balls.remove(0)
+    }
+}
+
+/// The game drives to one tower after the other, shoots from far away, and then drives through what is left.
+fn Truck.pilot(mut t: Truck, w: b2d.World3, dt: f32) -> (b2d.Drive, bool) needs { b2d.Host } {
+    let at = w.at(t.body)
+    let ahead = t.ahead(w)
+    let (x, z) = site(t.goal % SITES)
+    let far = std.f32.hypot(x - at.x, z - at.z)
+    let off = kit.turn_to(std.f32.atan2(ahead.x, ahead.z), std.f32.atan2(x - at.x, z - at.z))
+    let pace = w.pace(t.body)
+    if far < 7.0 { t.goal += 1 }
+    t.stuck = if std.f32.abs(pace) < 1.0 { t.stuck + dt } else { 0.0 }
+    if t.stuck > 1.6 { t.back = 1.5; t.stuck = 0.0; t.goal += 1 }
+    t.back = std.f32.max(t.back - dt, 0.0)
+    if t.back > 0.0 { return (b2d.Drive { gas: -1.0, steer: if off > 0.0 { -1.0 } else { 1.0 } }, false) }
+    let want = if std.f32.abs(off) > 0.8 { 9.0f32 } else if far > 24.0 && far < 46.0 { 11.0 } else { 19.0 }
+    (b2d.Drive { gas: clamp((want - pace) * 0.4, 0.0, 1.0), brake: clamp((pace - want - 2.0) * 0.2, 0.0, 1.0), steer: clamp(off * 2.0, -1.0, 1.0) }, std.f32.abs(off) < 0.25 && far > 17.0 && far < 50.0)
+}
+
+fn truck_shape() -> b2d.Shape3 {
+    let (red, dark, glass) = (b2d.hex(0xE23D3D), b2d.hex(0x2B2F3A), b2d.hex(0x8FD0EE))
+    let s = b2d.Shape3.box(2.0, 0.55, 4.4).painted(red)
+    for (size, at, color) in [
+        (b2d.v3(1.8, 0.7, 1.5), b2d.v3(0.0, 0.62, 0.45), red), (b2d.v3(1.82, 0.38, 1.2), b2d.v3(0.0, 0.7, 0.45), glass), (b2d.v3(1.5, 0.4, 1.52), b2d.v3(0.0, 0.7, 0.45), glass)
+        (b2d.v3(2.1, 0.22, 0.25), b2d.v3(0.0, -0.18, 2.2), dark), (b2d.v3(2.1, 0.22, 0.25), b2d.v3(0.0, -0.18, -2.2), dark), (b2d.v3(1.7, 0.1, 1.9), b2d.v3(0.0, 0.29, -1.15), dark)
+        (b2d.v3(0.36, 0.2, 0.06), b2d.v3(0.68, 0.08, 2.2), b2d.hex(0xFFF3C4)), (b2d.v3(0.36, 0.2, 0.06), b2d.v3(-0.68, 0.08, 2.2), b2d.hex(0xFFF3C4))
+    ] { s.add(b2d.Shape3.box(size.x, size.y, size.z).painted(color), b2d.Place3 { at }) }
+    s.add(b2d.Shape3.cylinder(0.32, 0.26, 1.9, 14).painted(dark), b2d.Place3 { at: b2d.v3(0.0, 1.3, 0.9), turn: b2d.Turn.around(b2d.v3(1.0, 0.0, 0.0), 1.45) })
+    s.add(b2d.Shape3.ball(0.42, 12).painted(dark), b2d.Place3 { at: b2d.v3(0.0, 1.2, 0.2) })
+    s
+}
+fn wheel_shape() -> b2d.Shape3 {
+    // The axle of a wheel goes along x.
+    let turn = b2d.Turn.around(b2d.v3(0.0, 0.0, 1.0), 1.5707964)
+    let s = b2d.Shape3.cylinder(0.5, 0.5, 0.38, 18).painted(b2d.hex(0x22252E)).placed(b2d.Place3 { turn })
+    s.add(b2d.Shape3.cylinder(0.27, 0.27, 0.42, 10).painted(b2d.hex(0xD9DCE4)), b2d.Place3 { turn })
+    s.add(b2d.Shape3.box(0.44, 0.12, 0.5).painted(b2d.hex(0x8A8F9C)), b2d.Place3 {})
+    s
+}
+/// A stick with round ends for the arms and the legs.
+fn limb_shape(r: f32, high: f32) -> b2d.Shape3 {
+    let s = b2d.Shape3.cylinder(r, r, high - r * 2.0, 10)
+    for y in [-1.0f32, 1.0] { s.add(b2d.Shape3.ball(r, 10), b2d.Place3 { at: b2d.v3(0.0, y * (high * 0.5 - r), 0.0) }) }
+    s
+}
+fn head_shape() -> b2d.Shape3 {
+    let s = b2d.Shape3.ball(0.2, 16).painted(b2d.hex(0xEBC08A))
+    for x in [-0.075f32, 0.075] { s.add(b2d.Shape3.ball(0.032, 8).painted(b2d.hex(0x2A2230)), b2d.Place3 { at: b2d.v3(x, 0.04, 0.18) }) }
+    s.add(b2d.Shape3.cylinder(0.21, 0.12, 0.14, 12).painted(b2d.hex(0x3F8FC4)), b2d.Place3 { at: b2d.v3(0.0, 0.17, 0.0) })
+    s
+}
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Wreck 3D", background: b2d.hex(AIR), depth: true, samples: 4, fit: .Scale { width: 1280.0, height: 720.0 }, spill: true })?
+        defer g.close()
+        let land = b2d.Heights.new(261, 261, 1.0)
+        land.fill { x, z => hill(x, z) }
+        land.paint { p, n =>
+            let green = b2d.hex(0x6FA544).mix(b2d.hex(0x94BF55), b2d.noise(p.x * 0.11, p.z * 0.11, 6))
+            let near: f32 = 1.0
+            for k in 0..SITES { let (x, z) = site(k); near = std.f32.min(near, clamp((std.f32.hypot(p.x - x, p.z - z) - 8.0) / 5.0, 0.0, 1.0)) }
+            b2d.hex(0xCDB27C).mix(green, near).mix(b2d.hex(0x8C8577), clamp((0.80 - n.y) * 7.0, 0.0, 1.0))
+        }
+        let w = b2d.World3.open_wide(b2d.v3(0.0, -14.0, 0.0), 4)
+        defer w.close()
+        let _ = w.add_ground(land, b2d.Solid3 { friction: 0.8, group: LAND })
+        let ground = g.make_ground(land, b2d.Look { shadow: false }, b2d.Tiles {})
+
+        // The trees stand still, for the eye and for the truck.
+        let tree = b2d.Shape3.cylinder(0.28, 0.2, 1.8, 8).painted(b2d.hex(0x7A5230))
+        for (r, y, color) in [(1.7f32, 2.3f32, 0x2F6B3Au32), (1.35, 3.5, 0x377842), (0.9, 4.6, 0x428A4C)] { tree.add(b2d.Shape3.cylinder(r, 0.0, 2.2, 9).painted(b2d.hex(color)), b2d.Place3 { at: b2d.v3(0.0, y, 0.0) }) }
+        let dice = b2d.Random.new(12)
+        let woods: Vec<b2d.Place3> = []
+        while woods.len() < 260 {
+            let (x, z) = (dice.range(-112.0, 112.0), dice.range(-112.0, 112.0))
+            let near: f32 = std.f32.hypot(x, z - 34.0)
+            for k in 0..SITES { let (a, b) = site(k); near = std.f32.min(near, std.f32.hypot(x - a, z - b)) }
+            if near < 19.0 || b2d.noise(x * 0.05, z * 0.05, 2) < 0.45 { continue }
+            let size = dice.range(0.8, 1.5)
+            let at = b2d.v3(x, land.height(x, z), z)
+            woods.push(b2d.Place3 { at: at.add(b2d.v3(0.0, 0.7 * size, 0.0)), size, turn: b2d.Turn.angles(dice.range(0.0, 6.0), 0.0, 0.0) })
+            let _ = w.add_capsule(at.add(b2d.v3(0.0, 2.0, 0.0)), 0.3 * size, 5.0, b2d.Solid3 { motion: .Fixed, group: LAND })
+        }
+        let forest = g.make_copies(g.make_mesh(tree, b2d.Look {}), woods)
+
+        let stone = g.make_mesh(b2d.Shape3.box(1.0, 1.0, 1.0), b2d.Look {})
+        let barrel_shape = b2d.Shape3.cylinder(0.42, 0.42, 1.1, 16).painted(b2d.hex(0xD8322E))
+        for y in [-0.3f32, 0.3] { barrel_shape.add(b2d.Shape3.cylinder(0.44, 0.44, 0.08, 16).painted(b2d.hex(0xF4D35E)), b2d.Place3 { at: b2d.v3(0.0, y, 0.0) }) }
+        let barrel = g.make_mesh(barrel_shape, b2d.Look {})
+        let ball = g.make_mesh(b2d.Shape3.ball(0.42, 20), b2d.Look { color: b2d.hex(0x30343F), rim: 0.6 })
+        let body = g.make_mesh(truck_shape(), b2d.Look { rim: 0.25 })
+        let wheel = g.make_mesh(wheel_shape(), b2d.Look {})
+        let wood = b2d.Look { color: b2d.hex(0xEBC08A) }
+        let doll = [g.make_mesh(b2d.Shape3.box(0.44, 0.62, 0.26).painted(b2d.hex(0xF2A541)), b2d.Look {}), g.make_mesh(head_shape(), b2d.Look {}), g.make_mesh(limb_shape(0.075, 0.42), wood), g.make_mesh(limb_shape(0.09, 0.48), wood)]
+        let dot = g.soft_dot()
+        let thud = kit.tone(mut g, kit.Tone { from: 140.0, to: 55.0, long: 0.16, noise: 0.5, volume: 0.35 })
+        let shot = kit.tone(mut g, kit.Tone { from: 210.0, to: 45.0, long: 0.35, noise: 0.45, hard: 0.6, volume: 0.5 })
+        let bang = kit.tone(mut g, kit.Tone { from: 90.0, to: 24.0, long: 1.1, noise: 0.8, hard: 0.7, volume: 0.7 })
+
+        let town = Town { stones: [], bodies: [], places: [], barrels: [], dolls: [], down: 0 }
+        town.build(mut w, land)
+        let truck = Truck.new(mut w, land)
+        let balls: Vec<b2d.Body3> = []
+        let bits: Vec<Bit> = []
+        let parts: [Vec<b2d.Place3>; 4] = [[], [], [], []]
+        let (fire, smoke): (Vec<b2d.Spot3>, Vec<b2d.Spot3>) = ([], [])
+        let seat = kit.Seat.new()
+        let (eye, look) = (b2d.v3(0.0, 40.0, 60.0), w.at(truck.body))
+        let (time, shake, quiet) = (0.0f32, 0.0f32, 0.0f32)
+
+        while g.next() {
+            let dt = std.f32.min(g.dt(), 0.05)
+            let anew = seat.look(mut g) || (!seat.taken && time > 150.0) || (seat.taken && g.pressed(.R))
+            if anew {
+                town.build(mut w, land)
+                w.remove(truck.body)
+                truck = Truck.new(mut w, land)
+                for b in balls { w.remove(b) }
+                balls.clear()
+                time = 0.0
+            }
+            if !seat.paused {
+                time += dt
+                let (drive, shoot) = if seat.taken {
+                    let (x, y) = kit.steer(g)
+                    let gas = clamp(-y + g.trigger(0, .Right) - g.trigger(0, .Left), -1.0, 1.0)
+                    (b2d.Drive { gas, steer: -x, hand: if g.down(.LeftShift) || g.pad_down(0, .B) { 1.0 } else { 0.0 } }, g.down(.Space) || g.pad_down(0, .A))
+                } else { truck.pilot(w, dt) }
+                w.drive(truck.body, drive)
+                truck.wait = std.f32.max(truck.wait - dt, 0.0)
+                if shoot && truck.wait == 0.0 {
+                    truck.shoot(mut w, land, mut balls)
+                    truck.wait = 0.6
+                    g.play(shot)
+                }
+                w.step(dt)
+
+                // Who hit whom.
+                quiet = std.f32.max(quiet - dt, 0.0)
+                let danger = w.at(truck.body)
+                for t in w.touches() {
+                    if t.speed < 3.0 { continue }
+                    if t.speed > 6.0 && quiet == 0.0 {
+                        g.play_with(thud, b2d.Play { volume: clamp(t.speed * 0.03, 0.0, 1.0) * clamp(1.4 - t.at.far(danger) / 60.0, 0.0, 1.0), pitch: g.random(0.7, 1.3) })
+                        quiet = 0.05
+                    }
+                    for b in 0..town.barrels.len() { if t.speed > 9.0 && town.barrels[b].fuse < 0.0 && (t.a == town.barrels[b].body || t.b == town.barrels[b].body) { town.barrels[b].fuse = 0.05 } }
+                    for i in 0..town.dolls.len() {
+                        let d = town.dolls[i]
+                        if d.lies < 0.0 && (t.a == d.walker || t.b == d.walker) { town.dolls[i].fall(mut w, (if t.a == d.walker { t.normal.mul(-1.0) } else { t.normal }).mul(std.f32.min(t.speed * 0.3, 6.0)).add(b2d.v3(0.0, 2.0, 0.0))) }
+                    }
+                }
+                let i: u64 = 0
+                while i < town.barrels.len() {
+                    let b = town.barrels[i]
+                    if b.fuse >= 0.0 {
+                        town.barrels[i].fuse -= dt
+                        if b.fuse <= dt {
+                            let at = w.at(b.body)
+                            w.remove(b.body)
+                            town.barrels[i] = town.barrels[town.barrels.len() - 1]
+                            town.barrels.truncate(town.barrels.len() - 1)
+                            town.boom(mut g, mut w, at, mut bits)
+                            shake = std.f32.max(shake, clamp(1.6 - at.far(danger) / 40.0, 0.0, 1.0))
+                            g.play_with(bang, b2d.Play { volume: clamp(1.3 - at.far(danger) / 90.0, 0.1, 1.0), pitch: g.random(0.8, 1.2) })
+                            continue
+                        }
+                    }
+                    i += 1
+                }
+                for i in 0..town.dolls.len() { town.dolls[i].live(mut w, danger, dt) }
+
+                // A truck on its roof gets help after two seconds.
+                truck.roof = if w.turn(truck.body).apply(b2d.v3(0.0, 1.0, 0.0)).y < 0.35 && w.speed(truck.body).len() < 3.0 { truck.roof + dt } else { 0.0 }
+                if truck.roof > 2.0 {
+                    let a = truck.ahead(w)
+                    w.move_to(truck.body, danger.add(b2d.v3(0.0, 1.5, 0.0)), b2d.Turn.angles(std.f32.atan2(a.x, a.z), 0.0, 0.0))
+                    truck.roof = 0.0
+                }
+                // Dust behind the wheels.
+                if std.f32.abs(w.pace(truck.body)) > 4.0 { for k in 2..4i32 { if !(w.wheel_floor(truck.body, k) is .None) && g.chance(dt * 14.0) {
+                    bits.push(Bit { at: w.wheel(truck.body, k).at.sub(b2d.v3(0.0, 0.3, 0.0)), speed: b2d.v3(g.random(-0.6, 0.6), g.random(0.4, 1.4), g.random(-0.6, 0.6)), age: 0.0, long: 1.1, size: 0.55, fire: false })
+                } } }
+                i = 0
+                while i < bits.len() {
+                    let b = bits[i]
+                    b.age += dt
+                    b.speed = b.speed.mul(1.0 - std.f32.min(dt * 2.4, 1.0)).add(b2d.v3(0.0, if b.fire { -4.0 * dt } else { 1.2 * dt }, 0.0))
+                    b.at = b.at.plus(b.speed, dt)
+                    if b.age > b.long {
+                        bits[i] = bits[bits.len() - 1]
+                        bits.truncate(bits.len() - 1)
+                    } else {
+                        bits[i] = b
+                        i += 1
+                    }
+                }
+            }
+
+            // The camera follows the truck. A ball that goes from the truck to the camera finds hills and trees in between.
+            let at = w.at(truck.body)
+            let ahead = truck.ahead(w)
+            let flat = b2d.v3(ahead.x, 0.0, ahead.z).unit()
+            look = look.mix(at.add(b2d.v3(0.0, 1.9, 0.0)).plus(flat, 3.0), ease(9.0, dt))
+            eye = eye.mix(at.plus(flat, -8.6).add(b2d.v3(0.0, 4.3, 0.0)), ease(3.6, dt))
+            let head = at.add(b2d.v3(0.0, 2.2, 0.0))
+            let seen = eye
+            if w.sweep(.Ball { r: 0.4 }, head, eye, b2d.Seek3 { hits: 1 << LAND }) is .Some(s) { seen = head.plus(eye.sub(head).unit(), s.far) }
+            shake = std.f32.max(shake - dt * 1.6, 0.0)
+            seen.y += std.f32.sin(time * 61.0) * shake * 0.22
+            seen.x += std.f32.sin(time * 53.0) * shake * 0.22
+
+            g.begin_3d(b2d.Camera3 { eye: seen, target: look, fov: 1.0, near: 0.3, far: 900.0 })
+            g.sun(b2d.Sun { way: b2d.v3(0.55, 0.75, 0.42), color: b2d.hex(0xE0C09A), sky: b2d.hex(0x6E88AE), ground: b2d.hex(0x5C5A44) })
+            g.fog(b2d.Fog { color: b2d.hex(AIR), start: 60.0, end: 330.0, most: 0.9 })
+            g.shadows(b2d.Shadows { reach: 42.0, size: 2048 })
+            g.sky(b2d.Sky { top: b2d.hex(0x4C86C6), horizon: b2d.hex(0xE6ECEF), high: 0.6 })
+            g.ground(ground)
+            g.copies(forest)
+            // All stones in one call to the world and one to the graphics card.
+            w.places(town.bodies, mut town.places)
+            g.meshes(stone, town.places)
+            for i in 0..town.stones.len() { if !town.stones[i].down && town.places[i].at.far(town.stones[i].first) > 1.0 { town.stones[i].down = true; town.down += 1 } }
+            for b in town.barrels { g.mesh(barrel, w.place(b.body)) }
+            for b in balls { g.mesh(ball, w.place(b)) }
+            for d in town.dolls { for i in 0..10u32 { parts[(if i < 2 { i } else if i < 6 { 2u32 } else { 3u32 }).to_u64()].push(d.part(w, i)) } }
+            for i in 0..4u64 {
+                g.meshes(doll[i], parts[i])
+                parts[i].clear()
+            }
+            g.mesh(body, w.place(truck.body))
+            for i in 0..4i32 { g.mesh(wheel, w.wheel(truck.body, i)) }
+            fire.clear()
+            smoke.clear()
+            for b in bits {
+                let k = b.age / b.long
+                if b.fire { fire.push(b2d.Spot3 { at: b.at, size: b.size * (1.3 - k), tint: b2d.hex(0xFFD98A).mix(b2d.hex(0xE8401C), k).with_alpha(1.0 - k).bits() }) } else { smoke.push(b2d.Spot3 { at: b.at, size: b.size * (0.7 + k * 1.8), tint: (if b.size > 1.0 { b2d.hex(0x4A4644) } else { b2d.hex(0xCDBB93) }).with_alpha(0.55 * (1.0 - k)).bits() }) }
+            }
+            g.sprites(b2d.Look { image: .Some(dot), cover: .Clear, glow: 0.6 }, .Camera, smoke)
+            g.sprites(b2d.Look { image: .Some(dot), cover: .Add, glow: 1.0 }, .Camera, fire)
+            g.end_3d()
+
+            let part = town.down * 100 / std.num.max(town.stones.len().to_u32(), 1)
+            g.color(b2d.hex(0x14202C).with_alpha(0.55))
+            g.round_rect(24.0, 22.0, 190.0, 84.0, 14.0)
+            g.color(b2d.hex(0xFFFFFF))
+            g.font_size(38.0)
+            g.text_in("${part} %", 24.0, 26.0, 190.0, .Center)
+            kit.font(mut g, 16.0)
+            g.text_in("wrecked", 24.0, 74.0, 190.0, .Center)
+            seat.sign(mut g, "WRECK 3D", "Arrow keys drive   ·   Space shoots   ·   Shift: hand brake   ·   R: build again", "Left stick steers   ·   Triggers drive   ·   A shoots   ·   B: hand brake", "Drag to drive   ·   Tap to shoot", b2d.hex(0xFFFFFF))
+        }
+    }
+}

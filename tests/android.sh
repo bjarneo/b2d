@@ -51,6 +51,7 @@ check() { # the test, its last words, and its files
 check files 'files ok' --files art
 check sounds 'sound ok' --files tone.wav --files tone.ogg --files tone.mp3 --files workspace.blood
 check world 'physics ok'
+check solid3 'physics in 3D ok'
 check crowds 'crowds ok'
 check shaders 'shaders ok'
 rm -r "$out"
