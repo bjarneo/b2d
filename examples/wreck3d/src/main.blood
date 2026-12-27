@@ -340,6 +340,7 @@ fn head_shape() -> b2d.Shape3 {
 pub fn main() fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "Wreck 3D", background: b2d.hex(AIR), depth: true, samples: 4, fit: .Scale { width: 1280.0, height: 720.0 }, spill: true })?
+        g.touch_pad(b2d.TouchPad { buttons: [.A, .B] })
         defer g.close()
         let land = b2d.Heights.new(261, 261, 1.0)
         land.fill { x, z => hill(x, z) }
@@ -536,7 +537,7 @@ pub fn main() fails { b2d.Error } {
             g.text_in("${part} %", 24.0, 26.0, 190.0, .Center)
             kit.font(mut g, 16.0)
             g.text_in("wrecked", 24.0, 74.0, 190.0, .Center)
-            seat.sign(mut g, "WRECK 3D", "Arrow keys drive   ·   Space shoots   ·   Shift: hand brake   ·   R: build again", "Left stick steers   ·   Triggers drive   ·   A shoots   ·   B: hand brake", "Drag to drive   ·   Tap to shoot", b2d.hex(0xFFFFFF))
+            seat.sign(mut g, "WRECK 3D", "Arrow keys drive   ·   Space shoots   ·   Shift: hand brake   ·   R: build again", "Left stick steers   ·   Triggers drive   ·   A shoots   ·   B: hand brake", "The stick drives   ·   A shoots   ·   B: hand brake", b2d.hex(0xFFFFFF))
         }
     }
 }
