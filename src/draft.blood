@@ -118,7 +118,7 @@ pub struct Dye {
 pub struct Reading {
     /// For all of the model. Its colour goes over the colours of the file. Images, holes, glow and both sides come from the file.
     look: Look = Look {}
-    /// Other colours for g.materials.
+    /// Other colours for materials.
     dyes: Vec<Dye> = []
     /// Keep the parts of a file without clips, so that `Stance.turn` can move them, such as the wheels of a car. Without this, they become one part.
     parts: bool = false
@@ -617,6 +617,8 @@ fn Glb.surface(g: Glb, m: GltfMaterial, how: Reading, desk: Desk, mut d: Draft) 
         // Glass: b2d mixes it with what is behind it.
         glass = std.f32.min(std.f32.max(t.transmissionFactor ?? 0.0, 0.0), 1.0)
         if glass > 0.1 && mode != 1 { s.cover = .Clear; color[3] *= 1.0 - glass * 0.7 }
+        // Thick glass has the colour that its inside leaves over.
+        if glass > 0.1 { if more.KHR_materials_volume is .Some(v) { if (v.thicknessFactor ?? 0.0f32) > 0.0 { if v.attenuationColor is .Some(c) { if c.len() == 3 { for k in 0..3u64 { color[k] *= seen_light(c[k]) } } } } } }
     } }
     let cut = Cut3 {}
     let base = Picture3 { raw: NO_PART, how: Coat {}, across: 0x2901, down: 0x2901, full: false, alpha: 1.0, shine: NO_PART, shine_color: V3 {}, flat: WHITE }
@@ -1071,7 +1073,7 @@ fn load_draft(path: str, how: Reading) -> Draft needs { Host } fails { Error } {
     }
     try { (move g).draft(how)? } catch { Flaw.Because { why } => fail .BadModel { path: path.clone(), why } }
 }
-/// Which of the files next to it the reader needs: all numbers, and the images of the g.materials.
+/// Which of the files next to it the reader needs: all numbers, and the images of the materials.
 fn Glb.needs(g: Glb, fine: bool) -> Vec<bool> {
     let to = Vec.filled<bool>(g.names.len(), false)
     for b in g.buffers { if b != NO_PART { to[b.to_u64()] = true } }

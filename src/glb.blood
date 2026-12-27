@@ -55,13 +55,15 @@ struct GltfSlotMore { KHR_texture_transform: Option<GltfShift> }
 @derive(std.Json)
 struct GltfShift { offset: Option<Vec<f32>>, rotation: Option<f32>, scale: Option<Vec<f32>>, texCoord: Option<u64> }
 @derive(std.Json)
-struct GltfMore { KHR_materials_unlit: Option<GltfNothing>, KHR_materials_emissive_strength: Option<GltfStrength>, KHR_materials_pbrSpecularGlossiness: Option<GltfOldPaint>, KHR_materials_transmission: Option<GltfGlass> }
+struct GltfMore { KHR_materials_unlit: Option<GltfNothing>, KHR_materials_emissive_strength: Option<GltfStrength>, KHR_materials_pbrSpecularGlossiness: Option<GltfOldPaint>, KHR_materials_transmission: Option<GltfGlass>, KHR_materials_volume: Option<GltfInside> }
 @derive(std.Json)
 struct GltfStrength { emissiveStrength: Option<f32> }
 @derive(std.Json)
 struct GltfOldPaint { diffuseFactor: Option<Vec<f32>>, diffuseTexture: Option<GltfSlot>, glossinessFactor: Option<f32> }
 @derive(std.Json)
 struct GltfGlass { transmissionFactor: Option<f32> }
+@derive(std.Json)
+struct GltfInside { thicknessFactor: Option<f32>, attenuationColor: Option<Vec<f32>> }
 @derive(std.Json)
 struct GltfNothing { x: Option<bool> }
 @derive(std.Json)

@@ -344,3 +344,63 @@ fn powers_of(mut b: Vec<u8>) {
         }
     }
 }
+
+test "packed numbers" {
+    // The example of the format: 16 differences in 4 bits each, and two of them in a byte of their own.
+    let lanes: [u8; 1024] = [0; 1024]
+    assert unpacked_group([0x17, 0x5F, 0xF0, 0xBC, 0x77, 0xA9, 0x21, 0x00, 0x34, 0xB5], 0, 10, 4, mut lanes, 0)? == 10
+    let want = [-1i32, -4, -3, 26, -91, 0, -6, 6, -4, -4, 5, -5, 1, -1, 0, 0]
+    for i in 0..16u64 { let k = lanes[i].to_i32(); assert (if k % 2 == 0 { k / 2 } else { -(k + 1) / 2 }) == want[i] }
+    // Three elements of 4 bytes, in the new form: each byte as it is, and differences of one byte. They start at 10, 20, 30 and 40.
+    let d: Vec<u8> = [0xA1, 0xFF]
+    for v in [0u8, 2, 2, 0, 0, 1, 4, 0, 0, 0, 0, 0] { d.push(v) }
+    for _ in 0..19u32 { d.push(0) }
+    for v in [10u8, 20, 30, 40, 0] { d.push(v) }
+    let to = unpacked(d, 0, 0, 3, 4)?
+    assert to[0] == 10 && to[4] == 11 && to[8] == 12 && to[1] == 20 && to[5] == 20 && to[9] == 19 && to[2] == 32 && to[11] == 40
+    // Differences of 16 bits: 0x0100 more each time.
+    let n = d.len()
+    d[n - 1] = 1
+    let to = unpacked(d, 0, 0, 3, 4)?
+    assert to[0] == 10 && to[4] == 11 && to[8] == 140 && to[9] == 20 && to[2] == 32
+    // The old form, where all differences are 0.
+    let old: Vec<u8> = [0xA0, 0, 0, 0, 0]
+    for _ in 0..28u32 { old.push(0) }
+    for v in [1u8, 2, 3, 4] { old.push(v) }
+    let to = unpacked(old, 0, 0, 5, 4)?
+    assert to.len() == 20 && to[16] == 1 && to[19] == 4
+    // Two triangles that share a side, and a list.
+    let t: Vec<u8> = [0xE1, 0xFE, 0x00, 0x00]
+    for _ in 0..16u32 { t.push(0) }
+    let to = unpacked(t, 1, 0, 6, 2)?
+    let is: Vec<u8> = []
+    for i in 0..6u64 { is.push(to[i * 2]) }
+    assert is[0] == 0 && is[1] == 1 && is[2] == 2 && is[3] == 0 && is[4] == 2 && is[5] == 3
+    let to = unpacked([0xD1, 20, 6, 0, 0, 0, 0], 2, 0, 2, 4)?
+    assert to.len() == 8 && to[0] == 5 && to[4] == 3
+    // Any damage gives an error or other numbers, and never more.
+    let r = Random.new(11)
+    for good in [d.clone(), old, t] { for _ in 0..3000u32 {
+        let b = good.clone()
+        for _ in 0..1 + r.below(3) { b[r.below(b.len())] = r.below(256).to_u8() }
+        b.truncate(b.len() - r.below(3) * r.below(b.len()) / 2)
+        for kind in 0..3u32 { let _ = try unpacked(b, kind, r.below(5).to_u32(), 1 + r.below(300), if kind > 0 { 2 } else { 4 }) }
+    } }
+    for (kind, step, n) in [(0u32, 0u64, 1u64), (0, 3, 1), (0, 260, 1), (1, 3, 3), (1, 2, 4), (2, 1, 1), (0, 4, 9999999999)] { assert (try unpacked(d, kind, 0, n, step)) is .Err(_) }
+}
+test "small forms of directions, turns, numbers and colours" {
+    // A folded ball: to the right, to the front, and to the back.
+    let b: Vec<u8> = [127, 0, 127, 5, 0, 0, 127, 5, 129, 129, 127, 5]
+    round_ways(mut b, false)
+    assert b[0] == 127 && b[1] == 0 && b[2] == 0 && b[3] == 5 && b[6] == 127 && b[8] == 0 && b[9] == 0 && b[10] == 129
+    // No turn: the largest number is the last one, and the file leaves it out.
+    let b: Vec<u8> = [0, 0, 0, 0, 0, 0, 0xFF, 0x7F]
+    turns_of(mut b)
+    assert short_at(b, 0) == 0.0 && short_at(b, 4) == 0.0 && short_at(b, 6) == 32767.0
+    let b: Vec<u8> = [3, 0, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF]
+    powers_of(mut b)
+    assert std.f32.from_bits(std.bytes.load_u32_le(b, 0)) == 6.0 && std.f32.from_bits(std.bytes.load_u32_le(b, 4)) == -0.5
+    let b: Vec<u8> = [255, 0, 0, 255, 64, 0, 0, 255]
+    colors_of(mut b, false)
+    assert b[0] == 255 && b[1] == 255 && b[2] == 255 && b[3] == 255 && b[4] == 64 && b[6] == 64
+}
