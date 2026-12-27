@@ -178,7 +178,8 @@ fn ring(i: u32, j: u32, n: u32) -> b2d.V3 {
 /// Everything that stays where it is.
 pub struct Land { heights: b2d.Heights, ground: b2d.Ground, trees: Vec<b2d.Copies>, rocks: b2d.Copies, huts: b2d.Copies, windows: b2d.Copies, poles: b2d.Copies, flags: b2d.Copies, far: b2d.Mesh }
 
-pub fn make_land(mut g: b2d.Game, sun: b2d.V3) -> Land needs { b2d.Host } fails { b2d.Error } {
+/// `detail` is 1 for a large screen. With less, the simple meshes begin nearer to the camera.
+pub fn make_land(mut g: b2d.Game, sun: b2d.V3, detail: f32) -> Land needs { b2d.Host } fails { b2d.Error } {
     let heights = b2d.Heights.new((WIDE / CELL).to_u32() + 1, ((LONG + 120.0) / CELL).to_u32() + 1, CELL)
     heights.z = -LONG - 60.0
     heights.fill { x, z => height(x, z) }
@@ -190,14 +191,17 @@ pub fn make_land(mut g: b2d.Game, sun: b2d.V3) -> Land needs { b2d.Host } fails 
         b2d.Color { r: snow.r + (0.42 - snow.r) * stone, g: snow.g + (0.45 - snow.g) * stone, b: snow.b + (0.52 - snow.b) * stone, a: 1.0 }
     }
     let snow = b2d.Look { image: .Some(snow_texture(mut g)), glitter: 0.75, shadow: false }
-    let ground = g.make_ground(heights, snow, b2d.Tiles { tile: 9.0, piece: 26, fine: 90.0 })
+    let ground = g.make_ground(heights, snow, b2d.Tiles { tile: 9.0, piece: 32, fine: 80.0 * detail })
 
     let r = b2d.Random.new(11)
     let trees: Vec<b2d.Copies> = []
     for kind in 0..3u64 {
         let near = g.make_mesh(fir(6, 5, kind + 1), b2d.Look {})
+        // Farther away, a tree has fewer branches, and then very few.
         let far = g.make_mesh(fir(3, 3, kind + 1), b2d.Look {})
-        g.far(near, b2d.Far { mesh: .Some(far), from: 70.0, end: 420.0 })
+        let dot = g.make_mesh(fir(2, 2, kind + 1), b2d.Look {})
+        g.far(far, b2d.Far { mesh: .Some(dot), from: 160.0 * detail, end: 420.0 })
+        g.far(near, b2d.Far { mesh: .Some(far), from: 70.0 * detail })
         let places: Vec<b2d.Place3> = []
         while places.len() < 330 {
             let (x, z) = (r.range(-WIDE * 0.5 + 4.0, WIDE * 0.5 - 4.0), r.range(-LONG - 50.0, 50.0))

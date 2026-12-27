@@ -269,6 +269,11 @@ pub fn Box3.moved(r: Box3, m: Mat4) -> Box3 {
         z: std.f32.abs(a[2]) * h.x + std.f32.abs(a[6]) * h.y + std.f32.abs(a[10]) * h.z
     } }
 }
+/// How far it is from a point to the nearest point of the box. 0 inside.
+fn Box3.far(r: Box3, p: V3) -> f32 {
+    let d = p.sub(r.middle)
+    v3(std.f32.max(std.f32.abs(d.x) - r.half.x, 0.0), std.f32.max(std.f32.abs(d.y) - r.half.y, 0.0), std.f32.max(std.f32.abs(d.z) - r.half.z, 0.0)).len()
+}
 /// A box around both of these.
 fn Box3.with(a: Box3, b: Box3) -> Box3 {
     let (p, q, r, s) = (a.middle.sub(a.half), b.middle.sub(b.half), a.middle.add(a.half), b.middle.add(b.half))

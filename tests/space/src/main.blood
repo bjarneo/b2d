@@ -257,6 +257,41 @@ fn many() needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
     say("many: ok")
 }
 
+/// Ground from a grid of heights: fine near the camera, coarse far away, and no holes between the pieces.
+fn ground() needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let g = b2d.open(b2d.Setup { title: "Space", width: 640, height: 360, background: b2d.hex(BACK), depth: true })?
+    defer g.close()
+    while g.next() && g.time() < 0.3 {}
+    let h = b2d.Heights.new(400, 300, 2.0)
+    h.fill { x, z => b2d.noise(x * 0.02, z * 0.02, 4) * 24.0 }
+    // Red on the left, green on the right.
+    h.paint { p, _ => b2d.hex(if p.x < 0.0 { RED } else { GREEN }) }
+    let hills = g.make_ground(h, b2d.Look { glow: 1.0 }, b2d.Tiles { fine: 50.0 })
+    for frame in 0..6u32 {
+        let _ = g.next()
+        let z = 290.0 - frame.to_f32() * 90.0
+        let c = b2d.Camera3 { eye: b2d.v3(3.0, h.height(3.0, z) + 14.0, z), target: b2d.v3(0.0, h.height(0.0, z - 60.0), z - 60.0), far: 2000.0 }
+        g.begin_3d(c)
+        g.ground(hills)
+        g.end_3d()
+        if frame < 2 { continue }
+        let s = look(mut g, "ground")?
+        let seen: u32 = 0
+        for y in 3..12u32 { for x in 0..16u32 {
+            let (px, py) = (x.to_f32() * 40.0 + 20.0, y.to_f32() * 30.0 + 15.0)
+            let .Some(hit) = h.hit(g.ray(c, px, py), 900.0) else { continue }
+            // Not at the line between the colours, and not where a hill ends.
+            let edge = h.hit(g.ray(c, px, py - 4.0), 900.0)
+            if std.f32.abs(hit.at.x) < 4.0 + hit.far * 0.1 || std.f32.abs(hit.at.x) > 380.0 || edge is .None { continue }
+            seen += 1
+            s.check(px, py, b2d.hex(if hit.at.x < 0.0 { RED } else { GREEN }), "ground in frame ${frame} at ${px} ${py}")
+        } }
+        assert seen > 50
+        let _ = g.next()
+    }
+    say("ground: ok")
+}
+
 /// A figure from Blender: the graphics card moves its corners, and the picture must agree with the bones that the game sees.
 fn figure() needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
     let g = b2d.open(b2d.Setup { title: "Space", width: 640, height: 360, background: b2d.hex(BACK), depth: true })?
@@ -405,6 +440,7 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
         beside("plain", b2d.Setup {})?
         changes()?
         many()?
+        ground()?
         figure()?
         light(b2d.Setup { depth: true, samples: 4 }, "deep")?
         light(b2d.Setup {}, "plain")?
