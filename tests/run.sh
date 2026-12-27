@@ -14,6 +14,8 @@ export B2D_NET=here
 for t in pictures crowds shaders space sounds world files net; do blood build $t.main --lto thin -o "$out/$t"; done
 games='hello orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d floe'
 several=$PWD/tests/net/several.sh
+for t in pictures crowds shaders space lights sounds world files models; do blood build $t.main --lto thin -o "$out/$t"; done
+games='hello orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d'
 for e in $games; do blood build $e.main --lto thin -o "$out/$e"; done
 cd "$out"
 cp "$rider" .
@@ -32,6 +34,8 @@ rm -r art
 (mkdir spacees && cd spacees && cp "$rider" . && B2D_CHECK=1 B2D_GL=es ../space 2> log && B2D_CHECK=1 B2D_GL=es ../lights 2>> log && ! grep 'has a mistake\|a program for' log) &
 # And as a chip that cannot take a list of orders.
 (mkdir spaceplain && cd spaceplain && cp "$rider" . && B2D_CHECK=1 B2D_GL=es B2D_LISTS=0 ../space 2> log && B2D_CHECK=1 B2D_GL=es B2D_LISTS=0 ../lights 2>> log && ! grep 'has a mistake\|a program for' log) &
+(mkdir models45 && cd models45 && cp "$rider" . && B2D_CHECK=1 B2D_GL=45 ../models 2> log && ! grep 'has a mistake\|a program for' log) &
+(mkdir modelses && cd modelses && cp "$rider" . && B2D_CHECK=1 B2D_GL=es ../models 2> log && ! grep 'has a mistake\|a program for' log) &
 for e in $games; do B2D_SHOT=60:$e.png ./$e & done
 for job in $(jobs -p); do wait "$job"; done
 # These measure time, so they run alone.

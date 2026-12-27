@@ -1,0 +1,96 @@
+/// How long model files take to load, how much memory they need, and what the order of the triangles does for the graphics card.
+/// Give it the names of files. Without a name, it makes shapes of its own.
+namespace bench.models
+
+const TIMES: u64 = 7
+
+fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("${text}\n") }
+fn ms(from: u64) -> f64 { (std.perf.now_ns() - from).to_f64() / 1.0e6 }
+/// A number with two digits after the point.
+fn short(v: f64) -> str { "${(v * 100.0 + 0.5).to_u64().to_f64() / 100.0}" }
+fn mb(v: u64) -> str { short(v.to_f64() / 1048576.0) }
+
+/// The same triangles in an order without any sense, and no two of them share a corner: the worst that a file can do.
+fn torn(s: b2d.Shape3, mut r: b2d.Random) -> b2d.Shape3 {
+    let to = b2d.Shape3 {}
+    let n = s.order.len() / 3
+    let turn: Vec<u32> = []
+    for i in 0..n { turn.push(i.to_u32()) }
+    for i in 0..n { turn.swap(i, r.below(n)) }
+    for t in turn { for k in 0..3u64 { to.order.push(to.point(s.points[s.order[t.to_u64() * 3 + k].to_u64()])) } }
+    to
+}
+fn draw(mut g: b2d.Game, m: b2d.Mesh, places: Vec<b2d.Place3>, f: u64) needs { b2d.Host } {
+    let _ = g.next()
+    g.begin_3d(b2d.Camera3 { eye: b2d.v3(f.to_f32() * 0.001, 0.0, 20.0), target: b2d.v3(0.0, 0.0, -60.0) })
+    g.meshes(m, places)
+    g.end_3d()
+}
+/// Whole frames with 60 things of this shape, in milliseconds. They are small, so that the corners are the work and not the pixels.
+fn frames(mut g: b2d.Game, m: b2d.Mesh) -> f64 needs { b2d.Host } {
+    let places: Vec<b2d.Place3> = []
+    for i in 0..60u32 { places.push(b2d.Place3 { at: b2d.v3((i % 10).to_f32() * 2.4 - 11.0, (i / 10).to_f32() * 2.4 - 6.0, -60.0) }) }
+    for f in 0..20u64 { draw(mut g, m, places, f) }
+    g.finish()
+    let start = std.perf.now_ns()
+    let n: u64 = 0
+    while n < 400 && ms(start) < 1500.0 {
+        draw(mut g, m, places, n)
+        n += 1
+    }
+    g.finish()
+    ms(start) / n.to_f64()
+}
+
+/// How long it takes to work out a face with all its keys, in microseconds.
+fn faces(mut g: b2d.Game, m: b2d.Model) -> f64 needs { b2d.Host } {
+    let s = m.stance()
+    for i in 0..m.shapes().len() { s.shape(m, i.to_u32(), 0.5) }
+    let start = std.perf.now_ns()
+    for _ in 0..200u32 { g.bring_shapes(m, mut s) }
+    let to = ms(start) * 1000.0 / 200.0
+    g.free_shapes(mut s)
+    to
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "bench", width: 1920, height: 1080, vsync: false, depth: true })?
+        defer g.close()
+        say(g.graphics())
+        let i: u64 = 0
+        while std.sys.Env.arg(i) is .Some(path) {
+            i += 1
+            let (whole, paper, triangles, before) = (1.0e9f64, 1.0e9f64, 0u64, std.perf.rss_bytes() ?? 0)
+            let (heap, kept) = (0u64, 0u64)
+            for k in 0..TIMES {
+                let start = std.perf.now_ns()
+                let s = b2d.load_shape(path)?
+                paper = std.f64.min(paper, ms(start))
+                let from = std.perf.heap_bytes()
+                start = std.perf.now_ns()
+                let m = g.load_model(path, b2d.Look {})?
+                g.finish()
+                whole = std.f64.min(whole, ms(start))
+                if k == 0 { heap = std.perf.heap_bytes() - from; kept = std.num.max(std.perf.rss_bytes() ?? 0, before) - before }
+                triangles = m.triangles().to_u64()
+                if k == TIMES - 1 { say("${path}: ${triangles} triangles, load ${short(whole)} ms, only its triangles in ${short(paper)} ms, ${mb(heap)} MB asked for, ${mb(kept)} MB more in use after it, ${short(s.work().to_f64())} corners for each triangle") }
+                if k == TIMES - 1 && m.shapes().len() > 0 { say("    faces: ${short(faces(mut g, m))} us for one bring_shapes with ${m.shapes().len()} keys") }
+                g.free_model(move m)
+                let _ = g.next()
+            }
+        }
+        if i > 0 { return }
+        let r = b2d.Random.new(5)
+        for rings in [40u32, 120, 300] {
+            let bad = torn(b2d.Shape3.ball(1.0, rings), mut r)
+            let good = bad.clone()
+            let start = std.perf.now_ns()
+            good.tidy()
+            let took = ms(start)
+            let (a, b) = (g.make_mesh(bad, b2d.Look {}), g.make_mesh(good, b2d.Look {}))
+            let (slow, quick) = (frames(mut g, a), frames(mut g, b))
+            say("${good.order.len() / 3} triangles: tidy ${short(took)} ms, corners for each triangle ${short(bad.work().to_f64())} -> ${short(good.work().to_f64())}, corners ${bad.points.len()} -> ${good.points.len()}, 60 things in ${short(slow)} -> ${short(quick)} ms")
+        }
+    }
+}

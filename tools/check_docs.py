@@ -71,6 +71,9 @@ for i, (f, c, is_fn) in enumerate(parts):
     space, net = f == 'docs/3d.md', f == 'docs/multiplayer.md'
     first = SPACE if space else NET if net else START + (WORLD if 'physics' in f and 'World.open(' not in c else '')
     used = 'x, y' if space else 'ship, who, m.len()' if net else 'ship, sheet, jump, drops, x, y, player_x, player_y, score, name.len(), colors.len()'
+    space = f in ('docs/3d.md', 'docs/models.md')
+    first = SPACE if space else START + (WORLD if 'physics' in f and 'World.open(' not in c else '')
+    used = 'x, y' if space else 'ship, sheet, jump, drops, x, y, player_x, player_y, score, name.len(), colors.len()'
     code += f'// {f}\nfn part_{i}(mut g: b2d.Game) needs {{ b2d.Host }} fails {{ b2d.Error }} {{\n{first}{c}    let _ = ({used})\n}}\n\n'
     calls += f'        part_{i}(mut g)?\n'
 code += f'pub fn main() fails {{ b2d.Error }} {{\n    provide {{ b2d.Host }} {{\n        let g = b2d.open(b2d.Setup {{}})?\n        defer g.close()\n{calls}    }}\n}}\n'

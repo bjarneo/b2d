@@ -7,6 +7,8 @@ PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('text', 'Text'), ('
          ('space', '3D: points, turns and places'), ('scene', '3D: scenes, light and meshes'), ('light', '3D: lamps'), ('effects', '3D: effects'), ('water', '3D: water'), ('shape3', '3D: shapes'), ('coat', '3D: textures'),
          ('ground', '3D: ground'), ('many', '3D: many things'), ('glb', '3D: files'), ('model', '3D: models and figures'),
          ('shadow', '3D: shadows'), ('weather', '3D: sky, snow and shaders'), ('trail', '3D: trails'), ('solid3', '3D: physics'), ('walker', '3D: walkers'), ('car', '3D: cars'),
+         ('ground', '3D: ground'), ('many', '3D: many things'), ('draft', '3D: files'), ('tidy', '3D: the order of triangles'), ('model', '3D: models and figures'),
+         ('shadow', '3D: shadows'), ('weather', '3D: sky, snow and shaders'), ('trail', '3D: trails'),
         
          ('shadow', '3D: shadows'), ('weather', '3D: sky, snow and shaders'), ('trail', '3D: trails'),
          ('net', 'Network play'), ('message', 'Messages'), ('glide', 'Smooth movement of others'),

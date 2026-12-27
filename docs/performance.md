@@ -118,6 +118,7 @@ These things keep a scene quick on a handheld:
 - **Leave out `effects` and `water` at first.** They look at each pixel some more times. Add them when the rest is quick enough.
 
 - **Give the window `depth: true`.** Without it, b2d draws the scene into a canvas and copies it to the window.
+- **Call `tidy`** on a large shape that the game makes. Models from files are tidy already.
 - **Use few looks.** All meshes with the same image and the same kind of look are one draw, if the graphics chip can take a list of orders. Colours, glow and tints can be different.
 - **Put colours into the corners** with `painted`. Ten parts with ten colours are then one mesh.
 - **Use `g.far`** for trees and rocks. A tree that is 20 pixels high needs 50 triangles and not 500.
@@ -138,6 +139,7 @@ These programs measure your own computer. Close other programs first.
 - `blood run bench.million.main --release` draws one million things, and prints the time of each frame.
 - `blood run bench.scene.main --release` prints the time of 14 scenes in 3D. A number after `--` runs only that scene.
 - `blood run bench.light.main --release` prints what lamps, surfaces, water and effects cost.
+- `blood run bench.models.main --release` shows what `tidy` does. With files after `--`, it prints how long each model takes to load.
 - `python3 tools/speed.py OLD NEW` builds two versions of b2d and compares these scenes.
 
 The graphics card works at the same time as your code. So `work` can be small while the card is still busy. To measure both, draw some hundred frames, call `g.finish()`, and divide the time by the number of frames.

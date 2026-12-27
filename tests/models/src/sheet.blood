@@ -1,0 +1,160 @@
+/// Draws many model files on one picture, to look at: `models sheet OUT.png COLUMNS FILE[=PICTURE] ...`
+namespace models
+
+const CELL: f32 = 256.0
+
+/// The name of a file without its folders.
+fn short_name(path: str) -> str {
+    let from = try { path.rfind("/")? + 1 } catch { _ => 0 }
+    path[from..path.len()].clone()
+}
+/// Draw an image so that all of it is in a square.
+fn fit(mut g: b2d.Game, i: b2d.Image, x: f32, y: f32) needs { b2d.Host } {
+    let k = CELL / std.f32.max(i.w, i.h)
+    g.color(b2d.hex(0xFFFFFF))
+    g.place(i, b2d.Place { x: x + (CELL - i.w * k) * 0.5, y: y + (CELL - i.h * k) * 0.5, sx: k, sy: k })
+}
+
+struct Cell { name: str, model: Option<b2d.Model>, why: str, picture: Option<b2d.Image> }
+
+/// A number that the program gets from outside, such as `TIME=0.5`.
+fn asked(name: str, other: f32) -> f32 needs { std.sys.Env } {
+    let .Some(s) = std.sys.Env.var(name) else { return other }
+    try { std.num.parse_f32(s)? } catch { _ => other }
+}
+
+/// With `FINE=1`, it draws real surfaces. `CLIP` names a clip to show (`*` is the first one), `TIME` how far in it from 0 to 1, `ROUND` the side that you see (0 is the front), and `HIGH` how far you look down.
+fn sheet() needs { b2d.Host, std.sys.Stdio, std.sys.Env } fails { b2d.Error } {
+    let out = std.sys.Env.arg(1) ?? "sheet.png"
+    let columns: u64 = try { std.num.parse_u64(std.sys.Env.arg(2) ?? "6")? } catch { _ => 6 }
+    let files: Vec<str> = []
+    let i: u64 = 3
+    while std.sys.Env.arg(i) is .Some(a) {
+        files.push(a)
+        i += 1
+    }
+    let wide: u64 = if files.len() > 0 && files[0].contains("=") { 2 } else { 1 }
+    let rows = (files.len() + columns - 1) / columns
+    let g = b2d.open(b2d.Setup { title: "Sheet", width: ((columns * wide).to_f32() * CELL).to_i32(), height: (rows.to_f32() * CELL).to_i32(), background: b2d.hex(0x5B6470) })?
+    defer g.close()
+    while g.next() && g.time() < 0.3 {}
+    let clip = std.sys.Env.var("CLIP")
+    let how_far = asked("TIME", 0.4)
+    let round = asked("ROUND", 0.6)
+    let high = asked("HIGH", 0.35)
+    let fine = asked("FINE", 0.0) > 0.0
+    let cells: Vec<Cell> = []
+    for f in files {
+        let (path, picture) = (f.clone(), "")
+        if f.contains("=") { let at = try { f.find("=")? } catch { _ => 0 }; path = f[0..at].clone(); picture = f[at + 1..f.len()].clone() }
+        let model: Option<b2d.Model> = .None
+        let why = ""
+        let start = std.perf.now_ns()
+        try { model = .Some(g.load_model(path, b2d.Look { fine })?) } catch { b2d.Error.BadModel { why: w, .. } => { why = w }, _ => { why = "cannot be read" } }
+        let ms = (std.perf.now_ns() - start).to_f32() / 1.0e6
+        let seen: Option<b2d.Image> = .None
+        if !picture.is_empty() { try { seen = .Some(g.load_image(picture)?) } catch { _ => {} } }
+        if model is .Some(m) {
+            let b = m.bounds()
+            say("${path}: ${m.triangles()} triangles, ${m.bones().len()} parts, ${m.clips().len()} clips, ${m.shapes().len()} keys, ${ms} ms, size ${b.half.x * 2.0} ${b.half.y * 2.0} ${b.half.z * 2.0}, middle ${b.middle.x} ${b.middle.y} ${b.middle.z}")
+        } else { say("${path}: ERROR ${why}") }
+        cells.push(Cell { name: short_name(path), model: move model, why, picture: seen })
+    }
+    // Twice as large, and then half: that makes the edges smooth.
+    let c = g.make_canvas((CELL * 2.0).to_u32(), (CELL * 2.0).to_u32())
+    for frame in 0..3u32 {
+        let _ = g.next()
+        for i in 0..cells.len() {
+            let (x, y) = ((i % columns * wide).to_f32() * CELL, (i / columns).to_f32() * CELL)
+            if cells[i].picture is .Some(p) { fit(mut g, p, x + CELL, y) }
+            if cells[i].model is .Some(m) {
+                let b = m.bounds()
+                let size = std.f32.max(b.half.len(), 1.0e-9)
+                let place = b2d.Place3 { at: b.middle.mul(-1.0 / size), size: 1.0 / size }
+                let eye = b2d.v3(std.f32.sin(round), high, std.f32.cos(round)).unit().mul(3.4)
+                g.begin_canvas(c)
+                g.clear(b2d.hex(0x5B6470))
+                g.begin_3d(b2d.Camera3 { eye, fov: 0.62, near: 0.1, far: 20.0 })
+                // Metal shows the sky.
+                if fine { g.sky(b2d.Sky {}) }
+                let which: Option<b2d.Clip> = if clip is .Some(name) { m.clip(if name.eq("*") && m.clips().len() > 0 { m.clips()[0] } else { name }) } else { .None }
+                if which is .Some(k) {
+                    let s = m.stance()
+                    s.play(m, k, k.length * how_far, 1.0)
+                    g.bring_shapes(m, mut s)
+                    g.figure(m, s, place)
+                    g.end_3d()
+                    g.free_shapes(mut s)
+                } else {
+                    g.model(m, place)
+                    g.end_3d()
+                }
+                g.end_canvas()
+                g.color(b2d.hex(0xFFFFFF))
+                g.place(c.image, b2d.Place { x, y, sx: 0.5, sy: 0.5 })
+            }
+            g.color(b2d.hex(0xFFFFFF))
+            g.text_in(if cells[i].why.is_empty() { cells[i].name } else { "${cells[i].name}: ${cells[i].why}" }, x + 4.0, y + 2.0, CELL - 8.0, .Left)
+        }
+        if frame == 2 { g.screenshot(out)? }
+    }
+}
+
+/// Reads all files of a list, one path on each line, and tells what is in them: `models read LIST`.
+fn read_all() needs { b2d.Host, std.sys.Stdio, std.sys.Env } fails { b2d.Error } {
+    let list = std.text.from_utf8_lossy(b2d.read_file(std.sys.Env.arg(1) ?? "list.txt")?)
+    let g = b2d.open(b2d.Setup { title: "Read" })?
+    defer g.close()
+    let (good, bad) = (0u32, 0u32)
+    for path in list.split("\n") {
+        if path.is_empty() { continue }
+        let start = std.perf.now_ns()
+        try {
+            let m = g.load_model(path, b2d.Look {})?
+            let ms = (std.perf.now_ns() - start).to_f32() / 1.0e6
+            let b = m.bounds()
+            say("${path}\t${m.triangles()}\t${m.bones().len()}\t${m.clips().len()}\t${ms}\t${b.half.x * 2.0} ${b.half.y * 2.0} ${b.half.z * 2.0}\t${b.middle.x} ${b.middle.y} ${b.middle.z}")
+            g.free_model(move m)
+            good += 1
+        } catch { b2d.Error.BadModel { why, .. } => { say("${path}\tERROR ${why}"); bad += 1 }, _ => { say("${path}\tERROR cannot be read"); bad += 1 } }
+    }
+    say("${good} files are good, and ${bad} have an error")
+}
+
+/// Draws all clips of one model, six moments of each: `models clips OUT.png FILE [THING BONE]`. The thing lies in the hand of the figure.
+fn clip_sheet() needs { b2d.Host, std.sys.Stdio, std.sys.Env } fails { b2d.Error } {
+    let g = b2d.open(b2d.Setup { title: "Clips", width: 2100, height: 1960, background: b2d.hex(0x5B6470) })?
+    defer g.close()
+    while g.next() && g.time() < 0.3 {}
+    let m = g.load_model(std.sys.Env.arg(2) ?? "model.glb", b2d.Look {})?
+    let thing: Option<b2d.Model> = if std.sys.Env.arg(3) is .Some(path) { .Some(g.load_model(path, b2d.Look {})?) } else { .None }
+    let hand = m.bone(std.sys.Env.arg(4) ?? "hand-right")
+    let names = m.clips()
+    let side: f32 = 100.0
+    let c = g.make_canvas(200, 200)
+    let round = asked("ROUND", 0.7)
+    let b = m.bounds()
+    let size = b.half.y * 2.0
+    for frame in 0..3u32 {
+        let _ = g.next()
+        for i in 0..names.len() {
+            let .Some(k) = m.clip(names[i]) else { continue }
+            let (left, top) = ((i / 18).to_f32() * 700.0, (i % 18).to_f32() * 108.0)
+            for q in 0..6u32 {
+                let s = m.stance()
+                s.play(m, k, k.length * q.to_f32() / 6.0, 1.0)
+                g.begin_canvas(c)
+                g.clear(b2d.hex(0x6B7480))
+                g.begin_3d(b2d.Camera3 { eye: b2d.v3(std.f32.sin(round) * size * 2.6, size * 1.1, std.f32.cos(round) * size * 2.6), target: b2d.v3(0.0, size * 0.55, 0.0), fov: 0.62, near: 0.1, far: 100.0 })
+                g.figure(m, s, b2d.Place3 {})
+                if thing is .Some(t) { if hand is .Some(h) { g.model(t, s.grip(m, h, b2d.Place3 {})) } }
+                g.end_3d()
+                g.end_canvas()
+                g.color(b2d.hex(0xFFFFFF))
+                g.place(c.image, b2d.Place { x: left + 95.0 + q.to_f32() * (side + 1.0), y: top, sx: 0.5, sy: 0.5 })
+            }
+            g.text_in(names[i], left + 2.0, top + 30.0, 90.0, .Left)
+        }
+        if frame == 2 { g.screenshot(std.sys.Env.arg(1) ?? "clips.png")? }
+    }
+}

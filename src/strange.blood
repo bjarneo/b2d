@@ -1,0 +1,392 @@
+/// Tests for the reader of models: small files of each kind that programs write, made here.
+namespace b2d
+
+/// Puts a small file together: numbers, and the text that points to them.
+struct Maker { bytes: Vec<u8>, views: str, lists: str, n: u64, all: u64 }
+fn Maker.new() -> Maker { Maker { bytes: [], views: "", lists: "", n: 0, all: 0 } }
+/// Add bytes as a buffer view. `more` is text for it, such as a step.
+fn Maker.view(mut m: Maker, b: [u8], more: str) -> u64 {
+    while m.bytes.len() % 4 != 0 { m.bytes.push(0) }
+    if m.n > 0 { m.views = "${m.views}," }
+    m.views = "${m.views}{'buffer':0,'byteOffset':${m.bytes.len()},'byteLength':${b.len()}${more}}"
+    for v in b { m.bytes.push(v) }
+    m.n += 1
+    m.n - 1
+}
+/// Add a list on a view.
+fn Maker.list(mut m: Maker, view: u64, kind: u64, form: str, count: u64, more: str) -> u64 {
+    if m.all > 0 { m.lists = "${m.lists}," }
+    m.lists = "${m.lists}{'bufferView':${view},'componentType':${kind},'type':'${form}','count':${count}${more}}"
+    m.all += 1
+    m.all - 1
+}
+/// Add a list of numbers with a point.
+fn Maker.floats(mut m: Maker, form: str, v: [f32]) -> u64 {
+    let b: Vec<u8> = []
+    for x in v { b.push_u32_le(std.f32.to_bits(x)) }
+    let at = m.view(b, "")
+    m.list(at, 5126, form, v.len() / parts_of(form), "")
+}
+/// Add a list of whole numbers.
+fn Maker.whole(mut m: Maker, kind: u64, form: str, v: [i32], more: str) -> u64 {
+    let at = m.view(whole_bytes(kind, v), "")
+    m.list(at, kind, form, v.len() / parts_of(form), more)
+}
+@overflow(wrap) fn whole_bytes(kind: u64, v: [i32]) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for x in v { for k in 0..size_of(kind).to_u32() { b.push(((x.to_u32() >> (k * 8)) & 255).to_u8()) } }
+    b
+}
+/// The file. `text` is the rest of its text.
+fn Maker.file(m: Maker, text: str) -> Vec<u8> { m.packed_file("{'asset':{'version':'2.0'},${text},'accessors':[${m.lists}],'bufferViews':[${m.views}],'buffers':[{'byteLength':${m.bytes.len()}}]}") }
+fn Maker.packed_file(m: Maker, text: str) -> Vec<u8> {
+    let t: Vec<u8> = []
+    t.push_str(text.replace("'", "\""))
+    while t.len() % 4 != 0 { t.push(32) }
+    let b = m.bytes.clone()
+    while b.len() % 4 != 0 { b.push(0) }
+    let to: Vec<u8> = []
+    for v in [0x46546C67u32, 2, (28 + t.len() + b.len()).to_u32(), t.len().to_u32(), 0x4E4F534A] { to.push_u32_le(v) }
+    for v in t { to.push(v) }
+    to.push_u32_le(b.len().to_u32())
+    to.push_u32_le(0x004E4942)
+    for v in b { to.push(v) }
+    to
+}
+fn small(m: Maker, text: str) -> Draft fails { Flaw } { read_draft(m.file(text), Reading {})? }
+/// A flat square in the xy plane: 4 corners.
+const SQUARE: [f32; 12] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0]
+/// The size of all triangles, seen from +z. A triangle that turns its back counts against it.
+fn seen_size(s: Shape3) -> f32 {
+    let to = 0.0f32
+    for i in 0..s.order.len() / 3 {
+        let (a, b, c) = (s.points[s.order[i * 3].to_u64()].at(), s.points[s.order[i * 3 + 1].to_u64()].at(), s.points[s.order[i * 3 + 2].to_u64()].at())
+        to += b.sub(a).cross(c.sub(a)).z * 0.5
+    }
+    to
+}
+
+test "strips, fans and lists without numbers" {
+    let m = Maker.new()
+    // Six corners from left to right, below and above in turn.
+    let _ = m.floats("VEC3", [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 2.0, 0.0, 0.0, 2.0, 1.0, 0.0])
+    // A fan around the first corner of a square, and the same as a strip with a jump in it.
+    let _ = m.floats("VEC3", SQUARE)
+    let _ = m.whole(5121, "SCALAR", [0, 1, 2, 3], "")
+    let _ = m.whole(5125, "SCALAR", [0, 1, 3, 2, 2, 2], "")
+    for (part, triangles, size) in [
+        ("{'attributes':{'POSITION':0},'mode':5}", 4u64, -2.0f32), ("{'attributes':{'POSITION':1},'indices':2,'mode':6}", 2, 1.0), ("{'attributes':{'POSITION':1},'indices':3,'mode':5}", 2, 1.0)
+        ("{'attributes':{'POSITION':1},'indices':2}", 1, 0.5)
+    ] {
+        let s = small(m, "'nodes':[{'mesh':0}],'meshes':[{'primitives':[${part}]}]")?.shape()
+        assert "${s.order.len() / 3} ${seen_size(s)}" == "${triangles} ${size}"
+        // Without directions in the file, each triangle has that of its front.
+        for v in s.points { assert v.nz == (if size < 0.0 { -1.0 } else { 1.0 }) }
+    }
+    // Points and lines have no triangles, and that is no mistake.
+    for mode in [0u32, 1, 2, 3] { assert small(m, "'nodes':[{'mesh':0}],'meshes':[{'primitives':[{'attributes':{'POSITION':0},'mode':${mode}}]}]")?.pieces.len() == 0 }
+}
+test "numbers of each kind" {
+    let m = Maker.new()
+    let _ = m.floats("VEC3", SQUARE)
+    let _ = m.whole(5122, "VEC3", [0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 2, 0], "")
+    let _ = m.whole(5122, "VEC3", [0, 0, 0, 32767, 0, 0, 32767, 32767, 0, 0, 32767, 0], ",'normalized':true")
+    let _ = m.whole(5120, "VEC3", [0, 0, 0, -127, 0, 0, -128, -127, 0, 0, -127, 0], ",'normalized':true")
+    let _ = m.whole(5121, "VEC3", [0, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 0], "")
+    let _ = m.whole(5123, "SCALAR", [0, 1, 2, 0, 2, 3], "")
+    let _ = m.whole(5120, "VEC3", [0, 0, 127, 0, 0, 64, 0, 0, 127, 0, 0, 0], ",'normalized':true")
+    for (list, size) in [(0u32, 1.0f32), (1, 4.0), (2, 1.0), (3, 1.0), (4, 65025.0)] {
+        let d = small(m, "'nodes':[{'mesh':0}],'meshes':[{'primitives':[{'attributes':{'POSITION':${list},'NORMAL':6},'indices':5}]}]")?
+        assert "${list}: ${seen_size(d.pieces[0].shape)}" == "${list}: ${size}"
+        // A direction of any length gets the length 1, and one without a length comes from the triangle.
+        for v in d.pieces[0].shape.points { assert near3(v.normal(), v3(0.0, 0.0, 1.0)) }
+    }
+    // Places on the image and colours, also in a group with the points: 12 bytes, 4 bytes, and 4 bytes.
+    let b: Vec<u8> = []
+    for i in 0..4u64 {
+        for k in 0..3u64 { b.push_u32_le(std.f32.to_bits(SQUARE[i * 3 + k])) }
+        for v in [if i % 2 == 1 { 0xFFFFu32 } else { 0 }, 0x8000] { b.push((v & 255).to_u8()); b.push((v >> 8).to_u8()) }
+        for v in [255u8, 0, 188, 128] { b.push(v) }
+    }
+    let view = m.view(b, ",'byteStride':20")
+    let (at, uv, color, open) = (m.list(view, 5126, "VEC3", 4, ""), m.list(view, 5123, "VEC2", 4, ",'normalized':true,'byteOffset':12"), m.list(view, 5121, "VEC4", 4, ",'normalized':true,'byteOffset':16"), m.list(view, 5121, "VEC3", 4, ",'normalized':true,'byteOffset':16"))
+    let d = small(m, "'nodes':[{'mesh':0}],'meshes':[{'primitives':[{'attributes':{'POSITION':${at},'TEXCOORD_0':${uv},'COLOR_0':${color}},'indices':5}]}]")?
+    let v = d.pieces[0].shape.points[1]
+    assert d.pieces[0].shape.points.len() == 4 && v.x == 1.0 && v.u == 1.0 && close(v.v, 0.50001)
+    // Colours are light in the file. A solid material does not let anybody see through it.
+    assert v.color == pack(Color { r: 1.0, g: 0.0, b: seen_light(188.0 / 255.0), a: 1.0 })
+    let d = small(m, "'nodes':[{'mesh':0}],'materials':[{'alphaMode':'BLEND','pbrMetallicRoughness':{'baseColorFactor':[1,1,1,0.5]}}],'meshes':[{'primitives':[{'material':0,'attributes':{'POSITION':${at},'COLOR_0':${color}},'indices':5}]}]")?
+    assert d.pieces[0].surface.cover is .Clear && d.pieces[0].shape.points[0].color >> 24 == 64
+    assert small(m, "'nodes':[{'mesh':0}],'meshes':[{'primitives':[{'attributes':{'POSITION':${at},'COLOR_0':${open}},'indices':5}]}]")?.pieces[0].shape.points[0].color == v.color
+    // The last thing of a view does not need all of its step, and one more thing is outside.
+    m.lists = m.lists.replace("'count':4,'normalized':true,'byteOffset':16", "'count':5,'normalized':true,'byteOffset':16")
+    assert why_not(m.file("'nodes':[{'mesh':0}],'meshes':[{'primitives':[{'attributes':{'POSITION':${at},'COLOR_0':${color}}}]}]")).contains("larger than its buffer view")
+}
+test "lists with only some numbers" {
+    let m = Maker.new()
+    let _ = m.floats("VEC3", SQUARE)
+    // Corner 2 goes to (3, 3, 0).
+    let (which, new) = (m.view([2], ""), m.view(whole_bytes(5125, [std.f32.to_bits(3.0).to_i32(), std.f32.to_bits(3.0).to_i32(), 0]), ""))
+    let some = "'sparse':{'count':1,'indices':{'bufferView':${which},'componentType':5121},'values':{'bufferView':${new}}}"
+    m.lists = "${m.lists},{'bufferView':0,'componentType':5126,'type':'VEC3','count':4,${some}},{'componentType':5126,'type':'VEC3','count':4,${some}}"
+    let text = "'nodes':[{'mesh':0}],'meshes':[{'primitives':[{'attributes':{'POSITION':1},'mode':6}]}]"
+    let s = small(m, text)?.shape()
+    assert seen_size(s) == 3.0 && near3(s.bounds().half, v3(1.5, 1.5, 0.0))
+    // Without a view, all other corners are at 0, and triangles without a size go away.
+    assert small(m, text.replace("'POSITION':1", "'POSITION':2"))?.shape().order.len() == 0
+    m.lists = m.lists.replace("'count':4,'sparse'", "'count':2,'sparse'")
+    assert why_not(m.file(text)).contains("only 2 are there")
+}
+test "parts that mirror, and scenes" {
+    let m = Maker.new()
+    let _ = m.floats("VEC3", SQUARE)
+    let _ = m.whole(5121, "SCALAR", [0, 1, 2, 0, 2, 3], "")
+    let _ = m.floats("VEC3", [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0])
+    let mesh = "'meshes':[{'primitives':[{'attributes':{'POSITION':0,'NORMAL':2},'indices':1}]}]"
+    // Seen in a mirror, the front stays the front.
+    for scale in ["[-1,1,1]", "[1,-2,1]", "[-1,-1,1]", "[2,2,2]"] {
+        let d = small(m, "'nodes':[{'mesh':0,'scale':${scale}}],${mesh}")?
+        assert seen_size(d.pieces[0].shape) > 0.9 && d.joints.len() == 1
+        for v in d.pieces[0].shape.points { assert near3(v.normal(), v3(0.0, 0.0, 1.0)) }
+        // The same when the part stays a part.
+        let d = read_draft(m.file("'nodes':[{'mesh':0,'scale':${scale}}],${mesh}"), Reading { parts: true })?
+        assert (seen_size(d.pieces[0].shape) < 0.0) == d.at_rest()[0].mirrors() && seen_size(d.shape()) != 0.0
+    }
+    let two = "'scenes':[{'name':'day','nodes':[0]},{'name':'night','nodes':[1]}],'nodes':[{'name':'sun','mesh':0},{'name':'moon','mesh':0,'translation':[5,0,0]}],${mesh}"
+    assert small(m, two)?.shape().bounds().middle.x == 0.5
+    assert small(m, "'scene':1,${two}")?.shape().bounds().middle.x == 5.5
+    assert read_draft(m.file(two), Reading { scene: "night", parts: true })?.names[0].eq("moon")
+    assert (try read_draft(m.file(two), Reading { scene: "rain" })) is .Err(_)
+    // Without a scene, everything is there. A hidden part is not, with all that it holds.
+    let free = "'nodes':[{'mesh':0},{'mesh':0,'translation':[5,0,0],'children':[2]},{'mesh':0,'translation':[5,0,0]}],${mesh}"
+    assert small(m, free)?.shape().bounds().half.x == 5.5
+    assert small(m, free.replace("'children'", "'extensions':{'KHR_node_visibility':{'visible':false}},'children'"))?.shape().bounds().half.x == 0.5
+    // Many copies of a mesh at one node.
+    let _ = m.floats("VEC3", [0.0, 0.0, 0.0, 0.0, 9.0, 0.0])
+    assert near3(small(m, "'nodes':[{'mesh':0,'extensions':{'EXT_mesh_gpu_instancing':{'attributes':{'TRANSLATION':3}}}}],${mesh}")?.shape().bounds().half, v3(0.5, 5.0, 0.0))
+}
+test "more than four bones pull" {
+    let m = Maker.new()
+    let _ = m.floats("VEC3", [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+    let _ = m.whole(5121, "VEC4", [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3], "")
+    let _ = m.whole(5123, "VEC4", [4, 5, 0, 0, 4, 5, 0, 0, 4, 5, 0, 0], "")
+    // The numbers of the bones that do not pull can be anything.
+    let _ = m.floats("VEC4", [0.05, 0.3, 0.1, 0.02, 0.05, 0.3, 0.1, 0.02, 1.0, 0.0, 0.0, 0.0])
+    let _ = m.floats("VEC4", [0.33, 0.2, 0.0, 0.0, 0.33, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    let text = "'nodes':[{'mesh':0,'skin':0},{},{},{},{},{},{},{}],'skins':[{'joints':[1,2,3,4,5,6,7]}],'meshes':[{'primitives':[{'attributes':{'POSITION':0,'JOINTS_0':1,'WEIGHTS_0':3,'JOINTS_1':2,'WEIGHTS_1':4}}]}]"
+    let d = small(m, text)?
+    // Bones 1, 2, 4 and 5 are the strongest, and bone 0 pulls alone at the last corner. Nobody needs the others.
+    assert d.bones.len() == 5 && d.pieces[0].pulls.len() == 3
+    let p = d.pieces[0].pulls[0]
+    let sum: u32 = 0
+    for k in 0..4u32 {
+        let w = (p.pull >> (k * 8)) & 255
+        sum += w
+        let bone = d.bones[((p.bones >> (k * 8)) & 255).to_u64()].joint
+        let share = if bone == 2 { 0.3f32 } else if bone == 3 { 0.1 } else if bone == 5 { 0.33 } else if bone == 6 { 0.2 } else { 9.0 }
+        assert std.f32.abs(w.to_f32() - share / 0.93 * 255.0) < 3.5
+    }
+    assert sum == 255 && d.pieces[0].pulls[2].pull == 255
+    assert why_not(m.file(text.replace("[1,2,3,4,5,6,7]", "[1,2,3,4,5]"))).contains("only 5 are there")
+}
+/// The model of a draft without the graphics card.
+fn on_paper(move d: Draft) -> Model {
+    let rest = d.at_rest()
+    let Draft { joints, names, bones, skins, motions, times, values, keys, much, .. } = move d
+    Model { joints, names, bones, skins, parts: [], whole: [], motions, times, values, keys, much, faces: [], images: [], rest, thick: 0.0, box: Box3 {}, count: 0 }
+}
+test "clips with steps, curves, sizes and faces" {
+    let m = Maker.new()
+    let _ = m.floats("VEC3", SQUARE)
+    let time = m.floats("SCALAR", [1.0, 2.0, 4.0])
+    let steps = m.floats("VEC3", [1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 3.0, 0.0, 0.0])
+    // A curve: how it comes in, the value, how it goes out. It starts flat, goes through the second moment with 1 for each second, and ends flat.
+    let curve = m.floats("VEC3", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0])
+    let size = m.floats("VEC3", [1.0, 1.0, 1.0, 3.0, 1.0, 1.0, 5.0, 1.0, 1.0])
+    let turn = m.whole(5122, "VEC4", [0, 0, 0, 32767, 0, 0, 23170, 23170, 0, 0, 23170, 23170], ",'normalized':true")
+    let still = m.floats("VEC3", [7.0, 0.0, 0.0, 7.0, 0.0, 0.0, 7.0, 0.0, 0.0])
+    let (up, face) = (m.floats("VEC3", [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), m.floats("SCALAR", [0.0, 1.0, 1.0, 0.0, 0.0, 0.5]))
+    let clip = "'animations':[{'channels':[
+{'sampler':0,'target':{'node':0,'path':'translation'}},{'sampler':1,'target':{'node':1,'path':'translation'}},{'sampler':2,'target':{'node':2,'path':'scale'}},{'sampler':3,'target':{'node':3,'path':'rotation'}},{'sampler':4,'target':{'node':4,'path':'translation'}},{'sampler':5,'target':{'node':5,'path':'weights'}},{'sampler':0,'target':{'path':'pointer'}},{'sampler':0,'target':{'node':5,'path':'translation'}}],
+'samplers':[{'input':${time},'output':${steps},'interpolation':'STEP'},{'input':${time},'output':${curve},'interpolation':'CUBICSPLINE'},{'input':${time},'output':${size}},{'input':${time},'output':${turn}},{'input':${time},'output':${still}},{'input':${time},'output':${face}}]}]"
+    let text = "'nodes':[{'name':'a'},{'name':'b'},{'name':'c'},{'name':'d'},{'name':'e'},{'name':'f','mesh':0}],'meshes':[{'weights':[0.25,0],'extras':{'targetNames':['smile','wink']},'primitives':[{'attributes':{'POSITION':0},'mode':6,'targets':[{'POSITION':${up}},{'POSITION':${up}}]}]}],${clip}"
+    let d = small(m, text)?
+    // The still track has one moment.
+    assert d.motions.len() == 1 && d.motions[0].length == 3.0 && d.motions[0].tracks.len() == 6 && d.motions[0].tracks[4].n == 1 && d.keys.len() == 2
+    let m = on_paper(move d)
+    let c = Clip { at: 0, length: m.motions[0].length }
+    let s = m.stance()
+    assert m.shape("smile") == .Some(0) && m.shape("wink") == .Some(1) && m.shape("nod") is .None && s.keys[0] == 0.25 && s.keys[1] == 0.0
+    // The clip starts at 1 in the file, and b2d counts from there.
+    s.play(m, c, 0.99, 1.0)
+    assert s.limbs[0].at.x == 1.0 && close(s.limbs[1].at.y, 0.9899) && close(s.limbs[2].size.x, 2.98) && s.limbs[4].at.x == 7.0
+    s.play(m, c, 2.0, 1.0)
+    // Half way from 2 to 4: the middle, and an eighth of 2 seconds with the speed 1.
+    assert s.limbs[0].at.x == 2.0 && close(s.limbs[1].at.y, 2.25) && close(s.limbs[2].size.x, 4.0)
+    assert close(s.limbs[3].turn.z, std.f32.sqrt(0.5)) && close(s.keys[0], 0.5) && close(s.keys[1], 0.25)
+    s.play(m, c, 3.0, 1.0)
+    assert s.limbs[0].at.x == 3.0 && s.limbs[1].at.y == 3.0 && s.keys[1] == 0.5
+    // Half of the weight, from the stance at rest.
+    s.rest(m)
+    s.play(m, c, 0.0, 0.5)
+    assert close(s.keys[0], 0.125) && close(s.keys[1], 0.5) && s.limbs[0].at.x == 0.5
+    s.shape(m, 1, 0.75)
+    assert s.keys[1] == 0.75 && close(s.keys[0], 0.125)
+}
+test "shape keys" {
+    let m = Maker.new()
+    let _ = m.floats("VEC3", SQUARE)
+    let _ = m.floats("VEC3", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    let _ = m.floats("VEC3", [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0])
+    let _ = m.floats("VEC3", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0])
+    let text = "'nodes':[{'mesh':0,'weights':[0.5]}],'meshes':[{'primitives':[{'attributes':{'POSITION':0,'NORMAL':2},'mode':6,'targets':[{'POSITION':1,'NORMAL':3}]}]}]"
+    let d = small(m, text)?
+    // Only the corner that moves costs memory. Its number is right also after the triangles have a new order.
+    let p = d.pieces[0]
+    assert d.keys.len() == 1 && d.keys[0].name.eq("0") && p.moves.len() == 1 && p.keys[0].n == 1
+    assert near3(p.shape.points[p.moves[0].corner.to_u64()].at(), v3(1.0, 1.0, 0.0))
+    // The file says how far the key is at rest, and `load_shape` and the box know it.
+    assert d.shape().bounds().half.x == 1.0 && close(d.bounds(d.at_rest()).half.x, 1.0)
+    let far = bent_shape(p.shape, p.keys, p.moves, [1.0])
+    let v = far.points[p.moves[0].corner.to_u64()]
+    assert v.x == 3.0 && near3(v.normal(), v3(1.0, 0.0, 0.0))
+    assert why_not(m.file(text.replace("'POSITION':1", "'POSITION':9"))).contains("no accessor 9")
+}
+/// A square with this material.
+fn square_with(m: Maker, material: str) -> Piece3 fails { Flaw } {
+    let d = small(m, "'nodes':[{'mesh':0}],'meshes':[{'primitives':[{'attributes':{'POSITION':0},'mode':6,'material':0}]}],'materials':[{${material}}]")?
+    std.mem.replace(mut d.pieces[0], Piece3 { shape: Shape3 {}, pulls: [], joint: 0, skin: 0, surface: Surface3 {}, keys: [], moves: [] })
+}
+test "the text of a file" {
+    let m = Maker.new()
+    let _ = m.floats("VEC3", SQUARE)
+    let text = "'nodes':[{'mesh':0,'translation':[1,2,3],'x':{'y':[1,{}]}}],'meshes':[{'name':null,'extras':'nothing','primitives':[{'attributes':{'POSITION':0},'mode':6}]}]"
+    assert small(m, text)?.shape().bounds().middle.y == 2.5
+    // Some programs write whole numbers with a point.
+    assert small(m, text.replace("'mode':6", "'mode':6.0"))?.shape().order.len() == 6
+    for (from, to, why) in [
+        ("[1,2,3]", "[1,'2',3]", "translation needs numbers"), ("[1,2,3]", "[1,2]", "a place needs 3 numbers"), ("[1,2,3]", "5", "translation needs a list"), ("[1,2,3]", "[1,2,3,4,5,6,7,8,9,1,2,3,4,5,6,7,8]", "translation needs a list of no more than 16 numbers")
+        ("[1,2,3]", "[1,2,1e39]", "without an end"), ("[1,2,3]", "[1,2,3", "its text is broken"), ("'mode':6", "'mode':-6", "mode needs a whole number"), ("'mode':6", "'mode':6.5", "mode needs a whole number"), ("'mesh':0", "'mesh':true", "mesh needs a whole number")
+        ("{'POSITION':0}", "[]", "attributes needs an object"), ("'attributes':{'POSITION':0},", "", "attributes needs a value"), ("'meshes':[", "'meshes':[1,", "meshes needs objects"), ("'meshes':[", "'meshes':{'a':[", "its text is broken"), ("'nodes':[", "'scenes':3,'nodes':[", "scenes needs a list")
+    ] {
+        let is = why_not(m.file(text.replace(from, to)))
+        assert (if is.contains(why) { "" } else { "${to}: ${is}" }) == ""
+    }
+    // Lists inside of lists without an end stop at a depth.
+    assert why_not(m.file("${text},'deep':${"[".repeat(100000)}")).contains("its text is broken")
+}
+test "materials" {
+    let m = Maker.new()
+    let _ = m.floats("VEC3", SQUARE)
+    // An open thing needs both sides. A closed one does not, whatever its material says.
+    assert square_with(m, "'doubleSided':true")?.surface.both_sides && !square_with(m, "'doubleSided':false")?.surface.both_sides
+    let p = square_with(m, "'pbrMetallicRoughness':{'baseColorFactor':[0.5,0,1,0.25]}")?
+    assert p.surface.cover is .Solid && p.shape.points[0].color == pack(Color { r: seen_light(0.5), g: 0.0, b: 1.0, a: 1.0 })
+    let p = square_with(m, "'alphaMode':'BLEND','pbrMetallicRoughness':{'baseColorFactor':[1,1,1,0.25]}")?
+    assert p.surface.cover is .Clear && p.shape.points[0].color >> 24 == 64
+    // Many programs write BLEND for everything.
+    assert square_with(m, "'alphaMode':'BLEND'")?.surface.cover is .Solid && square_with(m, "'alphaMode':'MASK'")?.surface.cover is .Solid
+    let p = square_with(m, "'emissiveFactor':[1,0.5,0],'extensions':{'KHR_materials_emissive_strength':{'emissiveStrength':4}}")?
+    assert p.surface.glow == 1.0 && p.shape.points[0].color == pack(Color { r: 1.0, g: 1.0, b: 0.0, a: 1.0 })
+    let p = square_with(m, "'pbrMetallicRoughness':{'baseColorFactor':[1,0,0,1]},'extensions':{'KHR_materials_unlit':{}}")?
+    assert p.surface.glow == 1.0 && p.shape.points[0].color == hex(0xFF0000).bits()
+    let p = square_with(m, "'extensions':{'KHR_materials_transmission':{'transmissionFactor':1},'KHR_materials_volume':{'thicknessFactor':1,'attenuationColor':[0,1,0]}}")?
+    assert p.surface.cover is .Clear && p.shape.points[0].color & 0xFFFFFF == 0x00FF00
+    let p = square_with(m, "'extensions':{'KHR_materials_pbrSpecularGlossiness':{'diffuseFactor':[0,0,1,1]}}")?
+    assert p.shape.points[0].color == hex(0x0000FF).bits()
+    // What only light with metal knows stays out, so that materials that differ only there are one draw. A look that is `fine` gets it.
+    let two = "'nodes':[{'mesh':0}],'meshes':[{'primitives':[{'attributes':{'POSITION':0},'mode':6,'material':0},{'attributes':{'POSITION':0},'mode':6,'material':1}]}],'materials':[{'pbrMetallicRoughness':{'metallicFactor':0.5,'roughnessFactor':0.25}},{'emissiveFactor':[0,0,0]}]"
+    assert small(m, two)?.pieces.len() == 1
+    let d = read_draft(m.file(two), Reading { look: Look { fine: true } })?
+    let strong = read_draft(m.file(two.replace("'emissiveFactor':[0,0,0]", "'emissiveFactor':[1,1,1],'extensions':{'KHR_materials_emissive_strength':{'emissiveStrength':9}}")), Reading { look: Look { fine: true } })?
+    assert strong.pieces[1].surface.glow == 3.0
+    assert d.pieces.len() == 2 && d.pieces[0].surface.metal == 0.5 && d.pieces[0].surface.rough == 0.25 && d.pieces[1].surface.metal == 1.0
+}
+/// A PNG with 2 pixels: red, and green that half lets the light through.
+const TWO_PIXELS: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAD0lEQVR4nGP4z8DwHwgbABB5A359Y87XAAAAAElFTkSuQmCC"
+test "images in the text, and where they go" {
+    let m = Maker.new()
+    let _ = m.floats("VEC3", SQUARE)
+    let _ = m.floats("VEC2", [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0])
+    let _ = m.floats("VEC2", [5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0])
+    let base = "'nodes':[{'mesh':0}],'meshes':[{'primitives':[{'attributes':{'POSITION':0,'TEXCOORD_0':1,'TEXCOORD_1':2},'mode':6,'material':0}]}],'images':[{'uri':'${TWO_PIXELS}'}],'samplers':[{'magFilter':9728,'wrapS':33071,'wrapT':33648}],'textures':[{'source':0,'sampler':0}]"
+    let slot = "'pbrMetallicRoughness':{'baseColorTexture':{'index':0"
+    let d = small(m, "${base},'materials':[{${slot}}}}]")?
+    assert d.raws.len() == 1 && d.raws[0].p.w == 2 && !d.raws[0].full && d.pictures.len() == 1 && d.pieces[0].surface.image == 0 && d.pieces[0].surface.cover is .Solid
+    let p = d.pictures[0]
+    assert p.how.sharp && !p.how.repeat && p.across == 0x812F && p.down == 0x8370 && p.full
+    // A solid material does not let anybody see through its image.
+    assert d.pixels(0).bytes[7] == 255
+    // The other list of places, and then a move: half as wide, a quarter of a turn, and 0.25 to the right.
+    assert small(m, "${base},'materials':[{${slot},'texCoord':1}}}]")?.pieces[0].shape.points[0].u == 5.0
+    let d = small(m, "${base},'materials':[{${slot},'extensions':{'KHR_texture_transform':{'offset':[0.25,0],'rotation':1.5707963,'scale':[0.5,1]}}}}}]")?
+    let found = false
+    for v in d.pieces[0].shape.points { if v.x == 1.0 && v.y == 0.0 { found = true; assert close(v.u, 0.25) && close(v.v, -0.5) } }
+    assert found
+    // Holes start at the number of the file, and the shaders cut at 0.5.
+    let d = small(m, "${base},'materials':[{'alphaMode':'MASK','alphaCutoff':0.25,${slot}}}}]")?
+    assert d.pieces[0].surface.cover is .Holes && d.pictures[0].alpha == 2.0 && d.pixels(0).bytes[7] > 250
+    // Light on an image is a part of its colours. With a look that is `fine`, the images stay apart.
+    let lit = "${base},'materials':[{'emissiveFactor':[0,0,1],'emissiveTexture':{'index':0},'normalTexture':{'index':0,'scale':2},'occlusionTexture':{'index':0,'strength':0.5},'pbrMetallicRoughness':{'metallicRoughnessTexture':{'index':0},'baseColorTexture':{'index':0}}}]"
+    assert small(m, lit)?.pictures.len() == 1
+    let d = read_draft(m.file(lit), Reading { look: Look { fine: true } })?
+    let s = d.pieces[0].surface
+    assert s.image != NO_PART && s.glow_image != NO_PART && s.dents_image != NO_PART && s.shade_image != NO_PART && s.rough_image == s.shade_image && s.shade == 0.5 && d.pictures.len() == 3
+    // Bumps that are twice as strong, and only the blue of the light. The shader makes light 1.5 times as bright.
+    let all: Vec<Vec<u8>> = []
+    for i in 0..d.pictures.len() { all.push(d.pixels(i).bytes.clone()) }
+    let (bumps, light) = (all[s.dents_image.to_u64()].clone(), all[s.glow_image.to_u64()].clone())
+    assert bumps[0] == 255 && bumps[1] == 0 && bumps[2] == 0 && light[0] == 0 && light[1] == 0 && light[2] == 0
+    // Broken images say so.
+    for (from, to, why) in [("iVBOR", "iVBOQ", "is broken"), ("base64,", "text,", "the data in its text"), ("'uri':'data", "'uri':'/data", "not a file next to it"), ("'source':0", "'source':4", "no image 4"), ("'index':0", "'index':3", "no texture 3"), ("'sampler':0", "'sampler':3", "no sampler 3"), ("'source':0,", "", "PNG, JPEG or WebP")] {
+        let is = why_not(m.file("${base},'materials':[{${slot}}}}]".replace(from, to)))
+        assert (if is.contains(why) { "" } else { "${to}: ${is}" }) == ""
+    }
+}
+test "places with a name" {
+    let m = Maker.new()
+    let _ = m.floats("VEC3", SQUARE)
+    // A level: a house, and empty nodes that only say where something goes. One is inside of another.
+    let text = "'nodes':[{'name':'house','mesh':0},{'name':'gate','translation':[10,0,0],'rotation':[0,0.70710678,0,0.70710678],'children':[2]},{'name':'chest 1','translation':[0,1,2]}],'meshes':[{'primitives':[{'attributes':{'POSITION':0},'mode':6}]}]"
+    let d = read_draft(m.file(text), Reading { parts: true })?
+    assert d.whole.len() == 1 || d.pieces.len() == 1
+    let level = on_paper(move d)
+    let s = level.stance()
+    assert level.bones().len() == 3
+    let .Some(chest) = level.bone("chest 1") else { return assert false }
+    // The gate turns by a quarter, so 2 to the front of it is 2 along x.
+    let p = s.grip(level, chest, Place3 {})
+    assert near3(s.bone_at(level, chest), v3(12.0, 1.0, 0.0)) && near3(p.at, v3(12.0, 1.0, 0.0)) && near3(p.turn.apply(v3(0.0, 0.0, 1.0)), v3(1.0, 0.0, 0.0))
+    // Without `parts`, a still file has no names.
+    assert on_paper(small(m, text)?).bone("chest 1") is .None
+    // A file with only places.
+    assert on_paper(read_draft(m.file("'nodes':[{'name':'start','translation':[1,2,3]}]"), Reading { parts: true })?).bone("start") == .Some(0)
+}
+test "parts that move become one mesh" {
+    let m = Maker.new()
+    let _ = m.floats("VEC3", SQUARE)
+    let _ = m.floats("SCALAR", [0.0, 1.0])
+    let _ = m.floats("VEC3", [0.0, 0.0, 0.0, 0.0, 5.0, 0.0])
+    let text = "'nodes':[{'name':'body','children':[1,2]},{'name':'left','mesh':0,'translation':[-3,0,0]},{'name':'right','mesh':0,'translation':[3,0,0]}],'meshes':[{'primitives':[{'attributes':{'POSITION':0},'mode':6}]}]"
+    let clip = ",'animations':[{'name':'hop','channels':[{'sampler':0,'target':{'node':2,'path':'translation'}}],'samplers':[{'input':1,'output':2}]}]"
+    // Without a clip, it is one still thing.
+    let d = small(m, text)?
+    assert d.joints.len() == 1 && d.pieces.len() == 1 && d.whole.len() == 0 && d.bones.len() == 0 && d.shape().bounds().half.x == 3.5
+    // With parts or a clip, it is one mesh with a bone for each part, and one still mesh for `model`.
+    for d in [read_draft(m.file(text), Reading { parts: true })?, small(m, "${text}${clip}")?] {
+        assert d.joints.len() == 3 && d.names[2].eq("right") && d.pieces.len() == 1 && d.pieces[0].skin == 0 && d.bones.len() == 2 && d.bones[1].joint == 2 && d.whole.len() == 1 && d.whole[0].skin == NO_PART && d.shape().bounds().half.x == 3.5
+    }
+    let d = read_draft(m.file("${text}${clip}"), Reading { still: true })?
+    assert d.joints.len() == 1 && d.motions.len() == 0 && d.pieces.len() == 1 && d.pieces[0].skin == NO_PART && d.shape().bounds().half.x == 3.5
+    // A file with only clips, for a model with the same names. The bones have another order there.
+    let m2 = Maker.new()
+    let _ = m2.floats("SCALAR", [0.0, 1.0])
+    let _ = m2.floats("VEC3", [0.0, 0.0, 0.0, 0.0, 5.0, 0.0])
+    let clips = on_paper(small(m2, "'nodes':[{'name':'right'},{'name':'tail'},{'name':'left'}],'animations':[{'name':'hop','channels':[{'sampler':0,'target':{'node':0,'path':'translation'}},{'sampler':0,'target':{'node':1,'path':'translation'}}],'samplers':[{'input':0,'output':1}]}]")?)
+    let me = on_paper(read_draft(m.file(text), Reading { parts: true })?)
+    assert me.clip("hop") is .None && me.learn(clips) == 1
+    let .Some(hop) = me.clip("hop") else { return }
+    let s = me.stance()
+    s.play(me, hop, 0.5, 1.0)
+    assert near3(s.bone_at(me, 2), v3(0.0, 2.5, 0.0)) && near3(s.bone_at(me, 1), v3(-3.0, 0.0, 0.0))
+}
