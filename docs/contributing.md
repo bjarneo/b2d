@@ -34,8 +34,11 @@ sh tests/run.sh
 | `src/shape3.blood`, `ground.blood`, `coat.blood` | Shapes, ground from heights, and textures |
 | `src/many.blood`, `trail.blood`, `weather.blood`, `shadow.blood` | Copies, trails, sky and snow, shadows |
 | `src/glb.blood`, `src/model.blood` | The reader for `.glb` files, and figures with bones |
+| `src/net.blood` | The network: the search, joining, players, the way of each message, and the next host |
+| `src/link.blood` | One connection: safe and quick messages, what got lost, and how much goes at once |
+| `src/message.blood`, `glide.blood` | Numbers and text as bytes, and smooth places from states that arrive |
 | `src/host.blood` | The system functions that b2d calls |
-| `native/` | C code: the only place that touches raw memory. `android.c` has what only a phone needs. `many.c` has the loops over thousands of things, with a version for AVX2 |
+| `native/` | C code: the only place that touches raw memory. `android.c` has what only a phone needs. `net.c` has the socket and the bad network for tests. `many.c` has the loops over thousands of things, with a version for AVX2 |
 | `tools/android.py` | Makes an Android app of a game |
 | `vendor/box2d/` | Box2D 3.2, with two small changes |
 | `site/` | The [web page](https://bjarneo.github.io/b2d/). Its films are in a release, not in Git |
@@ -60,6 +63,19 @@ Meshes lie in shared buffers (`Shelf`), so different meshes can be in one call. 
 The first `begin_3d` makes the buffers and the programs. A 2D game never has them.
 
 To find wrong calls of OpenGL, start a program with `B2D_CHECK=1`. The driver then reports each mistake, and the game is slower.
+
+## How the network works
+
+1. `native/net.c` has one UDP socket for each `Net`. It takes and gives many packets with one call of the system, and it never waits. The kernel writes down when each packet came, so the ping and the shared clock do not depend on the frames. That is why there is no thread.
+2. Blood reads what is in the packets, because it checks each place in the bytes. `Message` never reads outside its data.
+3. **Search.** A question goes to all devices, and also to each address nearby, one by one. A question is always longer than its answer. So nobody can use a host to send much to somebody else.
+4. **Joining** takes four packets: a question, a number that proves the address, the same number again, and the welcome with a key. The host keeps nothing before the third one.
+5. **Each packet** has a seal: 4 bytes of SipHash with that key. A packet with a wrong seal is thrown away.
+6. **Safe messages** are one row of bytes in pieces of 1,100. The other side says which pieces it has. A piece is lost when one that left later is there. How many are on the way follows from how many arrive in a second, and not from the losses, because Wi-Fi loses packets at any speed.
+7. **Limits.** What waits for one player, what came and nobody read, and what guests send through the host: each has its limit. A guest who sends too much has to wait. One who confirms nothing is lost after `Lan.patience`.
+8. **The next host.** The host gives all guests a secret and their addresses. When it goes, each of them finds the same next host and makes the same keys, without a word.
+
+`tests/net/several.sh` plays with a program for each player, and `tests/net/walls.sh` with computers that are not there: with firewalls, with a switch that stops questions to all, and with two network cards. Measure with `B2D_NET=here blood run bench.net.main --release`.
 
 ## Rules
 

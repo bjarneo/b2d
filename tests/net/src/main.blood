@@ -338,8 +338,7 @@ fn search() needs { b2d.Host } fails { b2d.Error } {
     assert b.seen[2].refused == .Some(b2d.Why.NoAnswer)
 }
 fn Band.join_first(mut b: Band, i: u64, g: u64) needs { b2d.Host } {
-    let address = b.nets[i].games()[g].address.clone()
-    assert b.nets[i].join_at(address)
+    assert b.nets[i].join(g) && !b.nets[i].join(64)
 }
 
 /// Kicks, silence, coming late and coming back.
@@ -358,6 +357,10 @@ fn come_and_go() needs { b2d.Host } fails { b2d.Error } {
     b.nets[1].set_name("New \u{7}name")
     b.play(0.2)
     assert b.nets[2].name(kicked).eq("New name") && b.nets[0].name(kicked).eq("New name")
+    // All programs stand still for longer than their patience, as when the computer sleeps. Nobody is lost.
+    rest(2600)
+    b.play(0.5)
+    for i in 0..4u64 { assert b.nets[i].count() == 4 && b.nets[i].in_game() }
     // One gets silent: after two seconds it is lost, for both sides.
     let silent = b.nets[2].me()
     b.nets[2].pretend(b2d.BadNet { loss: 1.0 })
@@ -538,7 +541,7 @@ fn player(hosts: bool) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error, std.
     let end = begun + 40.0
     while b2d.Wire.now() < end {
         n.update()
-        if n.status() == .Alone && !hosts && n.games().len() > 0 { let game = n.games()[0].address.clone(); assert n.join_at(game) }
+        if n.status() == .Alone && !hosts && n.games().len() > 0 { assert n.join(0) }
         while n.next(mut m) is .Some(news) {
             match news {
                 .Joined { who } => { next[who.to_u64()] = 0 }
@@ -590,8 +593,7 @@ fn meet(hosts: bool) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error, std.sy
         n.update()
         if n.status() == .Alone && !hosts && n.games().len() > 0 {
             found = b2d.Wire.now() - begun
-            let game = n.games()[0].address.clone()
-            assert n.join_at(game)
+            assert n.join(0)
         }
         while n.next(mut m) is .Some(news) {
             match news {

@@ -18,7 +18,7 @@ pub struct Lan {
     name: str = "Player"
     /// So many seconds without a word from somebody, and the connection is lost.
     patience: f32 = 8.0
-    /// The most bytes in one safe message.
+    /// The most bytes in one safe message, at most 256 MB. When more than four of these wait for one player, that player is too slow, and lost.
     biggest: u64 = 4194304
     /// The first of the 8 ports that games use. The first program on a device takes this one.
     port: u32 = 28700
@@ -202,6 +202,8 @@ pub linear struct Net {
     priv cards_next: f64
     priv found: Vec<Found>
     priv near_next: f64
+    /// The address of this computer, as text.
+    priv here: str
     /// How many strangers get an answer now.
     priv answers_left: f64
     priv goodbyes: Vec<Goodbye>
@@ -212,7 +214,6 @@ pub linear struct Net {
     priv knocked: [f64; 64]
     priv awake: bool
     priv second_at: f64
-    priv was: Traffic
     priv traffic: Traffic
 }
 
@@ -252,19 +253,22 @@ const QUIET: Traffic = Traffic { bytes_in: 0, bytes_out: 0, packets_in: 0, packe
 pub fn Net.open(move set: Lan) -> Net needs { Host } fails { Error } {
     set.name = clean(set.name, 32)
     set.patience = std.f32.clamp(if std.f32.is_nan(set.patience) { 8.0 } else { set.patience }, 0.5, 3600.0)
+    set.biggest = std.num.clamp(set.biggest, 1024, 1 << 28)
     let port: u32 = 0
     let why: i32 = 0
     let wire = Wire.open(set.port, PORTS, mut port, mut why)
     if wire == 0 { fail .NoNetwork { number: why } }
     let tag = Wire.seal(1, 2, std.bytes.of_str(set.game))
     let now = Wire.now()
-    Net {
+    let n = Net {
         wire, port, set: move set, tag, party: Party {}, status: .Alone, me: 0, host: 0, id: 0, secret: Wire.random(), secret_too: Wire.random(), links: [], folk: [], going: NO_TRY
         now, time: 0.0, beat: 0.016, shift: -now, shift_to: -now, took: [9.0; 16], says: [0.0; 16], answers: 0, box: Inbox { most: set.biggest * 2 + (1 << 20), ..Inbox.new() }, out: Outbox.new(), bytes: Vec.zeroed_u8(64 * 1280)
         list: Vec.filled<RawSlip>(64, RawSlip { ip: 0, port: 0, at: 0, len: 0, when: 0.0 }), m: Message.new(), sent: 0.0
         finding: false, find_nonce: 0, find_at: 0.0, find_next: 0.0, knock_at: 0, knock_next: 0.0, cards: [], cards_next: 0.0, found: [], near_next: 0.0, answers_left: 0.0
-        goodbyes: [], will: 0, heir_until: 0.0, alone_until: 0.0, knocked: [0.0; 64], awake: false, second_at: now, was: QUIET, traffic: QUIET
+        goodbyes: [], will: 0, heir_until: 0.0, alone_until: 0.0, knocked: [0.0; 64], awake: false, second_at: now, traffic: QUIET, here: ""
     }
+    n.look_here()
+    move n
 }
 /// Leave the network. The others know it at once.
 pub fn Net.close(move n: Net) needs { Host } {
@@ -346,8 +350,14 @@ pub fn Net.stop_finding(mut n: Net) { n.finding = false }
 /// The games on the network, the first one that answered first.
 pub fn Net.games(n: Net) -> [Found] { n.found }
 
-/// Ask a game from the list to let you in. `News.Ready` or `News.Refused` tells what came of it.
-pub fn Net.join(mut n: Net, game: Found) needs { Host } { n.go_to(game.ip, game.port, 1) }
+/// Ask a game from the list to let you in: 0 is the first of `games`. `News.Ready` or `News.Refused` tells what came of it.
+/// It gives `false` if there is no such game.
+pub fn Net.join(mut n: Net, i: u64) -> bool needs { Host } {
+    if i >= n.found.len() { return false }
+    let (ip, port) = (n.found[i].ip, n.found[i].port)
+    n.go_to(ip, port, 1)
+    true
+}
 /// Ask the game at an address to let you in, such as `192.168.1.20` or `192.168.1.20:28700`. It gives `false` if this is no address.
 pub fn Net.join_at(mut n: Net, address: str) -> bool needs { Host } {
     if read_address(address) is .Some((ip, port)) {
@@ -396,8 +406,10 @@ fn read_address(text: str) -> Option<(u32, u32)> {
 }
 fn show_address(ip: u32) -> str { "${ip >> 24}.${(ip >> 16) & 255}.${(ip >> 8) & 255}.${ip & 255}" }
 
-/// The address of this computer on the network, to tell to others: they can give it to `join_at`. It is empty without a network.
-pub fn Net.address(n: Net) -> str needs { Host } {
+/// The address of this computer on the network, to tell to others: they can give it to `join_at`. It is empty without a network,
+/// and the host looks again every two seconds.
+pub fn Net.address(n: Net) -> str { n.here.clone() }
+fn Net.look_here(mut n: Net) needs { Host } {
     let cards = Vec.filled<RawCard>(16, RawCard { ip: 0, mask: 0, all: 0, here: 0 })
     let many = Wire.cards(n.wire, mut cards)
     let best: u32 = 0
@@ -407,8 +419,7 @@ pub fn Net.address(n: Net) -> str needs { Host } {
         // 192.168 is what most homes have. The nets of virtual machines mostly begin with 172.
         if best == 0 || (c.ip >> 16 == 0xC0A8 && best >> 16 != 0xC0A8) { best = c.ip }
     }
-    if best == 0 { return "" }
-    if n.port == n.set.port { show_address(best) } else { "${show_address(best)}:${n.port}" }
+    n.here = if best == 0 { "" } else if n.port == n.set.port { show_address(best) } else { "${show_address(best)}:${n.port}" }
 }
 
 /// Leave the game, or end it if you are the host. The others know it at once.
@@ -626,6 +637,18 @@ fn Net.set_clock(mut n: Net) needs { Host } {
     let now = Wire.now()
     let step = std.f64.clamp(now - n.now, 0.0, 1.0) * 0.05
     n.beat += (std.f64.clamp(now - n.now, 0.0, 0.1) - n.beat) * 0.1
+    // This program stood still, for example to load a level or because the computer slept. That time is no silence of the others:
+    // perhaps they stood still too. If they gave up, their goodbye is here.
+    if now - n.now > 0.5 {
+        let still = now - n.now
+        for i in 0..n.links.len() {
+            n.links[i].heard = std.f64.min(n.links[i].heard + still, now)
+            n.links[i].moved_at = std.f64.min(n.links[i].moved_at + still, now)
+        }
+        if n.heir_until > 0.0 { n.heir_until += still }
+        if n.alone_until > 0.0 { n.alone_until += still }
+        n.going.began += still
+    }
     n.now = now
     let off = n.shift_to - n.shift
     if std.f64.abs(off) > 0.25 { n.shift = n.shift_to } else { n.shift += std.f64.clamp(off, -step, step) }
@@ -872,9 +895,10 @@ fn Net.tick(mut n: Net) needs { Host } {
     }
     if n.status == .Joining { n.ask_again() }
     if n.finding { n.seek() }
-    if n.status == .Host && n.party.open && now > n.near_next {
+    if n.status == .Host && now > n.near_next {
         n.near_next = now + 2.0
-        n.call_near()
+        n.look_here()
+        if n.party.open { n.call_near() }
     }
     n.answers_left = std.f64.min(n.answers_left + 8.0, 64.0)
     let i: u64 = 0

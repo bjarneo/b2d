@@ -199,7 +199,7 @@ int b2d_shake(float strength, unsigned ms) {
 }
 
 /* Wi-Fi of a phone sleeps between packets, and it throws away what goes to all devices. While a game uses the network,
-   these two locks stop that. Without the permission of `tools/android.py --lan` this does nothing. */
+   these two locks stop that. `tools/android.py` gives a game with a network the permissions for them. */
 void b2d_net_awake(int on) {
 #ifdef __ANDROID__
 	static jobject locks[2];
@@ -231,7 +231,7 @@ void b2d_net_awake(int on) {
 		if (m) (*j)->CallVoidMethod(j, locks[i], m);
 		if ((*j)->ExceptionCheck(j)) {
 			(*j)->ExceptionClear(j);
-			SDL_Log("b2d: the Wi-Fi of this phone can sleep, because the app has no permission. Make it with --lan");
+			SDL_Log("b2d: the Wi-Fi of this phone can sleep, because the app has no permission WAKE_LOCK or CHANGE_WIFI_MULTICAST_STATE");
 			break;
 		}
 	}

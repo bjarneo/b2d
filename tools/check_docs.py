@@ -26,6 +26,12 @@ WORLD = '''    let w = b2d.World.open(0.0, 900.0)
 SPACE = '''    let x: f32 = 0.0
     let y: f32 = 0.0
 '''
+NET = '''    let ship = g.make_image(16, 16, Vec.filled<u8>(1024, 255))
+    let n = b2d.Net.open(b2d.Lan { game: "docs" })?
+    defer n.close()
+    let m = b2d.Message.new()
+    let who: u32 = 1
+'''
 bad, parts, whole = 0, [], []
 files = ['README.md', 'examples/README.md', 'skills/b2d/SKILL.md', *sorted(glob.glob('docs/*.md'))]
 for f in files:
@@ -49,9 +55,9 @@ code = 'namespace doc_parts\n\n'
 calls = ''
 for i, (f, c, is_fn) in enumerate(parts):
     if is_fn: code += f'// {f}\n{c}\n'; continue
-    space = f == 'docs/3d.md'
-    first = SPACE if space else START + (WORLD if 'physics' in f and 'World.open(' not in c else '')
-    used = 'x, y' if space else 'ship, sheet, jump, drops, x, y, player_x, player_y, score, name.len(), colors.len()'
+    space, net = f == 'docs/3d.md', f == 'docs/multiplayer.md'
+    first = SPACE if space else NET if net else START + (WORLD if 'physics' in f and 'World.open(' not in c else '')
+    used = 'x, y' if space else 'ship, who, m.len()' if net else 'ship, sheet, jump, drops, x, y, player_x, player_y, score, name.len(), colors.len()'
     code += f'// {f}\nfn part_{i}(mut g: b2d.Game) needs {{ b2d.Host }} fails {{ b2d.Error }} {{\n{first}{c}    let _ = ({used})\n}}\n\n'
     calls += f'        part_{i}(mut g)?\n'
 code += f'pub fn main() fails {{ b2d.Error }} {{\n    provide {{ b2d.Host }} {{\n        let g = b2d.open(b2d.Setup {{}})?\n        defer g.close()\n{calls}    }}\n}}\n'

@@ -7,8 +7,11 @@ rider=$PWD/examples/snow3d/data/rider.glb
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export XDG_DATA_HOME="$out/data"
 blood test b2d
-for t in pictures crowds shaders space sounds world files; do blood build $t.main --lto thin -o "$out/$t"; done
-games='hello orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d'
+# Nothing goes to the network: only from program to program on this computer.
+export B2D_NET=here
+for t in pictures crowds shaders space sounds world files net; do blood build $t.main --lto thin -o "$out/$t"; done
+games='hello orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d floe'
+several=$PWD/tests/net/several.sh
 for e in $games; do blood build $e.main --lto thin -o "$out/$e"; done
 cd "$out"
 cp "$rider" .
@@ -29,5 +32,8 @@ rm -r art
 (mkdir spaceplain && cd spaceplain && cp "$rider" . && B2D_CHECK=1 B2D_GL=es B2D_LISTS=0 ../space 2> log && ! grep 'has a mistake' log) &
 for e in $games; do B2D_SHOT=60:$e.png ./$e & done
 for job in $(jobs -p); do wait "$job"; done
+# These measure time, so they run alone.
+./net
+"$several" ./net
 if [ -n "$1" ]; then cp ./*.png "$1"; fi
 echo "all tests passed"

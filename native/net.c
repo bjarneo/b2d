@@ -2,6 +2,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <SDL3/SDL.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -82,7 +83,7 @@ static float number(const char *s, const char *name, float most) {
 }
 /* B2D_NET=loss=20,delay=100,jitter=30,double=5,harm=1,rate=500,here: parts of a hundred, milliseconds and kilobytes. */
 static Bad wanted(void) {
-	const char *s = getenv("B2D_NET"), *here = s ? strstr(s, "here") : 0;
+	const char *s = SDL_getenv("B2D_NET"), *here = s ? strstr(s, "here") : 0;
 	Bad b = { number(s, "loss", 100) / 100, number(s, "double", 100) / 100, number(s, "harm", 100) / 100, number(s, "delay", 10000) / 1000,
 		number(s, "jitter", 10000) / 1000, number(s, "rate", 1e6f) * 1000, here != 0 };
 	return b;
@@ -266,6 +267,10 @@ unsigned long b2d_net_cards(unsigned long net, Card *to, unsigned long cap) {
 
 /* The devices that this computer spoke to on its cables and its Wi-Fi. Android does not tell them. */
 unsigned long b2d_net_near(unsigned long net, unsigned *to, unsigned long cap) {
+#ifdef __ANDROID__
+	(void)net; (void)to; (void)cap;
+	return 0;
+#else
 	unsigned long k = 0;
 	char line[256];
 	FILE *f = ((Net *)net)->bad.here ? 0 : fopen("/proc/net/arp", "re");
@@ -276,6 +281,7 @@ unsigned long b2d_net_near(unsigned long net, unsigned *to, unsigned long cap) {
 	}
 	fclose(f);
 	return k;
+#endif
 }
 
 void b2d_net_close(unsigned long net) {

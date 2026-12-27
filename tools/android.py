@@ -196,6 +196,9 @@ def plain_icon():
 
 def manifest(a):
     env = ''.join(f'\n    <meta-data android:name={quoteattr("SDL_ENV." + e.split("=", 1)[0])} android:value={quoteattr(e.split("=", 1)[1])} />' for e in a.env)
+    # For a game with `b2d.Net`: the network, and the two locks that keep the Wi-Fi awake while the game uses it. Android asks the player for none of them.
+    wants = ['VIBRATE'] + (['INTERNET', 'CHANGE_WIFI_MULTICAST_STATE', 'WAKE_LOCK'] if a.network else [])
+    permissions = '\n  '.join(f'<uses-permission android:name="android.permission.{w}" />' for w in wants)
     changes = 'layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation'
     return f'''<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package={quoteattr(a.id)}
@@ -203,7 +206,7 @@ def manifest(a):
   <uses-feature android:glEsVersion="0x00030001" android:required="true" />
   <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
   <uses-feature android:name="android.hardware.gamepad" android:required="false" />
-  <uses-permission android:name="android.permission.VIBRATE" />
+  {permissions}
   <application android:label={quoteattr(a.name)} android:icon="@mipmap/icon" android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
       android:appCategory="game" android:allowBackup="true" android:extractNativeLibs="false" android:hardwareAccelerated="true">{env}
     <activity android:name="org.libsdl.app.SDLActivity" android:exported="true" android:launchMode="singleInstance" android:alwaysRetainTaskState="true"
@@ -321,6 +324,8 @@ def main():
         game = tmp / 'libmain.so'
         env = {**os.environ, 'BLOOD_CC': str(compiler(tools, lib)), 'BLOOD_CPU': 'generic'}
         if subprocess.run(['blood', 'build', a.entry, '--target', 'android-arm64', '--opt', '3', '--lto', 'full', '-o', str(game)], env=env).returncode: stop('the game does not build')
+        # Code that a game does not use is not in it. So only a game with `b2d.Net` asks the system for this.
+        a.network = ' recvmmsg' in run(tools.bin / 'llvm-nm', '-D', '--undefined-only', game)
         pack(tools, lib, game, a, tmp)
     print(f'{a.out}: {a.out.stat().st_size / 1e6:.1f} MB')
     if a.run:

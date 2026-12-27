@@ -7,7 +7,7 @@ PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('text', 'Text'), ('
          ('space', '3D: points, turns and places'), ('scene', '3D: scenes, light and meshes'), ('shape3', '3D: shapes'), ('coat', '3D: textures'),
          ('ground', '3D: ground'), ('many', '3D: many things'), ('glb', '3D: files'), ('model', '3D: models and figures'),
          ('shadow', '3D: shadows'), ('weather', '3D: sky, snow and shaders'), ('trail', '3D: trails'),
-        
+         ('net', 'Network play'), ('message', 'Messages'), ('glide', 'Smooth movement of others'),
          ('random', 'Random numbers'), ('save', 'Saved files'), ('host', 'Files and errors')]
 HIDDEN = re.compile(r'Raw[A-Z]|struct (Moved|Drawn|Event|Record|Pull|Skin|Put3|Walls|View3|Command)\b|extern service')
 out = ['# Function reference', '', 'Every public name in b2d. `tools/api.py` writes this page from the source.', '',

@@ -1556,6 +1556,440 @@ fn Trail.clear(mut t: Trail)
 fn Game.trail(mut g: Game, mut t: Trail)
 ```
 
+## Network play
+
+```text
+/// Who you are, and which game you play. Leave out what is fine as it is.
+struct Lan {
+    /// The name of the game. Only games with the same name find each other.
+    game: str = "b2d"
+    /// Make it higher when your messages change. Then an old game sees the new one, but cannot join it.
+    version: u32 = 1
+    /// The name of the player, at most 32 bytes.
+    name: str = "Player"
+    /// So many seconds without a word from somebody, and the connection is lost.
+    patience: f32 = 8.0
+    /// The most bytes in one safe message, at most 256 MB. When more than four of these wait for one player, that player is too slow, and lost.
+    biggest: u64 = 4194304
+    /// The first of the 8 ports that games use. The first program on a device takes this one.
+    port: u32 = 28700
+    /// Also ask each address of the network when you look for games. That finds games where a firewall or the Wi-Fi stops
+    /// questions to all.
+    knock: bool = true
+}
+
+/// A game that you host: what others see in their list.
+struct Party {
+    /// The name in the list, at most 48 bytes.
+    name: str = "Game"
+    /// Free text, such as the map: at most 120 bytes.
+    about: str = ""
+    /// The most players, you included: 2 to 64.
+    most: u32 = 8
+    /// Whether others can join now.
+    open: bool = true
+    /// Whether players can send to each other. The host passes these messages on.
+    talk: bool = true
+    /// When the host goes, another player becomes the host and the game goes on. Your game must be able to do that: read
+    /// `News.NewHost`. Without it, the game ends for everybody.
+    pass_on: bool = false
+}
+
+/// A game on the network.
+struct Found {
+    name: str
+    about: str
+    players: u32
+    most: u32
+    /// Whether it lets people in.
+    open: bool
+    /// Whether it has your version. If not, you cannot join.
+    fits: bool
+    version: u32
+    /// The seconds that a question and its answer take.
+    ping: f32
+    /// Where it is, such as 192.168.1.20:28700.
+    address: str
+}
+
+/// What you do on the network.
+enum Status {
+    /// Nothing, or you look for games.
+    Alone
+    /// You asked a host, and wait for its answer.
+    Joining
+    /// You play in the game of a host.
+    Guest
+    /// You are the host.
+    Host
+}
+
+/// What happened, from `Net.next`. Players are numbers: 0 to 63. A number is free again when its player leaves.
+enum News {
+    /// You are in the game. `Net.me` is your number. News about each player who is there comes next.
+    Ready
+    /// A player came.
+    Joined { who: u32 }
+    /// A player went, and why.
+    Left { who: u32, why: Why }
+    /// A message is ready to read.
+    Message { from: u32 }
+    /// You could not join, and why.
+    Refused { why: Why }
+    /// The game is over for you, and why.
+    Ended { why: Why }
+    /// The host went, and this player is the host now. It can be you.
+    NewHost { who: u32 }
+}
+
+/// Why somebody is not in the game.
+enum Why {
+    /// The player left.
+    Left
+    /// Nothing came for too long.
+    Lost
+    /// The host sent the player away.
+    Kicked
+    /// The host ended the game.
+    Closed
+    /// All places are taken.
+    Full
+    /// The host lets nobody in now.
+    Shut
+    /// The host has another version of the game.
+    OtherVersion
+    /// There is another game at this address.
+    OtherGame
+    /// Nobody answers at this address.
+    NoAnswer
+    /// The other program sent something that it should not.
+    Broken
+}
+
+/// A bad network, for tests: `Net.pretend`. The numbers are for what this program sends.
+struct BadNet {
+    /// The part of the packets that get lost: 0.2 is one in five.
+    loss: f32 = 0.0
+    /// The part that arrives two times.
+    twice: f32 = 0.0
+    /// The part that arrives with a wrong bit.
+    harm: f32 = 0.0
+    /// How many seconds each packet takes, and at most how many more.
+    delay: f32 = 0.0
+    jitter: f32 = 0.0
+    /// The most bytes in a second, or 0 for no limit.
+    rate: f32 = 0.0
+}
+
+/// What went through the network in the last second.
+struct Traffic { bytes_in: u64, bytes_out: u64, packets_in: u64, packets_out: u64 }
+
+/// Your place on the network. Open it one time, call `update` in each frame, and `close` it at the end.
+linear struct Net { .. }
+
+/// Go to the network. It fails only if the system does not let this program use it.
+fn Net.open(move set: Lan) -> Net fails
+
+/// Leave the network. The others know it at once.
+fn Net.close(move n: Net)
+
+/// Start a game that others can find and join. You are player 0.
+fn Net.host(mut n: Net, move party: Party)
+
+/// Change what others see in their list, how many can join, or whether they can join at all. Only the host can do this.
+fn Net.set_party(mut n: Net, move party: Party)
+
+/// The game that you play in.
+fn Net.party(n: Net) -> view Party
+
+/// Look for games from now on. `games` has the list, and `update` keeps it new.
+fn Net.find(mut n: Net)
+
+/// Look for games no more. The list stays as it is.
+fn Net.stop_finding(mut n: Net)
+
+/// The games on the network, the first one that answered first.
+fn Net.games(n: Net) -> [Found]
+
+/// Ask a game from the list to let you in: 0 is the first of `games`. `News.Ready` or `News.Refused` tells what came of it.
+/// It gives `false` if there is no such game.
+fn Net.join(mut n: Net, i: u64) -> bool
+
+/// Ask the game at an address to let you in, such as `192.168.1.20` or `192.168.1.20:28700`. It gives `false` if this is no address.
+fn Net.join_at(mut n: Net, address: str) -> bool
+
+/// The address of this computer on the network, to tell to others: they can give it to `join_at`. It is empty without a network,
+/// and the host looks again every two seconds.
+fn Net.address(n: Net) -> str
+
+/// Leave the game, or end it if you are the host. The others know it at once.
+fn Net.leave(mut n: Net)
+
+/// Send a player away. Only the host can do this.
+fn Net.kick(mut n: Net, who: u32)
+
+/// What you do now.
+fn Net.status(n: Net) -> Status
+
+/// Whether you are the host.
+fn Net.is_host(n: Net) -> bool
+
+/// Whether you are in a game, as its host or as a guest.
+fn Net.in_game(n: Net) -> bool
+
+/// Your number.
+fn Net.me(n: Net) -> u32
+
+/// The number of the host.
+fn Net.host_player(n: Net) -> u32
+
+/// Whether there is a player with this number. You are one too.
+fn Net.has(n: Net, who: u32) -> bool
+
+/// The numbers of all players, you included.
+fn Net.players(n: Net) -> Vec<u32>
+
+/// How many players there are, you included.
+fn Net.count(n: Net) -> u32
+
+/// The name of a player, or empty text.
+fn Net.name(n: Net, who: u32) -> str
+
+/// Take another name. The others learn it.
+fn Net.set_name(mut n: Net, name: str)
+
+/// How many seconds a packet takes from a player to the host and back. For the host it is 0.
+fn Net.ping(n: Net, who: u32) -> f32
+
+/// The part of the packets that get lost between a player and the host: 0 is none, 1 is all.
+fn Net.loss(n: Net, who: u32) -> f32
+
+/// The bytes and packets of the last second.
+fn Net.traffic(n: Net) -> Traffic
+
+/// The shared time in seconds: it is the same for all players, and starts at 0 when the host starts the game.
+/// It stays the same during a frame.
+fn Net.time(n: Net) -> f64
+
+/// When the message that you read now was sent, in the shared time. For a safe message it is the time of this frame.
+fn Net.sent(n: Net) -> f64
+
+/// Make the network worse, for tests. The variable B2D_NET does the same without a change in the game.
+fn Net.pretend(mut n: Net, b: BadNet)
+
+/// Send a safe message to one player. It arrives, one time, and in the order in which you sent. It can be large:
+/// quick messages do not wait for it.
+fn Net.send(mut n: Net, to: u32, m: Message)
+
+/// Send a safe message to all other players.
+fn Net.send_all(mut n: Net, m: Message)
+
+/// Send a safe message to all other players but one.
+fn Net.send_but(mut n: Net, but: u32, m: Message)
+
+/// Send a quick message to one player. It can get lost, and one that is older than the last one never arrives. Use it for
+/// what you send again and again, such as where a player is. The most is 35,000 bytes, and below 1,100 is best.
+fn Net.quick(mut n: Net, to: u32, m: Message)
+
+/// Send a quick message to all other players.
+fn Net.quick_all(mut n: Net, m: Message)
+
+/// Send a quick message to all other players but one.
+fn Net.quick_but(mut n: Net, but: u32, m: Message)
+
+/// What happened since you asked last, one thing at a time. A message goes into `m`, ready to read.
+/// Ask in each frame until it gives `.None`.
+fn Net.next(mut n: Net, mut m: Message) -> Option<News>
+
+/// Take what came, and send what waits. Call it one time at the start of each frame. It never waits.
+fn Net.update(mut n: Net)
+
+/// Send what waits now. `update` does it too, one frame later: call this at the end of a frame, and the others get your
+/// messages sooner.
+fn Net.flush(mut n: Net)
+```
+
+## Messages
+
+```text
+/// Bytes that you write from the start and read from the start. Keep one and `clear` it, instead of a new one each time.
+///
+/// A read never goes outside the bytes. If there is nothing left, it gives 0 or empty text, and `ok` is false from then on.
+/// So you can read a whole message first and then ask `ok` one time.
+struct Message { .. }
+
+/// An empty message.
+fn Message.new() -> Message
+
+/// A message from bytes, such as those of a file.
+fn Message.of(bytes: [u8]) -> Message
+
+/// Make it empty. It keeps its memory, so this costs nothing.
+fn Message.clear(mut m: Message)
+
+/// Read from the start again.
+fn Message.rewind(mut m: Message)
+
+/// How many bytes it has.
+fn Message.len(m: Message) -> u64
+
+/// How many bytes are left to read.
+fn Message.left(m: Message) -> u64
+
+/// Whether every read so far found what it wanted.
+fn Message.ok(m: Message) -> bool
+
+/// All its bytes, for example to write them into a file.
+fn Message.bytes(m: Message) -> [u8]
+
+/// Write yes or no: 1 byte.
+fn Message.put_bool(mut m: Message, v: bool)
+
+/// Write a whole number from 0 to 255: 1 byte.
+fn Message.put_u8(mut m: Message, v: u8)
+
+/// Write a whole number from 0 to 65535: 2 bytes.
+fn Message.put_u16(mut m: Message, v: u16)
+
+/// Write a whole number from 0: 4 bytes.
+fn Message.put_u32(mut m: Message, v: u32)
+
+/// Write a large whole number from 0: 8 bytes.
+fn Message.put_u64(mut m: Message, v: u64)
+
+/// Write a whole number that can be below 0: 4 bytes.
+fn Message.put_i32(mut m: Message, v: i32)
+
+/// Write a number: 4 bytes.
+fn Message.put_f32(mut m: Message, v: f32)
+
+/// Write a time or another number that needs many digits: 8 bytes.
+fn Message.put_f64(mut m: Message, v: f64)
+
+/// Write a whole number that is mostly small, such as how many things follow: 1 byte below 128, 2 below 16384, at most 10.
+fn Message.put_count(mut m: Message, v: u64)
+
+/// Write a number between two others with 2 bytes: read it with the same two. It is exact to 1/65535 of the way between them.
+fn Message.put_between(mut m: Message, v: f32, lo: f32, hi: f32)
+
+/// Write an angle with 2 bytes. It comes back between minus half a turn and half a turn.
+fn Message.put_angle(mut m: Message, v: f32)
+
+/// Write a point in space: 12 bytes.
+fn Message.put_point(mut m: Message, v: V3)
+
+/// Write a turn in space with 4 bytes. It comes back with an error below a quarter of a degree.
+fn Message.put_turn(mut m: Message, v: Turn)
+
+/// Write text: 1 or 2 bytes more than the text has.
+fn Message.put_text(mut m: Message, v: str)
+
+/// Write bytes as they are. The reader must know how many there are.
+fn Message.put_bytes(mut m: Message, v: [u8])
+
+/// Read what `put_bool` wrote.
+fn Message.bool(mut m: Message) -> bool
+
+/// Read what `put_u8` wrote.
+fn Message.u8(mut m: Message) -> u8
+
+/// Read what `put_u16` wrote.
+fn Message.u16(mut m: Message) -> u16
+
+/// Read what `put_u32` wrote.
+fn Message.u32(mut m: Message) -> u32
+
+/// Read what `put_u64` wrote.
+fn Message.u64(mut m: Message) -> u64
+
+/// Read what `put_i32` wrote.
+fn Message.i32(mut m: Message) -> i32
+
+/// Read what `put_f32` wrote. A number without end, or one that is no number, comes as 0, so you can count with it.
+fn Message.f32(mut m: Message) -> f32
+
+/// Read what `put_f64` wrote. A number without end, or one that is no number, comes as 0.
+fn Message.f64(mut m: Message) -> f64
+
+/// Read what `put_count` wrote.
+fn Message.count(mut m: Message) -> u64
+
+/// Read what `put_count` wrote, if it is below `n`. A larger number makes the message bad and gives 0. Use it for a
+/// place in a list, or for how many things follow.
+fn Message.below(mut m: Message, n: u64) -> u64
+
+/// Read what `put_between` wrote, with the same two numbers.
+fn Message.between(mut m: Message, lo: f32, hi: f32) -> f32
+
+/// Read what `put_angle` wrote.
+fn Message.angle(mut m: Message) -> f32
+
+/// Read what `put_point` wrote.
+fn Message.point(mut m: Message) -> V3
+
+/// Read what `put_turn` wrote. It always has length 1.
+fn Message.turn(mut m: Message) -> Turn
+
+/// Read what `put_text` wrote. Bytes that are no text become a sign for that.
+fn Message.text(mut m: Message) -> str
+
+/// Read `n` bytes as they are. It is empty if there are not so many.
+fn Message.take(mut m: Message, n: u64) -> Vec<u8>
+```
+
+## Smooth movement of others
+
+```text
+/// A thing in 2D that another computer moves. Tell it each state that arrives with `hear`, and ask in each frame with `at`
+/// where to draw it.
+struct Glide {
+    /// A step that is longer than this is a jump: the thing is there at once.
+    leap: f32
+}
+
+/// A thing that has no place yet.
+fn Glide.new() -> Glide
+
+/// A state came: when it was sent, `net.sent()`, what time it is, `net.time()`, and the state.
+fn Glide.hear(mut g: Glide, sent: f64, now: f64, x: f32, y: f32, angle: f32)
+
+/// Where to draw it now: give it `net.time()`. The place has the size 1.
+fn Glide.at(mut g: Glide, now: f64) -> Place
+
+/// How quickly it moves, in units a second: for the animation of a walk.
+fn Glide.speed(g: Glide) -> (f32, f32)
+
+/// How many seconds old the newest state is. It is a large number before the first one.
+fn Glide.age(g: Glide, now: f64) -> f32
+
+/// How many seconds the picture is behind.
+fn Glide.delay(g: Glide) -> f32
+
+/// A thing in 3D that another computer moves: the same as `Glide`, with a point and a turn.
+struct Glide3 {
+    /// A step that is longer than this is a jump: the thing is there at once.
+    leap: f32
+}
+
+/// A thing that has no place yet.
+fn Glide3.new() -> Glide3
+
+/// A state came: when it was sent, `net.sent()`, what time it is, `net.time()`, and the state.
+fn Glide3.hear(mut g: Glide3, sent: f64, now: f64, point: V3, turn: Turn)
+
+/// Where to draw it now: give it `net.time()`. The place has the size 1.
+fn Glide3.at(mut g: Glide3, now: f64) -> Place3
+
+/// How quickly it moves, in units a second: for the animation of a walk.
+fn Glide3.speed(g: Glide3) -> V3
+
+/// How many seconds old the newest state is. It is a large number before the first one.
+fn Glide3.age(g: Glide3, now: f64) -> f32
+
+/// How many seconds the picture is behind.
+fn Glide3.delay(g: Glide3) -> f32
+```
+
 ## Random numbers
 
 ```text
@@ -1602,7 +2036,7 @@ fn Game.load(g: Game, name: str) -> Option<str> fails
 
 ```text
 /// What b2d uses of the system. `main` provides it one time; a function that calls b2d needs it.
-bundle Host = { Gl, Sdl, Shim, Box }
+bundle Host = { Gl, Sdl, Shim, Box, Wire }
 
 /// What can go wrong when a game opens a window or loads something.
 enum Error {
@@ -1616,6 +2050,8 @@ enum Error {
     BadFile { path: str }
     /// The model cannot be used, and why.
     BadModel { path: str, why: str }
+    /// The system gives no way to the network: the number of its reason.
+    NoNetwork { number: i32 }
     /// The shader has a mistake: the message of the graphics driver.
     BadShader { why: str }
 }
