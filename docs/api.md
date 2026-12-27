@@ -1506,7 +1506,7 @@ struct Dye {
 
 /// How to read a model file. Leave out what is fine as it is.
 struct Reading {
-    /// For all of the model. Its colour goes over the colours of the file. Images, holes, glow and both sides come from the file.
+    /// For all of the model. Its colour goes over the colours of the file. Images, holes, glow and both sides come from the file. With `fine`, bumps, metal and how rough it is do too.
     look: Look = Look {}
     /// Other colours for materials.
     dyes: Vec<Dye> = []
@@ -1549,7 +1549,7 @@ struct Clip {
 struct Stance { .. }
 
 /// Load a `.glb` or `.gltf` file, for example from Blender. `look` is for all of it: its colour goes over the colours of the file.
-/// Images, holes, glow and both sides come from the file.
+/// Images, holes, glow and both sides come from the file. With `fine`, bumps, metal and how rough it is do too.
 fn Game.load_model(mut g: Game, path: str, look: Look) -> Model fails
 
 /// The same as `load_model`, with other colours for materials: `[b2d.Dye { name: "jacket", color: b2d.hex(0x2060E0) }]`.

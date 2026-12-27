@@ -25,11 +25,7 @@ pub struct Model {
     priv count: u32
 }
 @derive(Copy)
-struct ModelPart { mesh: Mesh, joint: u32, skin: u32, finish: Finish3 }
-/// What a file says about metal and dents, for light that knows them. `Surface3` tells what each number and each image means.
-/// The images hold numbers and not colours, only `glow_image` holds colours. The reader fills this in for a look that is `fine`.
-@derive(Copy)
-struct Finish3 { metal: f32, rough: f32, rough_image: Option<Image>, dents_image: Option<Image>, dents: f32, shade_image: Option<Image>, shade: f32, glow_image: Option<Image>, glow_color: V3 }
+struct ModelPart { mesh: Mesh, joint: u32, skin: u32, shade: Option<Image>, shade_much: f32 }
 /// A part with shape keys. It keeps its corners, because each stance bends them in its own way.
 struct Face3 { part: u32, shape: Shape3, pulls: Vec<Pull>, keys: Vec<KeyPart>, moves: Vec<KeyMove> }
 
@@ -51,7 +47,7 @@ pub struct Stance {
 }
 
 /// Load a `.glb` or `.gltf` file, for example from Blender. `look` is for all of it: its colour goes over the colours of the file.
-/// Images, holes, glow and both sides come from the file.
+/// Images, holes, glow and both sides come from the file. With `fine`, bumps, metal and how rough it is do too.
 pub fn Game.load_model(mut g: Game, path: str, look: Look) -> Model needs { Host } fails { Error } { g.read_model(path, Reading { look })? }
 /// The same as `load_model`, with other colours for materials: `[b2d.Dye { name: "jacket", color: b2d.hex(0x2060E0) }]`.
 pub fn Game.load_dyed(mut g: Game, path: str, look: Look, dyes: [Dye]) -> Model needs { Host } fails { Error } {
@@ -99,13 +95,16 @@ fn Game.finish_model(mut g: Game, move d: Draft, look: Look) -> Model needs { Ho
         if !(s.cover is .Solid) { l.cover = s.cover }
         if s.both_sides { l.both_sides = true }
         l.glow = std.f32.max(l.glow, s.glow)
-        let finish = Finish3 {
-            metal: s.metal, rough: s.rough, rough_image: picked(images, s.rough_image), dents_image: picked(images, s.dents_image), dents: s.dents
-            shade_image: picked(images, s.shade_image), shade: s.shade, glow_image: picked(images, s.glow_image), glow_color: s.glow_color
+        if look.fine {
+            // A real surface, unless the game asks for one of its own.
+            if look.rough == 1.0 && look.metal == 0.0 { l.rough = s.rough; l.metal = s.metal }
+            if look.surface.is_none() { l.surface = picked(images, s.rough_image) }
+            if look.bumps.is_none() { l.bumps = picked(images, s.dents_image) }
+            if look.shine.is_none() { l.shine = picked(images, s.glow_image) }
         }
         let bent = p.keys.len() > 0
         let mesh = if bent { g.keep_mesh(bent_shape(p.shape, p.keys, p.moves, d.first_keys()), p.pulls, l) } else { g.keep_mesh(p.shape, p.pulls, l) }
-        let part = ModelPart { mesh, joint: p.joint, skin: p.skin, finish }
+        let part = ModelPart { mesh, joint: p.joint, skin: p.skin, shade: picked(images, s.shade_image), shade_much: s.shade }
         if still {
             whole.push(part)
             continue
@@ -127,7 +126,7 @@ fn Draft.first_keys(d: Draft) -> Vec<f32> {
     for k in d.keys { to.push(k.much) }
     to
 }
-/// The pixels of a picture. An image that nobody else needs moves out of the draft, so that a large one is there only once.
+/// The pixels of a picture. Ask for all pictures from the first to the last: an image that no later one needs moves out of the draft, so that a large one is there only once.
 fn Draft.pixels(mut d: Draft, i: u64) -> Pixels {
     let p = d.pictures[i]
     let last = p.shine != p.raw
@@ -156,6 +155,11 @@ fn Draft.pixels(mut d: Draft, i: u64) -> Pixels {
         } }
     }
     if p.full && (p.raw == NO_PART || !d.raws[p.raw.to_u64()].full) { for q in 0..to.bytes.len() / 4 { to.bytes[q * 4 + 3] = 255 } }
+    if p.times != v3(1.0, 1.0, 1.0) {
+        let k = [(p.times.x * 256.0).to_u32(), (p.times.y * 256.0).to_u32(), (p.times.z * 256.0).to_u32()]
+        for q in 0..to.bytes.len() / 4 { for c in 0..3u64 { to.bytes[q * 4 + c] = (to.bytes[q * 4 + c].to_u32() * k[c] / 256).to_u8() } }
+    }
+    if p.dents != 1.0 { for q in 0..to.bytes.len() / 4 { for c in 0..2u64 { to.bytes[q * 4 + c] = std.f32.min(std.f32.max((to.bytes[q * 4 + c].to_f32() - 128.0) * p.dents + 128.5, 0.0), 255.0).to_u8() } } }
     if p.alpha != 1.0 { for q in 0..to.bytes.len() / 4 { to.bytes[q * 4 + 3] = std.f32.min(to.bytes[q * 4 + 3].to_f32() * p.alpha + 0.5, 255.0).to_u8() } }
     to
 }

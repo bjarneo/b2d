@@ -119,6 +119,18 @@ fn files() needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
         if step == 3 { g.free_shapes(mut s) }
     }
     g.free_model(move one)
+    // A real surface: bumps, metal, and light from an image.
+    let more = ",'emissiveFactor':[1,1,1],'emissiveTexture':{'index':0},'normalTexture':{'index':0,'scale':0.5},'occlusionTexture':{'index':0}"
+    b2d.write_file("real.gltf", std.bytes.of_str(text("square.bin", "two pixels.png", more, "").replace("{\"KHR_materials_unlit\":{}}", "{}").replace("\"baseColorTexture\"", "\"roughnessFactor\":0.5,\"metallicRoughnessTexture\":{\"index\":0},\"baseColorTexture\"")))?
+    let real = g.load_model("real.gltf", b2d.Look { fine: true })?
+    let _ = g.next()
+    g.begin_3d(straight(1.0))
+    g.model(real, b2d.Place3 {})
+    g.end_3d()
+    let p = look(mut g, "real")?
+    let (a, b) = (p.at(475.0, 250.0), p.at(525.0, 250.0))
+    assert a >> 16 > 200 && (a >> 8) & 255 < 150 && (b >> 8) & 255 > 200 && b >> 16 < 150
+    g.free_model(move real)
     // What is not there, or not a model.
     assert why(mut g, "none.gltf").eq("no file") && why(mut g, "two pixels.png").eq("it is not a .glb file") && why(mut g, "square.bin").eq("it is not a .glb file")
     for (file, art, part) in [("none.bin", "two pixels.png", "it needs the file none.bin"), ("square.bin", "none.png", "it needs the file none.png"), ("square.bin", "square.bin", "image 0 is broken"), ("two pixels.png", "two pixels.png", "outside of the file"), ("http://a.b/c.bin", "two pixels.png", "not a file next to it")] {

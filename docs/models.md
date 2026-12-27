@@ -41,6 +41,19 @@ let n = hero.learn(clips)
 g.free_model(move clips)
 ```
 
+## Real surfaces
+
+```blood
+let helmet = g.load_model("helmet.glb", b2d.Look { fine: true })?
+g.begin_3d(b2d.Camera3 {})
+// Metal shows the sky.
+g.sky(b2d.Sky {})
+g.model(helmet, b2d.Place3 {})
+g.end_3d()
+```
+
+Without `fine`, a model has its colours, its image and its light. That is the quickest, and it is enough for blocky and painted worlds. With `fine`, b2d also reads the images for bumps, metal and roughness. They need more memory, and more work for each pixel.
+
 ## Put things into a hand
 
 `grip` tells where a thing goes that lies in a bone, such as a sword in a hand or a hat on a head. The thing turns with the bone. `hold` is for a thing that stands beside a bone and looks to the front when the figure is at rest, such as a board at a foot.
@@ -96,13 +109,14 @@ let other = g.read_model("hero.glb", b2d.Reading { dyes: [green, brown] })?
 - Triangles, also as strips and fans, and in small or packed numbers (`KHR_mesh_quantization`, `EXT_meshopt_compression`).
 - Skeletons and clips. When more than four bones pull at a corner, b2d takes the four strongest.
 - The colour, the image and the light of each material, and whether it shows both sides. Colours of corners also work.
+- With `fine` in the `Look`: bumps, metal, how rough a surface is, and images of light. [Real surfaces](3d.md) tells what they do.
 - Images as PNG, JPEG or WebP. An image that is larger than 4096 pixels becomes smaller.
 - Many copies of a mesh at one node, hidden nodes, and several scenes.
 
 What it does not read:
 
 - **`KHR_draco_mesh_compression`.** The error tells you about it. Export the file without this compression.
-- The images for metal, roughness, dents and shade have no effect.
+- Images that make corners and gaps darker (occlusion).
 - Lamps and cameras in the file. Set them in the game.
 - A second list of places on an image, when a material uses two at the same time.
 

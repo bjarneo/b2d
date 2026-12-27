@@ -298,6 +298,8 @@ test "materials" {
     let two = "'nodes':[{'mesh':0}],'meshes':[{'primitives':[{'attributes':{'POSITION':0},'mode':6,'material':0},{'attributes':{'POSITION':0},'mode':6,'material':1}]}],'materials':[{'pbrMetallicRoughness':{'metallicFactor':0.5,'roughnessFactor':0.25}},{'emissiveFactor':[0,0,0]}]"
     assert small(m, two)?.pieces.len() == 1
     let d = read_draft(m.file(two), Reading { look: Look { fine: true } })?
+    let strong = read_draft(m.file(two.replace("'emissiveFactor':[0,0,0]", "'emissiveFactor':[1,1,1],'extensions':{'KHR_materials_emissive_strength':{'emissiveStrength':9}}")), Reading { look: Look { fine: true } })?
+    assert strong.pieces[1].surface.glow == 3.0
     assert d.pieces.len() == 2 && d.pieces[0].surface.metal == 0.5 && d.pieces[0].surface.rough == 0.25 && d.pieces[1].surface.metal == 1.0
 }
 /// A PNG with 2 pixels: red, and green that half lets the light through.
@@ -329,7 +331,12 @@ test "images in the text, and where they go" {
     assert small(m, lit)?.pictures.len() == 1
     let d = read_draft(m.file(lit), Reading { look: Look { fine: true } })?
     let s = d.pieces[0].surface
-    assert s.image != NO_PART && s.glow_image != NO_PART && s.dents_image != NO_PART && s.shade_image != NO_PART && s.rough_image == s.dents_image && s.dents == 2.0 && s.shade == 0.5 && s.glow_color.z == 1.0
+    assert s.image != NO_PART && s.glow_image != NO_PART && s.dents_image != NO_PART && s.shade_image != NO_PART && s.rough_image == s.shade_image && s.shade == 0.5 && d.pictures.len() == 3
+    // Bumps that are twice as strong, and only the blue of the light. The shader makes light 1.5 times as bright.
+    let all: Vec<Vec<u8>> = []
+    for i in 0..d.pictures.len() { all.push(d.pixels(i).bytes.clone()) }
+    let (bumps, light) = (all[s.dents_image.to_u64()].clone(), all[s.glow_image.to_u64()].clone())
+    assert bumps[0] == 255 && bumps[1] == 0 && bumps[2] == 0 && light[0] == 0 && light[1] == 0 && light[2] == 0
     // Broken images say so.
     for (from, to, why) in [("iVBOR", "iVBOQ", "is broken"), ("base64,", "text,", "the data in its text"), ("'uri':'data", "'uri':'/data", "not a file next to it"), ("'source':0", "'source':4", "no image 4"), ("'index':0", "'index':3", "no texture 3"), ("'sampler':0", "'sampler':3", "no sampler 3"), ("'source':0,", "", "PNG, JPEG or WebP")] {
         let is = why_not(m.file("${base},'materials':[{${slot}}}}]".replace(from, to)))
