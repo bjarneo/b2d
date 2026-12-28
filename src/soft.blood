@@ -1,0 +1,291 @@
+/// Soft-body position-based dynamics: ropes, cables, chains, capes, banners, and cloth.
+namespace b2d
+
+/// A Verlet-simulated rope / chain / cable in 2D or 3D.
+pub struct Rope {
+    priv pos: Vec<V3>
+    priv old: Vec<V3>
+    priv pinned: Vec<bool>
+    priv seg_len: f32
+    /// Velocity damping per step (`0.985` default).
+    damping: f32
+}
+
+/// Make a rope of `nodes` points stretched straight from `from` to `to`. The first point starts pinned.
+pub fn Rope.new(from: V3, to: V3, nodes: u64) -> Rope {
+    let n = std.num.max(nodes, 2)
+    let pos: Vec<V3> = Vec.with_capacity(n)
+    let old: Vec<V3> = Vec.with_capacity(n)
+    let pinned = Vec.filled<bool>(n, false)
+    let inv = 1.0 / (n - 1).to_f32()
+    for i in 0..n {
+        let p = from.mix(to, i.to_f32() * inv)
+        pos.push(p)
+        old.push(p)
+    }
+    pinned[0] = true
+    Rope { pos: move pos, old: move old, pinned: move pinned, seg_len: from.far(to) * inv, damping: 0.985 }
+}
+
+/// Pin node `i` to a fixed position `at`.
+pub fn Rope.pin(mut r: Rope, i: u64, at: V3) {
+    if i >= r.pos.len() { return }
+    r.pinned[i] = true
+    r.pos[i] = at
+    r.old[i] = at
+}
+/// Release a pinned node so it moves freely.
+pub fn Rope.unpin(mut r: Rope, i: u64) { if i < r.pinned.len() { r.pinned[i] = false } }
+/// All current node positions.
+pub fn Rope.points(r: Rope) -> [V3] { r.pos }
+
+/// Advance the rope by `dt` seconds with `gravity`, `wind`, optional floor height `floor_y`, and constraint `iters` (e.g. `6`).
+pub fn Rope.step(mut r: Rope, dt: f32, gravity: V3, wind: V3, floor_y: Option<f32>, iters: u32) {
+    let n = r.pos.len()
+    if n < 2 || dt <= 0.0 { return }
+    let dt2 = dt * dt
+    let acc = gravity.add(wind).mul(dt2)
+    let damp = std.f32.min(std.f32.max(r.damping, 0.5), 1.0)
+    for i in 0..n {
+        if r.pinned[i] { continue }
+        let p = r.pos[i]
+        let v = p.sub(r.old[i]).mul(damp)
+        r.old[i] = p
+        r.pos[i] = p.add(v).add(acc)
+    }
+    let steps = std.num.max(iters, 1)
+    for _ in 0..steps {
+        for i in 0..n - 1 {
+            let a = r.pos[i]
+            let b = r.pos[i + 1]
+            let d = b.sub(a)
+            let len = d.len()
+            if len < 1.0e-6 { continue }
+            let diff = (len - r.seg_len) / len
+            let pa = r.pinned[i]
+            let pb = r.pinned[i + 1]
+            if !pa && !pb {
+                let half = d.mul(diff * 0.5)
+                r.pos[i] = a.add(half)
+                r.pos[i + 1] = b.sub(half)
+            } else if !pa {
+                r.pos[i] = a.add(d.mul(diff))
+            } else if !pb {
+                r.pos[i + 1] = b.sub(d.mul(diff))
+            }
+        }
+        if floor_y is .Some(fy) {
+            for i in 0..n {
+                if !r.pinned[i] && r.pos[i].y < fy { r.pos[i].y = fy }
+            }
+        }
+    }
+}
+
+/// Draw the rope in 2D using `(x, y)` coordinates with the current `Game.color` and `Game.line_width`.
+pub fn Rope.draw_2d(r: Rope, mut g: Game) needs { Host } {
+    for i in 1..r.pos.len() {
+        g.line(r.pos[i - 1].x, r.pos[i - 1].y, r.pos[i].x, r.pos[i].y)
+    }
+}
+
+/// Build a 3D tubular `Shape3` of radius `radius` along the rope (for `make_mesh` / `change_mesh`).
+pub fn Rope.shape_3d(r: Rope, radius: f32, sides: u32, color: Color) -> Shape3 {
+    let s = Shape3 {}
+    let n = r.pos.len()
+    let k = std.num.max(sides, 3).to_u64()
+    if n < 2 { return s }
+    let col = color.bits()
+    let step = TAU / k.to_f32()
+    for i in 0..n {
+        let tang = if i == 0 { r.pos[1].sub(r.pos[0]) } else if i + 1 == n { r.pos[i].sub(r.pos[i - 1]) } else { r.pos[i + 1].sub(r.pos[i - 1]) }
+        let u = tang.unit()
+        let ref_v = if std.f32.abs(u.y) < 0.9 { UP } else { v3(1.0, 0.0, 0.0) }
+        let bx = u.cross(ref_v).unit()
+        let by = u.cross(bx).unit()
+        let v = i.to_f32() / (n - 1).to_f32()
+        for j in 0..k {
+            let (sn, cs) = sin_cos(j.to_f32() * step)
+            let norm = bx.mul(cs).add(by.mul(sn))
+            let _ = s.point(corner(r.pos[i].plus(norm, radius), norm, j.to_f32() / k.to_f32(), v, col))
+        }
+    }
+    for i in 0..n - 1 {
+        let r0 = (i * k).to_u32()
+        let r1 = ((i + 1) * k).to_u32()
+        for j in 0..k {
+            let jn = if j + 1 == k { 0u32 } else { (j + 1).to_u32() }
+            let j0 = j.to_u32()
+            s.face(r0 + j0, r0 + jn, r1 + jn)
+            s.face(r0 + j0, r1 + jn, r1 + j0)
+        }
+    }
+    s
+}
+
+/// A Verlet-simulated cloth grid (capes, flags, banners, curtains) with structural + shear constraints and sphere collisions.
+pub struct Cloth {
+    priv cols: u64
+    priv rows: u64
+    priv pos: Vec<V3>
+    priv old: Vec<V3>
+    priv pinned: Vec<bool>
+    priv dx: f32
+    priv dy: f32
+    priv diag: f32
+    /// Velocity damping per step (`0.985` default).
+    damping: f32
+}
+
+/// Make a cloth grid of `cols` by `rows` vertices starting at `origin`, spanning vectors `right` and `down`.
+/// The top row (`row == 0`) starts pinned.
+pub fn Cloth.new(origin: V3, right: V3, down: V3, cols: u64, rows: u64) -> Cloth {
+    let cw = std.num.max(cols, 2)
+    let ch = std.num.max(rows, 2)
+    let n = cw * ch
+    let pos: Vec<V3> = Vec.with_capacity(n)
+    let old: Vec<V3> = Vec.with_capacity(n)
+    let pinned = Vec.filled<bool>(n, false)
+    let ix = 1.0 / (cw - 1).to_f32()
+    let iy = 1.0 / (ch - 1).to_f32()
+    for r in 0..ch {
+        for c in 0..cw {
+            let p = origin.plus(right, c.to_f32() * ix).plus(down, r.to_f32() * iy)
+            pos.push(p)
+            old.push(p)
+            if r == 0 { pinned[r * cw + c] = true }
+        }
+    }
+    let dx = right.len() * ix
+    let dy = down.len() * iy
+    Cloth { cols: cw, rows: ch, pos: move pos, old: move old, pinned: move pinned, dx, dy, diag: std.f32.hypot(dx, dy), damping: 0.985 }
+}
+
+/// Pin cloth vertex `(col, row)` to position `at`.
+pub fn Cloth.pin(mut c: Cloth, col: u64, row: u64, at: V3) {
+    if col >= c.cols || row >= c.rows { return }
+    let i = row * c.cols + col
+    c.pinned[i] = true
+    c.pos[i] = at
+    c.old[i] = at
+}
+/// Release cloth vertex `(col, row)` so it moves freely.
+pub fn Cloth.unpin(mut c: Cloth, col: u64, row: u64) {
+    if col < c.cols && row < c.rows { c.pinned[row * c.cols + col] = false }
+}
+
+@inline
+fn solve_dist(mut pos: [V3], pinned: [bool], a: u64, b: u64, rest: f32) {
+    let pa = pos[a]
+    let pb = pos[b]
+    let d = pb.sub(pa)
+    let len = d.len()
+    if len < 1.0e-6 { return }
+    let diff = (len - rest) / len
+    let fa = pinned[a]
+    let fb = pinned[b]
+    if !fa && !fb {
+        let half = d.mul(diff * 0.5)
+        pos[a] = pa.add(half)
+        pos[b] = pb.sub(half)
+    } else if !fa {
+        pos[a] = pa.add(d.mul(diff))
+    } else if !fb {
+        pos[b] = pb.sub(d.mul(diff))
+    }
+}
+
+/// Push cloth vertices outside a collision sphere (e.g. a character's torso or head).
+pub fn Cloth.collide_sphere(mut c: Cloth, center: V3, radius: f32) {
+    let r2 = radius * radius
+    for i in 0..c.pos.len() {
+        if c.pinned[i] { continue }
+        let d = c.pos[i].sub(center)
+        let d2 = d.dot(d)
+        if d2 < r2 && d2 > 1.0e-8 {
+            c.pos[i] = center.plus(d, radius / std.f32.sqrt(d2))
+        }
+    }
+}
+
+/// Advance the cloth by `dt` seconds with `gravity`, `wind`, optional `floor_y`, and solver `iters` (e.g. `4`).
+pub fn Cloth.step(mut c: Cloth, dt: f32, gravity: V3, wind: V3, floor_y: Option<f32>, iters: u32) {
+    if dt <= 0.0 { return }
+    let dt2 = dt * dt
+    let acc = gravity.add(wind).mul(dt2)
+    let damp = std.f32.min(std.f32.max(c.damping, 0.5), 1.0)
+    for i in 0..c.pos.len() {
+        if c.pinned[i] { continue }
+        let p = c.pos[i]
+        let v = p.sub(c.old[i]).mul(damp)
+        c.old[i] = p
+        c.pos[i] = p.add(v).add(acc)
+    }
+    let steps = std.num.max(iters, 1)
+    let (cw, ch) = (c.cols, c.rows)
+    for _ in 0..steps {
+        for r in 0..ch {
+            for col in 0..cw {
+                let i = r * cw + col
+                if col + 1 < cw { solve_dist(mut c.pos, c.pinned, i, i + 1, c.dx) }
+                if r + 1 < ch { solve_dist(mut c.pos, c.pinned, i, i + cw, c.dy) }
+                if col + 1 < cw && r + 1 < ch {
+                    solve_dist(mut c.pos, c.pinned, i, i + cw + 1, c.diag)
+                    solve_dist(mut c.pos, c.pinned, i + 1, i + cw, c.diag)
+                }
+            }
+        }
+        if floor_y is .Some(fy) {
+            for i in 0..c.pos.len() {
+                if !c.pinned[i] && c.pos[i].y < fy { c.pos[i].y = fy }
+            }
+        }
+    }
+}
+
+/// Build a smooth-normal 3D `Shape3` of the cloth (use with `Look { both_sides: true }` and `make_mesh` / `change_mesh`).
+pub fn Cloth.shape(c: Cloth, color: Color) -> Shape3 {
+    let s = Shape3 {}
+    let (cw, ch) = (c.cols, c.rows)
+    let col = color.bits()
+    let ix = 1.0 / (cw - 1).to_f32()
+    let iy = 1.0 / (ch - 1).to_f32()
+    for r in 0..ch {
+        for x in 0..cw {
+            let i = r * cw + x
+            let left = c.pos[if x > 0 { i - 1 } else { i }]
+            let right = c.pos[if x + 1 < cw { i + 1 } else { i }]
+            let up = c.pos[if r > 0 { i - cw } else { i }]
+            let down = c.pos[if r + 1 < ch { i + cw } else { i }]
+            let n = right.sub(left).cross(down.sub(up)).unit()
+            let _ = s.point(corner(c.pos[i], if n.len() > 0.01 { n } else { UP }, x.to_f32() * ix, r.to_f32() * iy, col))
+        }
+    }
+    for r in 0..ch - 1 {
+        for x in 0..cw - 1 {
+            let i00 = (r * cw + x).to_u32()
+            let i10 = i00 + 1
+            let i01 = i00 + cw.to_u32()
+            let i11 = i01 + 1
+            s.face(i00, i01, i10)
+            s.face(i10, i01, i11)
+        }
+    }
+    s
+}
+
+test "rope and cloth settle under gravity and respect pins and floor" {
+    let r = Rope.new(v3(0.0, 5.0, 0.0), v3(2.0, 5.0, 0.0), 8)
+    for _ in 0..60u32 { r.step(1.0 / 60.0, v3(0.0, -9.8, 0.0), v3(0.5, 0.0, 0.0), .Some(0.0), 6) }
+    assert r.points()[0].far(v3(0.0, 5.0, 0.0)) < 1.0e-4
+    assert r.points()[7].y < 5.0 && r.points()[7].y >= 0.0
+    assert r.shape_3d(0.05, 6, hex(0xFFFFFF)).order.len() > 0
+
+    let c = Cloth.new(v3(0.0, 4.0, 0.0), v3(2.0, 0.0, 0.0), v3(0.0, -2.0, 0.0), 5, 5)
+    for _ in 0..30u32 {
+        c.step(1.0 / 60.0, v3(0.0, -9.8, 0.0), v3(0.0, 0.0, 4.0), .Some(0.0), 4)
+        c.collide_sphere(v3(1.0, 3.0, 0.0), 0.5)
+    }
+    let sh = c.shape(hex(0xFF4060))
+    assert sh.points.len() == 25 && sh.order.len() == 16 * 6
+}

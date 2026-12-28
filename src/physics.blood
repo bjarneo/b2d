@@ -476,3 +476,139 @@ pub fn World.motor(mut w: World, l: Link2, speed: f32, power: f32) needs { Host 
 pub fn World.bend(w: World, l: Link2) -> f32 needs { Host } { if l.id != 0 { Box.bend(l.id) } else { 0.0 } }
 /// Current constraint force magnitude pulling on a joint (useful for breakable joints).
 pub fn World.strain(w: World, l: Link2) -> f32 needs { Host } { if l.id != 0 { Box.strain(l.id) } else { 0.0 } }
+
+/// Settings for a 2D platformer / character controller (`Mover2`).
+@derive(Copy)
+pub struct Mover2Setup {
+    /// Horizontal run speed in game units per second.
+    speed: f32 = 280.0
+    /// Ground horizontal acceleration.
+    accel: f32 = 2400.0
+    /// Air horizontal acceleration.
+    air_accel: f32 = 1400.0
+    /// Upward jump impulse speed (positive value, applied upward `-y`).
+    jump_speed: f32 = 520.0
+    /// Grace time after walking off a ledge during which jumping still works (seconds).
+    coyote: f32 = 0.11
+    /// Time before landing during which a jump press is remembered (seconds).
+    jump_buffer: f32 = 0.12
+    /// Multiplier applied to upward velocity when releasing jump early (`0.5` = variable jump height).
+    jump_cut: f32 = 0.5
+    /// Collision group of the character body (`0` to `31`).
+    group: u32 = 0
+    /// Collision mask for solid walls & ground.
+    hits: u32 = 0xFFFFFFFF
+    /// Optional collision mask for one-way platforms that can be dropped through (`0` = none).
+    one_way: u32 = 0
+}
+
+/// An ergonomic 2D platformer character controller (coyote time, jump buffer, variable jump, ground/wall detection, moving platforms).
+pub struct Mover2 {
+    /// Underlying Box2D body.
+    body: Body
+    /// Half-width and half-height of the character collider.
+    hw: f32
+    hh: f32
+    setup: Mover2Setup
+    /// True when standing on solid ground.
+    on_ground: bool
+    /// `-1` when touching a left wall, `+1` when touching a right wall, `0` otherwise.
+    on_wall: i32
+    /// True when touching a ceiling.
+    on_ceiling: bool
+    priv coyote_left: f32
+    priv buffer_left: f32
+    priv prev_jump: bool
+    priv drop_left: f32
+}
+
+/// Create a 2D character controller (`Mover2`) at `(x, y)` with width `w` and height `h`.
+pub fn World.add_mover(mut w: World, x: f32, y: f32, width: f32, height: f32, setup: Mover2Setup) -> Mover2 needs { Host } {
+    let r = std.f32.min(width, height) * 0.45
+    let len = std.f32.max(height - r * 2.0, 0.0)
+    let body = w.add_capsule(x, y, r, len, Solid {
+        motion: .Free, friction: 0.0, bounce: 0.0, upright: true, bullet: true
+        group: setup.group, hits: setup.hits
+    })
+    Mover2 { body, hw: width * 0.5, hh: height * 0.5, setup, on_ground: false, on_wall: 0, on_ceiling: false, coyote_left: 0.0, buffer_left: 0.0, prev_jump: false, drop_left: 0.0 }
+}
+
+/// Step the 2D character controller: `move_x` in `-1..1`, `jump_down` while jump key/button is held, `drop_through` to drop through one-way platforms.
+/// Returns `true` on the frame a jump starts.
+pub fn Mover2.step(mut m: Mover2, mut w: World, dt: f32, move_x: f32, jump_down: bool, drop_through: bool) -> bool needs { Host } {
+    if !w.has(m.body) || dt <= 0.0 { return false }
+    let pl = w.place(m.body)
+    let (px, py) = (pl.x, pl.y)
+    let (vx, vy) = w.speed(m.body)
+    let seek = Seek2 { hits: m.setup.hits, skip: m.body, sensors: false }
+
+    // Ground probe (three rays across feet width for reliable ledge & slope detection).
+    let foot_y = py + m.hh
+    let probe = std.f32.max(m.hh * 0.25, 6.0)
+    let grounded = false
+    let ground_vx: f32 = 0.0
+    for ox in [-m.hw * 0.75, 0.0f32, m.hw * 0.75] {
+        if w.ray_with(px + ox, py, px + ox, foot_y + probe, seek) is .Some(hit) {
+            if hit.ny < -0.5 && hit.y <= foot_y + 4.0 {
+                grounded = true
+                let (gvx, _) = w.speed(hit.body)
+                ground_vx = gvx
+                break
+            }
+        }
+    }
+    m.on_ground = grounded && vy >= -10.0
+
+    // Wall & ceiling probes.
+    m.on_wall = 0
+    if w.ray_with(px, py, px - m.hw - 3.0, py, seek) is .Some(h) { if h.nx > 0.7 { m.on_wall = -1 } }
+    if m.on_wall == 0 {
+        if w.ray_with(px, py, px + m.hw + 3.0, py, seek) is .Some(h) { if h.nx < -0.7 { m.on_wall = 1 } }
+    }
+    m.on_ceiling = w.ray_with(px, py, px, py - m.hh - 3.0, seek).is_some()
+
+    // Coyote time & jump buffer.
+    if m.on_ground { m.coyote_left = m.setup.coyote } else { m.coyote_left = std.f32.max(m.coyote_left - dt, 0.0) }
+    let jump_pressed = jump_down && !m.prev_jump
+    if jump_pressed { m.buffer_left = m.setup.jump_buffer } else { m.buffer_left = std.f32.max(m.buffer_left - dt, 0.0) }
+    if drop_through && m.on_ground { m.drop_left = 0.2 } else { m.drop_left = std.f32.max(m.drop_left - dt, 0.0) }
+
+    // Horizontal acceleration with moving-platform velocity carry.
+    let target_vx = std.f32.min(std.f32.max(move_x, -1.0), 1.0) * m.setup.speed + (if m.on_ground { ground_vx } else { 0.0 })
+    let a = (if m.on_ground { m.setup.accel } else { m.setup.air_accel }) * dt
+    let dv = target_vx - vx
+    let nvx = if std.f32.abs(dv) <= a { target_vx } else { vx + (if dv > 0.0 { a } else { -a }) }
+    let nvy = vy
+    let jumped = false
+    if m.buffer_left > 0.0 && m.coyote_left > 0.0 && m.drop_left <= 0.0 {
+        nvy = -m.setup.jump_speed
+        m.coyote_left = 0.0
+        m.buffer_left = 0.0
+        m.on_ground = false
+        jumped = true
+    } else if !jump_down && m.prev_jump && nvy < 0.0 {
+        nvy *= m.setup.jump_cut
+    }
+    m.prev_jump = jump_down
+    w.set_speed(m.body, nvx, nvy)
+    jumped
+}
+
+test "Mover2 walks, lands on ground, uses coyote time, and jumps" {
+    provide { Host } {
+        let w = World.open(0.0, 900.0)
+        defer w.close()
+        let _ = w.add_ground([-400.0, 200.0, 400.0, 200.0], Solid {})
+        let hero = w.add_mover(0.0, 140.0, 28.0, 48.0, Mover2Setup {})
+        for _ in 0..45u32 {
+            let _ = hero.step(mut w, 1.0 / 60.0, 0.0, false, false)
+            w.step(1.0 / 60.0)
+        }
+        assert hero.on_ground
+        let jumped = hero.step(mut w, 1.0 / 60.0, 1.0, true, false)
+        assert jumped
+        w.step(1.0 / 60.0)
+        let (vx, vy) = w.speed(hero.body)
+        assert vx > 0.0 && vy < -300.0
+    }
+}

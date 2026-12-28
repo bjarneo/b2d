@@ -1274,3 +1274,25 @@ float b2d_solid_strain(uint64_t id) {
 	b3JointId j = link_of(id, &ok);
 	return ok ? b3Length(b3Joint_GetConstraintForce(j)) : 0;
 }
+
+/* World-space collider AABBs for `World3.debug_draw`. */
+typedef struct { float lo[3], hi[3]; unsigned flags; } DebugBox3;
+int b2d_solid_debug(unsigned w, DebugBox3 *to, size_t cap) {
+	Space *s = b2d_space(w);
+	if (!s || !cap) return 0;
+	int out = 0;
+	for (int i = 0; i < s->n_things && (size_t)out < cap; i++) {
+		Thing *t = s->things + i;
+		if (!t->serial || t->is_blocks || t->grid) continue;
+		b3AABB aabb = b3Body_ComputeAABB(t->id);
+		if (!fine3(aabb.lowerBound) || !fine3(aabb.upperBound)) continue;
+		if (aabb.lowerBound.x > aabb.upperBound.x) continue;
+		b3BodyType bt = b3Body_GetType(t->id);
+		unsigned fl = (bt == b3_staticBody ? 1u : bt == b3_kinematicBody ? 2u : 0u) | (b3Body_IsAwake(t->id) ? 4u : 0u);
+		to[out].lo[0] = aabb.lowerBound.x; to[out].lo[1] = aabb.lowerBound.y; to[out].lo[2] = aabb.lowerBound.z;
+		to[out].hi[0] = aabb.upperBound.x; to[out].hi[1] = aabb.upperBound.y; to[out].hi[2] = aabb.upperBound.z;
+		to[out].flags = fl;
+		out++;
+	}
+	return out;
+}

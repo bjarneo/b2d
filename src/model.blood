@@ -335,6 +335,16 @@ pub fn Model.bone(m: Model, name: str) -> Option<u32> {
 }
 /// The names of all bones and parts. Their places in the list are their numbers.
 pub fn Model.bones(m: Model) -> Vec<str> { m.names.clone() }
+/// How many bones and parts the model has.
+pub fn Model.bone_count(m: Model) -> u32 { m.joints.len().to_u32() }
+/// The parent bone index of `bone`, or `0xFFFFFFFF` if it is a root.
+pub fn Model.bone_parent(m: Model, bone: u32) -> u32 {
+    if bone.to_u64() < m.joints.len() { m.joints[bone.to_u64()].up } else { NO_PART }
+}
+/// The name of `bone`, or `""` if out of range.
+pub fn Model.bone_name(m: Model, bone: u32) -> str {
+    if bone.to_u64() < m.names.len() { m.names[bone.to_u64()].clone() } else { "" }
+}
 /// The model as it is in the file, ready to move.
 pub fn Model.stance(m: Model) -> Stance {
     let to: Vec<Limb> = Vec.with_capacity(m.joints.len())
@@ -578,6 +588,76 @@ fn Stance.matrix(s: Stance, m: Model, bone: u32) -> Mat4 {
 }
 /// Where a bone starts, in the space of the model.
 pub fn Stance.bone_at(s: Stance, m: Model, bone: u32) -> V3 { s.matrix(m, bone).at() }
+/// World-in-model orientation of `bone` (combining its local turn with all parent bones).
+pub fn Stance.bone_turn(s: Stance, m: Model, bone: u32) -> Turn {
+    if bone.to_u64() >= s.limbs.len() { return Turn {} }
+    s.limbs[bone.to_u64()].turn.then(s.held(m, bone)).unit()
+}
+/// Look-at / aim IK: smoothly rotate `bone` so its local `forward` direction points at `target` in model space (`weight` in `0..1`).
+pub fn Stance.aim_bone(mut s: Stance, m: Model, bone: u32, target: V3, forward: V3, weight: f32) {
+    let k = std.f32.min(std.f32.max(weight, 0.0), 1.0)
+    if k <= 0.0 || bone.to_u64() >= s.limbs.len() { return }
+    let origin = s.bone_at(m, bone)
+    let want = target.sub(origin)
+    if want.len() < 1.0e-5 || forward.len() < 1.0e-5 { return }
+    let cur_dir = s.bone_turn(m, bone).apply(forward.unit()).unit()
+    let delta = Turn.between(cur_dir, want.unit())
+    s.turn(m, bone, (Turn {}).mix(delta, k))
+}
+/// Extract root-motion translation and rotation delta for `bone` in `clip` between `from_time` and `to_time` (handles looping clips).
+pub fn Model.root_delta(m: Model, c: Clip, bone: u32, from_time: f32, to_time: f32) -> (V3, Turn) {
+    if bone.to_u64() >= m.joints.len() || c.at.to_u64() >= m.motions.len() { return (V3 {}, Turn {}) }
+    let a = m.stance()
+    let b = m.stance()
+    if c.length > 0.0 && to_time < from_time {
+        // Wrapped around loop end: combine (from -> end) + (0 -> to).
+        let end_s = m.stance()
+        let start_s = m.stance()
+        a.play_on(m, bone, c, from_time, 1.0)
+        end_s.play_on(m, bone, c, c.length, 1.0)
+        start_s.play_on(m, bone, c, 0.0, 1.0)
+        b.play_on(m, bone, c, to_time, 1.0)
+        let dp = end_s.limbs[bone.to_u64()].at.sub(a.limbs[bone.to_u64()].at).add(b.limbs[bone.to_u64()].at.sub(start_s.limbs[bone.to_u64()].at))
+        let dr1 = a.limbs[bone.to_u64()].turn.back().then(end_s.limbs[bone.to_u64()].turn)
+        let dr2 = start_s.limbs[bone.to_u64()].turn.back().then(b.limbs[bone.to_u64()].turn)
+        return (dp, dr1.then(dr2).unit())
+    }
+    a.play_on(m, bone, c, from_time, 1.0)
+    b.play_on(m, bone, c, to_time, 1.0)
+    let dp = b.limbs[bone.to_u64()].at.sub(a.limbs[bone.to_u64()].at)
+    let dr = a.limbs[bone.to_u64()].turn.back().then(b.limbs[bone.to_u64()].turn).unit()
+    (dp, dr)
+}
+/// 2D locomotion blend space: smoothly blend multiple `(clip, sample_x, sample_y)` poses around `(x, y)` using inverse-distance weights.
+pub fn Stance.blend_2d(mut s: Stance, m: Model, samples: [(Clip, f32, f32)], x: f32, y: f32, time: f32, weight: f32) {
+    let n = samples.len()
+    let wk = std.f32.min(std.f32.max(weight, 0.0), 1.0)
+    if n == 0 || wk <= 0.0 { return }
+    if n == 1 { s.play(m, samples[0].0, time, wk); return }
+    let weights: Vec<f32> = Vec.with_capacity(n)
+    let sum: f32 = 0.0
+    let exact: u64 = n
+    for i in 0..n {
+        let dx = x - samples[i].1
+        let dy = y - samples[i].2
+        let d2 = dx * dx + dy * dy
+        if d2 < 1.0e-6 { exact = i; break }
+        let w = 1.0 / d2
+        weights.push(w)
+        sum += w
+    }
+    if exact < n { s.play(m, samples[exact].0, time, wk); return }
+    if sum <= 0.0 { return }
+    let blended = m.stance()
+    let acc: f32 = 0.0
+    for i in 0..n {
+        let wi = weights[i] / sum
+        if wi < 0.002 { continue }
+        acc += wi
+        blended.play(m, samples[i].0, time, wi / acc)
+    }
+    s.mix(blended, wk)
+}
 /// Bring the end of a leg or an arm to a point in the space of the model, such as a hand to a board. `bone` is the foot or the hand.
 /// The two bones above it turn for that, and the knee or the elbow goes to the side of `knee`.
 pub fn Stance.reach(mut s: Stance, m: Model, bone: u32, to: V3, knee: V3) {
@@ -779,4 +859,36 @@ test "a hand reaches a point" {
     // Too far away: the arm is straight and points there.
     s.reach(m, 3, shoulder.add(v3(9.0, 0.0, 0.0)), UP)
     assert s.bone_at(m, 3).far(shoulder.add(v3(1.8, 0.0, 0.0))) < 0.05
+}
+test "aim_bone, blend_2d, root_delta, and Ragdoll work on a skeleton" {
+    provide { Host } {
+        let joints: Vec<Joint3> = []
+        for y in [0.0f32, 0.6, 0.5, 0.4] {
+            let n = joints.len().to_u32()
+            joints.push(Joint3 { up: if n == 0 { NO_PART } else { n - 1 }, all: 4 - n, rest: Limb { at: v3(0.0, y, 0.0), turn: Turn {}, size: v3(1.0, 1.0, 1.0) } })
+        }
+        let m = Model { joints: move joints, names: ["hips", "spine", "neck", "head"], bones: [], skins: [], parts: [], whole: [], motions: [], times: [], values: [], keys: [], much: [], faces: [], images: [], lights: [], cameras: [], rest: [], thick: 0.0, box: Box3 {}, count: 0 }
+        assert m.bone_count() == 4 && m.bone_parent(2) == 1 && m.bone_name(3).eq("head")
+        let s = m.stance()
+        let target = v3(4.0, 1.5, 0.0)
+        s.aim_bone(m, 2, target, v3(0.0, 0.0, 1.0), 1.0)
+        let dir = s.bone_turn(m, 2).apply(v3(0.0, 0.0, 1.0)).unit()
+        let want = target.sub(s.bone_at(m, 2)).unit()
+        assert dir.dot(want) > 0.99
+        // Spawn a 3D ragdoll in World3, kick it, step physics, and blend back into Stance.
+        let w = World3.open(v3(0.0, -9.8, 0.0))
+        defer w.close()
+        let _ = w.add_box(v3(0.0, -0.5, 0.0), v3(20.0, 1.0, 20.0), Solid3 { motion: .Fixed })
+        let place = Place3 { at: v3(0.0, 2.0, 0.0) }
+        let rag = Ragdoll.from_model(mut w, m, s, place, RagdollSetup {})
+        rag.kick(mut w, v3(3.0, 0.5, 0.0))
+        for _ in 0..30u32 { w.step(1.0 / 60.0) }
+        let root_now = rag.root_at(w)
+        assert root_now.x > 0.2
+        rag.apply(w, m, Place3 { at: root_now }, mut s, 1.0)
+        // Also verify World3.debug_shape emits wireframe collider edges.
+        let dbg = w.debug_shape(0.02)
+        assert dbg.order.len() > 0
+        rag.free(mut w)
+    }
 }

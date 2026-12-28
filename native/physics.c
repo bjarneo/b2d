@@ -355,3 +355,58 @@ float b2d_strain(uint64_t id) {
 	b2Vec2 f = b2Joint_GetConstraintForce(j);
 	return b2Length(f);
 }
+
+/* Debug shape inspection for `World.debug_draw`: kind 0=circle, 1=capsule, 2=segment, 3=polygon. */
+typedef struct {
+	unsigned kind, flags, count;
+	float radius;
+	float xy[16];
+} DebugShape2;
+
+int b2d_body_shapes(uint64_t b, DebugShape2 *to, size_t cap) {
+	b2BodyId body = b2LoadBodyId(b);
+	if (!b2Body_IsValid(body)) return 0;
+	b2BodyType bt = b2Body_GetType(body);
+	unsigned bflags = (bt == b2_staticBody ? 1u : bt == b2_kinematicBody ? 2u : 0u) | (b2Body_IsAwake(body) ? 4u : 0u);
+	b2ShapeId shapes[32];
+	int ns = b2Body_GetShapes(body, shapes, 32);
+	int out = 0;
+	for (int i = 0; i < ns && (size_t)out < cap; i++) {
+		b2ShapeId sh = shapes[i];
+		if (!b2Shape_IsValid(sh)) continue;
+		DebugShape2 d = { 0 };
+		d.flags = bflags | (b2Shape_IsSensor(sh) ? 8u : 0u);
+		b2ShapeType st = b2Shape_GetType(sh);
+		if (st == b2_circleShape) {
+			b2Circle c = b2Shape_GetCircle(sh);
+			b2Pos p = b2Body_GetWorldPoint(body, c.center);
+			d.kind = 0; d.count = 1; d.radius = c.radius;
+			d.xy[0] = p.x; d.xy[1] = p.y;
+			to[out++] = d;
+		} else if (st == b2_capsuleShape) {
+			b2Capsule c = b2Shape_GetCapsule(sh);
+			b2Pos p0 = b2Body_GetWorldPoint(body, c.center1);
+			b2Pos p1 = b2Body_GetWorldPoint(body, c.center2);
+			d.kind = 1; d.count = 2; d.radius = c.radius;
+			d.xy[0] = p0.x; d.xy[1] = p0.y; d.xy[2] = p1.x; d.xy[3] = p1.y;
+			to[out++] = d;
+		} else if (st == b2_segmentShape) {
+			b2Segment g = b2Shape_GetSegment(sh);
+			b2Pos p0 = b2Body_GetWorldPoint(body, g.point1);
+			b2Pos p1 = b2Body_GetWorldPoint(body, g.point2);
+			d.kind = 2; d.count = 2;
+			d.xy[0] = p0.x; d.xy[1] = p0.y; d.xy[2] = p1.x; d.xy[3] = p1.y;
+			to[out++] = d;
+		} else if (st == b2_polygonShape) {
+			b2Polygon p = b2Shape_GetPolygon(sh);
+			int cnt = p.count > 8 ? 8 : p.count;
+			d.kind = 3; d.count = (unsigned)cnt; d.radius = p.radius;
+			for (int k = 0; k < cnt; k++) {
+				b2Pos wp = b2Body_GetWorldPoint(body, p.vertices[k]);
+				d.xy[k * 2] = wp.x; d.xy[k * 2 + 1] = wp.y;
+			}
+			to[out++] = d;
+		}
+	}
+	return out;
+}

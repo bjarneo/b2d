@@ -280,6 +280,7 @@ pub shareable extern service Box {
     fn motor(id: u64, speed: f32, power: f32) = "b2d_motor"
     fn bend(id: u64) -> f32 = "b2d_bend"
     fn strain(id: u64) -> f32 = "b2d_strain"
+    fn body_shapes(b: u64, mut to: [RawDebug2]) -> i32 = "b2d_body_shapes"
 }
 
 /// Box3D, in `native/solid3.c`, `native/walker3.c` and `native/car3.c`.
@@ -331,6 +332,7 @@ pub shareable extern service Rock {
     fn motor(id: u64, speed: f32, strength: f32) = "b2d_solid_motor"
     fn bend(id: u64) -> f32 = "b2d_solid_bend"
     fn strain(id: u64) -> f32 = "b2d_solid_strain"
+    fn debug(w: u32, mut to: [RawDebug3]) -> i32 = "b2d_solid_debug"
     fn walker(w: u32, at: u32, how: Walker, p: Stand3) -> i32 = "b2d_walker"
     fn walk(w: u32, at: u32, v: V3) = "b2d_walker_wish"
     fn face(w: u32, at: u32, turn: Turn) = "b2d_walker_face"

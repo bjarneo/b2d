@@ -1,0 +1,133 @@
+/// 3D ragdoll helper binding a skeletal `Model` and `Stance` to `World3` rigid bodies and ball-socket joints.
+namespace b2d
+
+/// Settings for creating a `Ragdoll` from a skeletal `Model`.
+@derive(Copy)
+pub struct RagdollSetup {
+    /// Capsule radius around each bone segment (in metres).
+    radius: f32 = 0.08
+    /// Cone swing limit at each joint in radians.
+    cone: f32 = 0.95
+    /// Twist limit at each joint in radians.
+    twist: f32 = 0.5
+    /// Joint damping/stiffness in newton metres.
+    stiff: f32 = 0.4
+    /// Friction of ragdoll limbs against the ground.
+    friction: f32 = 0.65
+    /// Physics collision group (`0` to `31`).
+    group: u32 = 0
+    /// Which collision groups ragdoll limbs collide with.
+    hits: u32 = 0xFFFFFFFF
+}
+
+@derive(Copy)
+struct RagBone {
+    bone: u32
+    parent_rag: u32
+    body: Body3
+    /// Local offset from the bone's origin along the capsule axis (half-length).
+    half: f32
+    /// Rest local bone direction in model space when ragdoll was spawned.
+    rest_dir: V3
+    /// Rest world orientation of the capsule body at spawn time.
+    spawn_turn: Turn
+    /// Rest world orientation of the bone in model space at spawn time.
+    spawn_bone: Turn
+}
+
+/// A live physics ragdoll built from a `Model`'s skeleton inside a `World3`.
+pub struct Ragdoll {
+    priv parts: Vec<RagBone>
+    priv root_bone: u32
+    priv root_offset: V3
+}
+
+/// Spawn a physics ragdoll matching `m`'s current `stance` at world `place`.
+pub fn Ragdoll.from_model(mut w: World3, m: Model, s: Stance, place: Place3, setup: RagdollSetup) -> Ragdoll needs { Host } {
+    let n = m.bone_count()
+    let parts: Vec<RagBone> = []
+    let bone_to_rag = Vec.filled<u32>(n.to_u64(), 0xFFFFFFFF)
+    let world_m = place.matrix()
+    let root_bone = 0xFFFFFFFFu32
+    let root_offset = V3 {}
+    // Find a representative child for each bone to measure segment length & direction.
+    let child = Vec.filled<u32>(n.to_u64(), 0xFFFFFFFF)
+    for b in 0..n {
+        let p = m.bone_parent(b)
+        if p < n && child[p.to_u64()] == 0xFFFFFFFF { child[p.to_u64()] = b }
+    }
+    let solid = Solid3 {
+        motion: .Free, friction: setup.friction, bounce: 0.05, drag: 0.25, spin_drag: 0.45
+        group: setup.group, hits: setup.hits
+    }
+    for b in 0..n {
+        let p = m.bone_parent(b)
+        let ch = child[b.to_u64()]
+        // Create a body for root bones and bones that span a segment to a child (skip zero-length helper/leaf tips).
+        let a_m = s.bone_at(m, b)
+        let b_m = if ch < n { s.bone_at(m, ch) } else { a_m.add(v3(0.0, 0.12, 0.0)) }
+        let seg_m = b_m.sub(a_m)
+        let len_m = seg_m.len()
+        if ch >= n && p < n { continue }
+        let len_w = std.f32.max(len_m * place.size, setup.radius * 2.2)
+        let dir_m = if len_m > 1.0e-4 { seg_m.mul(1.0 / len_m) } else { UP }
+        let a_w = world_m.point(a_m)
+        let dir_w = place.turn.apply(dir_m).unit()
+        let mid_w = a_w.plus(dir_w, len_w * 0.5)
+        let cap_turn = Turn.between(UP, dir_w)
+        let body = w.add_capsule(mid_w, setup.radius, len_w, solid)
+        w.move_to(body, mid_w, cap_turn)
+        let rag_i = parts.len().to_u32()
+        bone_to_rag[b.to_u64()] = rag_i
+        let parent_rag = if p < n { bone_to_rag[p.to_u64()] } else { 0xFFFFFFFF }
+        if root_bone == 0xFFFFFFFF {
+            root_bone = b
+            root_offset = mid_w.sub(a_w)
+        }
+        if parent_rag < parts.len().to_u32() {
+            let _ = w.join(parts[parent_rag.to_u64()].body, body, .Ball {
+                at: a_w, axis: dir_w, cone: setup.cone, twist: setup.twist, stiff: setup.stiff
+            })
+        }
+        let bone_turn = s.bone_turn(m, b)
+        parts.push(RagBone { bone: b, parent_rag, body, half: len_w * 0.5, rest_dir: dir_m, spawn_turn: cap_turn, spawn_bone: bone_turn })
+    }
+    Ragdoll { parts: move parts, root_bone, root_offset }
+}
+
+/// Apply an impulse `v` (m/s) to all limbs of the ragdoll (e.g. knockback from a shot or blast).
+pub fn Ragdoll.kick(r: Ragdoll, mut w: World3, v: V3) needs { Host } {
+    for p in r.parts { w.kick(p.body, v) }
+}
+
+/// Current world position of the ragdoll's root limb (use as the `Place3.at` when drawing the figure).
+pub fn Ragdoll.root_at(r: Ragdoll, w: World3) -> V3 {
+    if r.parts.len() == 0 { return V3 {} }
+    let p = r.parts[0]
+    let cur = w.place(p.body)
+    cur.at.plus(cur.turn.apply(UP), -p.half)
+}
+
+/// Blend live physics poses from `w` into `s` (`weight` in `0.0..1.0`: `1.0` = full ragdoll, `0.3` = hit reaction).
+pub fn Ragdoll.apply(r: Ragdoll, w: World3, m: Model, place: Place3, mut s: Stance, weight: f32) {
+    let k = std.f32.min(std.f32.max(weight, 0.0), 1.0)
+    if k <= 0.0 || r.parts.len() == 0 { return }
+    let inv_place = place.turn.back()
+    for p in r.parts {
+        if !w.has(p.body) { continue }
+        let cur = w.place(p.body)
+        // World rotation delta from spawn capsule orientation -> current capsule orientation, mapped into model space.
+        let delta_w = p.spawn_turn.back().then(cur.turn)
+        let target_model = inv_place.then(delta_w).then(place.turn).then(p.spawn_bone).unit()
+        let cur_model = s.bone_turn(m, p.bone)
+        let blended = cur_model.mix(target_model, k)
+        let diff = cur_model.back().then(blended)
+        s.turn(m, p.bone, diff)
+    }
+}
+
+/// Remove all ragdoll rigid bodies (and their joints) from `w`.
+pub fn Ragdoll.free(mut r: Ragdoll, mut w: World3) needs { Host } {
+    for p in r.parts { w.remove(p.body) }
+    r.parts.clear()
+}

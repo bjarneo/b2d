@@ -1,0 +1,213 @@
+/// Debug visualizers for 2D/3D physics, navigation meshes, and a live frame-time profiler HUD.
+namespace b2d
+
+@repr(C) @derive(Copy)
+pub struct RawDebug2 {
+    kind: u32
+    flags: u32
+    count: u32
+    radius: f32
+    xy: [f32; 16]
+}
+
+@repr(C) @derive(Copy)
+pub struct RawDebug3 {
+    lo: [f32; 3]
+    hi: [f32; 3]
+    flags: u32
+}
+
+/// Colour for a debug collider: yellow = sensor, blue = static, cyan = kinematic, green = awake dynamic, grey = sleeping.
+fn debug_color(flags: u32) -> Color {
+    if flags & 8 != 0 { return Color { r: 1.0, g: 0.85, b: 0.2, a: 0.85 } }
+    let kind = flags & 3
+    if kind == 1 { return Color { r: 0.35, g: 0.65, b: 1.0, a: 0.85 } }
+    if kind == 2 { return Color { r: 0.25, g: 0.9, b: 0.95, a: 0.85 } }
+    if flags & 4 != 0 { Color { r: 0.35, g: 0.95, b: 0.45, a: 0.9 } } else { Color { r: 0.65, g: 0.68, b: 0.72, a: 0.6 } }
+}
+
+/// Draw all 2D physics colliders in the world as crisp wireframe outlines (dynamic = green, static = blue, kinematic = cyan, sensor = yellow).
+pub fn World.debug_draw(w: World, mut g: Game) needs { Host } {
+    let saved_color = g.color
+    let saved_width = g.width
+    g.line_width(1.5 / std.f32.max(g.m.scale, 0.01))
+    let buf: [RawDebug2; 32] = [RawDebug2 { kind: 0, flags: 0, count: 0, radius: 0.0, xy: [0.0; 16] }; 32]
+    for i in 0..w.poses.len() {
+        let id = w.poses[i].id
+        if id == 0 { continue }
+        let n = Box.body_shapes(id, mut buf).to_u64()
+        for k in 0..n {
+            let d = buf[k]
+            g.color(debug_color(d.flags))
+            if d.kind == 0 {
+                g.circle_line(d.xy[0], d.xy[1], d.radius)
+            } else if d.kind == 1 {
+                let (x0, y0, x1, y1, r) = (d.xy[0], d.xy[1], d.xy[2], d.xy[3], d.radius)
+                g.circle_line(x0, y0, r)
+                g.circle_line(x1, y1, r)
+                let dx = x1 - x0
+                let dy = y1 - y0
+                let len = std.f32.hypot(dx, dy)
+                if len > 1.0e-4 {
+                    let nx = -dy / len * r
+                    let ny = dx / len * r
+                    g.line(x0 + nx, y0 + ny, x1 + nx, y1 + ny)
+                    g.line(x0 - nx, y0 - ny, x1 - nx, y1 - ny)
+                }
+            } else if d.kind == 2 {
+                g.line(d.xy[0], d.xy[1], d.xy[2], d.xy[3])
+            } else if d.kind == 3 && d.count >= 3 {
+                let cnt = std.num.min(d.count.to_u64(), 8)
+                for v in 0..cnt {
+                    let next = if v + 1 == cnt { 0 } else { v + 1 }
+                    g.line(d.xy[v * 2], d.xy[v * 2 + 1], d.xy[next * 2], d.xy[next * 2 + 1])
+                }
+            }
+        }
+    }
+    g.color = saved_color
+    g.width = saved_width
+}
+
+/// Add a thin 3D wireframe edge (a narrow prism) between two points into `s`.
+fn add_edge_3d(mut s: Shape3, a: V3, b: V3, thick: f32, col: u32) {
+    let d = b.sub(a)
+    let len = d.len()
+    if len < 1.0e-5 { return }
+    let u = d.mul(1.0 / len)
+    let ref_v = if std.f32.abs(u.y) < 0.9 { UP } else { v3(1.0, 0.0, 0.0) }
+    let r = u.cross(ref_v).unit().mul(thick)
+    let f = u.cross(r).unit().mul(thick)
+    let i0 = s.point(corner(a.sub(r), UP, 0.0, 0.0, col))
+    let i1 = s.point(corner(a.add(r), UP, 0.0, 0.0, col))
+    let i2 = s.point(corner(b.add(r), UP, 0.0, 0.0, col))
+    let i3 = s.point(corner(b.sub(r), UP, 0.0, 0.0, col))
+    s.face(i0, i1, i2); s.face(i0, i2, i3)
+    let j0 = s.point(corner(a.sub(f), UP, 0.0, 0.0, col))
+    let j1 = s.point(corner(a.add(f), UP, 0.0, 0.0, col))
+    let j2 = s.point(corner(b.add(f), UP, 0.0, 0.0, col))
+    let j3 = s.point(corner(b.sub(f), UP, 0.0, 0.0, col))
+    s.face(j0, j1, j2); s.face(j0, j2, j3)
+}
+
+/// Build a 3D wireframe `Shape3` of all non-terrain/non-block rigid body collider AABBs in `w`.
+/// Draw it inside `begin_3d`/`end_3d` with a cached mesh or call `World3.debug_draw` directly.
+pub fn World3.debug_shape(w: World3, line_width: f32) -> Shape3 needs { Host } {
+    let s = Shape3 {}
+    let buf = Vec.filled<RawDebug3>(2048, RawDebug3 { lo: [0.0; 3], hi: [0.0; 3], flags: 0 })
+    let n = Rock.debug(w.id, mut buf).to_u64()
+    let t = std.f32.max(line_width, 0.005)
+    for i in 0..n {
+        let b = buf[i]
+        let col = debug_color(b.flags).bits()
+        let (x0, y0, z0) = (b.lo[0], b.lo[1], b.lo[2])
+        let (x1, y1, z1) = (b.hi[0], b.hi[1], b.hi[2])
+        let c = [
+            v3(x0, y0, z0), v3(x1, y0, z0), v3(x1, y0, z1), v3(x0, y0, z1)
+            v3(x0, y1, z0), v3(x1, y1, z0), v3(x1, y1, z1), v3(x0, y1, z1)
+        ]
+        for (p, q) in [(0u64, 1u64), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)] {
+            add_edge_3d(mut s, c[p], c[q], t, col)
+        }
+    }
+    s
+}
+
+/// Draw wireframe bounding boxes for all 3D physics bodies inside `begin_3d`/`end_3d` (for debugging only).
+pub fn World3.debug_draw(w: World3, mut g: Game) needs { Host } {
+    let s = w.debug_shape(0.025)
+    if s.order.len() == 0 { return }
+    let m = g.make_mesh(s, Look { glow: 1.0, shadow: false, both_sides: true })
+    g.mesh(m, Place3 {})
+    g.free_mesh(m)
+}
+
+/// Draw a translucent overlay of all walkable `NavMesh` triangles inside `begin_3d`/`end_3d` (for debugging).
+pub fn NavMesh.debug_draw(m: NavMesh, mut g: Game, lift: f32) needs { Host } {
+    let s = m.debug_shape(lift)
+    if s.order.len() == 0 { return }
+    let mesh = g.make_mesh(s, Look { color: Color { r: 0.15, g: 0.85, b: 1.0, a: 0.4 }, cover: .Clear, glow: 0.6, shadow: false, both_sides: true })
+    g.mesh(mesh, Place3 {})
+    g.free_mesh(mesh)
+}
+
+/// Rolling 120-frame performance profiler HUD (frame-time graph, FPS, 2D quads/draws, 3D triangles/draws).
+pub struct Profiler {
+    priv work: [f32; 120]
+    priv took: [f32; 120]
+    priv at: u64
+    priv filled: u64
+}
+
+/// Create a new frame-time `Profiler` HUD. Keep one and call `prof.draw(mut g, x, y)` in your loop.
+pub fn Profiler.new() -> Profiler {
+    Profiler { work: [0.0; 120], took: [0.0; 120], at: 0, filled: 0 }
+}
+
+/// Record the last frame's stats and draw a compact performance overlay at screen coordinates `(x, y)`.
+pub fn Profiler.draw(mut p: Profiler, mut g: Game, x: f32, y: f32) needs { Host } {
+    let st = g.stats()
+    p.work[p.at] = st.work
+    p.took[p.at] = st.took
+    p.at = (p.at + 1) % 120
+    if p.filled < 120 { p.filled += 1 }
+    let avg_w: f32 = 0.0
+    let max_w: f32 = 0.0
+    for i in 0..p.filled {
+        let v = p.work[i]
+        avg_w += v
+        if v > max_w { max_w = v }
+    }
+    if p.filled > 0 { avg_w /= p.filled.to_f32() }
+
+    let saved_color = g.color
+    let saved_font = g.font
+    let w = 264.0f32
+    let h = 114.0f32
+    g.color(Color { r: 0.05, g: 0.07, b: 0.1, a: 0.84 })
+    g.round_rect(x, y, w, h, 8.0)
+    g.font_size(13.0)
+    g.color(hex(0xFFFFFF))
+    let fps = g.fps().to_u32()
+    let avg_t10 = (avg_w * 10.0 + 0.5).to_u32()
+    let max_t10 = (max_w * 10.0 + 0.5).to_u32()
+    g.text("${fps} fps  work ${avg_t10 / 10}.${avg_t10 % 10} ms (max ${max_t10 / 10}.${max_t10 % 10})", x + 10.0, y + 8.0)
+    g.color(hex(0xA6B6CC))
+    g.font_size(11.5)
+    g.text("2D: ${st.quads} quads / ${st.draws} draws   3D: ${st.triangles} tris / ${st.draws_3d}", x + 10.0, y + 26.0)
+
+    // Rolling bar chart (scale: 0..33.3 ms, reference line at 16.7 ms = 60 fps).
+    let gx = x + 10.0
+    let gy = y + 46.0
+    let gw = 240.0f32
+    let gh = 58.0f32
+    g.color(Color { r: 0.12, g: 0.16, b: 0.22, a: 0.9 })
+    g.rect(gx, gy, gw, gh)
+    // 16.7 ms budget line (halfway up 33.3 ms scale).
+    g.color(Color { r: 1.0, g: 0.85, b: 0.3, a: 0.35 })
+    g.rect(gx, gy + gh * 0.5, gw, 1.0)
+    for k in 0..p.filled {
+        let idx = (p.at + 120 - p.filled + k) % 120
+        let ms = p.work[idx]
+        let frac = std.f32.min(std.f32.max(ms / 33.333, 0.0), 1.0)
+        let bh = std.f32.max(frac * gh, 1.0)
+        g.color(if ms < 8.0 { hex(0x4EE07A) } else if ms < 16.7 { hex(0xFFD24C) } else { hex(0xFF4D5E) })
+        g.rect(gx + k.to_f32() * 2.0, gy + gh - bh, 1.8, bh)
+    }
+    g.color = saved_color
+    g.font = saved_font
+}
+
+test "profiler records frames and 2D physics debug shapes inspect bodies" {
+    provide { Host } {
+        let w = World.open(0.0, 900.0)
+        defer w.close()
+        let b1 = w.add_box(100.0, 100.0, 40.0, 30.0, Solid {})
+        let b2 = w.add_circle(200.0, 100.0, 15.0, Solid {})
+        let b3 = w.add_capsule(300.0, 100.0, 10.0, 30.0, Solid {})
+        let buf: [RawDebug2; 8] = [RawDebug2 { kind: 0, flags: 0, count: 0, radius: 0.0, xy: [0.0; 16] }; 8]
+        assert Box.body_shapes(b1.id, mut buf) == 1 && buf[0].kind == 3 && buf[0].count == 4
+        assert Box.body_shapes(b2.id, mut buf) == 1 && buf[0].kind == 0 && std.f32.abs(buf[0].radius - 15.0) < 0.01
+        assert Box.body_shapes(b3.id, mut buf) == 1 && buf[0].kind == 1 && std.f32.abs(buf[0].radius - 10.0) < 0.01
+    }
+}
