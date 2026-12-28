@@ -3548,6 +3548,12 @@ struct Lan {
     /// Also ask each address of the network when you look for games. That finds games where a firewall or the Wi-Fi stops
     /// questions to all.
     knock: bool = true
+    /// Encrypt and authenticate every packet with X25519 key exchange and ChaCha20-Poly1305 AEAD.
+    encrypt: bool = true
+    /// Optional UDP rendezvous / hole-punching / relay server for internet play (e.g. `"relay.example.com:28709"`).
+    relay: str = ""
+    /// Optional STUN server for discovering your public internet address (e.g. `"stun.l.google.com:19302"`).
+    stun: str = ""
 }
 
 /// A game that you host: what others see in their list.
@@ -3668,6 +3674,26 @@ fn Net.close(move n: Net)
 /// Start a game that others can find and join. You are player 0.
 fn Net.host(mut n: Net, move party: Party)
 
+/// Host a game and register a 6-character room code on `Lan.relay` for internet play (NAT hole-punching + encrypted relay fallback).
+/// Returns the room code (e.g. `"K7M2QP"`), or `""` if no `Lan.relay` server is configured.
+fn Net.host_room(mut n: Net, move party: Party) -> str
+
+/// The 6-character room code for the current internet room, or `""` if none.
+fn Net.room_code(n: Net) -> str
+
+/// Join a remote game by its 6-character room code via `Lan.relay`.
+/// Attempts direct UDP NAT hole-punching first, and automatically falls back to end-to-end encrypted relay forwarding if blocked by symmetric NAT.
+fn Net.join_room(mut n: Net, code: str) -> bool
+
+/// Your observed external internet address (`ip:port`) from `Lan.stun` or `Lan.relay`, or `""` if unknown.
+fn Net.public_address(n: Net) -> str
+
+/// Whether the connection to player `who` is encrypted with X25519 + ChaCha20-Poly1305 AEAD.
+fn Net.is_encrypted(n: Net, who: u32) -> bool
+
+/// Whether packets to player `who` are currently forwarded through `Lan.relay` instead of direct P2P.
+fn Net.is_relayed(n: Net, who: u32) -> bool
+
 /// Change what others see in their list, how many can join, or whether they can join at all. Only the host can do this.
 fn Net.set_party(mut n: Net, move party: Party)
 
@@ -3687,7 +3713,7 @@ fn Net.games(n: Net) -> [Found]
 /// It gives `false` if there is no such game.
 fn Net.join(mut n: Net, i: u64) -> bool
 
-/// Ask the game at an address to let you in, such as `192.168.1.20` or `192.168.1.20:28700`. It gives `false` if this is no address.
+/// Ask the game at an address to let you in: IPv4 (`192.168.1.20:28700`), IPv6 (`[::1]:28700`), or DNS hostname (`play.example.com:28700`).
 fn Net.join_at(mut n: Net, address: str) -> bool
 
 /// The address of this computer on the network, to tell to others: they can give it to `join_at`. It is empty without a network,

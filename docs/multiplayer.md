@@ -1,6 +1,6 @@
 # Multiplayer
 
-People on the same network can play your game together: on one Wi-Fi, on cable, on Linux and on Android. One player hosts a game, and the others find it by themselves. Nobody needs a server or an account.
+People on the same network **or over the internet** can play your game together: on Wi-Fi, cable, IPv4, IPv6, Linux and Android. On a LAN, players find each other automatically without a server; over the internet, a lightweight relay (`tools/relay.py`) pairs players by 6-character room codes using UDP NAT hole-punching and end-to-end encrypted relay fallback.
 
 ![Four penguins on a sheet of ice, each moved by a player on another computer](images/floe.jpg)
 
@@ -135,8 +135,29 @@ for game in n.games() {
 ```
 
 - `n.join(i)` asks a game from the list to let you in: 0 is the first one.
-- `n.join_at("192.168.1.20")` asks an address, for networks that do not let devices find each other. `n.address()` is the address that the host shows to the others.
+- `n.join_at("192.168.1.20")`, `n.join_at("[::1]:28700")`, or `n.join_at("play.example.com:28700")` connects directly by IPv4, IPv6, or DNS hostname. `n.address()` is the local address, and `n.public_address()` is your external address when `Lan.stun` or `Lan.relay` is set.
 - Only games with the same name in `Lan.game` are in the list. Make `Lan.version` higher when your messages change. A game with another version is in the list, but its `fits` is false, and nobody can join it.
+
+## Play over the internet (room codes, NAT hole-punching and relay)
+
+Start the zero-dependency rendezvous/relay server on any public host:
+
+```sh
+python3 tools/relay.py --host :: --port 28709
+```
+
+Point `Lan.relay` at it, host a room to get a 6-character room code, and join with that code from anywhere:
+
+```blood
+let n = b2d.Net.open(b2d.Lan { game: "coins", relay: "relay.example.com:28709" })?
+defer n.close()
+let code = n.host_room(b2d.Party { name: "Friday night" })
+let _ = n.join_room(code)
+```
+
+- Both peers receive each other's public endpoints and run simultaneous UDP NAT hole-punching for direct low-latency P2P play.
+- If symmetric NAT blocks direct packets, b2d automatically falls back to forwarding through the relay (`n.is_relayed(who)`).
+- Every connection uses **X25519 key exchange and ChaCha20-Poly1305 AEAD encryption** by default (`Lan { encrypt: true }`, `n.is_encrypted(who)`), so neither eavesdroppers nor the relay server can read or alter game traffic.
 
 You can start your game two times on one computer to try it. Each one takes its own port.
 
@@ -282,9 +303,9 @@ Measure your own computer with:
 B2D_NET=here blood run bench.net.main --release
 ```
 
-## What it cannot do
+## Limits and security
 
-- It is for one network at home or at work, not for the internet.
-- It uses IPv4. A network that has only IPv6 does not work.
-- Messages are not secret. Somebody on the same network can read them, so do not send passwords. Nobody who is not in the game can change them or send wrong ones, unless they listened when a player joined.
-- 64 players are the most.
+- Every connection encrypts and authenticates all packets with ephemeral X25519 key exchange + ChaCha20-Poly1305 AEAD (`Lan.encrypt = true` by default). Set `encrypt: false` only if you specifically need unencrypted SipHash-sealed LAN packets.
+- Both IPv4 and IPv6 work over a single dual-stack UDP socket, and `join_at` resolves DNS hostnames.
+- Internet rooms (`host_room` / `join_room`) require a rendezvous/relay server such as `tools/relay.py` (self-hosted or shared).
+- 64 players are the most per game.

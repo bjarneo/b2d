@@ -614,9 +614,42 @@ fn meet(hosts: bool) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error, std.sy
     assert done
 }
 
+/// End-to-end internet room code test against `tools/relay.py`.
+fn relay_room(addr: str) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
+    let host = b2d.Net.open(b2d.Lan { game: "relaytest", relay: addr.clone(), port: 28810 })?
+    defer host.close()
+    let guest = b2d.Net.open(b2d.Lan { game: "relaytest", relay: addr.clone(), port: 28820 })?
+    defer guest.close()
+    let code = host.host_room(b2d.Party { name: "Internet Room" })
+    assert code.len() == 6 && host.room_code().eq(code)
+    for _ in 0..40u32 { host.update(); rest(5) }
+    assert host.public_address().len() > 0
+    assert guest.join_room(code)
+    let m = b2d.Message.new()
+    for _ in 0..250u32 {
+        host.update(); guest.update()
+        if host.count() == 2 && guest.count() == 2 { break }
+        rest(5)
+    }
+    assert host.count() == 2 && guest.count() == 2
+    assert host.is_encrypted(1) && guest.is_encrypted(0)
+    m.clear(); m.put_text("hello across relay!")
+    guest.send(0, m)
+    let got = ""
+    for _ in 0..100u32 {
+        guest.flush(); host.update(); guest.update()
+        while host.next(mut m) is .Some(n) { if n is .Message { .. } { got = m.text() } }
+        if got.len() > 0 { break }
+        rest(5)
+    }
+    assert got.eq("hello across relay!")
+    say("relay room ok: ${code} pub=${host.public_address()}")?
+}
+
 pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { b2d.Error, std.sys.IoError } {
     let args = std.os.args()
     provide { b2d.Host } {
+        if args.len() > 1 && args[0].eq("relay") { return relay_room(args[1])? }
         if args.len() > 1 { return meet(args[1].eq("host"))? }
         if args.len() > 0 { return player(args[0].eq("host"))? }
         search()?

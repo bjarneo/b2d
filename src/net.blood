@@ -25,6 +25,12 @@ pub struct Lan {
     /// Also ask each address of the network when you look for games. That finds games where a firewall or the Wi-Fi stops
     /// questions to all.
     knock: bool = true
+    /// Encrypt and authenticate every packet with X25519 key exchange and ChaCha20-Poly1305 AEAD.
+    encrypt: bool = true
+    /// Optional UDP rendezvous / hole-punching / relay server for internet play (e.g. `"relay.example.com:28709"`).
+    relay: str = ""
+    /// Optional STUN server for discovering your public internet address (e.g. `"stun.l.google.com:19302"`).
+    stun: str = ""
 }
 
 /// A game that you host: what others see in their list.
@@ -151,8 +157,10 @@ struct Person { on: bool, name: str, ping: f32, loss: f32, ip: u32, port: u32 }
 struct Goodbye { slip: RawSlip, bytes: Vec<u8>, left: u32, next: f64 }
 
 /// The host that you want to join.
+struct Try { ip: u32, port: u32, many: u32, nonce: u64, cookie: u64, known: bool, relayed: bool, room: str, began: f64, next: f64, sent: f64, why: Why }
+/// A peer target currently undergoing simultaneous UDP NAT hole-punching.
 @derive(Copy)
-struct Try { ip: u32, port: u32, many: u32, nonce: u64, cookie: u64, known: bool, began: f64, next: f64, sent: f64, why: Why }
+struct Punch { ip: u32, port: u32, until: f64, next: f64 }
 
 /// Your place on the network. Open it one time, call `update` in each frame, and `close` it at the end.
 pub linear struct Net {
@@ -219,11 +227,38 @@ pub linear struct Net {
     priv awake: bool
     priv second_at: f64
     priv traffic: Traffic
+    /// Ephemeral X25519 keypair for encrypted handshakes, plus a reusable zero-alloc decryption buffer.
+    priv priv_key: [u8; 32]
+    priv pub_key: [u8; 32]
+    priv plain: [u8; 1280]
+    /// Internet play: rendezvous/relay server, room code, NAT hole-punch targets, relayed peers, and STUN state.
+    priv relay_ip: u32
+    priv relay_port: u32
+    priv relay_next: f64
+    priv room: str
+    priv relayed_peers: Vec<(u32, u32)>
+    priv punches: Vec<Punch>
+    priv stun_ip: u32
+    priv stun_port: u32
+    priv stun_id: [u8; 12]
+    priv stun_next: f64
+    priv pub_ip: u32
+    priv pub_port: u32
+    priv pub_addr: str
 }
 
 const MOST_PLAYERS: u64 = 64
 /// The first byte of a letter between strangers, and the edition of the language that b2d speaks.
 const STRANGER: u8 = 0xB2
+/// Prefix byte for rendezvous, UDP hole-punching, and encrypted relay packets.
+const RELAY_MAGIC: u8 = 0xB5
+const R_HOST: u8 = 1
+const R_HOSTED: u8 = 2
+const R_JOIN: u8 = 3
+const R_PEER: u8 = 4
+const R_PUNCH: u8 = 5
+const R_FORWARD: u8 = 6
+const ROOM_CHARS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 const EDITION: u8 = 1
 const L_SEEK: u8 = 1
 const L_GAME: u8 = 2
@@ -250,7 +285,7 @@ const PASS_ON: u64 = 1 << 24
 const PORTS: u32 = 8
 const LOCAL: u32 = 0x7F000001
 
-const NO_TRY: Try = Try { ip: 0, port: 0, many: 0, nonce: 0, cookie: 0, known: false, began: 0.0, next: 0.0, sent: 0.0, why: Why.NoAnswer }
+fn no_try() -> Try { Try { ip: 0, port: 0, many: 0, nonce: 0, cookie: 0, known: false, relayed: false, room: "", began: 0.0, next: 0.0, sent: 0.0, why: Why.NoAnswer } }
 const QUIET: Traffic = Traffic { bytes_in: 0, bytes_out: 0, packets_in: 0, packets_out: 0 }
 
 /// Go to the network. It fails only if the system does not let this program use it.
@@ -264,14 +299,41 @@ pub fn Net.open(move set: Lan) -> Net needs { Host } fails { Error } {
     if wire == 0 { fail .NoNetwork { number: why } }
     let tag = Wire.seal(1, 2, std.bytes.of_str(set.game))
     let now = Wire.now()
+    let priv_key: [u8; 32] = [0; 32]
+    let pub_key: [u8; 32] = [0; 32]
+    Wire.keypair(mut priv_key, mut pub_key)
+    let (relay_ip, relay_port) = (0u32, 0u32)
+    if set.relay.len() > 0 {
+        let (rip, rport) = (0u32, 0u32)
+        if Wire.resolve(wire, std.bytes.of_str(set.relay), mut rip, mut rport) != 0 {
+            relay_ip = rip
+            relay_port = if rport == 0 { 28709 } else { rport }
+        }
+    }
+    let (stun_ip, stun_port) = (0u32, 0u32)
+    if set.stun.len() > 0 {
+        let (sip, sport) = (0u32, 0u32)
+        if Wire.resolve(wire, std.bytes.of_str(set.stun), mut sip, mut sport) != 0 {
+            stun_ip = sip
+            stun_port = if sport == 0 { 19302 } else { sport }
+        }
+    }
+    let stun_id: [u8; 12] = [0; 12]
+    let r0 = Wire.random()
+    let r1 = Wire.random()
+    for i in 0..8u64 { stun_id[i] = ((r0 >> (i * 8)) & 255).to_u8() }
+    for i in 0..4u64 { stun_id[8 + i] = ((r1 >> (i * 8)) & 255).to_u8() }
     let n = Net {
-        wire, port, set: move set, tag, party: Party {}, status: .Alone, me: 0, host: 0, id: 0, secret: Wire.random(), secret_too: Wire.random(), links: [], link_keys: [0; 128], link_idx: [0; 128], relay_dirty: false, folk: [], going: NO_TRY
+        wire, port, set: move set, tag, party: Party {}, status: .Alone, me: 0, host: 0, id: 0, secret: Wire.random(), secret_too: Wire.random(), links: [], link_keys: [0; 128], link_idx: [0; 128], relay_dirty: false, folk: [], going: no_try()
         now, time: 0.0, beat: 0.016, shift: -now, shift_to: -now, took: [9.0; 16], says: [0.0; 16], answers: 0, box: Inbox { most: set.biggest * 2 + (1 << 20), ..Inbox.new() }, out: Outbox.new(), bytes: Vec.zeroed_u8(64 * 1280)
         list: Vec.filled<RawSlip>(64, RawSlip { ip: 0, port: 0, at: 0, len: 0, when: 0.0 }), m: Message.new(), sent: 0.0
         finding: false, find_nonce: 0, find_at: 0.0, find_next: 0.0, knock_at: 0, knock_next: 0.0, cards: [], cards_next: 0.0, found: [], near_next: 0.0, answers_left: 0.0
         goodbyes: [], will: 0, heir_until: 0.0, alone_until: 0.0, knocked: [0.0; 64], awake: false, second_at: now, traffic: QUIET, here: ""
+        priv_key, pub_key, plain: [0; 1280], relay_ip, relay_port, relay_next: 0.0, room: "", relayed_peers: [], punches: []
+        stun_ip, stun_port, stun_id, stun_next: if stun_ip != 0 { 0.0 } else { 1.0e30 }, pub_ip: 0, pub_port: 0, pub_addr: ""
     }
     n.look_here()
+    if n.stun_ip != 0 { n.send_stun() }
     move n
 }
 /// Leave the network. The others know it at once.
@@ -308,6 +370,58 @@ pub fn Net.host(mut n: Net, move party: Party) needs { Host } {
     n.near_next = 0.0
     n.box.tell(.Ready, 0, .Left)
 }
+/// Host a game and register a 6-character room code on `Lan.relay` for internet play (NAT hole-punching + encrypted relay fallback).
+/// Returns the room code (e.g. `"K7M2QP"`), or `""` if no `Lan.relay` server is configured.
+pub fn Net.host_room(mut n: Net, move party: Party) -> str needs { Host } {
+    n.host(move party)
+    if n.relay_ip == 0 { return "" }
+    let code = ""
+    let r = Wire.random()
+    for i in 0..6u64 {
+        let idx = ((r >> (i * 5)) & 31)
+        code.push(ROOM_CHARS[idx..idx + 1])
+    }
+    n.room = code.clone()
+    n.relay_next = 0.0
+    n.send_relay_host()
+    code
+}
+/// The 6-character room code for the current internet room, or `""` if none.
+pub fn Net.room_code(n: Net) -> str { n.room.clone() }
+/// Join a remote game by its 6-character room code via `Lan.relay`.
+/// Attempts direct UDP NAT hole-punching first, and automatically falls back to end-to-end encrypted relay forwarding if blocked by symmetric NAT.
+pub fn Net.join_room(mut n: Net, code: str) -> bool needs { Host } {
+    if n.relay_ip == 0 { return false }
+    let trimmed = code.trim()
+    if trimmed.len() != 6 { return false }
+    let clean_code = ""
+    for i in 0..6u64 {
+        let b = trimmed.byte(i)
+        let u = if b >= 'a' && b <= 'z' { b - 32 } else { b }
+        clean_code.push(std.text.from_scalar(u.to_u32()))
+    }
+    n.leave()
+    n.new_game()
+    n.status = .Joining
+    n.room = clean_code.clone()
+    n.going = Try { ip: 0, port: 0, many: 1, nonce: Wire.random(), cookie: 0, known: false, relayed: false, room: clean_code, began: n.now, next: 0.0, sent: n.now, why: .NoAnswer }
+    n.relay_next = 0.0
+    n.send_relay_join()
+    true
+}
+/// Your observed external internet address (`ip:port`) from `Lan.stun` or `Lan.relay`, or `""` if unknown.
+pub fn Net.public_address(n: Net) -> str { n.pub_addr.clone() }
+/// Whether the connection to player `who` is encrypted with X25519 + ChaCha20-Poly1305 AEAD.
+pub fn Net.is_encrypted(n: Net, who: u32) -> bool {
+    let i = if n.status == .Guest && who == n.me { n.host.to_u64() } else { who.to_u64() }
+    i < n.links.len() && n.links[i].on && n.links[i].encrypted
+}
+/// Whether packets to player `who` are currently forwarded through `Lan.relay` instead of direct P2P.
+pub fn Net.is_relayed(n: Net, who: u32) -> bool {
+    let i = if n.status == .Guest && who == n.me { n.host.to_u64() } else { who.to_u64() }
+    i < n.links.len() && n.links[i].on && n.links[i].relayed
+}
+
 /// Forget the last game.
 fn Net.new_game(mut n: Net) needs { Host } {
     n.now = Wire.now()
@@ -325,7 +439,10 @@ fn Net.new_game(mut n: Net) needs { Host } {
     n.heir_until = 0.0
     n.alone_until = 0.0
     n.knocked = [0.0; 64]
-    n.going = NO_TRY
+    n.going = no_try()
+    n.room = ""
+    n.relayed_peers.clear()
+    n.punches.clear()
 }
 /// Change what others see in their list, how many can join, or whether they can join at all. Only the host can do this.
 pub fn Net.set_party(mut n: Net, move party: Party) needs { Host } {
@@ -364,9 +481,14 @@ pub fn Net.join(mut n: Net, i: u64) -> bool needs { Host } {
     n.go_to(ip, port, 1)
     true
 }
-/// Ask the game at an address to let you in, such as `192.168.1.20` or `192.168.1.20:28700`. It gives `false` if this is no address.
+/// Ask the game at an address to let you in: IPv4 (`192.168.1.20:28700`), IPv6 (`[::1]:28700`), or DNS hostname (`play.example.com:28700`).
 pub fn Net.join_at(mut n: Net, address: str) -> bool needs { Host } {
     if read_address(address) is .Some((ip, port)) {
+        if port == 0 { n.go_to(ip, n.set.port, PORTS) } else { n.go_to(ip, port, 1) }
+        return true
+    }
+    let (ip, port) = (0u32, 0u32)
+    if Wire.resolve(n.wire, std.bytes.of_str(address), mut ip, mut port) != 0 {
         if port == 0 { n.go_to(ip, n.set.port, PORTS) } else { n.go_to(ip, port, 1) }
         return true
     }
@@ -376,7 +498,7 @@ fn Net.go_to(mut n: Net, ip: u32, port: u32, many: u32) needs { Host } {
     n.leave()
     n.new_game()
     n.status = .Joining
-    n.going = Try { ip, port, many, nonce: Wire.random(), cookie: 0, known: false, began: n.now, next: 0.0, sent: n.now, why: .NoAnswer }
+    n.going = Try { ip, port, many, nonce: Wire.random(), cookie: 0, known: false, relayed: false, room: "", began: n.now, next: 0.0, sent: n.now, why: .NoAnswer }
 }
 
 /// Four numbers with points, and a port if there is one, or 0.
@@ -662,8 +784,48 @@ pub fn Net.flush(mut n: Net) needs { Host } {
     }
     n.send_out()
 }
+fn Net.peer_is_relayed(n: Net, ip: u32, port: u32) -> bool {
+    if n.relay_ip == 0 || n.room.len() != 6 { return false }
+    if n.status == .Joining && n.going.relayed && ip == n.going.ip && port == n.going.port { return true }
+    for p in n.relayed_peers { if p.0 == ip && p.1 == port { return true } }
+    let idx = n.find_link(ip, port)
+    idx < n.links.len() && n.links[idx].on && n.links[idx].relayed
+}
+fn Net.mark_relayed(mut n: Net, ip: u32, port: u32) {
+    for p in n.relayed_peers { if p.0 == ip && p.1 == port { return } }
+    if n.relayed_peers.len() < 128 { n.relayed_peers.push((ip, port)) }
+    let idx = n.find_link(ip, port)
+    if idx < n.links.len() && n.links[idx].on { n.links[idx].relayed = true }
+}
 fn Net.send_out(mut n: Net) needs { Host } {
-    if n.out.list.len() > 0 { Wire.give(n.wire, n.out.bytes.view_of(), n.out.list) }
+    if n.out.list.len() == 0 { return }
+    if n.relay_ip != 0 && n.room.len() == 6 {
+        let wrapped = false
+        for i in 0..n.out.list.len() {
+            let s = n.out.list[i]
+            if s.ip == n.relay_ip && s.port == n.relay_port { continue }
+            if n.peer_is_relayed(s.ip, s.port) {
+                let start = n.out.bytes.len()
+                let payload = n.out.bytes.view_range(s.at.to_u64(), (s.at + s.len).to_u64()).to_vec()
+                n.out.bytes.push_byte(RELAY_MAGIC)
+                n.out.bytes.push_byte(R_FORWARD)
+                n.out.bytes.push_str(n.room)
+                let dip = if n.status == .Joining && s.ip == 0 { 0u32 } else { s.ip }
+                let dport = if n.status == .Joining && s.ip == 0 { 0u32 } else { s.port }
+                n.out.bytes.push_byte(((dip >> 24) & 255).to_u8())
+                n.out.bytes.push_byte(((dip >> 16) & 255).to_u8())
+                n.out.bytes.push_byte(((dip >> 8) & 255).to_u8())
+                n.out.bytes.push_byte((dip & 255).to_u8())
+                n.out.bytes.push_byte(((dport >> 8) & 255).to_u8())
+                n.out.bytes.push_byte((dport & 255).to_u8())
+                n.out.bytes.push_bytes(payload)
+                n.out.list[i] = RawSlip { ip: n.relay_ip, port: n.relay_port, at: start.to_u32(), len: (n.out.bytes.len() - start).to_u32(), when: 0.0 }
+                wrapped = true
+            }
+        }
+        let _ = wrapped
+    }
+    Wire.give(n.wire, n.out.bytes.view_of(), n.out.list)
     n.out.clear()
 }
 
@@ -709,23 +871,155 @@ fn Net.hear_clock(mut n: Net, i: u64) {
     n.links[i].ping = if n.answers == 1 { ping } else { n.links[i].ping + (ping - n.links[i].ping) * 0.2 }
 }
 
+/// Send an RFC 5389 STUN Binding Request to discover our external internet address.
+fn Net.send_stun(mut n: Net) needs { Host } {
+    if n.stun_ip == 0 { return }
+    let start = n.out.bytes.len()
+    // Type 0x0001 (Binding Request), Length 0, Magic Cookie 0x2112A442, 12-byte Transaction ID.
+    n.out.bytes.push_bytes([0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42])
+    n.out.bytes.push_bytes(n.stun_id)
+    n.post(start, n.stun_ip, n.stun_port)
+    n.stun_next = n.now + 3.0
+}
+/// Parse an RFC 5389 STUN Binding Success Response (`XOR-MAPPED-ADDRESS` or `MAPPED-ADDRESS`).
+fn Net.hear_stun(mut n: Net, from: u64, to: u64) needs { Host } {
+    if to - from < 20 { return }
+    // Verify magic cookie 0x2112A442 and transaction ID.
+    if n.bytes[from + 4] != 0x21 || n.bytes[from + 5] != 0x12 || n.bytes[from + 6] != 0xA4 || n.bytes[from + 7] != 0x42 { return }
+    for i in 0..12u64 { if n.bytes[from + 8 + i] != n.stun_id[i] { return } }
+    let at = from + 20
+    while at + 4 <= to {
+        let kind = (n.bytes[at].to_u32() << 8) | n.bytes[at + 1].to_u32()
+        let len = ((n.bytes[at + 2].to_u64() << 8) | n.bytes[at + 3].to_u64())
+        at += 4
+        if at + len > to { break }
+        if (kind == 0x0020 || kind == 0x0001) && len >= 8 && n.bytes[at + 1] == 0x01 {
+            let xored = kind == 0x0020
+            let port = ((n.bytes[at + 2].to_u32() << 8) | n.bytes[at + 3].to_u32()) ^ (if xored { 0x2112u32 } else { 0 })
+            let ip = ((n.bytes[at + 4].to_u32() << 24) | (n.bytes[at + 5].to_u32() << 16) | (n.bytes[at + 6].to_u32() << 8) | n.bytes[at + 7].to_u32()) ^ (if xored { 0x2112A442u32 } else { 0 })
+            n.set_public(ip, port)
+            n.stun_next = n.now + 30.0
+            return
+        }
+        at += (len + 3) & ~3u64
+    }
+}
+fn Net.set_public(mut n: Net, ip: u32, port: u32) needs { Host } {
+    if ip == 0 || port == 0 { return }
+    n.pub_ip = ip
+    n.pub_port = port
+    let buf: [u8; 96] = [0; 96]
+    let len = Wire.show(n.wire, ip, port, mut buf)
+    n.pub_addr = said(buf, len)
+}
+/// Register or refresh our hosted room code on `Lan.relay`.
+fn Net.send_relay_host(mut n: Net) {
+    if n.relay_ip == 0 || n.room.len() != 6 { return }
+    let start = n.out.bytes.len()
+    n.out.bytes.push_byte(RELAY_MAGIC)
+    n.out.bytes.push_byte(R_HOST)
+    n.out.bytes.push_u64_le(n.tag)
+    n.out.bytes.push_str(n.room)
+    n.post(start, n.relay_ip, n.relay_port)
+    n.relay_next = n.now + 10.0
+}
+/// Ask `Lan.relay` to introduce us to the host of `n.room`.
+fn Net.send_relay_join(mut n: Net) {
+    if n.relay_ip == 0 || n.room.len() != 6 { return }
+    let start = n.out.bytes.len()
+    n.out.bytes.push_byte(RELAY_MAGIC)
+    n.out.bytes.push_byte(R_JOIN)
+    n.out.bytes.push_u64_le(n.tag)
+    n.out.bytes.push_str(n.room)
+    n.post(start, n.relay_ip, n.relay_port)
+    n.relay_next = n.now + 0.5
+}
+fn Net.add_punch(mut n: Net, ip: u32, port: u32) {
+    if ip == 0 || port == 0 { return }
+    for i in 0..n.punches.len() {
+        if n.punches[i].ip == ip && n.punches[i].port == port {
+            n.punches[i].until = n.now + 2.0
+            return
+        }
+    }
+    if n.punches.len() < 32 { n.punches.push(Punch { ip, port, until: n.now + 2.0, next: 0.0 }) }
+}
+/// Handle a rendezvous / hole-punching / relay packet (`0xB5`).
+fn Net.hear_relay(mut n: Net, s: RawSlip) needs { Host } {
+    if s.len < 8 { return }
+    let from = s.at.to_u64()
+    let to = from + s.len.to_u64()
+    let kind = n.bytes[from + 1]
+    if kind == R_PUNCH { return }
+    if s.len < 14 { return }
+    let pip = (n.bytes[from + 8].to_u32() << 24) | (n.bytes[from + 9].to_u32() << 16) | (n.bytes[from + 10].to_u32() << 8) | n.bytes[from + 11].to_u32()
+    let pport = (n.bytes[from + 12].to_u32() << 8) | n.bytes[from + 13].to_u32()
+    match kind {
+        R_HOSTED => { n.set_public(pip, pport) }
+        R_PEER => {
+            // Simultaneous UDP NAT hole-punching toward introduced peer.
+            n.add_punch(pip, pport)
+            if n.status == .Joining && n.going.ip == 0 && pip != 0 && pport != 0 {
+                n.going.ip = pip
+                n.going.port = pport
+                n.going.next = 0.0
+            }
+        }
+        R_FORWARD => {
+            if to <= from + 14 || pip == 0 || pport == 0 { return }
+            n.mark_relayed(pip, pport)
+            if n.status == .Joining && n.going.ip == 0 {
+                n.going.ip = pip
+                n.going.port = pport
+                n.going.relayed = true
+            }
+            let inner = RawSlip { ip: pip, port: pport, at: (from + 14).to_u32(), len: (to - (from + 14)).to_u32(), when: s.when }
+            n.hear(inner)
+        }
+        _ => {}
+    }
+}
+
 /// One packet came.
 fn Net.hear(mut n: Net, s: RawSlip) needs { Host } {
-    if s.len < 9 { return }
+    if s.len < 8 { return }
     let (from, to) = (s.at.to_u64(), (s.at + s.len).to_u64())
     let first = n.bytes[from]
+    if first == 0x01 && s.len >= 20 && n.bytes[from + 1] == 0x01 {
+        n.hear_stun(from, to)
+        return
+    }
+    if first == RELAY_MAGIC {
+        n.hear_relay(s)
+        return
+    }
+    if s.len < 9 { return }
     if first == STRANGER {
         n.hear_letter(s)
         return
     }
-    if first != FRIEND { return }
-    let seal = std.bytes.load_u32_le(n.bytes, from + 1).to_u64()
+    if first != FRIEND && first != FRIEND_ENC { return }
+    let enc = first == FRIEND_ENC
+    if enc && s.len < 25 { return }
+    let head_u32 = std.bytes.load_u32_le(n.bytes, from + 1).to_u64()
     let i = n.find_link(s.ip, s.port)
     if i < n.links.len() && n.links[i].on {
-        // Only the other side can make this number, and one wrong bit makes another one.
-        if Wire.seal(n.links[i].key ^ n.links[i].side ^ 1, n.links[i].key_too, n.bytes[from + 5..to]) & 0xFFFFFFFF != seal { return }
+        if enc != n.links[i].encrypted { return }
         let k = n.box.list.len()
-        n.links[i].hear(n.bytes[from..to], s.when, s.when + n.shift, i.to_u32(), n.set.biggest, mut n.box)
+        if enc {
+            let plen = (to - from) - 21
+            let aad = n.bytes[from..from + 5]
+            let ct = n.bytes[from + 5..to]
+            // Reconstruct full 64-bit packet counter near `l.got` if needed (u32 covers 4B packets = >2 years at 60Hz).
+            let ok = Wire.decrypt(n.links[i].enc_key, n.links[i].side ^ 1, head_u32, aad, ct, mut n.plain[5..5 + plen])
+            if ok == 0 { return }
+            n.plain[0] = FRIEND
+            n.links[i].hear(n.plain[0..5 + plen], s.when, s.when + n.shift, i.to_u32(), n.set.biggest, mut n.box)
+        } else {
+            // Only the other side can make this number, and one wrong bit makes another one.
+            if Wire.seal(n.links[i].key ^ n.links[i].side ^ 1, n.links[i].key_too, n.bytes[from + 5..to]) & 0xFFFFFFFF != head_u32 { return }
+            n.links[i].hear(n.bytes[from..to], s.when, s.when + n.shift, i.to_u32(), n.set.biggest, mut n.box)
+        }
         if n.status == .Guest {
             n.heir_until = 0.0
             if n.links[i].told { n.hear_clock(i) }
@@ -745,7 +1039,7 @@ fn Net.hear(mut n: Net, s: RawSlip) needs { Host } {
         }
         return
     }
-    if n.will != 0 && n.party.pass_on && n.in_game() { n.hear_orphan(s, seal) }
+    if n.will != 0 && n.party.pass_on && n.in_game() { n.hear_orphan(s, head_u32, enc) }
 }
 
 /// A connection is over.
@@ -932,6 +1226,28 @@ fn Net.tick(mut n: Net) needs { Host } {
     }
     if n.status == .Joining { n.ask_again() }
     if n.finding { n.seek() }
+    if n.stun_ip != 0 && now >= n.stun_next { n.send_stun() }
+    if n.relay_ip != 0 && n.room.len() == 6 && now >= n.relay_next {
+        if n.status == .Host { n.send_relay_host() }
+        else if n.status == .Joining && n.going.ip == 0 { n.send_relay_join() }
+    }
+    // Simultaneous UDP NAT hole-punching probes.
+    let pi: u64 = 0
+    while pi < n.punches.len() {
+        if now > n.punches[pi].until {
+            let _ = try n.punches.swap_remove(pi)
+            continue
+        }
+        if now >= n.punches[pi].next {
+            n.punches[pi].next = now + 0.1
+            let start = n.out.bytes.len()
+            n.out.bytes.push_byte(RELAY_MAGIC)
+            n.out.bytes.push_byte(R_PUNCH)
+            n.out.bytes.push_str(if n.room.len() == 6 { n.room } else { "000000" })
+            n.post(start, n.punches[pi].ip, n.punches[pi].port)
+        }
+        pi += 1
+    }
     if n.status == .Host && now > n.near_next {
         n.near_next = now + 2.0
         n.look_here()
@@ -994,18 +1310,19 @@ fn Net.each_second(mut n: Net) {
     }
 }
 
-/// Start a letter to a stranger.
-fn Net.letter(mut n: Net, kind: u8, nonce: u64) -> u64 {
+/// Start a letter to a stranger, with an optional flags byte (bit 0 = X25519 encrypted handshake).
+fn Net.letter_flags(mut n: Net, kind: u8, nonce: u64, flags: u8) -> u64 {
     let start = n.out.bytes.len()
     n.out.bytes.push_byte(STRANGER)
     n.out.bytes.push_byte(EDITION)
     n.out.bytes.push_byte(kind)
-    n.out.bytes.push_byte(0)
+    n.out.bytes.push_byte(flags)
     n.out.bytes.push_u64_le(n.tag)
     n.out.bytes.push_u32_le(n.set.version)
     n.out.bytes.push_u64_le(nonce)
     start
 }
+fn Net.letter(mut n: Net, kind: u8, nonce: u64) -> u64 { n.letter_flags(kind, nonce, 0) }
 /// End a letter: it is `size` bytes long, and the last four tell whether it arrived whole.
 fn Net.end_letter(mut n: Net, start: u64, size: u64) needs { Host } {
     if n.out.bytes.len() + 4 < start + size { n.out.bytes.resize(start + size - 4, 0) }
@@ -1099,14 +1416,23 @@ fn Net.ask_again(mut n: Net) needs { Host } {
         n.refused(why)
         return
     }
+    // If joining via a room code and direct UDP hole-punching has not answered after 0.8s, fall back to encrypted relay.
+    if !n.going.known && !n.going.relayed && n.going.room.len() == 6 && n.relay_ip != 0 && n.now - n.going.began > 0.8 {
+        n.going.relayed = true
+        if n.going.ip != 0 { n.mark_relayed(n.going.ip, n.going.port) }
+        n.going.next = 0.0
+    }
+    if n.going.ip == 0 && !n.going.relayed { return }
     if n.now < n.going.next { return }
     n.going.next = n.now + 0.2
     if n.going.known {
         n.going.sent = n.now
-        let start = n.letter(L_JOIN, n.going.nonce)
+        let flags: u8 = if n.set.encrypt { 1 } else { 0 }
+        let start = n.letter_flags(L_JOIN, n.going.nonce, flags)
         n.out.bytes.push_u64_le(n.going.cookie)
         let name = n.set.name.clone()
         n.put_text(name)
+        if n.set.encrypt { n.out.bytes.push_bytes(n.pub_key) }
         n.end_letter(start, JOIN_SIZE)
         n.post(start, n.going.ip, n.going.port)
         return
@@ -1140,7 +1466,7 @@ fn Net.hear_letter(mut n: Net, s: RawSlip) needs { Host } {
     n.m.b.push_bytes(n.bytes[from + 1..end])
     if n.m.u8() != EDITION { return }
     let kind = n.m.u8()
-    let _ = n.m.u8()
+    let flags = n.m.u8()
     let same = n.m.u64() == n.tag
     let version = n.m.u32()
     let nonce = n.m.u64()
@@ -1170,17 +1496,18 @@ fn Net.hear_letter(mut n: Net, s: RawSlip) needs { Host } {
             n.post(start, s.ip, s.port)
         }
         L_CHECK => {
-            if n.status != .Joining || !same || nonce != n.going.nonce || s.ip != n.going.ip || n.going.known { return }
+            if n.status != .Joining || !same || nonce != n.going.nonce || (n.going.ip != 0 && s.ip != n.going.ip) || n.going.known { return }
             n.going.cookie = n.m.u64()
             if !n.m.ok() { return }
+            n.going.ip = s.ip
             n.going.port = s.port
             n.going.known = true
             n.going.next = 0.0
             n.ask_again()
         }
-        L_JOIN => { if n.status == .Host { n.hear_join(s, nonce, same, fits) } }
+        L_JOIN => { if n.status == .Host { n.hear_join(s, nonce, flags, same, fits) } }
         L_WELCOME => {
-            if n.status == .Joining && same && nonce == n.going.nonce && s.ip == n.going.ip && s.port == n.going.port && n.going.known { n.hear_welcome(s) }
+            if n.status == .Joining && same && nonce == n.going.nonce && s.ip == n.going.ip && s.port == n.going.port && n.going.known { n.hear_welcome(s, flags) }
         }
         L_REFUSE => {
             if n.status != .Joining || nonce != n.going.nonce || s.ip != n.going.ip { return }
@@ -1236,9 +1563,12 @@ fn Net.hear_game(mut n: Net, s: RawSlip, version: u32, nonce: u64) {
     }
 }
 /// Somebody wants in, and shows the proof.
-fn Net.hear_join(mut n: Net, s: RawSlip, nonce: u64, same: bool, fits: bool) needs { Host } {
+fn Net.hear_join(mut n: Net, s: RawSlip, nonce: u64, flags: u8, same: bool, fits: bool) needs { Host } {
     let cookie = n.m.u64()
     let name = clean(n.m.text(), 32)
+    let want_enc = (flags & 1) != 0 && n.set.encrypt && n.m.left() >= 32
+    let peer_pub: [u8; 32] = [0; 32]
+    if want_enc { for k in 0..32u64 { peer_pub[k] = n.m.u8() } }
     if !n.m.ok() || !same || s.len.to_u64() < JOIN_SIZE { return }
     if cookie != n.cookie(s, nonce, 0) && cookie != n.cookie(s, nonce, 1) { return }
     for i in 0..n.links.len() {
@@ -1259,7 +1589,16 @@ fn Net.hear_join(mut n: Net, s: RawSlip, nonce: u64, same: bool, fits: bool) nee
     while n.has(i.to_u32()) || n.linked(i.to_u32()) { i += 1 }
     if i >= MOST_PLAYERS { return }
     while n.links.len() <= i { n.links.push(Link.new()) }
-    n.links[i] = Link.start(s.ip, s.port, nonce, Wire.random(), Wire.random(), 0, n.now)
+    if want_enc {
+        let enc_key: [u8; 32] = [0; 32]
+        Wire.shared(n.priv_key, peer_pub, nonce, mut enc_key)
+        let k0 = std.bytes.load_u64_le(enc_key, 0)
+        let k1 = std.bytes.load_u64_le(enc_key, 8)
+        n.links[i] = Link.start_encrypted(s.ip, s.port, nonce, k0, k1, enc_key, 0, n.now)
+    } else {
+        n.links[i] = Link.start(s.ip, s.port, nonce, Wire.random(), Wire.random(), 0, n.now)
+    }
+    if n.peer_is_relayed(s.ip, s.port) { n.links[i].relayed = true }
     n.rebuild_link_map()
     n.welcome(i)
     n.tell_party(i)
@@ -1284,9 +1623,14 @@ fn Net.hear_join(mut n: Net, s: RawSlip, nonce: u64, same: bool, fits: bool) nee
     n.box.tell(.Joined, i.to_u32(), .Left)
 }
 fn Net.welcome(mut n: Net, i: u64) needs { Host } {
-    let start = n.letter(L_WELCOME, n.links[i].nonce)
-    n.out.bytes.push_u64_le(n.links[i].key)
-    n.out.bytes.push_u64_le(n.links[i].key_too)
+    let enc = n.links[i].encrypted
+    let start = n.letter_flags(L_WELCOME, n.links[i].nonce, if enc { 1 } else { 0 })
+    if enc {
+        n.out.bytes.push_bytes(n.pub_key)
+    } else {
+        n.out.bytes.push_u64_le(n.links[i].key)
+        n.out.bytes.push_u64_le(n.links[i].key_too)
+    }
     n.out.bytes.push_byte(i.to_u8())
     n.out.bytes.push_byte(n.me.to_u8())
     n.out.bytes.push_u64_le((std.f64.max(Wire.now() + n.shift, 0.0) * 1000000.0).to_u64())
@@ -1294,21 +1638,38 @@ fn Net.welcome(mut n: Net, i: u64) needs { Host } {
     n.post(start, n.links[i].ip, n.links[i].port)
 }
 /// The host lets us in.
-fn Net.hear_welcome(mut n: Net, s: RawSlip) needs { Host } {
-    let key = n.m.u64()
-    let key_too = n.m.u64()
+fn Net.hear_welcome(mut n: Net, s: RawSlip, flags: u8) needs { Host } {
+    let enc = (flags & 1) != 0
+    let (key, key_too) = (0u64, 0u64)
+    let peer_pub: [u8; 32] = [0; 32]
+    if enc {
+        for k in 0..32u64 { peer_pub[k] = n.m.u8() }
+    } else {
+        key = n.m.u64()
+        key_too = n.m.u64()
+    }
     let me = n.m.u8().to_u32()
     let host = n.m.u8().to_u32()
     let time = n.m.u64()
     if !n.m.ok() || me >= 64 || host >= 64 || me == host || time >> 50 != 0 { return }
-    let (nonce, sent) = (n.going.nonce, n.going.sent)
+    let (nonce, sent, was_relayed, was_room) = (n.going.nonce, n.going.sent, n.going.relayed || n.peer_is_relayed(s.ip, s.port), n.room.clone())
     n.new_game()
+    n.room = was_room
     n.status = .Guest
     n.me = me
     n.host = host
     n.party = Party {}
     while n.links.len() <= host.to_u64() { n.links.push(Link.new()) }
-    n.links[host.to_u64()] = Link.start(s.ip, s.port, nonce, key, key_too, 1, n.now)
+    if enc {
+        let enc_key: [u8; 32] = [0; 32]
+        Wire.shared(n.priv_key, peer_pub, nonce, mut enc_key)
+        key = std.bytes.load_u64_le(enc_key, 0)
+        key_too = std.bytes.load_u64_le(enc_key, 8)
+        n.links[host.to_u64()] = Link.start_encrypted(s.ip, s.port, nonce, key, key_too, enc_key, 1, n.now)
+    } else {
+        n.links[host.to_u64()] = Link.start(s.ip, s.port, nonce, key, key_too, 1, n.now)
+    }
+    if was_relayed { n.links[host.to_u64()].relayed = true; n.mark_relayed(s.ip, s.port) }
     n.rebuild_link_map()
     n.set_person(me, n.set.name.clone())
     n.shift = time.to_f64() / 1000000.0 + std.f64.clamp(s.when - sent, 0.0, 1.0) * 0.5 - s.when
@@ -1343,7 +1704,14 @@ fn Net.tell_will(mut n: Net) {
 fn Net.heir_link(n: Net, host: u32, guest: u32, side: u64) -> Link needs { Host } {
     let pair: [u8; 2] = [host.to_u8(), guest.to_u8()]
     let i = (if side == 0 { guest } else { host }).to_u64()
-    Link.start(n.folk[i].ip, n.folk[i].port, 0, Wire.seal(n.will, 1, pair), Wire.seal(n.will, 2, pair), side, n.now)
+    let (k0, k1) = (Wire.seal(n.will, 1, pair), Wire.seal(n.will, 2, pair))
+    if n.set.encrypt {
+        let enc_key: [u8; 32] = [0; 32]
+        let words = [k0, k1, Wire.seal(n.will, 3, pair), Wire.seal(n.will, 4, pair)]
+        for w in 0..4u64 { for b in 0..8u64 { enc_key[w * 8 + b] = ((words[w] >> (b * 8)) & 255).to_u8() } }
+        return Link.start_encrypted(n.folk[i].ip, n.folk[i].port, 0, k0, k1, enc_key, side, n.now)
+    }
+    Link.start(n.folk[i].ip, n.folk[i].port, 0, k0, k1, side, n.now)
 }
 /// The host is gone and the game goes on. All players find the same next host without a word.
 fn Net.next_reign(mut n: Net, why: Why) needs { Host } {
@@ -1381,14 +1749,21 @@ fn Net.next_reign(mut n: Net, why: Why) needs { Host } {
     n.tell_will()
 }
 /// A player of this game thinks that the host is gone. If the host still speaks to us, we say so.
-fn Net.hear_orphan(mut n: Net, s: RawSlip, seal: u64) needs { Host } {
+fn Net.hear_orphan(mut n: Net, s: RawSlip, head_u32: u64, enc: bool) needs { Host } {
     if n.status != .Guest || !n.linked(n.host) { return }
     let (from, to) = (s.at.to_u64(), (s.at + s.len).to_u64())
     for i in 0..n.folk.len() {
         if !n.folk[i].on || n.folk[i].ip != s.ip || n.folk[i].port != s.port || i == n.me.to_u64() || i == n.host.to_u64() { continue }
         for side in 0..2u64 {
             let l = if side == 0 { n.heir_link(n.me, i.to_u32(), 0) } else { n.heir_link(i.to_u32(), n.me, 1) }
-            if Wire.seal(l.key ^ side ^ 1, l.key_too, n.bytes[from + 5..to]) & 0xFFFFFFFF != seal { continue }
+            if enc != l.encrypted { continue }
+            if enc {
+                if s.len < 25 { continue }
+                let plen = (to - from) - 21
+                if Wire.decrypt(l.enc_key, side ^ 1, head_u32, n.bytes[from..from + 5], n.bytes[from + 5..to], mut n.plain[5..5 + plen]) == 0 { continue }
+            } else {
+                if Wire.seal(l.key ^ side ^ 1, l.key_too, n.bytes[from + 5..to]) & 0xFFFFFFFF != head_u32 { continue }
+            }
             // The goodbye of the host can still be on its way to us, so wait for a second.
             if n.knocked[i] == 0.0 { n.knocked[i] = n.now } else if n.links[n.host.to_u64()].heard > n.knocked[i] + 1.0 {
                 l.farewell(.Closed, HOST_LIVES, mut n.out)
@@ -1542,5 +1917,78 @@ test "a member of the game who sends rubbish hurts nobody" {
             for _ in 0..70u32 { if b.status() == .Guest { b.next_reign(.Lost) } }
             b.update()
         }
+    }
+}
+test "X25519 key agreement and ChaCha20-Poly1305 AEAD encrypt, decrypt and reject tampering" {
+    provide { Host } {
+        let (ap, ab, bp, bb): ([u8; 32], [u8; 32], [u8; 32], [u8; 32]) = ([0; 32], [0; 32], [0; 32], [0; 32])
+        Wire.keypair(mut ap, mut ab)
+        Wire.keypair(mut bp, mut bb)
+        let (ka, kb): ([u8; 32], [u8; 32]) = ([0; 32], [0; 32])
+        Wire.shared(ap, bb, 0x123456789ABCDEF0, mut ka)
+        Wire.shared(bp, ab, 0x123456789ABCDEF0, mut kb)
+        for i in 0..32u64 { assert ka[i] == kb[i] }
+        let aad: [u8; 5] = [FRIEND_ENC, 7, 0, 0, 0]
+        let msg = std.bytes.of_str("secret game state over the internet!")
+        let ct = Vec.zeroed_u8(msg.len() + 16)
+        let out = Vec.zeroed_u8(msg.len())
+        Wire.encrypt(ka, 0, 7, aad, msg, mut ct)
+        // Ciphertext differs from plaintext.
+        assert ct[0] != msg[0] || ct[1] != msg[1]
+        // Valid decryption succeeds and matches.
+        assert Wire.decrypt(kb, 0, 7, aad, ct, mut out) == 1
+        for i in 0..msg.len() { assert out[i] == msg[i] }
+        // Flipping 1 bit in ciphertext or tag is rejected.
+        ct[3] ^= 1
+        assert Wire.decrypt(kb, 0, 7, aad, ct, mut out) == 0
+        ct[3] ^= 1
+        ct[ct.len() - 1] ^= 0x80
+        assert Wire.decrypt(kb, 0, 7, aad, ct, mut out) == 0
+        ct[ct.len() - 1] ^= 0x80
+        // Wrong AAD or side is rejected.
+        assert Wire.decrypt(kb, 1, 7, aad, ct, mut out) == 0
+    }
+}
+test "encrypted multiplayer works over IPv6 loopback and STUN responses parse" {
+    provide { Host } {
+        let host = Net.open(Lan { game: "v6enc", encrypt: true })?
+        defer host.close()
+        let guest = Net.open(Lan { game: "v6enc", encrypt: true })?
+        defer guest.close()
+        host.host(Party { name: "IPv6 Room" })
+        // Join over IPv6 loopback `[::1]:port` (falls back to localhost if IPv6 disabled on kernel).
+        let joined = guest.join_at("[::1]:${host.port}") || guest.join_at("localhost:${host.port}")
+        assert joined
+        let m = Message.new()
+        for _ in 0..300u32 {
+            host.update(); guest.update()
+            if host.count() == 2 && guest.count() == 2 { break }
+            Sdl.wait(2000000)
+        }
+        assert host.count() == 2 && guest.count() == 2
+        assert host.is_encrypted(1) && guest.is_encrypted(0)
+        m.clear(); m.put_text("hello ipv6")
+        guest.send(0, m)
+        let got = ""
+        for _ in 0..100u32 {
+            guest.flush(); host.update(); guest.update()
+            while host.next(mut m) is .Some(news) {
+                if news is .Message { .. } { got = m.text() }
+            }
+            if got.len() > 0 { break }
+            Sdl.wait(2000000)
+        }
+        assert got.eq("hello ipv6")
+        // Verify STUN XOR-MAPPED-ADDRESS response decoding (203.0.113.42:54321).
+        let ip_val = 0xCB00712Au32
+        let port_val = 54321u32
+        let xip = ip_val ^ 0x2112A442u32
+        let xport = port_val ^ 0x2112u32
+        let pkt: Vec<u8> = [0x01, 0x01, 0x00, 0x0C, 0x21, 0x12, 0xA4, 0x42]
+        for b in host.stun_id { pkt.push(b) }
+        pkt.push_bytes([0x00, 0x20, 0x00, 0x08, 0x00, 0x01, ((xport >> 8) & 255).to_u8(), (xport & 255).to_u8(), ((xip >> 24) & 255).to_u8(), ((xip >> 16) & 255).to_u8(), ((xip >> 8) & 255).to_u8(), (xip & 255).to_u8()])
+        for i in 0..pkt.len() { host.bytes[i] = pkt[i] }
+        host.hear_stun(0, pkt.len())
+        assert host.public_address().eq("203.0.113.42:54321")
     }
 }

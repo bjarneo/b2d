@@ -20,16 +20,17 @@ const F_QUICK: u8 = 6
 const F_PART: u8 = 7
 const F_PINGS: u8 = 8
 
-/// The first byte of a packet between two who know each other, and of a letter between strangers.
+/// The first byte of a packet between two who know each other (plaintext or ChaCha20-Poly1305 AEAD encrypted).
 const FRIEND: u8 = 0xB3
+const FRIEND_ENC: u8 = 0xB4
 
 /// A piece of the safe bytes that is on the way: its place in the row of all bytes, when it left, and how often.
 @derive(Copy)
 struct Chunk { at: u64, len: u64, sent: f64, times: u32, there: bool }
 
 /// Packets that wait to go: all their bytes, and where each one goes.
-struct Outbox { bytes: std.bytes.Bytes, list: Vec<RawSlip> }
-fn Outbox.new() -> Outbox { Outbox { bytes: std.bytes.Bytes.new(), list: [] } }
+struct Outbox { bytes: std.bytes.Bytes, list: Vec<RawSlip>, scratch: [u8; 1280] }
+fn Outbox.new() -> Outbox { Outbox { bytes: std.bytes.Bytes.new(), list: [], scratch: [0; 1280] } }
 fn Outbox.clear(mut o: Outbox) {
     o.bytes.clear()
     o.list.clear()
@@ -54,6 +55,12 @@ struct Link {
     nonce: u64
     key: u64
     key_too: u64
+    /// Whether this connection encrypts and authenticates every packet with ChaCha20-Poly1305 AEAD.
+    encrypted: bool
+    /// 32-byte session key derived via X25519 key exchange (or `will` on host handoff).
+    enc_key: [u8; 32]
+    /// Whether packets to this peer are currently forwarded through a relay server.
+    relayed: bool
     /// Which of the two sides this is. Each side has its own seal, so nobody can send a packet back to its maker.
     side: u64
     heard: f64
@@ -145,7 +152,7 @@ struct Link {
 
 fn Link.new() -> Link {
     Link {
-        on: false, ip: 0, port: 0, nonce: 0, key: 0, key_too: 0, side: 0, heard: 0.0, spoke: 0.0, sent: 1, got: 0, stamp: 0, seen: 0, count_at: 0.0, count_from: 0, count: 0, loss: 0.0, loss_there: 0.0
+        on: false, ip: 0, port: 0, nonce: 0, key: 0, key_too: 0, encrypted: false, enc_key: [0; 32], relayed: false, side: 0, heard: 0.0, spoke: 0.0, sent: 1, got: 0, stamp: 0, seen: 0, count_at: 0.0, count_from: 0, count: 0, loss: 0.0, loss_there: 0.0
         wait: std.bytes.Bytes.new(), gone: 0, cut: 0, pieces: [], first: 0, next: 0, flying: 0, there_at: 0.0, turn: 0.1, sway: 0.05, least: 0.0, beat: 0.016
         room: 32.0, round_at: 0.0, round_n: 0, full: false, rates: [0.0; 8], rate_at: 0, flat: 0, want: 0, early: [], early_n: 0, owe: false, need: 0, need_shift: 0, msg: std.bytes.Bytes.new()
         quick: std.bytes.Bytes.new(), part_out: 0, part_id: 0, part_got: 0, part_many: 0, part_len: 0, parts: std.bytes.Bytes.new(), asked: 0, asked_at: 0.0, ask_next: 0.0, asks: 0
@@ -155,6 +162,9 @@ fn Link.new() -> Link {
 /// A connection that starts now.
 fn Link.start(ip: u32, port: u32, nonce: u64, key: u64, key_too: u64, side: u64, now: f64) -> Link {
     Link { on: true, ip, port, nonce, key, key_too, side, heard: now, count_at: now, round_at: now, moved_at: now, ..Link.new() }
+}
+fn Link.start_encrypted(ip: u32, port: u32, nonce: u64, key: u64, key_too: u64, enc_key: [u8; 32], side: u64, now: f64) -> Link {
+    Link { on: true, ip, port, nonce, key, key_too, encrypted: true, enc_key, side, heard: now, count_at: now, round_at: now, moved_at: now, ..Link.new() }
 }
 
 /// How far one number of 32 bits is after another one. They start again at 0 after the last one.
@@ -263,7 +273,7 @@ fn Link.pack(mut l: Link, now: f64, shared: f64, asks: bool, mut o: Outbox) need
         // The head: what it is, the seal, the number of the packet and the time.
         let start = o.bytes.len()
         let most = start + PACKET
-        o.bytes.push_byte(FRIEND)
+        o.bytes.push_byte(if l.encrypted { FRIEND_ENC } else { FRIEND })
         o.bytes.push_u32_le(0)
         o.bytes.push_u16_le((l.sent & 0xFFFF).to_u16())
         o.bytes.push_u16_le(stamp)
@@ -331,12 +341,26 @@ fn Link.pack(mut l: Link, now: f64, shared: f64, asks: bool, mut o: Outbox) need
     }
     l.quick.clear()
 }
-/// Put the seal on a packet and let it go.
+/// Put the seal (or ChaCha20-Poly1305 AEAD encryption + tag) on a packet and let it go.
 @overflow(wrap)
 fn Link.close_packet(mut l: Link, start: u64, mut o: Outbox) needs { Host } {
     let end = o.bytes.len()
-    let seal = Wire.seal(l.key ^ l.side, l.key_too, o.bytes.view_range(start + 5, end))
-    o.bytes.put_u32_le(start + 1, (seal & 0xFFFFFFFF).to_u32())
+    if l.encrypted {
+        let pkt_id = l.sent
+        let plen = end - (start + 5)
+        o.bytes.put_u32_le(start + 1, pkt_id)
+        let aad: [u8; 5] = [
+            FRIEND_ENC
+            (pkt_id & 255).to_u8(), ((pkt_id >> 8) & 255).to_u8(), ((pkt_id >> 16) & 255).to_u8(), ((pkt_id >> 24) & 255).to_u8()
+        ]
+        Wire.encrypt(l.enc_key, l.side, pkt_id.to_u64(), aad, o.bytes.view_range(start + 5, end), mut o.scratch)
+        o.bytes.truncate(start + 5)
+        o.bytes.push_bytes(o.scratch[0..plen + 16])
+        end = o.bytes.len()
+    } else {
+        let seal = Wire.seal(l.key ^ l.side, l.key_too, o.bytes.view_range(start + 5, end))
+        o.bytes.put_u32_le(start + 1, (seal & 0xFFFFFFFF).to_u32())
+    }
     o.list.push(RawSlip { ip: l.ip, port: l.port, at: start.to_u32(), len: (end - start).to_u32(), when: 0.0 })
     l.sent += 1
     l.out_packets += 1
@@ -345,7 +369,7 @@ fn Link.close_packet(mut l: Link, start: u64, mut o: Outbox) needs { Host } {
 /// A packet that only says goodbye.
 fn Link.farewell(mut l: Link, why: Why, after: u32, mut o: Outbox) needs { Host } {
     let start = o.bytes.len()
-    o.bytes.push_byte(FRIEND)
+    o.bytes.push_byte(if l.encrypted { FRIEND_ENC } else { FRIEND })
     o.bytes.push_u32_le(0)
     o.bytes.push_u16_le((l.sent & 0xFFFF).to_u16())
     o.bytes.push_u16_le(0)
