@@ -17,6 +17,12 @@ env:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SDL_VIDEO_DRIVER: offscreen
+      SDL_AUDIO_DRIVER: dummy
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      B2D_NET: here
     steps:
       - uses: actions/checkout@v7
 
@@ -81,12 +87,7 @@ jobs:
           python3 tools/api.py
           git diff --exit-code docs/api.md
 
-      - name: Run unit tests
-        run: blood test b2d
-
-      - name: Run integration tests
-        env:
-          LIBGL_ALWAYS_SOFTWARE: "1"
+      - name: Run unit and integration tests
         run: sh tests/run.sh
 
       - name: Check documentation links and code snippets
