@@ -139,17 +139,21 @@ static unsigned IN(sift)(const Walls *w, const float *eye, const Place *p, unsig
 		int full = i + 8 <= n;
 		for (int k = 0; k < 8; k++) at[k] = p[full || i + k < n ? i + k : n - 1].v;
 		F8 a = IN(two)(at[0], at[4]), b = IN(two)(at[1], at[5]), c = IN(two)(at[2], at[6]), qx = IN(two)(at[3], at[7]);
-		F8 qy = IN(two)(at[0] + 4, at[4] + 4), qz = IN(two)(at[1] + 4, at[5] + 4), qw = IN(two)(at[2] + 4, at[6] + 4), size = IN(two)(at[3] + 4, at[7] + 4);
 		F8 sx = IN(two)(at[0] + 8, at[4] + 8), sy = IN(two)(at[1] + 8, at[5] + 8), sz = IN(two)(at[2] + 8, at[6] + 8), tint = IN(two)(at[3] + 8, at[7] + 8);
 		IN(across)(&a, &b, &c, &qx);
-		IN(across)(&qy, &qz, &qw, &size);
 		IN(across)(&sx, &sy, &sz, &tint);
+		F8 size;
 		if (off) {
+			F8 qy = IN(two)(at[0] + 4, at[4] + 4), qz = IN(two)(at[1] + 4, at[5] + 4), qw = IN(two)(at[2] + 4, at[6] + 4);
+			size = IN(two)(at[3] + 4, at[7] + 4);
+			IN(across)(&qy, &qz, &qw, &size);
 			F8 x = size * sx * box[0], y = size * sy * box[1], z = size * sz * box[2];
 			F8 tx = 2 * (qy * z - qz * y), ty = 2 * (qz * x - qx * z), tz = 2 * (qx * y - qy * x);
 			a += x + qw * tx + (qy * tz - qz * ty);
 			b += y + qw * ty + (qz * tx - qx * tz);
 			c += z + qw * tz + (qx * ty - qy * tx);
+		} else {
+			size = (F8){ at[0][7], at[1][7], at[2][7], at[3][7], at[4][7], at[5][7], at[6][7], at[7][7] };
 		}
 		sx = LARGER(sx, -sx); sy = LARGER(sy, -sy); sz = LARGER(sz, -sz); size = LARGER(size, -size);
 		F8 nr = -(size * LARGER(LARGER(sx, sy), sz) * vreach);
@@ -197,6 +201,12 @@ static void IN(lay)(float *to, const Place *p, const unsigned *list, unsigned lo
 		float *out = part ? last : to + i * 16;
 		int flow = stream && !part;
 		for (int k = 0; k < 8; k++) at[k] = p[list[i + k < n ? i + k : n - 1]].v;
+		if (i + 24 <= n) {
+			__builtin_prefetch(p[list[i + 16]].v, 0, 1);
+			__builtin_prefetch(p[list[i + 18]].v, 0, 1);
+			__builtin_prefetch(p[list[i + 20]].v, 0, 1);
+			__builtin_prefetch(p[list[i + 22]].v, 0, 1);
+		}
 		F8 a = IN(two)(at[0], at[4]), b = IN(two)(at[1], at[5]), c = IN(two)(at[2], at[6]), qx = IN(two)(at[3], at[7]);
 		F8 qy = IN(two)(at[0] + 4, at[4] + 4), qz = IN(two)(at[1] + 4, at[5] + 4), qw = IN(two)(at[2] + 4, at[6] + 4), size = IN(two)(at[3] + 4, at[7] + 4);
 		F8 sx = IN(two)(at[0] + 8, at[4] + 8), sy = IN(two)(at[1] + 8, at[5] + 8), sz = IN(two)(at[2] + 8, at[6] + 8), tint = IN(two)(at[3] + 8, at[7] + 8);
@@ -233,6 +243,8 @@ static void IN(lay)(float *to, const Place *p, const unsigned *list, unsigned lo
 		for (int k = 0; k < 4; k++) {
 			IN(give)(out + k * 16, MIX(r[k][0], r[k][1], 0, 1, 2, 3, 8, 9, 10, 11), flow);
 			IN(give)(out + k * 16 + 8, MIX(r[k][2], r[k][3], 0, 1, 2, 3, 8, 9, 10, 11), flow);
+		}
+		for (int k = 0; k < 4; k++) {
 			IN(give)(out + k * 16 + 64, MIX(r[k][0], r[k][1], 4, 5, 6, 7, 12, 13, 14, 15), flow);
 			IN(give)(out + k * 16 + 72, MIX(r[k][2], r[k][3], 4, 5, 6, 7, 12, 13, 14, 15), flow);
 		}

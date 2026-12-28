@@ -510,36 +510,56 @@ static void SDLCALL b2d_postmix(void *user, const SDL_AudioSpec *spec, float *bu
 			float inv_soft = 1.0f - soft;
 			float decay = rev_long < 0.05f ? 0.05f : rev_long > 10.0f ? 10.0f : rev_long;
 			float keep[8];
-			for (int k = 0; k < 8; k++) keep[k] = SDL_powf(0.001f, (float)dsp.comb_n[k] / ((float)spec->freq * decay));
+			int c_at[8], c_n[8], a_at[3], a_n[3];
+			float lo_l[8], lo_r[8];
+			float *cl[8], *cr[8], *al[3], *ar[3];
+			for (int k = 0; k < 8; k++) {
+				c_n[k] = dsp.comb_n[k];
+				c_at[k] = dsp.comb_at[k];
+				lo_l[k] = dsp.comb_lo_l[k];
+				lo_r[k] = dsp.comb_lo_r[k];
+				cl[k] = dsp.comb_l[k];
+				cr[k] = dsp.comb_r[k];
+				keep[k] = SDL_powf(0.001f, (float)c_n[k] / ((float)spec->freq * decay));
+			}
+			for (int k = 0; k < 3; k++) {
+				a_n[k] = dsp.ap_n[k];
+				a_at[k] = dsp.ap_at[k];
+				al[k] = dsp.ap_l[k];
+				ar[k] = dsp.ap_r[k];
+			}
 			for (int f = 0; f < frames; f++) {
 				float xl = buf[f * ch], xr = buf[f * ch + 1];
 				float wl = 0.0f, wr = 0.0f;
 				for (int k = 0; k < 8; k++) {
-					int at = dsp.comb_at[k], n = dsp.comb_n[k];
-					int at_r = (at + 11) % n;
-					float vl = dsp.comb_l[k][at], vr = dsp.comb_r[k][at_r];
-					dsp.comb_lo_l[k] = vl * inv_soft + dsp.comb_lo_l[k] * soft;
-					dsp.comb_lo_r[k] = vr * inv_soft + dsp.comb_lo_r[k] * soft;
-					dsp.comb_l[k][at] = xl + dsp.comb_lo_l[k] * keep[k];
-					dsp.comb_r[k][at_r] = xr + dsp.comb_lo_r[k] * keep[k];
+					int at = c_at[k], n = c_n[k];
+					int at_r = at + 11;
+					if (at_r >= n) at_r -= n;
+					float vl = cl[k][at], vr = cr[k][at_r];
+					lo_l[k] = vl * inv_soft + lo_l[k] * soft;
+					lo_r[k] = vr * inv_soft + lo_r[k] * soft;
+					cl[k][at] = xl + lo_l[k] * keep[k];
+					cr[k][at_r] = xr + lo_r[k] * keep[k];
 					wl += vl; wr += vr;
 					if (++at >= n) at = 0;
-					dsp.comb_at[k] = at;
+					c_at[k] = at;
 				}
 				wl *= 0.065f; wr *= 0.065f;
 				for (int k = 0; k < 3; k++) {
-					int at = dsp.ap_at[k], n = dsp.ap_n[k];
-					float vl = dsp.ap_l[k][at], vr = dsp.ap_r[k][at];
-					dsp.ap_l[k][at] = wl + vl * 0.5f;
-					dsp.ap_r[k][at] = wr + vr * 0.5f;
+					int at = a_at[k], n = a_n[k];
+					float vl = al[k][at], vr = ar[k][at];
+					al[k][at] = wl + vl * 0.5f;
+					ar[k][at] = wr + vr * 0.5f;
 					wl = vl - wl * 0.5f;
 					wr = vr - wr * 0.5f;
 					if (++at >= n) at = 0;
-					dsp.ap_at[k] = at;
+					a_at[k] = at;
 				}
 				buf[f * ch] = xl + wl * rev_echo;
 				buf[f * ch + 1] = xr + wr * rev_echo;
 			}
+			for (int k = 0; k < 8; k++) { dsp.comb_at[k] = c_at[k]; dsp.comb_lo_l[k] = lo_l[k]; dsp.comb_lo_r[k] = lo_r[k]; }
+			for (int k = 0; k < 3; k++) dsp.ap_at[k] = a_at[k];
 		}
 	}
 	if (lp_hz > 0.0f && lp_hz < 20000.0f) {
@@ -623,17 +643,65 @@ void b2d_pan(short *restrict to, const short *restrict from, unsigned long n, fl
 }
 /* Pan + cascaded one-pole low-pass filter (`alpha` in (0, 1]; 1.0 = bypass). */
 void b2d_pan_filter(short *restrict to, const short *restrict from, unsigned long n, float left, float right, float alpha) {
-	float l0 = 0.0f, l1 = 0.0f, r0 = 0.0f, r1 = 0.0f;
 	if (alpha >= 0.999f) { b2d_pan(to, from, n, left, right); return; }
 	if (alpha < 0.002f) alpha = 0.002f;
-	for (unsigned long i = 0; i < n; i++) {
-		float sl = (float)from[2 * i] * left, sr = (float)from[2 * i + 1] * right;
-		l0 += (sl - l0) * alpha; l1 += (l0 - l1) * alpha;
-		r0 += (sr - r0) * alpha; r1 += (r0 - r1) * alpha;
+	float oma = 1.0f - alpha;
+#ifdef __x86_64__
+	__m128 gain = _mm_setr_ps(left * alpha, right * alpha, left * alpha, right * alpha);
+	__m128 voma = _mm_set1_ps(oma);
+	__m128 va = _mm_set1_ps(alpha);
+	__m128 s0 = _mm_setzero_ps(), s1 = _mm_setzero_ps();
+	unsigned long i = 0;
+	for (; i + 4 <= n; i += 4) {
+		__m128i raw = _mm_loadu_si128((const __m128i *)(from + 2 * i));
+		__m128i sign = _mm_srai_epi16(raw, 15);
+		__m128 f01 = _mm_mul_ps(_mm_cvtepi32_ps(_mm_unpacklo_epi16(raw, sign)), gain);
+		__m128 f23 = _mm_mul_ps(_mm_cvtepi32_ps(_mm_unpackhi_epi16(raw, sign)), gain);
+		/* Frame 0 (lanes 0,1 of f01) */
+		s0 = _mm_add_ps(_mm_mul_ps(s0, voma), f01);
+		s1 = _mm_add_ps(_mm_mul_ps(s1, voma), _mm_mul_ps(s0, va));
+		__m128 o0 = s1;
+		/* Frame 1 (lanes 2,3 of f01 moved to 0,1) */
+		s0 = _mm_add_ps(_mm_mul_ps(s0, voma), _mm_movehl_ps(f01, f01));
+		s1 = _mm_add_ps(_mm_mul_ps(s1, voma), _mm_mul_ps(s0, va));
+		__m128 o01 = _mm_movelh_ps(o0, s1);
+		/* Frame 2 (lanes 0,1 of f23) */
+		s0 = _mm_add_ps(_mm_mul_ps(s0, voma), f23);
+		s1 = _mm_add_ps(_mm_mul_ps(s1, voma), _mm_mul_ps(s0, va));
+		__m128 o2 = s1;
+		/* Frame 3 (lanes 2,3 of f23 moved to 0,1) */
+		s0 = _mm_add_ps(_mm_mul_ps(s0, voma), _mm_movehl_ps(f23, f23));
+		s1 = _mm_add_ps(_mm_mul_ps(s1, voma), _mm_mul_ps(s0, va));
+		__m128 o23 = _mm_movelh_ps(o2, s1);
+		__m128i out = _mm_packs_epi32(_mm_cvttps_epi32(o01), _mm_cvttps_epi32(o23));
+		_mm_storeu_si128((__m128i *)(to + 2 * i), out);
+	}
+	float st0[4], st1[4];
+	_mm_storeu_ps(st0, s0); _mm_storeu_ps(st1, s1);
+	float l0 = st0[0], r0 = st0[1], l1 = st1[0], r1 = st1[1];
+	float la = left * alpha, ra = right * alpha;
+	for (; i < n; i++) {
+		l0 = l0 * oma + (float)from[2 * i] * la;
+		l1 = l1 * oma + l0 * alpha;
+		r0 = r0 * oma + (float)from[2 * i + 1] * ra;
+		r1 = r1 * oma + r0 * alpha;
 		int il = (int)l1, ir = (int)r1;
 		to[2 * i] = (short)(il < -32768 ? -32768 : il > 32767 ? 32767 : il);
 		to[2 * i + 1] = (short)(ir < -32768 ? -32768 : ir > 32767 ? 32767 : ir);
 	}
+#else
+	float l0 = 0.0f, l1 = 0.0f, r0 = 0.0f, r1 = 0.0f;
+	float la = left * alpha, ra = right * alpha;
+	for (unsigned long i = 0; i < n; i++) {
+		l0 = l0 * oma + (float)from[2 * i] * la;
+		l1 = l1 * oma + l0 * alpha;
+		r0 = r0 * oma + (float)from[2 * i + 1] * ra;
+		r1 = r1 * oma + r0 * alpha;
+		int il = (int)l1, ir = (int)r1;
+		to[2 * i] = (short)(il < -32768 ? -32768 : il > 32767 ? 32767 : il);
+		to[2 * i + 1] = (short)(ir < -32768 ? -32768 : ir > 32767 ? 32767 : ir);
+	}
+#endif
 }
 
 /* A voice without speakers keeps its place in the sound. */

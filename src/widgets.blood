@@ -222,25 +222,25 @@ fn Game.words(mut g: Game, s: str, z: Zone, size: f32, align: Align, c: Color) n
     g.words_in(s, z, Font { face, size }, align)
 }
 fn Game.words_in(mut g: Game, s: str, z: Zone, f: Font, align: Align) needs { Host } {
-    g.font = Font { size: std.f32.max(std.f32.floor(f.size + 0.5), 1.0), ..f }
-    let y = std.f32.floor(z.y + (z.h - g.line_height()) * 0.5 + 0.5)
-    let sub_x = (std.f32.floor(z.x * 4.0 + 0.5).to_i32() & 3).to_u64()
+    g.font = Font { size: std.f32.max(fast_floor(f.size + 0.5), 1.0), ..f }
+    let y = fast_floor(z.y + (z.h - g.line_height()) * 0.5 + 0.5)
+    let sub_x = (fast_floor_i32(z.x * 4.0 + 0.5) & 3).to_u64()
     let key = g.words_key(s, z.w, sub_x, match align { .Left => 1, .Center => 2, .Right => 3 })
     if g.write_again(key, s, z.x, y) { return }
     let again = g.is_known(key)
     let l = g.fit_line(s, 0, z.w)
     for _ in 0..3u32 {
         if l.next >= s.len() && l.width <= z.w { break }
-        g.font.size = std.f32.max(std.f32.floor(g.font.size * 0.92), 1.0)
+        g.font.size = std.f32.max(fast_floor(g.font.size * 0.92), 1.0)
         l = g.fit_line(s, 0, z.w)
     }
     let cut = l.next < s.len() || l.width > z.w
-    let y = std.f32.floor(z.y + (z.h - g.line_height()) * 0.5 + 0.5)
+    let y = fast_floor(z.y + (z.h - g.line_height()) * 0.5 + 0.5)
     if again { g.start_writing() }
     if cut { g.cut_line(s, z.x, y, z.w) } else {
         let from: u64 = 0
         g.strike(g.font.face, g.font_pixels())
-        g.run(s, mut from, l.end, match align { .Left => z.x, .Center => std.f32.floor(z.x + (z.w - l.width) * 0.5), .Right => z.x + z.w - l.width }, y)
+        g.run(s, mut from, l.end, match align { .Left => z.x, .Center => fast_floor(z.x + (z.w - l.width) * 0.5), .Right => z.x + z.w - l.width }, y)
     }
     if again { g.keep_written(key, s, z.x, y) }
 }

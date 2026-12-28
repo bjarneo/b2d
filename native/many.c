@@ -164,8 +164,8 @@ void b2d_lay(uint64_t to, const float *from, size_t all, const unsigned *order, 
 }
 void b2d_fill(uint64_t to, const void *from, uint64_t n) { memcpy((void *)(uintptr_t)to, from, (size_t)n); }
 
-/* Sort numbers of 64 bits, and tell where each one was. First finds which bytes actually vary (no store-forwarding stalls on constant bytes),
-   builds histograms only for active bytes in one pass, reads directly from `keys` on pass 0, and skips writing keys on the last pass. */
+/* Sort numbers of 64 bits, and tell where each one was. Packs active bit-runs into up-to-12-bit L1-resident radix passes
+   (skipping constant bit gaps), builds all histograms in one pass, reads directly from `keys` on pass 0, and skips writing keys on the last pass. */
 void b2d_sort(const uint64_t *keys, size_t n, unsigned *order, size_t room) {
 	uint64_t same = 0, first;
 	(void)room;
@@ -185,39 +185,64 @@ void b2d_sort(const uint64_t *keys, size_t n, unsigned *order, size_t room) {
 		for (size_t i = 0; i < n; i++) order[i] = (unsigned)i;
 		return;
 	}
-	int passes[8], np = 0;
-	for (int p = 0; p < 8; p++) if (same >> (p * 8) & 255) passes[np++] = p * 8;
-	unsigned hist[8][256];
-	for (int pi = 0; pi < np; pi++) memset(hist[pi], 0, 256 * sizeof(unsigned));
+	int max_w = n >= 4096 ? 12 : n >= 1024 ? 10 : 8;
+	unsigned hist_buf[8192];
+	unsigned *hist[8];
+	int shifts[8], buckets[8], np = 0, used = 0;
+	uint64_t masks[8], rem = same;
+	while (rem) {
+		int lo = __builtin_ctzll(rem);
+		int w = max_w;
+		if (lo + w > 64) w = 64 - lo;
+		uint64_t win = (rem >> lo) & (w == 64 ? ~0ULL : ((1ULL << w) - 1ULL));
+		w = 64 - __builtin_clzll(win);
+		while (w > 8 && used + (1 << w) > 8192 - 2048) w--;
+		win = (rem >> lo) & ((1ULL << w) - 1ULL);
+		w = 64 - __builtin_clzll(win);
+		int b = 1 << w;
+		hist[np] = hist_buf + used;
+		buckets[np] = b;
+		shifts[np] = lo;
+		masks[np] = (uint64_t)(b - 1);
+		used += b;
+		np++;
+		rem &= ~(((1ULL << w) - 1ULL) << lo);
+	}
+	memset(hist_buf, 0, (size_t)used * sizeof(unsigned));
 	if (np == 1) {
-		int s0 = passes[0];
+		int s0 = shifts[0], b0 = buckets[0];
+		uint64_t m0 = masks[0];
 		unsigned *h0 = hist[0], sum = 0;
-		for (size_t i = 0; i < n; i++) h0[keys[i] >> s0 & 255]++;
-		for (int k = 0; k < 256; k++) { unsigned c = h0[k]; h0[k] = sum; sum += c; }
-		for (size_t i = 0; i < n; i++) order[h0[keys[i] >> s0 & 255]++] = (unsigned)i;
+		for (size_t i = 0; i < n; i++) h0[(keys[i] >> s0) & m0]++;
+		for (int k = 0; k < b0; k++) { unsigned c = h0[k]; h0[k] = sum; sum += c; }
+		for (size_t i = 0; i < n; i++) order[h0[(keys[i] >> s0) & m0]++] = (unsigned)i;
 		return;
 	}
 	if (np == 2) {
-		int s0 = passes[0], s1 = passes[1];
+		int s0 = shifts[0], s1 = shifts[1];
+		uint64_t m0 = masks[0], m1 = masks[1];
 		unsigned *h0 = hist[0], *h1 = hist[1];
-		for (size_t i = 0; i < n; i++) { uint64_t v = keys[i]; h0[v >> s0 & 255]++; h1[v >> s1 & 255]++; }
+		for (size_t i = 0; i < n; i++) { uint64_t v = keys[i]; h0[(v >> s0) & m0]++; h1[(v >> s1) & m1]++; }
 	} else if (np == 3) {
-		int s0 = passes[0], s1 = passes[1], s2 = passes[2];
+		int s0 = shifts[0], s1 = shifts[1], s2 = shifts[2];
+		uint64_t m0 = masks[0], m1 = masks[1], m2 = masks[2];
 		unsigned *h0 = hist[0], *h1 = hist[1], *h2 = hist[2];
-		for (size_t i = 0; i < n; i++) { uint64_t v = keys[i]; h0[v >> s0 & 255]++; h1[v >> s1 & 255]++; h2[v >> s2 & 255]++; }
+		for (size_t i = 0; i < n; i++) { uint64_t v = keys[i]; h0[(v >> s0) & m0]++; h1[(v >> s1) & m1]++; h2[(v >> s2) & m2]++; }
 	} else if (np == 4) {
-		int s0 = passes[0], s1 = passes[1], s2 = passes[2], s3 = passes[3];
+		int s0 = shifts[0], s1 = shifts[1], s2 = shifts[2], s3 = shifts[3];
+		uint64_t m0 = masks[0], m1 = masks[1], m2 = masks[2], m3 = masks[3];
 		unsigned *h0 = hist[0], *h1 = hist[1], *h2 = hist[2], *h3 = hist[3];
-		for (size_t i = 0; i < n; i++) { uint64_t v = keys[i]; h0[v >> s0 & 255]++; h1[v >> s1 & 255]++; h2[v >> s2 & 255]++; h3[v >> s3 & 255]++; }
+		for (size_t i = 0; i < n; i++) { uint64_t v = keys[i]; h0[(v >> s0) & m0]++; h1[(v >> s1) & m1]++; h2[(v >> s2) & m2]++; h3[(v >> s3) & m3]++; }
 	} else {
 		for (size_t i = 0; i < n; i++) {
 			uint64_t v = keys[i];
-			for (int pi = 0; pi < np; pi++) hist[pi][v >> passes[pi] & 255]++;
+			for (int pi = 0; pi < np; pi++) hist[pi][(v >> shifts[pi]) & masks[pi]]++;
 		}
 	}
 	for (int pi = 0; pi < np; pi++) {
 		unsigned *h = hist[pi], sum = 0;
-		for (int k = 0; k < 256; k++) { unsigned c = h[k]; h[k] = sum; sum += c; }
+		int b = buckets[pi];
+		for (int k = 0; k < b; k++) { unsigned c = h[k]; h[k] = sum; sum += c; }
 	}
 	/* Allocate scratch: two key arrays (if np > 2) and one index array. */
 	uint64_t *a = (uint64_t *)list(2, n * (np > 2 ? 5 : 3) + 2);
@@ -228,11 +253,12 @@ void b2d_sort(const uint64_t *keys, size_t n, unsigned *order, size_t room) {
 	unsigned *src_idx = (np & 1) ? order : y;
 	/* Pass 0: read directly from `keys`, indices are implicitly 0..n-1. */
 	{
-		int shift = passes[0];
+		int shift = shifts[0];
+		uint64_t mask = masks[0];
 		unsigned *h = hist[0];
 		for (size_t i = 0; i < n; i++) {
 			uint64_t v = keys[i];
-			unsigned to = h[v >> shift & 255]++;
+			unsigned to = h[(v >> shift) & mask]++;
 			a[to] = v;
 			dst_idx[to] = (unsigned)i;
 		}
@@ -241,11 +267,12 @@ void b2d_sort(const uint64_t *keys, size_t n, unsigned *order, size_t room) {
 	{ unsigned *t = src_idx; src_idx = dst_idx; dst_idx = t; }
 	/* Middle passes: scatter both keys and indices. */
 	for (int pi = 1; pi < np - 1; pi++) {
-		int shift = passes[pi];
+		int shift = shifts[pi];
+		uint64_t mask = masks[pi];
 		unsigned *h = hist[pi];
 		for (size_t i = 0; i < n; i++) {
 			uint64_t v = src_k[i];
-			unsigned to = h[v >> shift & 255]++;
+			unsigned to = h[(v >> shift) & mask]++;
 			dst_k[to] = v;
 			dst_idx[to] = src_idx[i];
 		}
@@ -254,9 +281,10 @@ void b2d_sort(const uint64_t *keys, size_t n, unsigned *order, size_t room) {
 	}
 	/* Final pass: write only indices straight into `order`. */
 	{
-		int shift = passes[np - 1];
+		int shift = shifts[np - 1];
+		uint64_t mask = masks[np - 1];
 		unsigned *h = hist[np - 1];
-		for (size_t i = 0; i < n; i++) order[h[src_k[i] >> shift & 255]++] = src_idx[i];
+		for (size_t i = 0; i < n; i++) order[h[(src_k[i] >> shift) & mask]++] = src_idx[i];
 	}
 }
 

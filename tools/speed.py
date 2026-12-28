@@ -23,8 +23,8 @@ def build(name, folder, target):
     for f in (src, 'bench/package.blood'):
         shutil.copy(f'{root}/{f}', f'{folder}/{f}')
     entry = 'bench.engine.main' if target == 'engine' else 'bench.scene.main'
-    subprocess.run(['blood', 'build', entry, '--opt', '3', '--lto', 'full', '-o', f'{folder}/bench'], cwd=folder, check=True)
-    return f'{folder}/bench'
+    subprocess.run(['blood', 'build', entry, '--opt', '3', '--lto', 'full', '-o', f'{folder}/bench.bin'], cwd=folder, check=True)
+    return f'{folder}/bench.bin'
 
 
 def main():

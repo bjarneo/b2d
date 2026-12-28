@@ -511,7 +511,7 @@ fn in_tri2(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f3
         && cross2(bx, by, cx, cy, px, py) * orient >= -1.0e-5
         && cross2(cx, cy, ax, ay, px, py) * orient >= -1.0e-5
 }
-/// Ear-clip a simple polygon (convex or concave) into vertex-index triples.
+/// Ear-clip a simple polygon (convex or concave) into vertex-index triples using O(1) doubly-linked removal and AABB rejection.
 fn triangulate_polygon(points: [f32]) -> Vec<u32> {
     let n = points.len() / 2
     let out: Vec<u32> = []
@@ -520,52 +520,69 @@ fn triangulate_polygon(points: [f32]) -> Vec<u32> {
     // Signed double area determines winding order.
     let area: f32 = 0.0
     for i in 0..n {
-        let j = (i + 1) % n
+        let j = if i + 1 == n { 0 } else { i + 1 }
         area += points[i * 2] * points[j * 2 + 1] - points[j * 2] * points[i * 2 + 1]
     }
     if std.f32.abs(area) < 1.0e-8 { return out }
     let orient: f32 = if area > 0.0 { 1.0 } else { -1.0 }
-    let idx: Vec<u32> = Vec.with_capacity(n)
-    for i in 0..n { idx.push(i.to_u32()) }
+    let prev: Vec<u32> = Vec.with_capacity(n)
+    let next: Vec<u32> = Vec.with_capacity(n)
+    for i in 0..n {
+        prev.push((if i == 0 { n - 1 } else { i - 1 }).to_u32())
+        next.push((if i + 1 == n { 0 } else { i + 1 }).to_u32())
+    }
     out = Vec.with_capacity((n - 2) * 3)
+    let rem = n
+    let curr: u64 = 0
     let guard = n * n + n
-    let i: u64 = 0
-    while idx.len() > 3 && guard > 0 {
+    while rem > 3 && guard > 0 {
         guard -= 1
-        let m = idx.len()
-        let prev = idx[(i + m - 1) % m].to_u64()
-        let curr = idx[i % m].to_u64()
-        let next = idx[(i + 1) % m].to_u64()
-        let (ax, ay) = (points[prev * 2], points[prev * 2 + 1])
+        let p = prev[curr].to_u64()
+        let q = next[curr].to_u64()
+        let (ax, ay) = (points[p * 2], points[p * 2 + 1])
         let (bx, by) = (points[curr * 2], points[curr * 2 + 1])
-        let (cx, cy) = (points[next * 2], points[next * 2 + 1])
+        let (cx, cy) = (points[q * 2], points[q * 2 + 1])
         let ear = cross2(ax, ay, bx, by, cx, cy) * orient > 1.0e-6
         if ear {
-            for k in 0..m {
-                let vi = idx[k].to_u64()
-                if vi == prev || vi == curr || vi == next { continue }
-                if in_tri2(points[vi * 2], points[vi * 2 + 1], ax, ay, bx, by, cx, cy, orient) {
+            let min_x = std.f32.min(ax, std.f32.min(bx, cx)) - 1.0e-5
+            let max_x = std.f32.max(ax, std.f32.max(bx, cx)) + 1.0e-5
+            let min_y = std.f32.min(ay, std.f32.min(by, cy)) - 1.0e-5
+            let max_y = std.f32.max(ay, std.f32.max(by, cy)) + 1.0e-5
+            let vi = next[q].to_u64()
+            while vi != p {
+                let (vx, vy) = (points[vi * 2], points[vi * 2 + 1])
+                if vx >= min_x && vx <= max_x && vy >= min_y && vy <= max_y && in_tri2(vx, vy, ax, ay, bx, by, cx, cy, orient) {
                     ear = false
                     break
                 }
+                vi = next[vi].to_u64()
             }
         }
         if ear {
-            out.push(prev.to_u32())
+            out.push(p.to_u32())
             out.push(curr.to_u32())
-            out.push(next.to_u32())
-            let _ = try idx.remove(i % m)
-            if idx.len() > 0 { i = i % idx.len() }
+            out.push(q.to_u32())
+            next[p] = q.to_u32()
+            prev[q] = p.to_u32()
+            rem -= 1
+            curr = q
         } else {
-            i = (i + 1) % m
+            curr = q
         }
     }
-    if idx.len() == 3 {
-        out.push(idx[0]); out.push(idx[1]); out.push(idx[2])
-    } else if idx.len() > 3 {
+    if rem == 3 {
+        let p = prev[curr].to_u64()
+        let q = next[curr].to_u64()
+        out.push(p.to_u32()); out.push(curr.to_u32()); out.push(q.to_u32())
+    } else if rem > 3 {
         // Fallback fan for degenerate / self-intersecting inputs.
-        for k in 1..idx.len() - 1 {
-            out.push(idx[0]); out.push(idx[k]); out.push(idx[k + 1])
+        let v0 = curr
+        let v1 = next[v0].to_u64()
+        let v2 = next[v1].to_u64()
+        for _ in 0..rem - 2 {
+            out.push(v0.to_u32()); out.push(v1.to_u32()); out.push(v2.to_u32())
+            v1 = v2
+            v2 = next[v2].to_u64()
         }
     }
     out
@@ -574,7 +591,8 @@ fn triangulate_polygon(points: [f32]) -> Vec<u32> {
 /// Whether two vertex indices form an edge of the original `n`-vertex polygon.
 @inline
 fn is_poly_edge(a: u64, b: u64, n: u64) -> bool {
-    (a + 1) % n == b || (b + 1) % n == a
+    let d = if a > b { a - b } else { b - a }
+    d == 1 || d == n - 1
 }
 
 /// A filled shape with corners at these points: x and y in turn. Works for both convex and concave polygons.
@@ -585,15 +603,21 @@ pub fn Game.polygon(mut g: Game, points: [f32]) needs { Host } {
         g.corners(points[0], points[1], points[2], points[3], points[4], points[5], 7)
         return
     }
-    // Fast path: check if convex (all turn cross products share the same sign).
+    // Single pass: check convexity while accumulating signed double area for concave ear-clipping.
     let sign: f32 = 0.0
+    let area: f32 = 0.0
     let convex = true
     for i in 0..n {
-        let j = (i + 1) % n
-        let k = (i + 2) % n
-        let c = cross2(points[i * 2], points[i * 2 + 1], points[j * 2], points[j * 2 + 1], points[k * 2], points[k * 2 + 1])
-        if std.f32.abs(c) > 1.0e-5 {
-            if sign == 0.0 { sign = c } else if c * sign < 0.0 { convex = false; break }
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        let k = if j + 1 == n { 0 } else { j + 1 }
+        let (x0, y0) = (points[i * 2], points[i * 2 + 1])
+        let (x1, y1) = (points[j * 2], points[j * 2 + 1])
+        area += x0 * y1 - x1 * y0
+        if convex {
+            let c = cross2(x0, y0, x1, y1, points[k * 2], points[k * 2 + 1])
+            if std.f32.abs(c) > 1.0e-5 {
+                if sign == 0.0 { sign = c } else if c * sign < 0.0 { convex = false }
+            }
         }
     }
     if convex {
@@ -602,6 +626,69 @@ pub fn Game.polygon(mut g: Game, points: [f32]) needs { Host } {
             if i == 1 { soft |= 4 }
             if i == n - 2 { soft |= 2 }
             g.corners(points[0], points[1], points[i * 2], points[i * 2 + 1], points[i * 2 + 2], points[i * 2 + 3], soft)
+        }
+        return
+    }
+    if std.f32.abs(area) < 1.0e-8 { return }
+    // Zero-allocation stack path for concave polygons up to 64 vertices.
+    if n <= 64 {
+        let orient: f32 = if area > 0.0 { 1.0 } else { -1.0 }
+        let prev: [u32; 64] = [0; 64]
+        let next: [u32; 64] = [0; 64]
+        for i in 0..n {
+            prev[i] = (if i == 0 { n - 1 } else { i - 1 }).to_u32()
+            next[i] = (if i + 1 == n { 0 } else { i + 1 }).to_u32()
+        }
+        let rem = n
+        let curr: u64 = 0
+        let guard = n * n + n
+        while rem > 3 && guard > 0 {
+            guard -= 1
+            let p = prev[curr].to_u64()
+            let q = next[curr].to_u64()
+            let (ax, ay) = (points[p * 2], points[p * 2 + 1])
+            let (bx, by) = (points[curr * 2], points[curr * 2 + 1])
+            let (cx, cy) = (points[q * 2], points[q * 2 + 1])
+            let ear = cross2(ax, ay, bx, by, cx, cy) * orient > 1.0e-6
+            if ear {
+                let min_x = std.f32.min(ax, std.f32.min(bx, cx)) - 1.0e-5
+                let max_x = std.f32.max(ax, std.f32.max(bx, cx)) + 1.0e-5
+                let min_y = std.f32.min(ay, std.f32.min(by, cy)) - 1.0e-5
+                let max_y = std.f32.max(ay, std.f32.max(by, cy)) + 1.0e-5
+                let vi = next[q].to_u64()
+                while vi != p {
+                    let (vx, vy) = (points[vi * 2], points[vi * 2 + 1])
+                    if vx >= min_x && vx <= max_x && vy >= min_y && vy <= max_y && in_tri2(vx, vy, ax, ay, bx, by, cx, cy, orient) {
+                        ear = false
+                        break
+                    }
+                    vi = next[vi].to_u64()
+                }
+            }
+            if ear {
+                let soft: u32 = (if is_poly_edge(curr, q, n) { 1u32 } else { 0 }) | (if is_poly_edge(q, p, n) { 2u32 } else { 0 }) | (if is_poly_edge(p, curr, n) { 4u32 } else { 0 })
+                g.corners(ax, ay, bx, by, cx, cy, soft)
+                next[p] = q.to_u32()
+                prev[q] = p.to_u32()
+                rem -= 1
+            }
+            curr = q
+        }
+        if rem == 3 {
+            let p = prev[curr].to_u64()
+            let q = next[curr].to_u64()
+            let soft: u32 = (if is_poly_edge(curr, q, n) { 1u32 } else { 0 }) | (if is_poly_edge(q, p, n) { 2u32 } else { 0 }) | (if is_poly_edge(p, curr, n) { 4u32 } else { 0 })
+            g.corners(points[p * 2], points[p * 2 + 1], points[curr * 2], points[curr * 2 + 1], points[q * 2], points[q * 2 + 1], soft)
+        } else if rem > 3 {
+            let v0 = curr
+            let v1 = next[v0].to_u64()
+            let v2 = next[v1].to_u64()
+            for _ in 0..rem - 2 {
+                let soft: u32 = (if is_poly_edge(v1, v2, n) { 1u32 } else { 0 }) | (if is_poly_edge(v2, v0, n) { 2u32 } else { 0 }) | (if is_poly_edge(v0, v1, n) { 4u32 } else { 0 })
+                g.corners(points[v0 * 2], points[v0 * 2 + 1], points[v1 * 2], points[v1 * 2 + 1], points[v2 * 2], points[v2 * 2 + 1], soft)
+                v1 = v2
+                v2 = next[v2].to_u64()
+            }
         }
         return
     }

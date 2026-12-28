@@ -18,6 +18,9 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __x86_64__
+#include <immintrin.h>
+#endif
 
 enum { SLOT = 1280, BATCH = 64, QUEUE = 16384, MAX_V6 = 255 };
 
@@ -161,12 +164,151 @@ static void x25519_scalarmult(unsigned char q[32], const unsigned char n[32], co
 }
 
 /* --- ChaCha20 + Poly1305 AEAD (RFC 8439) --- */
-static uint32_t load32_le(const unsigned char *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
-static void store32_le(unsigned char *p, uint32_t v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); p[2] = (unsigned char)(v >> 16); p[3] = (unsigned char)(v >> 24); }
-static void store64_le(unsigned char *p, uint64_t v) { store32_le(p, (uint32_t)v); store32_le(p + 4, (uint32_t)(v >> 32)); }
+static inline uint32_t load32_le(const unsigned char *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static inline uint64_t load64_le(const unsigned char *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static inline void store32_le(unsigned char *p, uint32_t v) { memcpy(p, &v, 4); }
+static inline void store64_le(unsigned char *p, uint64_t v) { memcpy(p, &v, 8); }
 #define ROTL32(v, n) (((v) << (n)) | ((v) >> (32 - (n))))
 #define QR(a, b, c, d) do { a += b; d ^= a; d = ROTL32(d, 16); c += d; b ^= c; b = ROTL32(b, 12); a += b; d ^= a; d = ROTL32(d, 8); c += d; b ^= c; b = ROTL32(b, 7); } while (0)
 
+#ifdef __x86_64__
+static inline __m128i rotl32_sse2(__m128i v, int n) {
+	return _mm_or_si128(_mm_slli_epi32(v, n), _mm_srli_epi32(v, 32 - n));
+}
+#define SSE2_HALF(r0, r1, r2, r3) do { \
+	r0 = _mm_add_epi32(r0, r1); r3 = _mm_xor_si128(r3, r0); r3 = rotl32_sse2(r3, 16); \
+	r2 = _mm_add_epi32(r2, r3); r1 = _mm_xor_si128(r1, r2); r1 = rotl32_sse2(r1, 12); \
+	r0 = _mm_add_epi32(r0, r1); r3 = _mm_xor_si128(r3, r0); r3 = rotl32_sse2(r3, 8); \
+	r2 = _mm_add_epi32(r2, r3); r1 = _mm_xor_si128(r1, r2); r1 = rotl32_sse2(r1, 7); \
+} while (0)
+
+static void chacha20_block(const unsigned char key[32], uint32_t counter, const unsigned char nonce[12], unsigned char out[64]) {
+	__m128i s0 = _mm_setr_epi32(0x61707865, 0x3320646e, 0x79622d32, 0x6b206574);
+	__m128i s1 = _mm_loadu_si128((const __m128i *)(key));
+	__m128i s2 = _mm_loadu_si128((const __m128i *)(key + 16));
+	__m128i s3 = _mm_setr_epi32((int)counter, (int)load32_le(nonce), (int)load32_le(nonce + 4), (int)load32_le(nonce + 8));
+	__m128i r0 = s0, r1 = s1, r2 = s2, r3 = s3;
+	for (int i = 0; i < 10; i++) {
+		SSE2_HALF(r0, r1, r2, r3);
+		r1 = _mm_shuffle_epi32(r1, 0x39); r2 = _mm_shuffle_epi32(r2, 0x4E); r3 = _mm_shuffle_epi32(r3, 0x93);
+		SSE2_HALF(r0, r1, r2, r3);
+		r1 = _mm_shuffle_epi32(r1, 0x93); r2 = _mm_shuffle_epi32(r2, 0x4E); r3 = _mm_shuffle_epi32(r3, 0x39);
+	}
+	_mm_storeu_si128((__m128i *)(out + 0), _mm_add_epi32(r0, s0));
+	_mm_storeu_si128((__m128i *)(out + 16), _mm_add_epi32(r1, s1));
+	_mm_storeu_si128((__m128i *)(out + 32), _mm_add_epi32(r2, s2));
+	_mm_storeu_si128((__m128i *)(out + 48), _mm_add_epi32(r3, s3));
+}
+
+__attribute__((target("avx2")))
+static void chacha20_xor_avx2(const unsigned char key[32], uint32_t counter, const unsigned char nonce[12], const unsigned char *in, unsigned char *out, unsigned long n) {
+	const __m256i shuf16 = _mm256_setr_epi8(2,3,0,1, 6,7,4,5, 10,11,8,9, 14,15,12,13, 2,3,0,1, 6,7,4,5, 10,11,8,9, 14,15,12,13);
+	const __m256i shuf8  = _mm256_setr_epi8(3,0,1,2, 7,4,5,6, 11,8,9,10, 15,12,13,14, 3,0,1,2, 7,4,5,6, 11,8,9,10, 15,12,13,14);
+	const __m256i c0 = _mm256_set1_epi32(0x61707865), c1 = _mm256_set1_epi32(0x3320646e);
+	const __m256i c2 = _mm256_set1_epi32(0x79622d32), c3 = _mm256_set1_epi32(0x6b206574);
+	const __m256i k0 = _mm256_set1_epi32((int)load32_le(key + 0)),  k1 = _mm256_set1_epi32((int)load32_le(key + 4));
+	const __m256i k2 = _mm256_set1_epi32((int)load32_le(key + 8)),  k3 = _mm256_set1_epi32((int)load32_le(key + 12));
+	const __m256i k4 = _mm256_set1_epi32((int)load32_le(key + 16)), k5 = _mm256_set1_epi32((int)load32_le(key + 20));
+	const __m256i k6 = _mm256_set1_epi32((int)load32_le(key + 24)), k7 = _mm256_set1_epi32((int)load32_le(key + 28));
+	const __m256i n0 = _mm256_set1_epi32((int)load32_le(nonce + 0)), n1 = _mm256_set1_epi32((int)load32_le(nonce + 4)), n2 = _mm256_set1_epi32((int)load32_le(nonce + 8));
+	const __m256i ramp = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+#define QR8(a, b, c, d) do { \
+	a = _mm256_add_epi32(a, b); d = _mm256_shuffle_epi8(_mm256_xor_si256(d, a), shuf16); \
+	c = _mm256_add_epi32(c, d); b = _mm256_xor_si256(b, c); b = _mm256_or_si256(_mm256_slli_epi32(b, 12), _mm256_srli_epi32(b, 20)); \
+	a = _mm256_add_epi32(a, b); d = _mm256_shuffle_epi8(_mm256_xor_si256(d, a), shuf8); \
+	c = _mm256_add_epi32(c, d); b = _mm256_xor_si256(b, c); b = _mm256_or_si256(_mm256_slli_epi32(b, 7), _mm256_srli_epi32(b, 25)); \
+} while (0)
+#define TR4(v0, v1, v2, v3, u0, u1, u2, u3) do { \
+	__m256i t0 = _mm256_unpacklo_epi32(v0, v1), t1 = _mm256_unpackhi_epi32(v0, v1); \
+	__m256i t2 = _mm256_unpacklo_epi32(v2, v3), t3 = _mm256_unpackhi_epi32(v2, v3); \
+	u0 = _mm256_unpacklo_epi64(t0, t2); u1 = _mm256_unpackhi_epi64(t0, t2); \
+	u2 = _mm256_unpacklo_epi64(t1, t3); u3 = _mm256_unpackhi_epi64(t1, t3); \
+} while (0)
+#define XOR_PAIR(a, b, off0, off4) do { \
+	__m256i lo = _mm256_permute2x128_si256(a, b, 0x20), hi = _mm256_permute2x128_si256(a, b, 0x31); \
+	_mm256_storeu_si256((__m256i *)(out + i + (off0)), _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)(in + i + (off0))), lo)); \
+	_mm256_storeu_si256((__m256i *)(out + i + (off4)), _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)(in + i + (off4))), hi)); \
+} while (0)
+#define CHACHA8_CORE(ctr_val) \
+	__m256i ctr = _mm256_add_epi32(_mm256_set1_epi32((int)(ctr_val)), ramp); \
+	__m256i x0 = c0, x1 = c1, x2 = c2, x3 = c3, x4 = k0, x5 = k1, x6 = k2, x7 = k3; \
+	__m256i x8 = k4, x9 = k5, x10 = k6, x11 = k7, x12 = ctr, x13 = n0, x14 = n1, x15 = n2; \
+	for (int r = 0; r < 10; r++) { \
+		QR8(x0, x4, x8, x12);  QR8(x1, x5, x9, x13);  QR8(x2, x6, x10, x14); QR8(x3, x7, x11, x15); \
+		QR8(x0, x5, x10, x15); QR8(x1, x6, x11, x12); QR8(x2, x7, x8, x13);  QR8(x3, x4, x9, x14); \
+	} \
+	x0 = _mm256_add_epi32(x0, c0);   x1 = _mm256_add_epi32(x1, c1);   x2 = _mm256_add_epi32(x2, c2);   x3 = _mm256_add_epi32(x3, c3); \
+	x4 = _mm256_add_epi32(x4, k0);   x5 = _mm256_add_epi32(x5, k1);   x6 = _mm256_add_epi32(x6, k2);   x7 = _mm256_add_epi32(x7, k3); \
+	x8 = _mm256_add_epi32(x8, k4);   x9 = _mm256_add_epi32(x9, k5);   x10 = _mm256_add_epi32(x10, k6); x11 = _mm256_add_epi32(x11, k7); \
+	x12 = _mm256_add_epi32(x12, ctr); x13 = _mm256_add_epi32(x13, n0); x14 = _mm256_add_epi32(x14, n1); x15 = _mm256_add_epi32(x15, n2);
+	unsigned long i = 0;
+	for (; i + 512 <= n; i += 512, counter += 8) {
+		CHACHA8_CORE(counter)
+		__m256i a0, a1, a2, a3, b0, b1, b2, b3;
+		TR4(x0, x1, x2, x3, a0, a1, a2, a3);
+		TR4(x4, x5, x6, x7, b0, b1, b2, b3);
+		XOR_PAIR(a0, b0, 0, 256); XOR_PAIR(a1, b1, 64, 320); XOR_PAIR(a2, b2, 128, 384); XOR_PAIR(a3, b3, 192, 448);
+		TR4(x8, x9, x10, x11, a0, a1, a2, a3);
+		TR4(x12, x13, x14, x15, b0, b1, b2, b3);
+		XOR_PAIR(a0, b0, 32, 288); XOR_PAIR(a1, b1, 96, 352); XOR_PAIR(a2, b2, 160, 416); XOR_PAIR(a3, b3, 224, 480);
+	}
+	if (n - i >= 192) {
+		unsigned char ks[512] __attribute__((aligned(32)));
+		CHACHA8_CORE(counter)
+		__m256i a0, a1, a2, a3, b0, b1, b2, b3;
+#define ST_PAIR(a, b, off0, off4) do { \
+	_mm256_store_si256((__m256i *)(ks + (off0)), _mm256_permute2x128_si256(a, b, 0x20)); \
+	_mm256_store_si256((__m256i *)(ks + (off4)), _mm256_permute2x128_si256(a, b, 0x31)); \
+} while (0)
+		TR4(x0, x1, x2, x3, a0, a1, a2, a3);
+		TR4(x4, x5, x6, x7, b0, b1, b2, b3);
+		ST_PAIR(a0, b0, 0, 256); ST_PAIR(a1, b1, 64, 320); ST_PAIR(a2, b2, 128, 384); ST_PAIR(a3, b3, 192, 448);
+		TR4(x8, x9, x10, x11, a0, a1, a2, a3);
+		TR4(x12, x13, x14, x15, b0, b1, b2, b3);
+		ST_PAIR(a0, b0, 32, 288); ST_PAIR(a1, b1, 96, 352); ST_PAIR(a2, b2, 160, 416); ST_PAIR(a3, b3, 224, 480);
+#undef ST_PAIR
+		unsigned long rem = n - i, k = 0;
+		for (; k + 32 <= rem; k += 32)
+			_mm256_storeu_si256((__m256i *)(out + i + k), _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)(in + i + k)), _mm256_load_si256((const __m256i *)(ks + k))));
+		for (; k < rem; k++) out[i + k] = in[i + k] ^ ks[k];
+		return;
+	}
+#undef CHACHA8_CORE
+#undef QR8
+#undef TR4
+#undef XOR_PAIR
+	unsigned char blk[64];
+	while (i < n) {
+		chacha20_block(key, counter++, nonce, blk);
+		unsigned long chunk = n - i < 64 ? n - i : 64;
+		if (chunk == 64) {
+			for (int k = 0; k < 64; k += 16)
+				_mm_storeu_si128((__m128i *)(out + i + k), _mm_xor_si128(_mm_loadu_si128((const __m128i *)(in + i + k)), _mm_loadu_si128((const __m128i *)(blk + k))));
+		} else {
+			for (unsigned long k = 0; k < chunk; k++) out[i + k] = in[i + k] ^ blk[k];
+		}
+		i += chunk;
+	}
+}
+
+static void chacha20_xor(const unsigned char key[32], uint32_t counter, const unsigned char nonce[12], const unsigned char *in, unsigned char *out, unsigned long n) {
+	static int has_avx2 = -1;
+	if (has_avx2 < 0) has_avx2 = __builtin_cpu_supports("avx2") != 0;
+	if (has_avx2 && n >= 192) { chacha20_xor_avx2(key, counter, nonce, in, out, n); return; }
+	unsigned char blk[64];
+	unsigned long i = 0;
+	while (i + 64 <= n) {
+		chacha20_block(key, counter++, nonce, blk);
+		for (int k = 0; k < 64; k += 16)
+			_mm_storeu_si128((__m128i *)(out + i + k), _mm_xor_si128(_mm_loadu_si128((const __m128i *)(in + i + k)), _mm_loadu_si128((const __m128i *)(blk + k))));
+		i += 64;
+	}
+	if (i < n) {
+		chacha20_block(key, counter, nonce, blk);
+		for (unsigned long k = 0; i + k < n; k++) out[i + k] = in[i + k] ^ blk[k];
+	}
+}
+#else
 static void chacha20_block(const unsigned char key[32], uint32_t counter, const unsigned char nonce[12], unsigned char out[64]) {
 	uint32_t s[16], x[16];
 	s[0] = 0x61707865u; s[1] = 0x3320646eu; s[2] = 0x79622d32u; s[3] = 0x6b206574u;
@@ -190,7 +332,71 @@ static void chacha20_xor(const unsigned char key[32], uint32_t counter, const un
 		i += chunk;
 	}
 }
+#endif
 
+#ifdef __SIZEOF_INT128__
+/* 64-bit 3-limb Poly1305: 6 multiplies per 16-byte block instead of 25. */
+typedef struct { uint64_t r0, r1, s1, h0, h1, h2, pad0, pad1; unsigned char buf[16]; unsigned long left; } Poly;
+static void poly_init(Poly *st, const unsigned char key[32]) {
+	memset(st, 0, sizeof *st);
+	st->r0 = load64_le(key + 0) & 0x0ffffffc0fffffffULL;
+	st->r1 = load64_le(key + 8) & 0x0ffffffc0ffffffcULL;
+	st->s1 = st->r1 + (st->r1 >> 2);
+	st->pad0 = load64_le(key + 16);
+	st->pad1 = load64_le(key + 24);
+}
+static inline void poly_block(Poly *st, const unsigned char m[16], uint64_t hibit) {
+	uint64_t r0 = st->r0, r1 = st->r1, s1 = st->s1;
+	__uint128_t t0 = (__uint128_t)st->h0 + load64_le(m + 0);
+	uint64_t h0 = (uint64_t)t0;
+	__uint128_t t1 = (__uint128_t)st->h1 + load64_le(m + 8) + (uint64_t)(t0 >> 64);
+	uint64_t h1 = (uint64_t)t1;
+	uint64_t h2 = st->h2 + hibit + (uint64_t)(t1 >> 64);
+	__uint128_t d0 = (__uint128_t)h0 * r0 + (__uint128_t)h1 * s1;
+	__uint128_t d1 = (__uint128_t)h0 * r1 + (__uint128_t)h1 * r0 + (__uint128_t)h2 * s1 + (uint64_t)(d0 >> 64);
+	uint64_t c = (uint64_t)(d1 >> 64) + h2 * r0;
+	__uint128_t f0 = (__uint128_t)(uint64_t)d0 + (c & ~3ULL) + (c >> 2);
+	__uint128_t f1 = (__uint128_t)(uint64_t)d1 + (uint64_t)(f0 >> 64);
+	st->h0 = (uint64_t)f0;
+	st->h1 = (uint64_t)f1;
+	st->h2 = (c & 3ULL) + (uint64_t)(f1 >> 64);
+}
+static void poly_update(Poly *st, const unsigned char *m, unsigned long n) {
+	while (n > 0) {
+		if (st->left == 0 && n >= 16) { poly_block(st, m, 1ULL); m += 16; n -= 16; continue; }
+		unsigned long take = 16 - st->left;
+		if (take > n) take = n;
+		memcpy(st->buf + st->left, m, take);
+		st->left += take; m += take; n -= take;
+		if (st->left == 16) { poly_block(st, st->buf, 1ULL); st->left = 0; }
+	}
+}
+static void poly_pad16(Poly *st) {
+	if (st->left) {
+		memset(st->buf + st->left, 0, 16 - st->left);
+		poly_block(st, st->buf, 1ULL);
+		st->left = 0;
+	}
+}
+static void poly_finish(Poly *st, unsigned char mac[16]) {
+	if (st->left) {
+		st->buf[st->left++] = 1;
+		while (st->left < 16) st->buf[st->left++] = 0;
+		poly_block(st, st->buf, 0ULL);
+	}
+	uint64_t h0 = st->h0, h1 = st->h1, h2 = st->h2;
+	__uint128_t g0 = (__uint128_t)h0 + 5ULL;
+	__uint128_t g1 = (__uint128_t)h1 + (uint64_t)(g0 >> 64);
+	uint64_t g2 = h2 + (uint64_t)(g1 >> 64);
+	uint64_t mask = (uint64_t)(-(int64_t)(g2 >> 2));
+	h0 = (h0 & ~mask) | ((uint64_t)g0 & mask);
+	h1 = (h1 & ~mask) | ((uint64_t)g1 & mask);
+	__uint128_t f0 = (__uint128_t)h0 + st->pad0;
+	uint64_t f1 = h1 + st->pad1 + (uint64_t)(f0 >> 64);
+	store64_le(mac + 0, (uint64_t)f0);
+	store64_le(mac + 8, f1);
+}
+#else
 typedef struct { uint32_t r[5], h[5], pad[4]; unsigned char buf[16]; unsigned long left; } Poly;
 static void poly_init(Poly *st, const unsigned char key[32]) {
 	memset(st, 0, sizeof *st);
@@ -266,6 +472,7 @@ static void poly_finish(Poly *st, unsigned char mac[16]) {
 	f = (uint64_t)((h3 >> 18) | (h4 << 8)) + st->pad[3] + (f >> 32); h3 = (uint32_t)f;
 	store32_le(mac + 0, h0); store32_le(mac + 4, h1); store32_le(mac + 8, h2); store32_le(mac + 12, h3);
 }
+#endif
 
 static void aead_tag(const unsigned char otk[32], const unsigned char *aad, unsigned long aad_len, const unsigned char *ct, unsigned long ct_len, unsigned char tag[16]) {
 	Poly st;

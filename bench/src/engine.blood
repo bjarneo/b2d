@@ -323,6 +323,96 @@ fn bench_misc(mut g: b2d.Game) needs { b2d.Host, std.sys.Stdio } {
         if f >= 5 { times.push(dt) }
     }
     say("audio.pan_44k: ${short(median(mut times).to_f64() / 1000.0)} us")
+
+    times.clear()
+    for f in 0..45u32 {
+        let t0 = std.perf.now_ns()
+        b2d.Shim.pan_filter(mut dst, src, 44100, 0.7, 0.9, 0.15)
+        let dt = std.perf.now_ns() - t0
+        if f >= 5 { times.push(dt) }
+    }
+    say("audio.pan_filter_44k: ${short(median(mut times).to_f64() / 1000.0)} us")
+
+    // 5. Concave 2D polygon ear-clipping (24-vertex star, 200 polygons/frame)
+    let star: Vec<f32> = []
+    for i in 0..24u32 {
+        let a = i.to_f32() * (6.2831855 / 24.0)
+        let rad = if i % 2 == 0 { 40.0f32 } else { 18.0 }
+        star.push(std.f32.cos(a) * rad - 4000.0)
+        star.push(std.f32.sin(a) * rad)
+    }
+    times.clear()
+    for f in 0..35u32 {
+        let _ = g.next()
+        let t0 = std.perf.now_ns()
+        for _ in 0..200u32 { g.polygon(star) }
+        let dt = std.perf.now_ns() - t0
+        if f >= 5 { times.push(dt) }
+    }
+    say("2d.polygon_concave_24v: ${short(median(mut times).to_f64() / 200.0)} ns")
+
+    // 6. 3D NavMesh build (64x64 terrain = 7938 tris) + 20 open queries + 20 obstacle-detour queries
+    let h = b2d.Heights.new(64, 64, 1.0)
+    h.fill { x, z => std.f32.sin(x * 0.1) * std.f32.cos(z * 0.1) * 1.5 }
+    times.clear()
+    let nav = b2d.NavMesh.from_heights(h, b2d.NavBuild {})
+    for f in 0..15u32 {
+        let t0 = std.perf.now_ns()
+        nav = b2d.NavMesh.from_heights(h, b2d.NavBuild {})
+        let dt = std.perf.now_ns() - t0
+        if f >= 3 { times.push(dt) }
+    }
+    say("navmesh.build_64x64: ${short(median(mut times).to_f64() / 1000.0)} us")
+    times.clear()
+    let path_sum: u64 = 0
+    for f in 0..35u32 {
+        let t0 = std.perf.now_ns()
+        for q in 0..20u32 {
+            let p = nav.find(b2d.v3(-26.0 + q.to_f32() * 0.5, 0.0, -26.0), b2d.v3(26.0 - q.to_f32() * 0.5, 0.0, 26.0))
+            path_sum += p.len()
+        }
+        let dt = std.perf.now_ns() - t0
+        if f >= 5 { times.push(dt) }
+    }
+    assert path_sum > 0
+    say("navmesh.find_open_20x: ${short(median(mut times).to_f64() / 1000.0)} us")
+    // Carve an impassable canyon wall across the middle so A* must route around it.
+    let h_wall = b2d.Heights.new(64, 64, 1.0)
+    h_wall.fill { x, z => if z >= -3.0 && z <= 3.0 && x >= -24.0 && x <= 24.0 { 25.0 } else { 0.0 } }
+    let nav_wall = b2d.NavMesh.from_heights(h_wall, b2d.NavBuild {})
+    times.clear()
+    let det_sum: u64 = 0
+    for f in 0..35u32 {
+        let t0 = std.perf.now_ns()
+        for q in 0..20u32 {
+            let p = nav_wall.find(b2d.v3(-10.0 + q.to_f32() * 1.0, 0.0, -18.0), b2d.v3(10.0 - q.to_f32() * 1.0, 0.0, 18.0))
+            det_sum += p.len()
+        }
+        let dt = std.perf.now_ns() - t0
+        if f >= 5 { times.push(dt) }
+    }
+    assert det_sum > 0
+    say("navmesh.find_around_20x: ${short(median(mut times).to_f64() / 1000.0)} us")
+
+    // 7. Encrypted networking: ChaCha20-Poly1305 AEAD on 1,000-byte packets (1000 encrypt+decrypt)
+    let key = Vec.filled<u8>(32, 0x5A)
+    let aad = Vec.filled<u8>(16, 0x11)
+    let plain = Vec.filled<u8>(1000, 0x42)
+    let ct = Vec.filled<u8>(1016, 0)
+    let dec = Vec.filled<u8>(1000, 0)
+    times.clear()
+    let ok_all: i32 = 0
+    for f in 0..35u32 {
+        let t0 = std.perf.now_ns()
+        for p in 0..1000u64 {
+            b2d.Wire.encrypt(key, 1, p, aad, plain, mut ct)
+            ok_all += b2d.Wire.decrypt(key, 1, p, aad, ct, mut dec)
+        }
+        let dt = std.perf.now_ns() - t0
+        if f >= 5 { times.push(dt) }
+    }
+    assert ok_all > 0
+    say("net.aead_1k_1000x: ${short(median(mut times).to_f64() / 1000.0)} us")
 }
 
 pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {

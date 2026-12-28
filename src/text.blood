@@ -313,6 +313,16 @@ fn Game.font_pixels(g: Game) -> u32 {
 // Most texts of a game are the same in the next frame: scores, menus, names. b2d keeps the quads of a text that it
 // sees for the second time, and then it only copies them.
 
+@inline
+fn fast_floor(v: f32) -> f32 { std.f32.floor(v) }
+@inline @overflow(wrap)
+fn fast_floor_i32(v: f32) -> i32 {
+    let f = std.f32.floor(v)
+    if std.f32.abs(f) < 4194300.0 {
+        std.u32.cast_signed(std.f32.to_bits(f + 12582912.0) - 0x4B400000)
+    } else { f.to_i32() }
+}
+
 /// A number for a text and for all that changes how it looks, plus its screen anchor `(px, py)`.
 /// Omits `(x, y, m.x, m.y)` from the key so moving or scrolling text reuses cached quads by shifting `(dx, dy)`.
 @overflow(wrap)
@@ -325,12 +335,12 @@ fn Game.text_key(mut g: Game, s: str, x: f32, y: f32, width: f32, way: u32) -> (
         let face = g.live_face(g.font.face)
         let ascent = g.type.faces[face.to_u64()].ascent
         let rx = m.a * x + m.x
-        let ry = std.f32.floor(m.d * (y + ascent * g.font.size) + m.y + 0.5)
+        let ry = fast_floor(m.d * (y + ascent * g.font.size) + m.y + 0.5)
         if pixels <= SMALL {
-            let qi = std.f32.floor(rx * 4.0 + 0.5).to_i32()
+            let qi = fast_floor_i32(rx * 4.0 + 0.5)
             ((qi >> 2).to_f32(), ry, (qi & 3).to_u64())
         } else {
-            (std.f32.floor(rx + 0.5), ry, 0u64)
+            (fast_floor(rx + 0.5), ry, 0u64)
         }
     } else {
         (m.a * x + m.c * y + m.x, m.b * x + m.d * y + m.y, 0u64)
