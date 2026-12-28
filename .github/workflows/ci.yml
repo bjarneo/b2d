@@ -17,7 +17,7 @@ env:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       SDL_VIDEO_DRIVER: offscreen
       SDL_AUDIO_DRIVER: dummy
@@ -32,7 +32,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang lld cmake ninja-build pkg-config ffmpeg \
             libfreetype-dev libvorbis-dev libmpg123-dev \
-            libgl-dev libegl-dev libgles2-mesa-dev libgl1-mesa-dri \
+            libgl-dev libopengl-dev libegl-dev libgles2-mesa-dev libgl1-mesa-dri \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
             libxi-dev libxfixes-dev libxss-dev libxtst-dev libwayland-dev \
             libxkbcommon-dev libdrm-dev libgbm-dev libasound2-dev
@@ -41,27 +41,32 @@ jobs:
         id: cache-sdl
         uses: actions/cache@v4
         with:
-          path: /usr/local
-          key: sdl3-v2-${{ runner.os }}-${{ env.SDL_VERSION }}
+          path: ~/sdl3-install
+          key: sdl3-v3-${{ runner.os }}-${{ env.SDL_VERSION }}
 
-      - name: Build and install SDL3
+      - name: Build SDL3
         if: steps.cache-sdl.outputs.cache-hit != 'true'
         run: |
           curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}.tar.gz" -o /tmp/sdl3.tar.gz
           tar -xzf /tmp/sdl3.tar.gz -C /tmp
           cmake -S "/tmp/SDL3-${SDL_VERSION}" -B /tmp/sdl3-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX=/usr/local \
+            -DCMAKE_INSTALL_PREFIX="$HOME/sdl3-install" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
             -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
             -DSDL_X11_XTEST=OFF -DSDL_WAYLAND=OFF \
             -DSDL_PIPEWIRE=OFF -DSDL_PULSEAUDIO=OFF -DSDL_JACK=OFF \
             -DSDL_SNDIO=OFF -DSDL_LIBUDEV=OFF -DSDL_DBUS=OFF
           cmake --build /tmp/sdl3-build -j"$(nproc)"
-          sudo cmake --install /tmp/sdl3-build
-          sudo ldconfig
+          cmake --install /tmp/sdl3-build
 
-      - name: Refresh linker cache
-        run: sudo ldconfig
+      - name: Install SDL3 into system paths
+        run: |
+          sudo cp -a "$HOME/sdl3-install/include/"* /usr/include/
+          sudo cp -a "$HOME/sdl3-install/lib/"* /usr/lib/x86_64-linux-gnu/
+          sudo ldconfig
+          test -e /usr/lib/x86_64-linux-gnu/libSDL3.so
+          test -e /usr/lib/x86_64-linux-gnu/libOpenGL.so
 
       - name: Cache Blood toolchain
         id: cache-blood
