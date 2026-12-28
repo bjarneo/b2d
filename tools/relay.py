@@ -78,7 +78,7 @@ def main():
         if kind == R_HOST and len(data) >= 16:
             tag, code = data[2:10], data[10:16]
             room = rooms.get(code)
-            if room and room['host'] != src and now - room['seen'] < ROOM_TTL:
+            if room and room['host'] != src and (src_ip, src_port) not in room['peers'] and now - room['seen'] < ROOM_TTL:
                 continue
             if not room:
                 room = {'tag': tag, 'host': src, 'peers': {}, 'seen': now}
