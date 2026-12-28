@@ -1,11 +1,11 @@
 ---
 name: b2d
-description: Make, change, test and speed up 2D and 3D games with the b2d engine for Linux and Android. Use when a project depends on the package "b2d", when code calls b2d.open or b2d.Setup, or when the user asks for a b2d game, a .b2d file or an Android app of one.
+description: Make, change, test and speed up 2D and 3D games with the b2d engine for Linux, Android and the web (WebAssembly). Use when a project depends on the package "b2d", when code calls b2d.open or b2d.Setup, or when the user asks for a b2d game, a .b2d file, an Android app or a WebAssembly build of one.
 ---
 
 # b2d
 
-b2d is a game engine for 2D and 3D, on Linux and Android. A game is a Blood program with one loop. The language is at https://blood-lang.org. b2d has its own API: do not use names from other engines.
+b2d is a game engine for 2D and 3D, on Linux, Android and web browsers (WebAssembly + WebGL2). A game is a Blood program with one loop. The language is at https://blood-lang.org. b2d has its own API: do not use names from other engines.
 
 ## Start a game
 
@@ -19,7 +19,7 @@ Package {
     deps: [
         Dep {
             name: "b2d"
-            source: .Git { url: "https://github.com/bjarneo/b2d.git", tag: "v0.12.0" }
+            source: .Git { url: "https://github.com/bjarneo/b2d.git", tag: "v0.13.0" }
             caps: []
             allow_ffi: true
         }
@@ -61,28 +61,32 @@ Then `blood pkg lock` one time, and `blood run`.
 - Pass the game as `mut g: b2d.Game` and call with `f(mut g)`. A method call is `g.circle(..)`, without `mut`.
 - Write `defer g.close()` after `open`. Do the same for `b2d.World`, `b2d.World3` and `b2d.Net`.
 - Numbers are `f32`: write `10.0`, not `10`.
-- Load images, sounds, fonts, canvases and shaders before the loop.
+- Load images, sounds, fonts, canvases and shaders before the loop. Free unneeded level assets with `free_image`, `free_canvas`, `free_sound`, `free_font`, `free_shader`, `free_shader_3d`, `free_trail`, and `free_skybox`.
 - Multiply speeds by `g.dt()`.
 - Colour, font, line width, blend and transform go back to their start values in each frame.
 - (0, 0) is the top left. y goes down. Angles are radians, clockwise.
 - An `Image`, `Font`, `Sound`, `Canvas` and `Body` are small values. Copy them freely.
-- `g.play_music(path)` repeats the piece. `g.play_music_with(path, b2d.Song { fade: 1.5 })` goes from one piece to the next. `g.play_loop(sound, how)` is for wind, rain and engines.
+- Window, input & saves: `set_vsync`, `set_size`, `set_icon`, `set_cursor`, `is_fullscreen`, `has_focus`, `mouse().wheel_x`, `clipboard` / `set_clipboard`, `save_bytes` / `load_bytes`, `list_saves`, `delete_save`.
+- Drawing extras: `g.polygon` handles both convex and concave polygons (zero allocations up to 64 vertices); arbitrary stencil masks use `begin_mask` / `use_mask` / `use_mask_out` / `end_mask`; canvases with MSAA, depth/stencil, or 16-bit HDR use `make_canvas_with`.
+- Sound & music: `g.play_music(path)` repeats the piece; `g.play_music_with(path, b2d.Song { fade: 1.5 })` crossfades; `g.play_stems(paths, how)` + `stem_volume` / `stem_fade` plays synchronized adaptive music layers. Mixer buses (`Bus.Master`, `.Music`, `.Effects`, `.Voice`, `.Ui`) support `bus_volume`, `bus_mute`, `bus_filter`, plus live master DSP (`audio_filter`, `audio_reverb`). `g.play_loop(sound, how)` is for wind, rain and engines.
+- 2D physics (`b2d.World`): supports `add_capsule`, compound `add_parts` (`Part2`), `places`, `rays`, `sweep`, `near`, `touching`, `blast`, `glide_to`, `kick_at`, and motorized `link` (`Link2`: `.Hinge`, `.Slide`, `.Wheel`) with `motor`, `bend`, `strain`, `unjoin`.
 - Thousands of moving things: keep a `Vec<b2d.Spot>` and call `g.many(sheet, w, h, spots)` one time, not `g.place` for each.
 - Ground, walls and other things that do not change: draw them between `g.begin_layer()` and `g.end_layer()` before the loop, then call `g.layer(ground)` in each frame.
 - Look up names in [docs/api.md](../../docs/api.md). Do not guess them.
 
 ## Menus, sprites, maps and ways
 
-- A menu is code in the loop: `g.begin_menu("Pause", b2d.Panel {})`, then `if g.button("Go on") { open = false }`, then `g.end_menu()`. It works with the mouse, the keys, a gamepad and fingers. `g.menu_back()` is Escape or B, and one press does one thing only. See [menus](../../docs/menus.md).
+- A menu is code in the loop: `g.begin_menu("Pause", b2d.Panel {})`, then `if g.button("Go on") { open = false }`, then `g.end_menu()`. It works with the mouse, the keys, a gamepad and fingers. `field` and multi-line `text_area` support text selection (`Shift+arrows`, `Ctrl+A/C/X/V`) and an automatic gamepad on-screen keyboard. `g.menu_back()` is Escape or B, and one press does one thing only. See [menus](../../docs/menus.md).
 - Own keys: `let jump = keys.add("Jump", [.Key(.Space)])` in a `b2d.Actions`, then `g.begins(keys, jump)`. `g.keys_page` is the page where the player changes them. See [input](../../docs/input.md).
 - Sprites: `g.load_sheet` reads the JSON of Aseprite, and `b2d.Sprite` plays clips. See [animation](../../docs/animation.md).
 - Maps: `g.load_map` reads Tiled files. `map.add_to(world)` makes its walls solid. See [maps](../../docs/maps.md).
-- Ways: `b2d.Paths` for one figure, `b2d.Flow` for hundreds with one goal, `b2d.Blocks` for worlds of blocks. A figure that asks for a new way walks to its first point first. See [ways](../../docs/paths.md).
+- Ways: `b2d.Paths` for one figure, `b2d.Flow` for hundreds with one goal, `b2d.Blocks` for worlds of blocks, and `b2d.NavMesh` (`from_shape`, `from_heights`, `find`, `find_to`, `ray`) for sloped 3D levels and terrain. A figure that asks for a new way walks to its first point first. See [ways](../../docs/paths.md).
 - Dark scenes: `g.make_night(dark)`, `night.add(b2d.Torch { .. })`, and `g.night(mut night)` after the scene. See [light and dark](../../docs/night.md).
 
 ## Multiplayer
 
 - `b2d.Net.open(b2d.Lan { game: "mygame" })`, then in each frame: `n.update()`, `n.next(mut m)` until it gives `.None`, and `n.flush()` at the end.
+- Beyond LAN: `n.join_at("host.example.com:7777")` resolves DNS and IPv6/IPv4 dual-stack. Set `Lan { encrypt: true }` for X25519 + ChaCha20-Poly1305 AEAD packet encryption (`n.is_encrypted()`). Set `Lan { stun: "stun.example.com:3478" }` for `n.public_address()`, or `Lan { relay: "relay.example.com:7778" }` with `n.host_room(...)` / `n.join_room(code)` for room codes, NAT hole-punching and encrypted relay fallback (`tools/relay.py`).
 - `send`, `send_all` always arrive, in order: use them for what happened. `quick_all` can get lost: use it for places, 20 to 60 times a second. Show others with `b2d.Glide` or `b2d.Glide3`.
 - Each player moves only their own figure. The host decides all the rest. Look at `from`, and ask `m.ok()` before you use what you read.
 - Test with some programs on one computer: `B2D_NET=here`, or `B2D_NET=here,loss=5,delay=40,jitter=20` for a bad network. See [multiplayer](../../docs/multiplayer.md).
@@ -102,13 +106,13 @@ while g.next() {
 }
 ```
 
-- In 3D, y goes up and the front of a thing is +z. Angles are radians.
-- Call `g.sun`, `g.fog`, `g.shadows` and `g.lamp` after `begin_3d` and before the first mesh. `g.effects` can come at any place before `end_3d`.
-- `g.effects(b2d.Effects {})` adds halos, dark corners and smooth edges. `Look { rough: 0.3, metal: 1.0 }` is a real surface, and `g.water` is a lake.
-- `g.blockers(boxes)` skips what is behind houses. `b2d.Particles3` is for fire, smoke and sparks. `g.listen_at(camera)` and `g.play_at(sound, place, reach, b2d.Play {})` are for sounds in the world.
+- In 3D, y goes up and the front of a thing is +z. Angles are radians. Set `Camera3 { ortho: 20.0 }` for orthographic/isometric views.
+- Call `g.sun`, `g.fog`, `g.shadows`, `g.sky` and `g.lamp` after `begin_3d` and before the first mesh. `g.effects` can come at any place before `end_3d`.
+- `g.effects(b2d.Effects {})` adds halos, dark corners and smooth edges. `Look { rough: 0.3, metal: 1.0 }` is a real surface, `g.load_skybox` / `g.load_equirect_skybox` adds a 360-degree skybox with cubemap PBR reflections, `g.decal(b2d.Decal3 { .. })` projects box decals onto surfaces, and `g.water` is a lake.
+- `g.blockers(boxes)` skips what is behind houses. `b2d.Particles3` is for fire, smoke and sparks. `g.listen_at(camera)` / `g.listen_moving(camera, vel)` and `g.play_at` / `g.play_at_moving` are for 3D sounds with Doppler pitch shift.
 - Make meshes, copies, ground and models before the loop. For ground, use `b2d.Heights` and `g.make_ground`: `heights.height(x, z)` keeps a thing on it.
 - Trees and rocks: `g.make_copies` one time, then `g.copies`. Things that move: `g.meshes`. Smoke: `g.sprites`.
-- A figure: `g.load_model`, one `m.stance()` for each figure, then `s.play(m, clip, time, k)` and `g.figure(m, s, place)`.
+- A figure: `g.load_model`, one `m.stance()` for each figure, then `s.play(m, clip, time, k)` and `g.figure(m, s, place)`. Models also expose embedded `m.lights()` (`ModelLight`) and `m.cameras()` (`ModelCamera`) and glTF baked AO.
 - `g.stats()` has `triangles` and `draws_3d`. For a handheld, stay near 40,000 triangles. `python3 tools/speed.py OLD NEW` compares the speed of two versions.
 - Physics in 3D: `b2d.World3`, in metres, y up. Players are `add_walker`, not capsules. Blocks are `add_blocks`. Draw many bodies with `places` and `g.meshes`. See [physics in 3D](../../docs/physics-3d.md).
 - Files: `.glb` and `.gltf`, see [models](../../docs/models.md).
@@ -158,8 +162,17 @@ python3 tools/android.py mygame.main --files art --id org.example.mygame -o myga
 - Save when `g.leaves()` is true. Text needs `g.readable()` or more. Keep the score in `g.safe_area()`.
 - Errors are in `adb logcat -s b2d`.
 
+## Web (WebAssembly + WebGL2)
+
+```sh
+python3 tools/web.py mygame.main --files art -o dist/ --serve
+```
+
+- Compiles the game, Box2D, Box3D, and b2d's C kernels to `wasm32` + WebGL2 + WebAudio without changing the `while g.next()` loop (uses WebAssembly JSPI).
+- Pass `--dev` for fast iteration builds, or omit it for release builds (`--release`). See [docs/web.md](../../docs/web.md).
+
 ## Read more
 
-- [Drawing](../../docs/drawing.md), [input](../../docs/input.md), [sound](../../docs/sound.md), [physics](../../docs/physics.md), [3D](../../docs/3d.md), [more tools](../../docs/tools.md)
+- [Drawing](../../docs/drawing.md), [input](../../docs/input.md), [sound](../../docs/sound.md), [physics](../../docs/physics.md), [3D](../../docs/3d.md), [web](../../docs/web.md), [more tools](../../docs/tools.md)
 - [Solve problems](../../docs/troubleshooting.md)
 - Complete games: [examples](../../examples/README.md). Read the one that is nearest to what you make.

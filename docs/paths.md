@@ -101,8 +101,8 @@ let nav = b2d.NavMesh.from_shape(level, b2d.NavBuild { max_slope: 0.78, step_hei
 for p in nav.find(b2d.v3(-10.0, 0.0, -10.0), b2d.v3(10.0, 0.0, 10.0)) { score += 1 }
 ```
 
-- `NavMesh.from_heights(hills, b2d.NavBuild {})` builds directly from terrain heights.
-- `find` runs A* over walkable triangles and string-pulls smooth 3D waypoints with the funnel algorithm.
+- `NavMesh.from_heights(hills, b2d.NavBuild {})` builds directly from terrain heights in O(W×D).
+- `find` (and `find_to`, which reuses a `Vec<V3>`) fast-paths clear line of sight, then runs portal-midpoint A* over walkable triangles and string-pulls smooth 3D waypoints with the funnel algorithm.
 - `joined`, `nearest`, `ray` and `debug_shape` check reachability, snap points, raycast navmesh edges, and visualize the walkable surface.
 
 ## What it costs

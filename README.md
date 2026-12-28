@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<h3 align="center">A fast game engine for 2D and 3D, on Linux and Android.</h3>
+<h3 align="center">A fast game engine for 2D and 3D, on Linux, Android and the web.</h3>
 
 <p align="center">
   <a href="https://bjarneo.github.io/b2d/">Web page</a> ·
@@ -91,19 +91,19 @@ New here? Read [hello](examples/hello/src/main.blood) first, then [tumble](examp
 
 | | |
 |---|---|
-| **[Drawing](docs/drawing.md)** | Circles, boxes, lines, arcs and polygons with smooth edges in every size. Images, sheets, crowds, layers, blend modes, a camera. |
+| **[Drawing](docs/drawing.md)** | Circles, boxes, lines, arcs and convex or concave polygons with smooth edges in every size. Images, sheets, crowds, layers, stencil masks, blend modes, a camera. |
 | **[Text](docs/drawing.md#text)** | Sharp in every zoom. A font is included. |
-| **[Canvases and shaders](docs/drawing.md#canvases)** | Draw on an image. Change each pixel with a few lines of GLSL. |
-| **[Menus](docs/menus.md)** | Buttons, sliders, lists and bags, for the mouse, the keys, a gamepad and fingers. [Keys that the player chooses](docs/input.md). |
+| **[Canvases and shaders](docs/drawing.md#canvases)** | Draw on an image (with optional MSAA, depth/stencil and 16-bit HDR). Change each pixel with a few lines of GLSL. |
+| **[Menus](docs/menus.md)** | Buttons, sliders, text areas, lists and bags, for the mouse, the keys, a gamepad (with on-screen keyboard) and fingers. [Keys that the player chooses](docs/input.md). |
 | **[Animation](docs/animation.md)** | Sprites with clips, files of Aseprite, springs and smooth movement. |
-| **[Maps](docs/maps.md) and [ways](docs/paths.md)** | Maps of the editor Tiled. Figures find their way around walls and over blocks, alone or by the thousand. |
+| **[Maps](docs/maps.md) and [ways](docs/paths.md)** | Maps of the editor Tiled. Figures find their way around walls, over blocks, and across sloped 3D navigation meshes (`NavMesh`), alone or by the thousand. |
 | **[Light and dark](docs/night.md)** | Lamps, and walls that throw soft shadows. |
-| **[3D](docs/3d.md)** | Scenes with sun, lamps, fog and shadows. Metal, bumps, water and effects. Ground from heights, thousands of trees, fire and smoke, sounds in the world. |
-| **[Models](docs/models.md)** | `.glb` and `.gltf` files with bones, clips, faces and real surfaces. |
-| **[Physics](docs/physics.md)** | Bodies, joints, sensors, rays and groups. Box2D is inside. |
+| **[3D](docs/3d.md)** | Scenes with sun, lamps, fog, shadows, skyboxes with cubemap PBR reflections, orthographic cameras, and projected 3D decals. Metal, bumps, water and effects. Ground from heights, thousands of trees, fire and smoke, 3D sounds with Doppler. |
+| **[Models](docs/models.md)** | `.glb` and `.gltf` files with bones, clips, faces, baked AO, embedded lights and cameras, and real surfaces. |
+| **[Physics](docs/physics.md)** | Boxes, circles, capsules, compound parts, motorized joints, sensors, sweeps, rays, blasts and groups. Box2D is inside. |
 | **[Physics in 3D](docs/physics-3d.md)** | Bodies, people who walk, cars, joints and worlds of blocks. Box3D is inside. |
-| **[Multiplayer](docs/multiplayer.md)** | Up to 64 players on one network. They find each other by themselves, and the game goes on when its host leaves. |
-| **[Sound](docs/sound.md)** | WAV, Ogg Vorbis, MP3, or numbers from your code. Loops, music that crossfades, and the echo of a room. |
+| **[Multiplayer](docs/multiplayer.md)** | Up to 64 players over LAN or the internet (dual-stack IPv6 + DNS, X25519 + ChaCha20-Poly1305 AEAD encryption, STUN, room codes with NAT hole-punching and relay fallback, and seamless host handoff). |
+| **[Sound](docs/sound.md)** | WAV, Ogg Vorbis, MP3, or numbers from your code. Mixer buses, live low-pass and room reverb DSP, multi-stem adaptive music, loops, and 3D Doppler. |
 | **[Input](docs/input.md)** | Keyboard, mouse, up to four gamepads, and fingers. b2d draws a stick and buttons on a touch screen. |
 | **[Tools](docs/tools.md)** | Particles, random numbers, noise, saved files, screenshots and films. |
 | **[One file to share](docs/sharing.md)** | `game.b2d` is the program and all its files. A player starts it, and that is all. |

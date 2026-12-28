@@ -133,12 +133,12 @@ b2d compiles a program when a scene uses a combination of looks for the first ti
 
 ## Other subsystems
 
-- **Pathfinding.** Keep open cells at cost `1` when you do not need weighted terrain: `Paths` then switches to Jump Point Search automatically and skips open corridors 64 cells at a time. When many figures share a goal, use `Flow` or `BlockFlow`, and spread rebuilds across frames with `begin` and `work`.
+- **Pathfinding.** Keep open cells at cost `1` when you do not need weighted terrain: `Paths` then switches to Jump Point Search automatically and skips open corridors 64 cells at a time. When many figures share a goal, use `Flow` or `BlockFlow`, and spread rebuilds across frames with `begin` and `work`. For sloped 3D levels (`NavMesh`), build terrain navmeshes directly with `NavMesh.from_heights`, and reuse a `Vec<V3>` across frames with `nav.find_to(mut out, start, goal)`.
 - **Maps.** `set_tile` only rebuilds the 64×64 block containing the changed cell, so batch edits inside the same region when possible. `find_walls` and `boxes` scan 64 cells at a time.
-- **2D shadows.** `Night` caches each lamp's shadow map and only recasts when the lamp moves or a wall within its reach changes. Lower `night.detail` to `0.33` on small graphics chips.
-- **3D physics.** Fetch transforms for many bodies in one call with `w.places`, cast batches of lines with `w.rays`, and load block worlds with `w.set_piece`. For `World3.open_wide`, pick fewer cores than the computer has.
-- **Sound.** Call `echo_sound` once when loading a level, never inside the frame loop. Open large music files ahead of time with `prepare_music`.
-- **Multiplayer.** Reuse one `b2d.Message` with `clear()` instead of making a new one per frame. Send frequent position updates with `quick_all` below 1,100 bytes so they stay in a single packet.
+- **2D shadows & polygons.** `Night` caches each lamp's shadow map and only recasts when the lamp moves or a wall within its reach changes. Lower `night.detail` to `0.33` on small graphics chips. Concave `polygon` calls up to 64 vertices triangulate on the stack with zero heap allocations.
+- **2D & 3D physics.** Fetch transforms for many bodies in one call with `w.places`, cast batches of lines with `w.rays`, and load 3D block worlds with `w.set_piece`. For `World.open_wide` and `World3.open_wide`, pick fewer cores than the computer has.
+- **Sound.** Call `echo_sound` once when loading a level, never inside the frame loop. For live underwater/room effects, use `audio_filter`, `audio_reverb`, or per-bus `bus_filter`. Open large music files ahead of time with `prepare_music`.
+- **Multiplayer.** Reuse one `b2d.Message` with `clear()` instead of making a new one per frame. Send frequent position updates with `quick_all` below 1,100 bytes so they stay in a single packet. Enabling `Lan.encrypt` uses SIMD ChaCha20 + 128-bit Poly1305 AEAD (~880 MB/s single-core), adding only ~1 µs per packet.
 
 ## Compare
 
@@ -147,7 +147,7 @@ These programs measure your own computer. Close other programs first, and always
 | Command | What it measures |
 |---|---|
 | `blood run bench.main --release` | Individual 2D drawing calls on the processor |
-| `blood run bench.engine.main --release` | Pure processor cost across 2D calls, 3D culling/sorting/occlusion/particles, 2D shadow raycasting, noise, 2D physics, and audio |
+| `blood run bench.engine.main --release` | Pure processor cost across 2D calls/polygons, 3D culling/sorting/occlusion/particles, 2D shadow raycasting, noise, 2D physics, audio DSP, `NavMesh`, and AEAD encryption |
 | `blood run bench.world.main --release` | Whole frames with 200,000 moving things, layers, and particles |
 | `blood run bench.million.main --release` | One million moving things in one frame |
 | `blood run bench.scene.main --release` | 14 scenes in 3D (pass a number after `--` for one scene) |

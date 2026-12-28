@@ -27,7 +27,7 @@ sh tests/run.sh
 | `src/touch.blood` | Fingers, and the controls on a touch screen |
 | `src/sprite.blood` | Sheets, clips, sprites, tweens and springs |
 | `src/map.blood`, `src/tree.blood` | Maps of tiles, wall bitsets, and the XML/JSON reader |
-| `src/path.blood` | Ways on a flat grid (JPS, A\*, `Flow`) and in a world of blocks (`Blocks`, `BlockFlow`) |
+| `src/path.blood`, `src/navmesh.blood` | Ways on a flat grid (JPS, A\*, `Flow`), in a world of blocks (`Blocks`, `BlockFlow`), and on sloped 3D navigation meshes (`NavMesh`) |
 | `src/night.blood`, `native/night.c` | The night: lamps, and walls that throw soft shadows |
 | `src/action.blood` | Actions with names, their keys, and the page to change them |
 | `src/menu.blood`, `src/widgets.blood` | Menus: focus, scrolling and places, and the parts that the player sees |
@@ -51,12 +51,13 @@ sh tests/run.sh
 | `src/link.blood` | One connection: safe and quick messages, zero-copy packet parsing, loss and rate control |
 | `src/message.blood`, `src/glide.blood` | Numbers and text as bytes, and smooth places from states that arrive |
 | `src/host.blood` | The system functions that b2d calls |
-| `native/shim.c`, `files.c`, `play.c`, `android.c` | Platform glue: SDL3, OpenGL streaming, FreeType, audio decode/pan (AVX2), asset packs, scripted input, and Android |
-| `native/space.c`, `many.c`, `many.h`, `light.c`, `hide.c`, `grains.c` | 3D C kernels: mesh upload, AVX2 frustum culling and radix sort, clustered lamps, AVX2 software occlusion, and AVX2 3D particles |
+| `native/shim.c`, `files.c`, `play.c`, `android.c` | Platform glue: SDL3, OpenGL streaming, FreeType, audio decode/pan/DSP (AVX2/SSE2), asset packs, scripted input, and Android |
+| `native/web/` | WebAssembly platform shim, weak libc fallbacks, and minimal headers for `wasm32-unknown` |
+| `native/space.c`, `many.c`, `many.h`, `light.c`, `hide.c`, `grains.c` | 3D C kernels: mesh upload, AVX2 frustum culling and 12-bit active-range radix sort, clustered lamps, AVX2 software occlusion, and AVX2 3D particles |
 | `native/physics.c`, `solid3.c`, `grid3.c`, `walker3.c`, `car3.c` | Physics wrappers around Box2D and Box3D: bodies, chunked block worlds, ground, walkers, and cars |
-| `native/night.c`, `net.c` | AVX2 2D shadow raycasting, and batched non-blocking UDP sockets (`recvmmsg`/`sendmmsg`) with SipHash seals |
+| `native/night.c`, `net.c` | AVX2 2D shadow raycasting, and dual-stack IPv6/IPv4 batched UDP sockets (`recvmmsg`/`sendmmsg`) with SipHash seals, X25519, and AVX2/SSE2 ChaCha20 + 128-bit Poly1305 AEAD |
 | `bench/src/` | Performance benchmarks for every subsystem (14 binaries) |
-| `tools/` | `api.py`, `check_docs.py`, `speed.py`, and `android.py` |
+| `tools/` | `api.py`, `check_docs.py`, `speed.py`, `android.py`, `web.py` + `web/b2d.js`, and `relay.py` |
 | `vendor/box3d/`, `vendor/box2d/` | Box3D 0.1 and Box2D 3.2, with the small changes listed in `NOTICE` |
 | `site/` | The [web page](https://bjarneo.github.io/b2d/). Its films are in a release, not in Git |
 
@@ -79,6 +80,7 @@ sh tests/run.sh
 2. **Uniform grids (`Paths.find`).** When every walkable cell has cost `1`, `Paths` maintains row and column 64-bit wall bitboards and runs Jump Point Search, scanning up to 64 cells per bit-scan instruction (`ctz`/`clz`) and expanding immediate `f == cur_f` diagonal steps without queue overhead.
 3. **Weighted grids and flow fields (`Flow`).** Weighted searches and Dijkstra fields use a bucketed priority queue backed by a 4096-bit occupancy bitset and packed `u64` `(run, cost)` marks so a new search starts in O(1) without clearing arrays.
 4. **Block worlds (`Blocks`, `BlockFlow`).** Each `(x, z)` column stores 64-bit solid/stand bitmasks (`lzcnt` finds the floor in O(1)) plus a 1-byte fast path for single-surface columns, avoiding general multi-layer lookups in open terrain.
+5. **3D navigation meshes (`NavMesh`).** `from_heights` wires grid adjacency in O(W×D); `closest` prunes spatial-grid cells by exact XZ box distance; `find` / `find_to` fast-path clear straight-line corridors and otherwise run 4-ary-heap portal-midpoint A\* plus Simple Stupid Funnel string pulling.
 
 ## How 2D shadows work
 
@@ -91,7 +93,7 @@ sh tests/run.sh
 1. `begin_3d` makes the camera. `mesh`, `copies` and the other functions put an `Order` into a list, unless the thing is outside the picture.
 2. `native/many.c` culls crowds and sprites 8 at a time with AVX2 and compacts visible items branchlessly with a 256-entry `vpermd` table. `native/hide.c` rasterizes occluder boxes into an AVX2 software depth buffer with hierarchical tile bounds.
 3. The numbers of each copy go directly to memory that the graphics card reads (`room_for`). Each copy is a `Record` of 64 bytes. A fence says when the memory is free again.
-4. `end_3d` sorts small keys with an active-byte radix sort (`b2d_sort`) and groups adjacent orders in O(G log G). All orders with the same kind of look and the same buffers become one call, from near to far. Clear things come last, from far to near.
+4. `end_3d` sorts small keys with a variable-width active-bit-range radix sort (`b2d_sort`, up to 12 bits per pass) and groups adjacent orders in O(G log G). All orders with the same kind of look and the same buffers become one call, from near to far. Clear things come last, from far to near.
 5. The shadow maps come first, then the scene. Each map is one more view of it, and all views share one list of orders.
 6. A scene with effects or water goes into a picture with 16 bits for each colour. After the solid things come the dark corners, then what you see through, and at the end the halo and the tone.
 7. On OpenGL ES, the depth buffer is thrown away at the end, because a chip that draws in tiles then does not write it to memory.
@@ -114,7 +116,8 @@ To find wrong calls of OpenGL, start a program with `B2D_CHECK=1`. The driver th
 2. `Net.hear` dispatches incoming packets to their `Link` in O(1) via a 128-slot open-addressed `(ip, port)` table and parses packet frames directly from the receive buffer with a zero-copy bounds-checked cursor (`Packet`).
 3. **Search.** A question goes to all devices, and also to each address nearby, one by one. A question is always longer than its answer. So nobody can use a host to send much to somebody else.
 4. **Joining** takes four packets: a question, a number that proves the address, the same number again, and the welcome with a key. The host keeps nothing before the third one.
-5. **Each packet** has a seal: 4 bytes of SipHash-1-3 with that key. A packet with a wrong seal is thrown away.
+5. **Each packet** has a seal: 4 bytes of SipHash-1-3 with that key. When `Lan.encrypt` is enabled, the handshake exchanges X25519 keys and seals every packet with AVX2/SSE2 ChaCha20 + 128-bit Poly1305 AEAD (RFC 8439). A packet with a wrong seal or tag is thrown away.
+6. **Internet play.** `native/net.c` opens a dual-stack IPv6+IPv4 socket with DNS resolution (`join_at`), STUN public-address discovery (`Lan.stun`), and room codes with simultaneous UDP NAT hole-punching and encrypted relay fallback (`host_room` / `join_room` with `tools/relay.py`).
 6. **Safe messages** are one row of bytes in pieces of 1,100. The other side says which pieces it has. A piece is lost when one that left later is there. How many are on the way follows from how many arrive in a second, and not from the losses, because Wi-Fi loses packets at any speed.
 7. **Limits.** What waits for one player, what came and nobody read, and what guests send through the host: each has its limit. A guest who sends too much has to wait. One who confirms nothing is lost after `Lan.patience`.
 8. **The next host.** The host gives all guests a secret and their addresses. When it goes, each of them finds the same next host and makes the same keys, without a word.

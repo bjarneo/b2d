@@ -1502,7 +1502,7 @@ struct NavMesh { .. }
 /// Build a `NavMesh` from any 3D triangle mesh (`Shape3`), such as a level loaded with `load_shape`.
 fn NavMesh.from_shape(s: Shape3, how: NavBuild) -> NavMesh
 
-/// Build a `NavMesh` directly from a `Heights` terrain grid, respecting `NO_GROUND` holes and `max_slope`.
+/// Build a `NavMesh` directly from a `Heights` terrain grid in O(W*D), respecting `NO_GROUND` holes and `max_slope`.
 fn NavMesh.from_heights(h: Heights, how: NavBuild) -> NavMesh
 
 /// How many walkable triangles the navmesh has.
@@ -1513,6 +1513,10 @@ fn NavMesh.nearest(m: NavMesh, at: V3) -> Option<V3>
 
 /// Whether `a` and `b` lie on the same connected walkable region (O(1) query).
 fn NavMesh.joined(m: NavMesh, a: V3, b: V3) -> bool
+
+/// Find a smooth, shortest 3D walkable path from `start` to `goal`, writing waypoints into `out` (reusing its memory).
+/// Returns `true` if a path was found.
+fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> bool
 
 /// Find a smooth, shortest 3D walkable path from `start` to `goal` over the navmesh.
 /// Returns an empty list if no path exists.
