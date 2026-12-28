@@ -137,6 +137,10 @@ fn Game.is_fullscreen(g: Game) -> bool
 /// Whether the window currently has keyboard focus.
 fn Game.has_focus(g: Game) -> bool
 
+/// Let the touchpad work while keys are held. Desktops switch it off while somebody types, but a player always holds keys.
+/// This works on Hyprland. The rule of the desktop comes back when the window is not in front any more, and at the end.
+fn Game.touchpad_always(mut g: Game, on: bool)
+
 /// Turn vertical sync on or off while the game runs.
 fn Game.set_vsync(mut g: Game, on: bool)
 
@@ -1765,6 +1769,8 @@ struct Play {
     bus: Bus = Bus.Sfx
     /// Low-pass muffle amount from 0 (clear) to 1 (heavily muffled, e.g. behind a wall or underwater).
     muffle: f32 = 0.0
+    /// The place in the world that it comes from. `heard` fills this in, and the sound then follows the head of `listen_at` while it plays.
+    place: Option<V3> = .None
 }
 
 /// A sound that plays over and over. It is small, so copy it freely.
@@ -1906,11 +1912,18 @@ fn adpcm_decode(bytes: [u8], mut state: AdpcmState, mut out: Vec<i16>)
 ## Sound in 3D
 
 ```text
-/// Sounds with a place reach this camera from now on. Call it in each frame.
+/// The way from the ear to a place: `x` is to the right, `y` is up and `z` is to the front. The length is no more than 1.
+fn Game.to_ear(g: Game, at: V3) -> V3
+
+/// Sounds with a place reach this camera from now on. Call it in each frame. Sounds that play already turn with the camera.
 fn Game.listen_at(mut g: Game, c: Camera3)
 
 /// Like `listen_at`, also providing the camera's velocity in metres per second for Doppler pitch shift.
 fn Game.listen_moving(mut g: Game, c: Camera3, vel: V3)
+
+/// Sounds with a place come from their real direction: left and right, in front and behind, above and below. This is for headphones, and it is on at the start.
+/// Turn it off for speakers, and sounds only have a left and a right side.
+fn Game.headphones(mut g: Game, on: bool)
 
 /// Scale the Doppler pitch shift effect (`1.0` is physical speed of sound at 343 m/s, `0.0` disables Doppler).
 fn Game.doppler(mut g: Game, factor: f32)

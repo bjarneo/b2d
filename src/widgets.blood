@@ -1240,7 +1240,7 @@ fn Game.written_multi(mut g: Game, s: str, z: Zone, writes: bool) needs { Host }
             }
         }
         g.dye(g.menu.style.ink)
-        if le > ls { g.text(s[ls..le], z.x, y) }
+        if le > ls { g.text(s[ls..le].clone(), z.x, y) }
         if writes && r == caret_row && g.menu.blink % 1.1 < 0.65 {
             let cx = g.text_width(s[ls..caret])
             g.dye(g.menu.style.accent)
