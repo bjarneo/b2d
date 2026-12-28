@@ -33,6 +33,11 @@ struct NavTri {
 pub struct NavMesh {
     priv verts: Vec<V3>
     priv tris: Vec<NavTri>
+    /// Refcount of dynamic obstacles currently blocking each triangle (`0` = walkable).
+    priv blocked: Vec<u16>
+    priv obs_ids: Vec<u32>
+    priv obs_tris: Vec<Vec<u32>>
+    priv next_obs: u32
     priv min_x: f32
     priv min_z: f32
     priv inv_cell: f32
@@ -222,7 +227,7 @@ pub fn NavMesh.from_shape(s: Shape3, how: NavBuild) -> NavMesh {
         tris.push(NavTri { a: ids[0], b: ids[1], c: ids[2], adj: [NAV_NONE; 3], mid, part: 0 })
     }
     if tris.len() == 0 {
-        return NavMesh { verts: [], tris: [], min_x: 0.0, min_z: 0.0, inv_cell: 1.0, gw: 1, gh: 1, cell_starts: [0, 0], cell_tris: [] }
+        return NavMesh { verts: [], tris: [], blocked: [], obs_ids: [], obs_tris: [], next_obs: 1, min_x: 0.0, min_z: 0.0, inv_cell: 1.0, gw: 1, gh: 1, cell_starts: [0, 0], cell_tris: [] }
     }
     // Build shared-edge adjacency in O(T log T).
     let edges: Vec<NavEdge> = Vec.with_capacity(tris.len() * 3)
@@ -318,7 +323,7 @@ pub fn NavMesh.from_shape(s: Shape3, how: NavBuild) -> NavMesh {
 /// Finalize connected components and uniform XZ spatial grid for a built navmesh.
 fn NavMesh.finish(move verts: Vec<V3>, move tris: Vec<NavTri>) -> NavMesh {
     if tris.len() == 0 {
-        return NavMesh { verts: [], tris: [], min_x: 0.0, min_z: 0.0, inv_cell: 1.0, gw: 1, gh: 1, cell_starts: [0, 0], cell_tris: [] }
+        return NavMesh { verts: [], tris: [], blocked: [], obs_ids: [], obs_tris: [], next_obs: 1, min_x: 0.0, min_z: 0.0, inv_cell: 1.0, gw: 1, gh: 1, cell_starts: [0, 0], cell_tris: [] }
     }
     // Connected components via union-find.
     let parent: Vec<u32> = Vec.with_capacity(tris.len())
@@ -380,7 +385,8 @@ fn NavMesh.finish(move verts: Vec<V3>, move tris: Vec<NavTri>) -> NavMesh {
             cur[cid] += 1
         } }
     }
-    NavMesh { verts: move verts, tris: move tris, min_x, min_z, inv_cell, gw, gh, cell_starts: move cell_starts, cell_tris: move cell_tris }
+    let blocked = Vec.filled<u16>(tris.len(), 0)
+    NavMesh { verts: move verts, tris: move tris, blocked: move blocked, obs_ids: [], obs_tris: [], next_obs: 1, min_x, min_z, inv_cell, gw, gh, cell_starts: move cell_starts, cell_tris: move cell_tris }
 }
 
 /// Build a `NavMesh` directly from a `Heights` terrain grid in O(W*D), respecting `NO_GROUND` holes and `max_slope`.
@@ -502,6 +508,7 @@ fn NavMesh.closest(m: NavMesh, at: V3) -> Option<(u32, V3)> {
                 let b = m.cell_starts[cid + 1].to_u64()
                 for k in a..b {
                     let ti = m.cell_tris[k].to_u64()
+                    if m.blocked[ti] != 0 { continue }
                     let tr = m.tris[ti]
                     let (q, d2) = closest_on_tri(at, m.verts[tr.a.to_u64()], m.verts[tr.b.to_u64()], m.verts[tr.c.to_u64()])
                     if d2 < best_d {
@@ -703,7 +710,7 @@ fn NavMesh.walk_straight(m: NavMesh, t0: u32, start: V3, t1: u32, to: V3) -> boo
         }
         if exit_side >= 3 { return false }
         let nb = tr.adj[exit_side]
-        if nb == NAV_NONE { return false }
+        if nb == NAV_NONE || m.blocked[nb.to_u64()] != 0 { return false }
         if exit_u > cur_u { cur_u = exit_u }
         prev = t_cur
         t_cur = nb
@@ -750,7 +757,7 @@ pub fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> boo
                 let nb = tr.adj[s]
                 if nb == NAV_NONE { continue }
                 let nbi = nb.to_u64()
-                if state[nbi] & 0x80 != 0 { continue }
+                if m.blocked[nbi] != 0 || state[nbi] & 0x80 != 0 { continue }
                 let em = vs[s].add(vs[if s == 2 { 0 } else { s + 1 }]).mul(0.5)
                 let ng = cur_g + from_p.far(em)
                 if ng < g_cost[nbi] {
@@ -789,7 +796,7 @@ pub fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> boo
             let vs = [m.verts[tr.a.to_u64()], m.verts[tr.b.to_u64()], m.verts[tr.c.to_u64()]]
             for s in 0..3u64 {
                 let nb = tr.adj[s]
-                if nb == NAV_NONE { continue }
+                if nb == NAV_NONE || m.blocked[nb.to_u64()] != 0 { continue }
                 let nbi = tab.get_or_put(nb)
                 if tab.slots[nbi].closed != 0 { continue }
                 let em = vs[s].add(vs[if s == 2 { 0 } else { s + 1 }]).mul(0.5)
@@ -925,7 +932,7 @@ pub fn NavMesh.ray(m: NavMesh, from: V3, to: V3) -> Option<V3> {
         }
         if exit_side == 3 { return .Some(start) }
         let nb = tr.adj[exit_side]
-        if nb == NAV_NONE {
+        if nb == NAV_NONE || m.blocked[nb.to_u64()] != 0 {
             let hx = start.x + dx * std.f32.min(std.f32.max(exit_u, 0.0), 1.0)
             let hz = start.z + dz * std.f32.min(std.f32.max(exit_u, 0.0), 1.0)
             return .Some(v3(hx, tri_y_at(hx, hz, vs[0], vs[1], vs[2]), hz))
@@ -936,12 +943,121 @@ pub fn NavMesh.ray(m: NavMesh, from: V3, to: V3) -> Option<V3> {
     .Some(to)
 }
 
-/// Build a `Shape3` of all walkable navmesh triangles lifted by `lift` metres, for debug visualization.
+/// Temporarily block walkable triangles within horizontal `radius` of `center` (e.g. placed barricades, closed doors, craters).
+/// Returns an obstacle handle for `remove_obstacle`.
+pub fn NavMesh.add_obstacle(mut m: NavMesh, center: V3, radius: f32) -> u32 {
+    if m.tris.len() == 0 || radius <= 0.0 { return 0 }
+    let r2 = radius * radius
+    let x0 = std.num.min(std.f32.max((center.x - radius - m.min_x) * m.inv_cell, 0.0).to_u64(), m.gw - 1)
+    let x1 = std.num.min(std.f32.max((center.x + radius - m.min_x) * m.inv_cell, 0.0).to_u64(), m.gw - 1)
+    let z0 = std.num.min(std.f32.max((center.z - radius - m.min_z) * m.inv_cell, 0.0).to_u64(), m.gh - 1)
+    let z1 = std.num.min(std.f32.max((center.z + radius - m.min_z) * m.inv_cell, 0.0).to_u64(), m.gh - 1)
+    let hit: Vec<u32> = []
+    for cz in z0..z1 + 1 {
+        for cx in x0..x1 + 1 {
+            let cid = cz * m.gw + cx
+            let a = m.cell_starts[cid].to_u64()
+            let b = m.cell_starts[cid + 1].to_u64()
+            for k in a..b {
+                let ti = m.cell_tris[k]
+                let tr = m.tris[ti.to_u64()]
+                let (q, _) = closest_on_tri(center, m.verts[tr.a.to_u64()], m.verts[tr.b.to_u64()], m.verts[tr.c.to_u64()])
+                let dx = q.x - center.x
+                let dz = q.z - center.z
+                if dx * dx + dz * dz <= r2 && std.f32.abs(q.y - center.y) <= std.f32.max(radius, 2.0) {
+                    let dup = false
+                    for h in hit { if h == ti { dup = true; break } }
+                    if !dup {
+                        hit.push(ti)
+                        m.blocked[ti.to_u64()] += 1
+                    }
+                }
+            }
+        }
+    }
+    let id = m.next_obs
+    m.next_obs += 1
+    m.obs_ids.push(id)
+    m.obs_tris.push(move hit)
+    id
+}
+
+/// Temporarily block walkable triangles overlapping an axis-aligned 3D `Box3` (doors, walls, buildings).
+/// Returns an obstacle handle for `remove_obstacle`.
+pub fn NavMesh.add_box_obstacle(mut m: NavMesh, box: Box3) -> u32 {
+    if m.tris.len() == 0 { return 0 }
+    let lo = box.middle.sub(box.half)
+    let hi = box.middle.add(box.half)
+    let x0 = std.num.min(std.f32.max((lo.x - m.min_x) * m.inv_cell, 0.0).to_u64(), m.gw - 1)
+    let x1 = std.num.min(std.f32.max((hi.x - m.min_x) * m.inv_cell, 0.0).to_u64(), m.gw - 1)
+    let z0 = std.num.min(std.f32.max((lo.z - m.min_z) * m.inv_cell, 0.0).to_u64(), m.gh - 1)
+    let z1 = std.num.min(std.f32.max((hi.z - m.min_z) * m.inv_cell, 0.0).to_u64(), m.gh - 1)
+    let hit: Vec<u32> = []
+    for cz in z0..z1 + 1 {
+        for cx in x0..x1 + 1 {
+            let cid = cz * m.gw + cx
+            let a = m.cell_starts[cid].to_u64()
+            let b = m.cell_starts[cid + 1].to_u64()
+            for k in a..b {
+                let ti = m.cell_tris[k]
+                let tr = m.tris[ti.to_u64()]
+                let (va, vb, vc) = (m.verts[tr.a.to_u64()], m.verts[tr.b.to_u64()], m.verts[tr.c.to_u64()])
+                let tx0 = std.f32.min(va.x, std.f32.min(vb.x, vc.x))
+                let tx1 = std.f32.max(va.x, std.f32.max(vb.x, vc.x))
+                let ty0 = std.f32.min(va.y, std.f32.min(vb.y, vc.y))
+                let ty1 = std.f32.max(va.y, std.f32.max(vb.y, vc.y))
+                let tz0 = std.f32.min(va.z, std.f32.min(vb.z, vc.z))
+                let tz1 = std.f32.max(va.z, std.f32.max(vb.z, vc.z))
+                if tx1 >= lo.x && tx0 <= hi.x && ty1 >= lo.y && ty0 <= hi.y && tz1 >= lo.z && tz0 <= hi.z {
+                    let dup = false
+                    for h in hit { if h == ti { dup = true; break } }
+                    if !dup {
+                        hit.push(ti)
+                        m.blocked[ti.to_u64()] += 1
+                    }
+                }
+            }
+        }
+    }
+    let id = m.next_obs
+    m.next_obs += 1
+    m.obs_ids.push(id)
+    m.obs_tris.push(move hit)
+    id
+}
+
+/// Remove a dynamic obstacle added by `add_obstacle` or `add_box_obstacle`, restoring walkability immediately.
+pub fn NavMesh.remove_obstacle(mut m: NavMesh, id: u32) {
+    for i in 0..m.obs_ids.len() {
+        if m.obs_ids[i] == id {
+            for ti in m.obs_tris[i] {
+                let u = ti.to_u64()
+                if m.blocked[u] > 0 { m.blocked[u] -= 1 }
+            }
+            let _ = try m.obs_ids.swap_remove(i)
+            let _ = try m.obs_tris.swap_remove(i)
+            return
+        }
+    }
+}
+
+/// Remove all dynamic obstacles from the navmesh.
+pub fn NavMesh.clear_obstacles(mut m: NavMesh) {
+    for i in 0..m.blocked.len() { m.blocked[i] = 0 }
+    m.obs_ids.clear()
+    m.obs_tris.clear()
+}
+
+/// Build a `Shape3` of all currently walkable navmesh triangles lifted by `lift` metres, for debug visualization.
 pub fn NavMesh.debug_shape(m: NavMesh, lift: f32) -> Shape3 {
     let s = Shape3 {}
     let col = pack(hex(0x40E090).with_alpha(0.5))
     for v in m.verts { let _ = s.point(corner(v3(v.x, v.y + lift, v.z), UP, 0.0, 0.0, col)) }
-    for tr in m.tris { s.face(tr.a, tr.b, tr.c) }
+    for i in 0..m.tris.len() {
+        if m.blocked[i] != 0 { continue }
+        let tr = m.tris[i]
+        s.face(tr.a, tr.b, tr.c)
+    }
     s
 }
 
@@ -983,4 +1099,11 @@ test "navmesh builds from geometry, navigates around obstacles, climbs stairs, a
     assert hnav.triangles() == 16 * 16 * 2
     assert hnav.joined(v3(-5.0, 0.0, -5.0), v3(5.0, 0.0, 5.0))
     assert hnav.debug_shape(0.05).order.len() == hnav.triangles() * 3
+    // 4. Dynamic obstacle blocks straight ray, forces detour, and restores cleanly on removal.
+    let obs = hnav.add_box_obstacle(Box3 { middle: v3(0.0, 0.0, 0.0), half: v3(1.5, 4.0, 4.0) })
+    assert hnav.ray(v3(-5.0, 0.0, 0.0), v3(5.0, 0.0, 0.0)) is .Some(_)
+    let detour = hnav.find(v3(-5.0, 0.0, 0.0), v3(5.0, 0.0, 0.0))
+    assert detour.len() >= 3
+    hnav.remove_obstacle(obs)
+    assert hnav.ray(v3(-5.0, 0.0, 0.0), v3(5.0, 0.0, 0.0)) is .None
 }

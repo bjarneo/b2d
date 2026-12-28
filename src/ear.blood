@@ -66,6 +66,27 @@ pub fn Game.place_loop_moving(mut g: Game, l: Loop, at: V3, vel: V3, reach: f32,
     g.change_loop(l, p)
 }
 
+/// Raycast `w` between the current 3D listener (`listen_at`) and sound source `at`.
+/// Returns a `muffle` factor (`0.0` = unobstructed, `0.78` = occluded behind walls/obstacles).
+pub fn Game.occlude_sound(g: Game, w: World3, at: V3, seek: Seek3) -> f32 needs { Host } {
+    let from = g.audio.ear.at
+    let d = at.sub(from)
+    let far = d.len()
+    if far < 0.25 { return 0.0 }
+    match w.ray(from, at, seek) {
+        .Some(hit) => if hit.far < far - 0.2 { 0.78 } else { 0.0 }
+        .None => 0.0
+    }
+}
+
+/// Play a 3D sound at `at` with automatic wall occlusion muffling and volume attenuation via `World3`.
+pub fn Game.play_at_occluded(mut g: Game, w: World3, s: Sound, at: V3, reach: f32, how: Play, seek: Seek3) needs { Host } {
+    let occ = g.occlude_sound(w, at, seek)
+    let muffle = std.f32.max(how.muffle, occ)
+    let vol = if occ > 0.0 { how.volume * 0.65 } else { how.volume }
+    g.play_at(s, at, reach, Play { volume: vol, muffle, ..how })
+}
+
 test "the side, loudness and doppler pitch of a sound" {
     let ear = Ear {}
     assert ear.right.x == 1.0

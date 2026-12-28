@@ -306,7 +306,9 @@ int findLSB(uint v) {
   const gctx = glyphCanvas.getContext('2d', { willReadFrequently: true });
 
   // --- WebAudio ---
-  let actx = null, masterGain = null, masterFilter = null;
+  let actx = null, masterGain = null, masterFilter = null, masterLimiter = null;
+  let reverbNode = null, reverbWet = null;
+  let delayNode = null, delayFeedback = null, delayWet = null;
   const streams = new Map();
   let nextStreamId = 1;
   function ensureAudio() {
@@ -318,10 +320,55 @@ int findLSB(uint v) {
     masterFilter.type = 'lowpass';
     masterFilter.frequency.value = 22000;
     masterGain = actx.createGain();
+    masterLimiter = actx.createDynamicsCompressor();
+    masterLimiter.threshold.value = -3;
+    masterLimiter.knee.value = 6;
+    masterLimiter.ratio.value = 12;
+    masterLimiter.attack.value = 0.002;
+    masterLimiter.release.value = 0.08;
+    // Master echo/delay send
+    delayNode = actx.createDelay(2.0);
+    delayFeedback = actx.createGain();
+    delayFeedback.gain.value = 0;
+    delayWet = actx.createGain();
+    delayWet.gain.value = 0;
+    masterFilter.connect(delayNode);
+    delayNode.connect(delayFeedback);
+    delayFeedback.connect(delayNode);
+    delayNode.connect(delayWet);
+    delayWet.connect(masterGain);
+    // Master ConvolverNode reverb send
+    reverbNode = actx.createConvolver();
+    reverbWet = actx.createGain();
+    reverbWet.gain.value = 0;
+    masterFilter.connect(reverbNode);
+    reverbNode.connect(reverbWet);
+    reverbWet.connect(masterGain);
+    // Dry path
     masterFilter.connect(masterGain);
-    masterGain.connect(actx.destination);
+    masterGain.connect(masterLimiter);
+    masterLimiter.connect(actx.destination);
     return true;
   }
+  function makeImpulse(rate, longS, soft) {
+    const dur = Math.max(0.08, Math.min(6.0, longS));
+    const len = Math.floor(rate * dur);
+    const buf = actx.createBuffer(2, len, rate);
+    const damp = Math.max(0, Math.min(0.95, soft * 0.85));
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      let lp = 0;
+      for (let i = 0; i < len; i++) {
+        const env = Math.pow(1 - i / len, 2.6);
+        const n = (Math.random() * 2 - 1) * env;
+        lp = lp * damp + n * (1 - damp);
+        d[i] = lp * 0.55;
+      }
+    }
+    return buf;
+  }
+  const mics = new Map();
+  let nextMicId = 1;
   function unlockAudio() {
     if (actx && actx.state === 'suspended') actx.resume().catch(() => {});
   }
@@ -711,7 +758,68 @@ int findLSB(uint v) {
     b2d_audio_filter: (hz) => {
       if (masterFilter) masterFilter.frequency.value = (hz > 0 && hz < 20000) ? hz : 22000;
     },
-    b2d_audio_reverb: () => {},
+    b2d_audio_reverb: (on, longS, echo, soft) => {
+      if (!ensureAudio() || !reverbNode || !reverbWet) return;
+      if (!on || echo <= 0) { reverbWet.gain.value = 0; return; }
+      reverbNode.buffer = makeImpulse(actx.sampleRate, longS, soft);
+      reverbWet.gain.value = Math.max(0, Math.min(1.5, echo));
+    },
+    b2d_audio_delay: (on, seconds, feedback, mix) => {
+      if (!ensureAudio() || !delayNode || !delayFeedback || !delayWet) return;
+      if (!on || seconds <= 0.001 || mix <= 0) { delayWet.gain.value = 0; delayFeedback.gain.value = 0; return; }
+      delayNode.delayTime.value = Math.max(0.005, Math.min(2.0, seconds));
+      delayFeedback.gain.value = Math.max(0, Math.min(0.92, feedback));
+      delayWet.gain.value = Math.max(0, Math.min(1.0, mix));
+    },
+    b2d_mic_open: (rate) => {
+      if (!navigator.mediaDevices?.getUserMedia || !ensureAudio()) return 0n;
+      const id = nextMicId++;
+      const state = { ring: new Int16Array(Math.max(rate, 16000) * 2), r: 0, w: 0, rate: rate || 16000, stream: null, node: null, src: null };
+      mics.set(id, state);
+      navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+        if (!mics.has(id)) { stream.getTracks().forEach((t) => t.stop()); return; }
+        state.stream = stream;
+        state.src = actx.createMediaStreamSource(stream);
+        const proc = actx.createScriptProcessor(1024, 1, 1);
+        const step = actx.sampleRate / state.rate;
+        let frac = 0;
+        proc.onaudioprocess = (ev) => {
+          const inp = ev.inputBuffer.getChannelData(0);
+          while (frac < inp.length) {
+            const s = Math.max(-1, Math.min(1, inp[frac | 0]));
+            state.ring[state.w] = (s * 32767) | 0;
+            state.w = (state.w + 1) % state.ring.length;
+            if (state.w === state.r) state.r = (state.r + 1) % state.ring.length;
+            frac += step;
+          }
+          frac -= inp.length;
+        };
+        state.src.connect(proc);
+        proc.connect(actx.destination);
+        state.node = proc;
+      }).catch(() => { mics.delete(id); });
+      return BigInt(id);
+    },
+    b2d_mic_read: (h, toPtr, cap) => {
+      const m = mics.get(Number(h));
+      if (!m || !cap) return 0n;
+      const dst = i16();
+      const off = toPtr >>> 1;
+      let n = 0;
+      const lim = Number(cap);
+      while (n < lim && m.r !== m.w) {
+        dst[off + n++] = m.ring[m.r];
+        m.r = (m.r + 1) % m.ring.length;
+      }
+      return BigInt(n);
+    },
+    b2d_mic_close: (h) => {
+      const id = Number(h);
+      const m = mics.get(id);
+      if (!m) return;
+      try { m.node?.disconnect(); m.src?.disconnect(); m.stream?.getTracks().forEach((t) => t.stop()); } catch (_) {}
+      mics.delete(id);
+    },
 
     // --- WebGL2 API bridge ---
     glEnable: (c) => gl.enable(c),

@@ -360,6 +360,15 @@ pub fn Game.audio_reverb(mut g: Game, room: Option<Room>) needs { Host } {
         .None => Shim.audio_reverb(0, 1.6, 0.35, 0.4)
     }
 }
+/// Enable a real-time stereo echo/delay effect on the master output (`seconds` up to 2.0, `feedback` in 0..0.92, `mix` in 0..1).
+pub fn Game.audio_delay(mut g: Game, seconds: f32, feedback: f32, mix: f32) needs { Host } {
+    let on = if seconds > 0.001 && mix > 0.0 { 1i32 } else { 0i32 }
+    Shim.audio_delay(on, seconds, feedback, mix)
+}
+/// Turn off the master echo/delay effect.
+pub fn Game.no_audio_delay(mut g: Game) needs { Host } {
+    Shim.audio_delay(0, 0.0, 0.0, 0.0)
+}
 
 /// Play music from a file, over and over. Other music stops.
 pub fn Game.play_music(mut g: Game, path: str) needs { Host } fails { Error } { g.play_music_with(path, Song {})? }
@@ -774,3 +783,132 @@ pub fn Game.echo_sound(mut g: Game, s: Sound, room: Room) -> Sound {
 }
 const RINGS: [f32; 8] = [0.0253, 0.0269, 0.0290, 0.0307, 0.0322, 0.0338, 0.0353, 0.0367]
 const SPREADS: [f32; 3] = [0.0126, 0.0100, 0.0051]
+
+/// Live microphone capture stream (mono 16-bit PCM). Pair with `adpcm_encode`/`adpcm_decode` for voice chat over `Net`.
+pub struct Mic { priv id: u64, rate: i32 }
+
+/// Open the system default microphone at `rate` Hz (e.g. `16000` for voice chat). Returns `.None` if no mic or permission is denied.
+pub fn Mic.open(rate: i32) -> Option<Mic> needs { Host } {
+    let hz = if rate < 8000 || rate > 96000 { 16000 } else { rate }
+    let id = Shim.mic_open(hz)
+    if id == 0 { .None } else { .Some(Mic { id, rate: hz }) }
+}
+/// Read up to `out.len()` newly captured mono 16-bit samples without blocking. Returns the count read.
+pub fn Mic.read(mut m: Mic, mut out: [i16]) -> u64 needs { Host } {
+    if m.id == 0 || out.len() == 0 { return 0 }
+    Shim.mic_read(m.id, mut out)
+}
+/// Close the microphone stream and release the recording device.
+pub fn Mic.close(mut m: Mic) needs { Host } {
+    if m.id != 0 {
+        Shim.mic_close(m.id)
+        m.id = 0
+    }
+}
+
+/// Running state for IMA-ADPCM 4:1 voice compression (carry across packets or reset per packet with header).
+@derive(Copy)
+pub struct AdpcmState {
+    predictor: i32 = 0
+    index: i32 = 0
+}
+
+const ADPCM_INDEX_TABLE: [i32; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8]
+const ADPCM_STEP_TABLE: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+    19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+    130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+    337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+    876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+    5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+]
+
+@inline
+fn adpcm_encode_one(sample: i32, mut st: AdpcmState) -> u8 {
+    let idx = if st.index < 0 { 0 } else if st.index > 88 { 88 } else { st.index }
+    let step = ADPCM_STEP_TABLE[idx.to_u64()]
+    let diff = sample - st.predictor
+    let nib: i32 = 0
+    if diff < 0 { nib = 8; diff = -diff }
+    let vpdiff = step >> 3
+    if diff >= step { nib |= 4; diff -= step; vpdiff += step }
+    let step2 = step >> 1
+    if diff >= step2 { nib |= 2; diff -= step2; vpdiff += step2 }
+    let step4 = step2 >> 1
+    if diff >= step4 { nib |= 1; vpdiff += step4 }
+    let pred = if (nib & 8) != 0 { st.predictor - vpdiff } else { st.predictor + vpdiff }
+    if pred > 32767 { pred = 32767 } else if pred < -32768 { pred = -32768 }
+    let ni = idx + ADPCM_INDEX_TABLE[nib.to_u64()]
+    if ni < 0 { ni = 0 } else if ni > 88 { ni = 88 }
+    st.predictor = pred
+    st.index = ni
+    nib.to_u8()
+}
+
+@inline
+fn adpcm_decode_one(nib: u8, mut st: AdpcmState) -> i16 {
+    let idx = if st.index < 0 { 0 } else if st.index > 88 { 88 } else { st.index }
+    let step = ADPCM_STEP_TABLE[idx.to_u64()]
+    let n = (nib & 15).to_i32()
+    let vpdiff = step >> 3
+    if (n & 4) != 0 { vpdiff += step }
+    if (n & 2) != 0 { vpdiff += step >> 1 }
+    if (n & 1) != 0 { vpdiff += step >> 2 }
+    let pred = if (n & 8) != 0 { st.predictor - vpdiff } else { st.predictor + vpdiff }
+    if pred > 32767 { pred = 32767 } else if pred < -32768 { pred = -32768 }
+    let ni = idx + ADPCM_INDEX_TABLE[n.to_u64()]
+    if ni < 0 { ni = 0 } else if ni > 88 { ni = 88 }
+    st.predictor = pred
+    st.index = ni
+    pred.to_i16()
+}
+
+/// Compress mono 16-bit PCM `samples` 4:1 using IMA-ADPCM into `out` (appends `samples.len() / 2` bytes; odd trailing sample padded with 0).
+pub fn adpcm_encode(samples: [i16], mut state: AdpcmState, mut out: Vec<u8>) {
+    let n = samples.len()
+    let i: u64 = 0
+    while i < n {
+        let lo = adpcm_encode_one(samples[i].to_i32(), mut state)
+        let hi = if i + 1 < n { adpcm_encode_one(samples[i + 1].to_i32(), mut state) } else { 0u8 }
+        out.push(lo | (hi << 4))
+        i += 2
+    }
+}
+
+/// Decompress IMA-ADPCM `bytes` back into mono 16-bit PCM samples (appends `bytes.len() * 2` samples to `out`).
+pub fn adpcm_decode(bytes: [u8], mut state: AdpcmState, mut out: Vec<i16>) {
+    for b in bytes {
+        out.push(adpcm_decode_one(b & 15, mut state))
+        out.push(adpcm_decode_one(b >> 4, mut state))
+    }
+}
+
+test "IMA-ADPCM compresses voice 4:1 and reconstructs sine wave cleanly" {
+    let pcm: Vec<i16> = Vec.with_capacity(320)
+    for i in 0..320u64 {
+        let s = std.f32.sin(i.to_f32() * 0.14) * 18000.0
+        pcm.push(s.to_i16())
+    }
+    let enc_st = AdpcmState {}
+    let enc: Vec<u8> = []
+    adpcm_encode(pcm, mut enc_st, mut enc)
+    assert enc.len() == 160
+    let dec_st = AdpcmState {}
+    let dec: Vec<i16> = []
+    adpcm_decode(enc, mut dec_st, mut dec)
+    assert dec.len() == 320 && enc_st.predictor == dec_st.predictor && enc_st.index == dec_st.index
+    let err_sum: f64 = 0.0
+    let sig_sum: f64 = 0.0
+    // Measure steady-state SNR after initial step-index ramp-up.
+    for i in 24..320u64 {
+        let d = (pcm[i].to_i32() - dec[i].to_i32()).to_f64()
+        let x = pcm[i].to_f64()
+        err_sum += d * d
+        sig_sum += x * x
+    }
+    // Steady-state SNR well above 25 dB (signal power > 300x noise power).
+    assert sig_sum > err_sum * 300.0
+}

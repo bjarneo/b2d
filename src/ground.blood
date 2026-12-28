@@ -204,10 +204,10 @@ pub struct Tiles {
 }
 
 /// Ground on the graphics card. `g.ground` draws it.
-pub struct Ground { priv pieces: Vec<Piece>, priv fine: f32 }
+pub struct Ground { priv pieces: Vec<Piece>, priv fine: f32, priv tile: f32 }
 /// A piece of ground. After it come the up to four finer pieces that show the same ground, and then `next`.
 @derive(Copy)
-struct Piece { box: Box3, mesh: Mesh, level: u32, next: u64 }
+struct Piece { box: Box3, mesh: Mesh, level: u32, next: u64, i: u32, j: u32, wide: u32, step: u32 }
 /// A piece of level 3 has 8 times the width of the finest piece, and as many triangles.
 const LEVELS: u32 = 4
 
@@ -228,7 +228,7 @@ pub fn Game.make_ground(mut g: Game, h: Heights, look: Look, how: Tiles) -> Grou
         }
         j += wide
     }
-    Ground { pieces: move pieces, fine: how.fine }
+    Ground { pieces: move pieces, fine: how.fine, tile: how.tile }
 }
 /// Make a piece and all finer pieces below it. Returns the box around them.
 fn Game.add_piece(mut g: Game, h: Heights, look: Look, how: Tiles, i: u32, j: u32, level: u32, mut to: Vec<Piece>) -> Box3 needs { Host } {
@@ -237,7 +237,7 @@ fn Game.add_piece(mut g: Game, h: Heights, look: Look, how: Tiles, i: u32, j: u3
     let mesh = g.make_mesh(h.shape(i, j, wide, wide, step, how.tile, h.cell * step.to_f32()), look)
     let at = to.len()
     let box = g.mesh_box(mesh)
-    to.push(Piece { box, mesh, level, next: 0 })
+    to.push(Piece { box, mesh, level, next: 0, i, j, wide, step })
     if level > 0 {
         let half = wide / 2
         for (a, b) in [(i, j), (i + half, j), (i, j + half), (i + half, j + half)] {
@@ -247,6 +247,33 @@ fn Game.add_piece(mut g: Game, h: Heights, look: Look, how: Tiles, i: u32, j: u3
     to[at].box = box
     to[at].next = to.len()
     box
+}
+
+/// Incrementally rebuild only the terrain pieces overlapping circle `(x, z, radius)` after editing `Heights` (e.g. craters or sculpting).
+pub fn Ground.update_area(mut gr: Ground, mut g: Game, h: Heights, x: f32, z: f32, radius: f32) needs { Host } {
+    let r = std.f32.max(radius, h.cell)
+    let (x0, x1) = (x - r, x + r)
+    let (z0, z1) = (z - r, z + r)
+    let idx = gr.pieces.len()
+    while idx > 0 {
+        idx -= 1
+        let p = gr.pieces[idx]
+        let px0 = h.x + p.i.to_f32() * h.cell
+        let px1 = px0 + p.wide.to_f32() * h.cell
+        let pz0 = h.z + p.j.to_f32() * h.cell
+        let pz1 = pz0 + p.wide.to_f32() * h.cell
+        if px1 < x0 || px0 > x1 || pz1 < z0 || pz0 > z1 { continue }
+        g.change_mesh(p.mesh, h.shape(p.i, p.j, p.wide, p.wide, p.step, gr.tile, h.cell * p.step.to_f32()))
+        let box = g.mesh_box(p.mesh)
+        if p.level > 0 {
+            let c = idx + 1
+            while c < p.next {
+                box = box.with(gr.pieces[c].box)
+                c = gr.pieces[c].next
+            }
+        }
+        gr.pieces[idx].box = box
+    }
 }
 /// Draw the ground.
 pub fn Game.ground(mut g: Game, ground: Ground) needs { Host } {
@@ -324,6 +351,32 @@ test "ground in pieces" {
         assert out.x * from.x + out.z * from.z >= -0.0001
     }
     assert h.shape(32, 0, 8, 8, 1, 4.0, 1.0).order.len() == 0
+}
+test "Ground.update_area updates affected terrain pieces and occlude_sound detects walls" {
+    provide { Host } {
+        let g = try { open(Setup { width: 160, height: 120, vsync: false })? } catch { _ => return }
+        defer g.close()
+        let h = Heights.new(33, 33, 1.0)
+        h.fill { _, _ => 0.0 }
+        let gr = g.make_ground(h, Look {}, Tiles { piece: 8, tile: 4.0, fine: 40.0 })
+        // Carve a crater at the center and incrementally update only overlapping pieces.
+        h.fill { x, z => if x * x + z * z < 9.0 { -4.0 } else { 0.0 } }
+        gr.update_area(mut g, h, 0.0, 0.0, 4.0)
+        let lower_found = false
+        for p in gr.pieces { if p.box.middle.y < -0.5 { lower_found = true } }
+        assert lower_found
+        g.free_ground(move gr)
+        // Test 3D audio occlusion behind a solid wall in World3.
+        let w = World3.open(v3(0.0, -9.8, 0.0))
+        defer w.close()
+        let _ = w.add_box(v3(0.0, 1.0, 5.0), v3(6.0, 4.0, 0.6), Solid3 { motion: .Fixed })
+        g.listen_at(Camera3 { eye: v3(0.0, 1.0, 0.0), target: v3(0.0, 1.0, 5.0) })
+        assert g.occlude_sound(w, v3(0.0, 1.0, 2.0), Seek3 {}) == 0.0
+        assert g.occlude_sound(w, v3(0.0, 1.0, 8.0), Seek3 {}) > 0.5
+        // Test audio delay toggle cleanly.
+        g.audio_delay(0.25, 0.4, 0.3)
+        g.no_audio_delay()
+    }
 }
 test "ground with a hole" {
     let h = Heights.new(9, 9, 1.0)

@@ -448,7 +448,7 @@ void b2d_song_to(unsigned long at, long to) {
 	}
 }
 
-/* Real-time post-mix DSP: master low-pass filter + Schroeder/Freeverb room reverb. */
+/* Real-time post-mix DSP: master low-pass filter, stereo delay/echo, Schroeder/Freeverb room reverb, and soft limiter. */
 static SDL_SpinLock dsp_lock;
 static struct {
 	float lp_hz;        /* <= 0 or >= 20000 disables low-pass */
@@ -459,7 +459,28 @@ static struct {
 	float *comb_l[8], *comb_r[8], *ap_l[3], *ap_r[3];
 	int comb_n[8], comb_at[8], ap_n[3], ap_at[3];
 	float comb_lo_l[8], comb_lo_r[8];
+	int del_on;
+	float del_sec, del_fb, del_mix;
+	int del_rate, del_n, del_at;
+	float *del_l, *del_r;
 } dsp;
+
+static void dsp_init_delay(int rate) {
+	if (rate < 8000) rate = 48000;
+	if (dsp.del_rate == rate && dsp.del_l) return;
+	SDL_free(dsp.del_l); SDL_free(dsp.del_r);
+	dsp.del_n = rate * 2 + 16; /* Up to 2 seconds stereo delay */
+	dsp.del_at = 0;
+	dsp.del_l = SDL_calloc((size_t)dsp.del_n, sizeof(float));
+	dsp.del_r = SDL_calloc((size_t)dsp.del_n, sizeof(float));
+	dsp.del_rate = rate;
+}
+
+static inline float soft_limit(float x) {
+	if (x > 0.85f) { float d = (x - 0.85f) / 0.15f; return 0.85f + 0.15f * (d / (1.0f + d)); }
+	if (x < -0.85f) { float d = (-x - 0.85f) / 0.15f; return -0.85f - 0.15f * (d / (1.0f + d)); }
+	return x;
+}
 
 static void dsp_init_reverb(int rate) {
 	static const float RINGS[8] = { 0.0253f, 0.0269f, 0.0289f, 0.0307f, 0.0322f, 0.0338f, 0.0353f, 0.0366f };
@@ -488,8 +509,8 @@ static void dsp_init_reverb(int rate) {
 
 static void SDLCALL b2d_postmix(void *user, const SDL_AudioSpec *spec, float *buf, int buflen) {
 	int frames, ch;
-	float lp_hz, rev_long, rev_echo, rev_soft;
-	int rev_on;
+	float lp_hz, rev_long, rev_echo, rev_soft, del_sec, del_fb, del_mix;
+	int rev_on, del_on;
 	(void)user;
 	if (!spec || spec->channels < 1 || buflen <= 0) return;
 	ch = spec->channels;
@@ -500,8 +521,40 @@ static void SDLCALL b2d_postmix(void *user, const SDL_AudioSpec *spec, float *bu
 	rev_long = dsp.rev_long;
 	rev_echo = dsp.rev_echo;
 	rev_soft = dsp.rev_soft;
+	del_on = dsp.del_on;
+	del_sec = dsp.del_sec;
+	del_fb = dsp.del_fb;
+	del_mix = dsp.del_mix;
 	SDL_UnlockSpinlock(&dsp_lock);
-	if (!rev_on && (lp_hz <= 0.0f || lp_hz >= 20000.0f)) return;
+	if (!rev_on && !del_on && (lp_hz <= 0.0f || lp_hz >= 20000.0f)) {
+		int hot = 0;
+		for (int i = 0; i < frames * ch; i++) { if (buf[i] > 0.85f || buf[i] < -0.85f) { hot = 1; break; } }
+		if (hot) for (int i = 0; i < frames * ch; i++) buf[i] = soft_limit(buf[i]);
+		return;
+	}
+	if (del_on && ch >= 2 && del_sec > 0.001f && del_mix > 0.0f) {
+		dsp_init_delay(spec->freq);
+		if (dsp.del_l && dsp.del_r) {
+			int d_samp = (int)(del_sec * (float)spec->freq);
+			if (d_samp < 1) d_samp = 1;
+			if (d_samp >= dsp.del_n - 1) d_samp = dsp.del_n - 2;
+			float fb = del_fb < 0.0f ? 0.0f : del_fb > 0.92f ? 0.92f : del_fb;
+			float mix = del_mix < 0.0f ? 0.0f : del_mix > 1.0f ? 1.0f : del_mix;
+			int at = dsp.del_at, n = dsp.del_n;
+			for (int f = 0; f < frames; f++) {
+				int r = at - d_samp;
+				if (r < 0) r += n;
+				float xl = buf[f * ch], xr = buf[f * ch + 1];
+				float dl = dsp.del_l[r], dr = dsp.del_r[r];
+				dsp.del_l[at] = xl + dl * fb;
+				dsp.del_r[at] = xr + dr * fb;
+				buf[f * ch] = xl + dl * mix;
+				buf[f * ch + 1] = xr + dr * mix;
+				if (++at >= n) at = 0;
+			}
+			dsp.del_at = at;
+		}
+	}
 	if (rev_on && ch >= 2) {
 		dsp_init_reverb(spec->freq);
 		if (dsp.comb_l[0]) {
@@ -577,6 +630,7 @@ static void SDLCALL b2d_postmix(void *user, const SDL_AudioSpec *spec, float *bu
 			}
 		}
 	}
+	for (int i = 0; i < frames * ch; i++) buf[i] = soft_limit(buf[i]);
 }
 
 void b2d_audio_filter(float cutoff_hz) {
@@ -591,6 +645,39 @@ void b2d_audio_reverb(int on, float long_s, float echo, float soft) {
 	dsp.rev_echo = echo;
 	dsp.rev_soft = soft;
 	SDL_UnlockSpinlock(&dsp_lock);
+}
+void b2d_audio_delay(int on, float seconds, float feedback, float mix) {
+	SDL_LockSpinlock(&dsp_lock);
+	dsp.del_on = on;
+	dsp.del_sec = seconds;
+	dsp.del_fb = feedback;
+	dsp.del_mix = mix;
+	SDL_UnlockSpinlock(&dsp_lock);
+}
+
+/* Microphone capture (mono 16-bit PCM via SDL3 default recording device). */
+uint64_t b2d_mic_open(int rate) {
+	if (rate < 8000 || rate > 96000) rate = 16000;
+	if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0;
+	SDL_AudioSpec spec = { SDL_AUDIO_S16, 1, rate };
+	SDL_AudioStream *s = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec, 0, 0);
+	if (!s) return 0;
+	SDL_ResumeAudioStreamDevice(s);
+	return (uint64_t)(uintptr_t)s;
+}
+uint64_t b2d_mic_read(uint64_t h, short *to, size_t cap) {
+	SDL_AudioStream *s = (SDL_AudioStream *)(uintptr_t)h;
+	if (!s || !to || cap == 0) return 0;
+	int avail = SDL_GetAudioStreamAvailable(s);
+	if (avail <= 0) return 0;
+	int want = (int)(cap * sizeof(short));
+	if (want > avail) want = avail;
+	int got = SDL_GetAudioStreamData(s, to, want);
+	return got > 0 ? (uint64_t)(got / (int)sizeof(short)) : 0;
+}
+void b2d_mic_close(uint64_t h) {
+	SDL_AudioStream *s = (SDL_AudioStream *)(uintptr_t)h;
+	if (s) SDL_DestroyAudioStream(s);
 }
 
 /* A way to the speakers for sound of this kind. SDL mixes all that are open. */
