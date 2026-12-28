@@ -78,4 +78,9 @@ If the window has another form than the game, there are bars beside the picture.
 ```blood
 g.set_title("Level 2")
 g.set_fullscreen(true)
+g.set_vsync(true)
+g.set_size(1280, 720)
+g.set_cursor(.Hand)
 ```
+
+`g.is_fullscreen()` and `g.has_focus()` report the current window state, and `g.set_icon(w, h, pixels)` sets the window icon.

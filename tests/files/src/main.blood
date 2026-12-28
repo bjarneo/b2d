@@ -17,6 +17,23 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
         if g.load("score.txt")? is .Some(s) { assert s.eq("1300\nBlåbær") } else { assert false }
         assert g.load("nothing.txt")? is .None
         assert (try g.save("../bad", "x")) is .Err(_)
+        // Binary saves, listing, and deletion.
+        let bin: Vec<u8> = [0, 1, 2, 255, 42, 0, 99]
+        g.save_bytes("state.bin", bin)?
+        if g.load_bytes("state.bin")? is .Some(got) {
+            assert got.len() == bin.len()
+            for k in 0..bin.len() { assert got[k] == bin[k] }
+        } else { assert false }
+        let names = g.list_saves()?
+        let (has_txt, has_bin) = (false, false)
+        for nm in names {
+            if nm.eq("score.txt") { has_txt = true }
+            if nm.eq("state.bin") { has_bin = true }
+        }
+        assert has_txt && has_bin
+        assert g.delete_save("state.bin")?
+        assert g.load_bytes("state.bin")? is .None
+        assert !g.delete_save("state.bin")?
         std.sys.Stdio.write_out("files ok\n")?
     }
 }

@@ -499,16 +499,144 @@ fn Game.corners(mut g: Game, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f3
     })
 }
 
-/// A filled shape with corners at these points: x and y in turn. It must not have dents.
+/// Cross product `(b - a) x (c - a)` in 2D.
+@inline
+fn cross2(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
+    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+/// Whether point `(px, py)` lies inside or on triangle `(a, b, c)` oriented with sign `orient`.
+@inline
+fn in_tri2(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, orient: f32) -> bool {
+    cross2(ax, ay, bx, by, px, py) * orient >= -1.0e-5
+        && cross2(bx, by, cx, cy, px, py) * orient >= -1.0e-5
+        && cross2(cx, cy, ax, ay, px, py) * orient >= -1.0e-5
+}
+/// Ear-clip a simple polygon (convex or concave) into vertex-index triples.
+fn triangulate_polygon(points: [f32]) -> Vec<u32> {
+    let n = points.len() / 2
+    let out: Vec<u32> = []
+    if n < 3 { return out }
+    if n == 3 { return [0, 1, 2] }
+    // Signed double area determines winding order.
+    let area: f32 = 0.0
+    for i in 0..n {
+        let j = (i + 1) % n
+        area += points[i * 2] * points[j * 2 + 1] - points[j * 2] * points[i * 2 + 1]
+    }
+    if std.f32.abs(area) < 1.0e-8 { return out }
+    let orient: f32 = if area > 0.0 { 1.0 } else { -1.0 }
+    let idx: Vec<u32> = Vec.with_capacity(n)
+    for i in 0..n { idx.push(i.to_u32()) }
+    out = Vec.with_capacity((n - 2) * 3)
+    let guard = n * n + n
+    let i: u64 = 0
+    while idx.len() > 3 && guard > 0 {
+        guard -= 1
+        let m = idx.len()
+        let prev = idx[(i + m - 1) % m].to_u64()
+        let curr = idx[i % m].to_u64()
+        let next = idx[(i + 1) % m].to_u64()
+        let (ax, ay) = (points[prev * 2], points[prev * 2 + 1])
+        let (bx, by) = (points[curr * 2], points[curr * 2 + 1])
+        let (cx, cy) = (points[next * 2], points[next * 2 + 1])
+        let ear = cross2(ax, ay, bx, by, cx, cy) * orient > 1.0e-6
+        if ear {
+            for k in 0..m {
+                let vi = idx[k].to_u64()
+                if vi == prev || vi == curr || vi == next { continue }
+                if in_tri2(points[vi * 2], points[vi * 2 + 1], ax, ay, bx, by, cx, cy, orient) {
+                    ear = false
+                    break
+                }
+            }
+        }
+        if ear {
+            out.push(prev.to_u32())
+            out.push(curr.to_u32())
+            out.push(next.to_u32())
+            let _ = try idx.remove(i % m)
+            if idx.len() > 0 { i = i % idx.len() }
+        } else {
+            i = (i + 1) % m
+        }
+    }
+    if idx.len() == 3 {
+        out.push(idx[0]); out.push(idx[1]); out.push(idx[2])
+    } else if idx.len() > 3 {
+        // Fallback fan for degenerate / self-intersecting inputs.
+        for k in 1..idx.len() - 1 {
+            out.push(idx[0]); out.push(idx[k]); out.push(idx[k + 1])
+        }
+    }
+    out
+}
+
+/// Whether two vertex indices form an edge of the original `n`-vertex polygon.
+@inline
+fn is_poly_edge(a: u64, b: u64, n: u64) -> bool {
+    (a + 1) % n == b || (b + 1) % n == a
+}
+
+/// A filled shape with corners at these points: x and y in turn. Works for both convex and concave polygons.
 pub fn Game.polygon(mut g: Game, points: [f32]) needs { Host } {
     let n = points.len() / 2
     if n < 3 { return }
-    for i in 1..n - 1 {
-        let soft: u32 = 1
-        if i == 1 { soft |= 4 }
-        if i == n - 2 { soft |= 2 }
-        g.corners(points[0], points[1], points[i * 2], points[i * 2 + 1], points[i * 2 + 2], points[i * 2 + 3], soft)
+    if n == 3 {
+        g.corners(points[0], points[1], points[2], points[3], points[4], points[5], 7)
+        return
     }
+    // Fast path: check if convex (all turn cross products share the same sign).
+    let sign: f32 = 0.0
+    let convex = true
+    for i in 0..n {
+        let j = (i + 1) % n
+        let k = (i + 2) % n
+        let c = cross2(points[i * 2], points[i * 2 + 1], points[j * 2], points[j * 2 + 1], points[k * 2], points[k * 2 + 1])
+        if std.f32.abs(c) > 1.0e-5 {
+            if sign == 0.0 { sign = c } else if c * sign < 0.0 { convex = false; break }
+        }
+    }
+    if convex {
+        for i in 1..n - 1 {
+            let soft: u32 = 1
+            if i == 1 { soft |= 4 }
+            if i == n - 2 { soft |= 2 }
+            g.corners(points[0], points[1], points[i * 2], points[i * 2 + 1], points[i * 2 + 2], points[i * 2 + 3], soft)
+        }
+        return
+    }
+    let tris = triangulate_polygon(points)
+    let t: u64 = 0
+    while t + 2 < tris.len() {
+        let (a, b, c) = (tris[t].to_u64(), tris[t + 1].to_u64(), tris[t + 2].to_u64())
+        // In vertex shader: bit 1 = edge (b, c), bit 2 = edge (c, a), bit 4 = edge (a, b).
+        let soft: u32 = (if is_poly_edge(b, c, n) { 1u32 } else { 0 }) | (if is_poly_edge(c, a, n) { 2u32 } else { 0 }) | (if is_poly_edge(a, b, n) { 4u32 } else { 0 })
+        g.corners(points[a * 2], points[a * 2 + 1], points[b * 2], points[b * 2 + 1], points[c * 2], points[c * 2 + 1], soft)
+        t += 3
+    }
+}
+
+test "concave polygons triangulate with exact area" {
+    // L-shape: 4x4 square minus 2x2 corner = area 12.
+    let l_shape: [f32; 12] = [0.0, 0.0, 4.0, 0.0, 4.0, 2.0, 2.0, 2.0, 2.0, 4.0, 0.0, 4.0]
+    let tris = triangulate_polygon(l_shape)
+    assert tris.len() == 12
+    let area: f32 = 0.0
+    for i in 0..tris.len() / 3 {
+        let (a, b, c) = (tris[i * 3].to_u64(), tris[i * 3 + 1].to_u64(), tris[i * 3 + 2].to_u64())
+        area += std.f32.abs(cross2(l_shape[a * 2], l_shape[a * 2 + 1], l_shape[b * 2], l_shape[b * 2 + 1], l_shape[c * 2], l_shape[c * 2 + 1])) * 0.5
+    }
+    assert std.f32.abs(area - 12.0) < 0.001
+    // Reversed winding (CW) gives the same area.
+    let rev: [f32; 12] = [0.0, 4.0, 2.0, 4.0, 2.0, 2.0, 4.0, 2.0, 4.0, 0.0, 0.0, 0.0]
+    let tris2 = triangulate_polygon(rev)
+    assert tris2.len() == 12
+    let area2: f32 = 0.0
+    for i in 0..tris2.len() / 3 {
+        let (a, b, c) = (tris2[i * 3].to_u64(), tris2[i * 3 + 1].to_u64(), tris2[i * 3 + 2].to_u64())
+        area2 += std.f32.abs(cross2(rev[a * 2], rev[a * 2 + 1], rev[b * 2], rev[b * 2 + 1], rev[c * 2], rev[c * 2 + 1])) * 0.5
+    }
+    assert std.f32.abs(area2 - 12.0) < 0.001
 }
 
 test "sin_cos is close everywhere" {

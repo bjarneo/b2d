@@ -124,6 +124,42 @@ int b2d_retitle(unsigned long window, const char *title, unsigned long n) {
 	name[n] = 0;
 	return SDL_SetWindowTitle((SDL_Window *)window, name);
 }
+int b2d_is_fullscreen(unsigned long window) {
+	return (SDL_GetWindowFlags((SDL_Window *)window) & SDL_WINDOW_FULLSCREEN) != 0;
+}
+void b2d_resize(unsigned long window, int w, int h) {
+	if (w > 0 && h > 0) SDL_SetWindowSize((SDL_Window *)window, w, h);
+}
+int b2d_set_icon(unsigned long window, int w, int h, const unsigned char *rgba, unsigned long n) {
+	SDL_Surface *surf;
+	int ok;
+	if (w <= 0 || h <= 0 || n < (unsigned long)w * (unsigned long)h * 4) return 0;
+	surf = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, (void *)rgba, w * 4);
+	if (!surf) return 0;
+	ok = SDL_SetWindowIcon((SDL_Window *)window, surf);
+	SDL_DestroySurface(surf);
+	return ok;
+}
+static SDL_Cursor *cursors[8];
+void b2d_set_cursor(unsigned kind) {
+	static const SDL_SystemCursor map[8] = {
+		SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_POINTER, SDL_SYSTEM_CURSOR_TEXT, SDL_SYSTEM_CURSOR_CROSSHAIR,
+		SDL_SYSTEM_CURSOR_MOVE, SDL_SYSTEM_CURSOR_EW_RESIZE, SDL_SYSTEM_CURSOR_NS_RESIZE, SDL_SYSTEM_CURSOR_NOT_ALLOWED
+	};
+	if (kind >= 8) kind = 0;
+	if (!cursors[kind]) cursors[kind] = SDL_CreateSystemCursor(map[kind]);
+	if (cursors[kind]) SDL_SetCursor(cursors[kind]);
+}
+int b2d_set_clipboard(const char *text, unsigned long n) {
+	char *buf = SDL_malloc(n + 1);
+	int ok;
+	if (!buf) return 0;
+	memcpy(buf, text, n);
+	buf[n] = 0;
+	ok = SDL_SetClipboardText(buf);
+	SDL_free(buf);
+	return ok;
+}
 
 /* The rest of a file that b2d_file in files.c opened. */
 void b2d_file_take(unsigned long file, char *to, unsigned long n) { memcpy(to, (void *)file, n); SDL_free((void *)file); }
@@ -538,6 +574,39 @@ int b2d_file_swap(const char *path, unsigned long n, const char *data, unsigned 
 	SDL_snprintf(next, sizeof next, "%s.new", name);
 	if (!SDL_SaveFile(next, data, size)) return 0;
 	return SDL_RenamePath(next, name);
+}
+int b2d_file_remove(const char *path, unsigned long n) {
+	char name[4096];
+	SDL_PathInfo info;
+	if (n > 4095) return 0;
+	memcpy(name, path, n);
+	name[n] = 0;
+	if (!SDL_GetPathInfo(name, &info) || info.type != SDL_PATHTYPE_FILE) return 0;
+	return SDL_RemovePath(name);
+}
+unsigned long b2d_file_list(const char *dir, unsigned long n, char *to, unsigned long cap) {
+	char folder[4096], full[8192];
+	char **all;
+	int count = 0;
+	unsigned long out = 0;
+	if (n > 4095 || !cap) return 0;
+	memcpy(folder, dir, n);
+	folder[n] = 0;
+	all = SDL_GlobDirectory(folder, "*", 0, &count);
+	if (!all) return 0;
+	for (int i = 0; i < count; i++) {
+		SDL_PathInfo info;
+		size_t len = strlen(all[i]);
+		if (len == 0 || strchr(all[i], '/') || (len > 4 && !strcmp(all[i] + len - 4, ".new"))) continue;
+		SDL_snprintf(full, sizeof full, "%s%s", folder, all[i]);
+		if (!SDL_GetPathInfo(full, &info) || info.type != SDL_PATHTYPE_FILE) continue;
+		if (out + len + 1 > cap) break;
+		memcpy(to + out, all[i], len);
+		out += len;
+		to[out++] = '\n';
+	}
+	SDL_free(all);
+	return out;
 }
 
 /* B2D_SHOT=60:picture.png asks for a picture of frame 60. Returns the length of the path. */

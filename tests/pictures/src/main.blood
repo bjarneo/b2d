@@ -141,5 +141,64 @@ pub fn main() fails { b2d.Error } {
         g.place(new, b2d.Place { x: 620.0, y: 220.0, sx: 20.0, sy: 20.0 })
         g.screenshot("change.png")?
         assert (try g.make_shader("vec4 pixel(vec4 color, vec2 uv) { return oops; }")) is .Err(_)
+
+        // Concave polygon, stencil masks (inside & outside, window & canvas), and window/input/clipboard helpers.
+        let _ = g.next()
+        g.clear(b2d.hex(0x000000))
+        // L-shape: top-left (20..120, 20..120) minus bottom-right notch (70..120, 70..120).
+        g.color(b2d.hex(0xFF0000))
+        g.polygon([20.0, 20.0, 120.0, 20.0, 120.0, 70.0, 70.0, 70.0, 70.0, 120.0, 20.0, 120.0])
+        // Circular stencil mask at (300, 100), radius 50: green inside, blue outside.
+        g.begin_mask()
+        g.circle(300.0, 100.0, 50.0)
+        g.use_mask()
+        g.color(b2d.hex(0x00FF00))
+        g.rect(200.0, 20.0, 200.0, 160.0)
+        g.use_mask_out()
+        g.color(b2d.hex(0x0000FF))
+        g.rect(200.0, 20.0, 200.0, 160.0)
+        g.end_mask()
+        // Stencil mask on a canvas.
+        let mc = g.make_canvas(120, 120)
+        g.begin_canvas(mc)
+        g.clear(b2d.hex(0x000000))
+        g.begin_mask()
+        g.circle(60.0, 60.0, 40.0)
+        g.use_mask()
+        g.color(b2d.hex(0xFFFF00))
+        g.rect(0.0, 0.0, 120.0, 120.0)
+        g.end_mask()
+        g.end_canvas()
+        g.color(b2d.hex(0xFFFFFF))
+        g.image(mc.image, 500.0, 40.0)
+        g.screenshot("masks.png")?
+        let mp = b2d.read_pixels("masks.png")?
+        let w_u = mp.w.to_u64()
+        let i_arm = (45 * w_u + 45) * 4
+        let i_notch = (95 * w_u + 95) * 4
+        let i_in = (100 * w_u + 300) * 4
+        let i_out = (35 * w_u + 215) * 4
+        let i_cin = (100 * w_u + 560) * 4
+        let i_cout = (45 * w_u + 505) * 4
+        // Inside L-shape arm is red; inside concave notch is black.
+        assert mp.bytes[i_arm] > 240 && mp.bytes[i_arm + 1] < 10
+        assert mp.bytes[i_notch] < 10 && mp.bytes[i_notch + 1] < 10 && mp.bytes[i_notch + 2] < 10
+        // Inside circular stencil mask is green; outside inside rect is blue.
+        assert mp.bytes[i_in + 1] > 240 && mp.bytes[i_in + 2] < 10
+        assert mp.bytes[i_out + 2] > 240 && mp.bytes[i_out + 1] < 10
+        // Canvas stencil mask: center yellow, corner black.
+        assert mp.bytes[i_cin] > 240 && mp.bytes[i_cin + 1] > 240 && mp.bytes[i_cin + 2] < 10
+        assert mp.bytes[i_cout] < 10 && mp.bytes[i_cout + 1] < 10
+        g.free_canvas(mc)
+        // Window, cursor, vsync, icon, clipboard helpers.
+        g.set_vsync(false)
+        g.set_cursor(.Hand)
+        g.set_cursor(.Arrow)
+        let _ = g.is_fullscreen()
+        let _ = g.has_focus()
+        let _ = g.mouse().wheel_x
+        g.set_icon(4, 4, Vec.filled<u8>(64, 255))
+        g.set_clipboard("b2d-clip")
+        let _ = g.clipboard()
     }
 }

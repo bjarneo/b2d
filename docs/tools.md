@@ -65,6 +65,8 @@ if g.load("best.txt")? is .Some(text) { g.text("Best: ${text}", 20.0, 20.0) }
 
 The file goes to `~/.local/share`, in a folder with the title of the game. If the computer stops in the middle, the old file is still there.
 
+For binary data, use `g.save_bytes("state.bin", bytes)?` and `g.load_bytes("state.bin")?`. `g.list_saves()?` returns all saved file names, and `g.delete_save("state.bin")?` removes one.
+
 A name must not contain `/`.
 
 ## Files of the game

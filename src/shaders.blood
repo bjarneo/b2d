@@ -131,7 +131,7 @@ void main() {
     }
     if (batch.x == 1u || batch.x == 2u) tint *= wash;
     tint.rgb *= tint.a;
-    cover_up = (o.kind & 0x10000u) != 0u ? 0.0 : 1.0;
+    cover_up = (o.kind & 0x40000u) != 0u ? -1.0 : (o.kind & 0x10000u) != 0u ? 0.0 : 1.0;
     vec4 q = vec4(o.q0 & 0xffffu, o.q0 >> 16, o.q1 & 0xffffu, o.q1 >> 16);
     edge = vec3(1.0);
     form = vec4(0.0);
@@ -273,7 +273,8 @@ void main() {
     vec4 c;
     if (kind == 0u || kind == 8u) c = pixel(look(at) * t, at);
     else c = pixel(vec4(t.rgb, t.a * (kind == 1u ? b2d_pick(at).r : b2d_cover())), at);
-    result = vec4(c.rgb * c.a, c.a * cover_up);
+    if (cover_up < 0.0 && c.a <= 0.004) discard;
+    result = vec4(c.rgb * c.a, c.a * max(cover_up, 0.0));
 }
 "
 
@@ -281,11 +282,12 @@ const PIXEL_RAW_END: str = "
 void main() {
     vec4 p = kind == 0u || kind == 8u ? b2d_pick(at) : vec4(kind == 1u ? b2d_pick(at).r : b2d_cover());
     vec4 c = raw_pixel(p, shade, at);
-    result = vec4(c.rgb, c.a * cover_up);
+    if (cover_up < 0.0 && c.a <= 0.004) discard;
+    result = vec4(c.rgb, c.a * max(cover_up, 0.0));
 }
 "
 
-const PIXEL_MAIN: str = "void main() { result = b2d_plain() * vec4(1.0, 1.0, 1.0, cover_up); }
+const PIXEL_MAIN: str = "void main() { vec4 c = b2d_plain(); if (cover_up < 0.0 && c.a <= 0.004) discard; result = c * vec4(1.0, 1.0, 1.0, max(cover_up, 0.0)); }
 "
 
 /// OpenGL ES: a short program for batches that have only images, or images with boxes, circles and letters, which are most batches of most
@@ -321,7 +323,7 @@ void main() {
     vec2 k = vec2(i & 1, i >> 1);
     uint word = f2.y, kind = (word >> 8) & 255u, c = f2.x;
     slot = word & 255u;
-    cover_up = (word & 0x10000u) != 0u ? 0.0 : 1.0;
+    cover_up = (word & 0x40000u) != 0u ? -1.0 : (word & 0x10000u) != 0u ? 0.0 : 1.0;
     vec2 ex = uintBitsToFloat(f0.xy), ey = uintBitsToFloat(f0.zw), p = uintBitsToFloat(f1.xy), to, t;
 #ifdef SHAPES
     kind_of = kind;
@@ -459,9 +461,9 @@ mediump vec4 b2d_pixel() {
 mediump vec4 b2d_pixel() { return b2d_pick(at); } // Not a macro: the driver of Adreno chips refuses one without parameters.
 #endif
 #ifdef MULTIPLY
-#define RESULT(c) result = vec4((c).rgb + (1.0 - (c).a), 1.0)
+#define RESULT(c) if (cover_up < 0.0 && (c).a <= 0.004) discard; result = vec4((c).rgb + (1.0 - (c).a), 1.0)
 #else
-#define RESULT(c) result = vec4((c).rgb, (c).a * cover_up)
+#define RESULT(c) if (cover_up < 0.0 && (c).a <= 0.004) discard; result = vec4((c).rgb, (c).a * max(cover_up, 0.0))
 #endif
 "
 const LIGHT_MAIN: str = "void main() { mediump vec4 c = b2d_pixel() * shade; RESULT(c); }

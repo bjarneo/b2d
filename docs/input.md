@@ -30,10 +30,11 @@ g.circle(m.x, m.y, 5.0)
 if g.mouse_pressed(.Left) { g.play(jump) }
 ```
 
-`m.dx` and `m.dy` tell how far the mouse moved. `m.wheel` tells how far the wheel turned.
+`m.dx` and `m.dy` tell how far the mouse moved. `m.wheel` and `m.wheel_x` tell how far the wheel turned vertically and horizontally.
 
 - `g.show_mouse(false)` hides the arrow.
 - `g.capture_mouse(true)` keeps the mouse in the window. Use it for games that only need the movement.
+- `g.clipboard()` and `g.set_clipboard("text")` read and write the system clipboard.
 
 ## Gamepads
 

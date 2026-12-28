@@ -61,6 +61,7 @@ pub fn Game.free_canvas(mut g: Game, c: Canvas) needs { Host } {
 /// Draw on a canvas from now on, until `end_canvas`. The canvas has its own transform, which starts plain.
 pub fn Game.begin_canvas(mut g: Game, c: Canvas) needs { Host } {
     assert g.target.fbo == 0 && !g.s.keeping
+    g.end_mask()
     g.no_clip()
     g.s.submit()
     g.push()
@@ -70,6 +71,7 @@ pub fn Game.begin_canvas(mut g: Game, c: Canvas) needs { Host } {
 /// Draw on the window again.
 pub fn Game.end_canvas(mut g: Game) needs { Host } {
     assert g.target.fbo != 0
+    g.end_mask()
     g.no_clip()
     g.s.submit()
     g.aim(Target { fbo: 0, w: g.pw, h: g.ph })
@@ -105,6 +107,76 @@ pub fn Game.no_clip(mut g: Game) needs { Host } {
     g.s.submit()
     Gl.disable(0x0C11)
     g.clipped = false
+}
+
+/// Ensure the current target has a depth+stencil buffer attached when drawing on a canvas.
+fn Game.ensure_stencil(mut g: Game) needs { Host } {
+    if g.target.fbo == 0 { return }
+    for d in g.stage.depths { if d.fbo == g.target.fbo { return } }
+    let id: u32 = 0
+    Gl.new_depths(1, mut id)
+    Gl.bind_depth(0x8D41, id)
+    // GL_DEPTH24_STENCIL8 attached to GL_DEPTH_STENCIL_ATTACHMENT.
+    Gl.depth_size(0x8D41, 0x88F0, g.target.w, g.target.h)
+    Gl.fbo_depth(0x8D40, 0x821A, 0x8D41, id)
+    g.stage.depths.push(Deep { fbo: g.target.fbo, id })
+    g.stage.deep = true
+    g.stage.clean = false
+}
+
+/// Start drawing an arbitrary stencil mask. Anything drawn before `use_mask` or `use_mask_out`
+/// defines the masked area (including rotated shapes, circles, concave polygons, text, and images)
+/// without changing the visible colours.
+pub fn Game.begin_mask(mut g: Game) needs { Host } {
+    assert !g.s.keeping
+    g.s.submit()
+    g.ensure_stencil()
+    Gl.enable(0x0B90)
+    Gl.stencil_mask(0xFF)
+    Gl.clear_stencil(0)
+    Gl.clear(0x0400)
+    Gl.color_mask(false, false, false, false)
+    // GL_ALWAYS = 0x0207, GL_KEEP = 0x1E00, GL_REPLACE = 0x1E01.
+    Gl.stencil_func(0x0207, 1, 0xFF)
+    Gl.stencil_op(0x1E00, 0x1E00, 0x1E01)
+    g.flags |= 0x40000
+    g.masking = 1
+}
+
+/// Draw only inside the mask defined after `begin_mask`.
+pub fn Game.use_mask(mut g: Game) needs { Host } {
+    if g.masking == 0 { return }
+    g.s.submit()
+    g.flags &= ~0x40000u32
+    Gl.color_mask(true, true, true, true)
+    Gl.stencil_mask(0)
+    // GL_EQUAL = 0x0202.
+    Gl.stencil_func(0x0202, 1, 0xFF)
+    Gl.stencil_op(0x1E00, 0x1E00, 0x1E00)
+    g.masking = 2
+}
+
+/// Draw only outside the mask defined after `begin_mask`.
+pub fn Game.use_mask_out(mut g: Game) needs { Host } {
+    if g.masking == 0 { return }
+    g.s.submit()
+    g.flags &= ~0x40000u32
+    Gl.color_mask(true, true, true, true)
+    Gl.stencil_mask(0)
+    Gl.stencil_func(0x0202, 0, 0xFF)
+    Gl.stencil_op(0x1E00, 0x1E00, 0x1E00)
+    g.masking = 2
+}
+
+/// Stop masking and draw everywhere again.
+pub fn Game.end_mask(mut g: Game) needs { Host } {
+    if g.masking == 0 { return }
+    g.s.submit()
+    g.flags &= ~0x40000u32
+    Gl.color_mask(true, true, true, true)
+    Gl.stencil_mask(0xFF)
+    Gl.disable(0x0B90)
+    g.masking = 0
 }
 
 /// A program for the graphics card that decides the colour of each pixel.

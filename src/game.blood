@@ -39,6 +39,10 @@ pub enum Fit {
 @derive(Copy, Eq)
 pub enum Filter { Smooth, Sharp }
 
+/// The shape of the mouse pointer over the window.
+@derive(Copy, Eq)
+pub enum Cursor { Arrow, Hand, Text, Cross, Move, ResizeH, ResizeV, NotAllowed }
+
 /// How a colour goes over what is there.
 @derive(Copy, Eq)
 pub enum Blend {
@@ -103,6 +107,8 @@ pub linear struct Game {
     priv mixed: Vec<u8>
     priv target: Target
     priv clipped: bool
+    priv masking: u32
+    priv focused: bool
     /// The size of the window in pixels, and of the picture in the game's own units.
     priv pw: i32
     priv ph: i32
@@ -186,7 +192,7 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let seed = if even { 1 } else { Sdl.ticks() ^ context }
     let g = Game {
         s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], clouds: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), glass: Glass.new(), set: move set
-        window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, clipped: false, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
+        window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, clipped: false, masking: 0, focused: true, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
         work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), frames: 0, shot: move shot, shot_frame, film, film_w, film_h, tells, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
     g.glass.phone = Shim.phone()
@@ -205,7 +211,7 @@ fn open_window(set: Setup, flags: u64, version: i32) -> (u64, u64) needs { Host 
     let smooth = set.depth && set.samples > 1
     let _ = Sdl.attribute(0xD, if smooth { 1 } else { 0 })
     let _ = Sdl.attribute(0xE, if smooth { set.samples } else { 0 })
-    let _ = Sdl.attribute(0x7, 0)
+    let _ = Sdl.attribute(0x7, 8)
     let _ = Sdl.attribute(0x11, version / 10)
     let _ = Sdl.attribute(0x12, version % 10)
     // The core profile, or OpenGL ES.
@@ -356,6 +362,7 @@ fn Game.measure(mut g: Game) needs { Host } {
 
 /// Start a frame: a clear picture, and drawing state as new.
 fn Game.begin(mut g: Game) needs { Host } {
+    g.end_mask()
     g.no_clip()
     g.no_shader()
     let c = g.set.background
@@ -516,6 +523,25 @@ pub fn Game.graphics(g: Game) -> str needs { Host } {
 pub fn Game.set_title(mut g: Game, title: str) needs { Host } { let _ = Shim.retitle(g.window, std.bytes.of_str(title)) }
 /// Fill the screen, or go back to a window. On a phone, a game always fills the screen.
 pub fn Game.set_fullscreen(mut g: Game, on: bool) needs { Host } { if !g.glass.phone { let _ = Sdl.fullscreen(g.window, on) } }
+/// Whether the window fills the screen now.
+pub fn Game.is_fullscreen(g: Game) -> bool needs { Host } { if g.glass.phone { true } else { Shim.is_fullscreen(g.window) } }
+/// Whether the window currently has keyboard focus.
+@inline pub fn Game.has_focus(g: Game) -> bool { g.focused }
+/// Turn vertical sync on or off while the game runs.
+pub fn Game.set_vsync(mut g: Game, on: bool) needs { Host } { let _ = Sdl.vsync(if on { 1 } else { 0 }) }
+/// Resize the window on desktop. Does nothing on a phone.
+pub fn Game.set_size(mut g: Game, w: i32, h: i32) needs { Host } {
+    if !g.glass.phone && w > 0 && h > 0 { Shim.resize(g.window, w, h) }
+}
+/// Set the icon of the window from RGBA pixels (`w * h * 4` bytes).
+pub fn Game.set_icon(mut g: Game, w: u32, h: u32, pixels: [u8]) needs { Host } {
+    if !g.glass.phone { let _ = Shim.set_icon(g.window, w.to_i32(), h.to_i32(), pixels) }
+}
+/// Change the shape of the mouse pointer over the window.
+pub fn Game.set_cursor(mut g: Game, c: Cursor) needs { Host } {
+    let k: u32 = match c { .Arrow => 0, .Hand => 1, .Text => 2, .Cross => 3, .Move => 4, .ResizeH => 5, .ResizeV => 6, .NotAllowed => 7 }
+    Shim.set_cursor(k)
+}
 
 /// Wait until the graphics card has drawn everything. A game does not need this: it is for measuring.
 pub fn Game.finish(mut g: Game) needs { Host } {

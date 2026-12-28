@@ -922,15 +922,8 @@ fn make_program_3d(state: u64, es: bool, bend: str, pixel: str) -> u32 needs { H
 /// Get the target ready for a scene: a clear depth buffer, and the part of it that the scene fills.
 fn Game.aim_3d(mut g: Game) needs { Host } {
     if !g.stage.deep {
-        // The first scene on this canvas.
-        let id: u32 = 0
-        Gl.new_depths(1, mut id)
-        Gl.bind_depth(0x8D41, id)
-        Gl.depth_size(0x8D41, 0x81A6, g.target.w, g.target.h)
-        Gl.fbo_depth(0x8D40, 0x8D00, 0x8D41, id)
-        g.stage.depths.push(Deep { fbo: g.target.fbo, id })
-        g.stage.deep = true
-        g.stage.clean = false
+        // The first scene on this canvas: attach DEPTH24_STENCIL8 so both 3D depth and 2D masks work.
+        g.ensure_stencil()
     }
     if !g.stage.clean { Gl.clear(0x100) }
     g.stage.clean = false

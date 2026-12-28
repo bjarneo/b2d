@@ -272,10 +272,21 @@ struct Menu {
     edit: u64
     edit_over: bool
     edit_enter: bool
+    edit_multi: bool
     caret: u64
+    sel: u64
+    edit_scroll: f32
     blink: f32
     again: u64
     again_left: f32
+    /// On-screen virtual keyboard for gamepad text entry.
+    pad_kbd: bool
+    pad_x: i32
+    pad_y: i32
+    pad_caps: bool
+    pad_sym: bool
+    pad_char: str
+    pad_bs: bool
     load: Load
     carried: Option<Carried>
     grid: Grid
@@ -308,7 +319,7 @@ fn Menu.new() -> Menu {
         piles: [], areas: [], leaves: [], glides: [], leaf: NOWHERE, solid: 1.0, next_z: .None, loose: 0, how: .Mouse, hot: 0, held: 0, hit: 0, hit_by_keys: false, second: 0
         focus: 0, focus_tag: 0, focus_z: NO_ZONE, aim_x: 0.0, aim_y: 0.0, side: 0, tab: 0, back: false, x: 0.0, y: 0.0, from_x: 0.0, from_y: 0.0, held_for: 0.0, down: false
         dt: 0.0, time: 0.0, pull: 0, pulls: false, decided: false, last_y: 0.0, thumb: 1.0, go_x: 0, go_y: 0, go_left: 0.0, ring: NO_ZONE, ring_area: 0, ring_to: NO_ZONE, ring_seen: 0
-        edit: 0, edit_over: false, edit_enter: false, caret: 0, blink: 0.0, again: 0, again_left: 0.0, load: NO_LOAD, carried: .None, grid: NO_GRID, notices: [], heights: Map.new(), soft: .None
+        edit: 0, edit_over: false, edit_enter: false, edit_multi: false, caret: 0, sel: 0, edit_scroll: 0.0, blink: 0.0, again: 0, again_left: 0.0, pad_kbd: false, pad_x: 0, pad_y: 0, pad_caps: false, pad_sym: false, pad_char: "", pad_bs: false, load: NO_LOAD, carried: .None, grid: NO_GRID, notices: [], heights: Map.new(), soft: .None
         writes: false, sleeps: false, looks: 0, rest: 0, bar_y: 0.0, load_z: NO_ZONE, tip: ""
     }
 }
@@ -597,14 +608,83 @@ fn Menu.drop(mut m: Menu, i: u64, out: bool) {
     m.load = NO_LOAD
 }
 
+/// Layout rows for the gamepad on-screen virtual keyboard (10 keys per row, 4 rows).
+const KBD_LOWER: [str; 3] = ["qwertyuiop", "asdfghjkl-", "zxcvbnm.,_"]
+const KBD_UPPER: [str; 3] = ["QWERTYUIOP", "ASDFGHJKL:", "ZXCVBNM!?/"]
+const KBD_SYM: [str; 3] = ["1234567890", "@#$%&*()+=", "[]{}<>'\"~\\"]
+/// Bottom row of the virtual keyboard: 5 wide action keys mapped across columns 0..9.
+fn kbd_action(col: i32) -> i32 {
+    if col < 2 { 0 } else if col < 4 { 1 } else if col < 6 { 2 } else if col < 8 { 3 } else { 4 }
+}
+
 /// Keys and gamepads.
 fn Menu.steer(mut m: Menu, d: Did) -> u32 {
     let heard: u32 = 0
+    m.pad_char = ""
+    m.pad_bs = false
     if m.edit != 0 {
-        // Keys write text now.
-        if d.enter || d.back || d.next != 0 {
+        if m.pad_kbd {
+            // Gamepad on-screen keyboard navigation.
+            if d.back {
+                m.edit_over = true
+                m.edit_enter = false
+                m.pad_kbd = false
+                m.back = false
+                return HEARD_BACK
+            }
+            if d.tab < 0 { m.pad_caps = !m.pad_caps; heard |= HEARD_STEP }
+            if d.tab > 0 { m.pad_sym = !m.pad_sym; heard |= HEARD_STEP }
+            if d.second { m.pad_bs = true; heard |= HEARD_STEP }
+            let (gx, gy) = (d.go_x, if d.go_x != 0 { 0 } else { d.go_y })
+            let step = false
+            if gx != m.go_x || gy != m.go_y {
+                step = gx != 0 || gy != 0
+                m.go_left = 0.34
+            } else if gx != 0 || gy != 0 {
+                m.go_left -= d.dt
+                if m.go_left <= 0.0 { step = true; m.go_left = 0.085 }
+            }
+            m.go_x = gx
+            m.go_y = gy
+            if step {
+                if m.pad_y == 3 && gx != 0 {
+                    let act = (kbd_action(m.pad_x) + gx + 5) % 5
+                    m.pad_x = act * 2
+                } else {
+                    m.pad_x = (m.pad_x + gx + 10) % 10
+                }
+                m.pad_y = (m.pad_y + gy + 4) % 4
+                heard |= HEARD_STEP
+            }
+            if d.enter {
+                if m.pad_y < 3 {
+                    let row = if m.pad_sym { KBD_SYM[m.pad_y.to_u64()] } else if m.pad_caps { KBD_UPPER[m.pad_y.to_u64()] } else { KBD_LOWER[m.pad_y.to_u64()] }
+                    let c = m.pad_x.to_u64()
+                    if c < row.len() { m.pad_char = row[c..c + 1].clone() }
+                    heard |= HEARD_PRESS
+                } else {
+                    match kbd_action(m.pad_x) {
+                        0 => { m.pad_caps = !m.pad_caps; heard |= HEARD_STEP }
+                        1 => { m.pad_sym = !m.pad_sym; heard |= HEARD_STEP }
+                        2 => { m.pad_char = " "; heard |= HEARD_PRESS }
+                        3 => { m.pad_bs = true; heard |= HEARD_STEP }
+                        _ => {
+                            m.edit_over = true
+                            m.edit_enter = true
+                            m.pad_kbd = false
+                            heard |= HEARD_PRESS
+                        }
+                    }
+                }
+            }
+            m.back = false
+            return heard
+        }
+        // Physical keyboard writes text now.
+        let finish_enter = d.enter && !m.edit_multi
+        if finish_enter || d.back || d.next != 0 {
             m.edit_over = true
-            m.edit_enter = d.enter
+            m.edit_enter = finish_enter
         }
         m.back = false
         if d.next == 0 { return 0 }
@@ -1134,4 +1214,30 @@ test "a menu without parts and a list without height do no harm" {
         let _ = m.turn(Did { go_y: 1, enter: true, back: true, page: 1, end: 1, next: 1, wheel: 3.0, went: true, down: true, x: 5.0, y: 5.0, ..BY_KEYS })
     }
     assert m.back && m.focus == 0
+}
+test "gamepad on-screen keyboard navigates, shifts, backspaces and finishes" {
+    let m = a_menu()
+    m.edit = 99
+    m.pad_kbd = true
+    m.pad_x = 0
+    m.pad_y = 0
+    let pad = Did { how: .Pad, ..NOTHING_DONE }
+    // Press A at (0,0) -> 'q'
+    let _ = m.steer(Did { enter: true, ..pad })
+    assert m.pad_char.eq("q")
+    // Move right and toggle caps via LB -> 'W'
+    let _ = m.steer(Did { go_x: 1, tab: -1, ..pad })
+    let _ = m.steer(Did { enter: true, ..pad })
+    assert m.pad_caps && m.pad_char.eq("W")
+    // Toggle symbols via RB -> '2'
+    let _ = m.steer(Did { tab: 1, enter: true, ..pad })
+    assert m.pad_sym && m.pad_char.eq("2")
+    // X triggers backspace
+    let _ = m.steer(Did { second: true, ..pad })
+    assert m.pad_bs
+    // Bottom row col 8 -> Done
+    m.pad_y = 3
+    m.pad_x = 8
+    let _ = m.steer(Did { enter: true, ..pad })
+    assert m.edit_over && m.edit_enter && !m.pad_kbd
 }

@@ -32,7 +32,8 @@ g.end_menu()
 | `slider` | A number in a `Range` | `true` for a change |
 | `choice` | One of several words | `true` for a change |
 | `tabs` | The pages of a menu. Q and E, or the shoulder buttons, change them | `true` for a change |
-| `field` | Text that the player writes. Ctrl+V works too | `true` after Enter |
+| `field` | Text that the player writes. Supports selection (`Shift+arrows`, `Ctrl+A/C/X/V`) and a gamepad on-screen keyboard | `true` after Enter or Done |
+| `text_area` | Multi-line text area with newlines (`Enter`), selection, scrolling, and gamepad keyboard | `true` after `Ctrl+Enter` or Done |
 | `heading`, `label`, `picture`, `bar`, `divider`, `space` | Things to look at | |
 
 ## Where things stand
@@ -136,4 +137,4 @@ g.patch(wood, 20.0, 20.0, 300.0, 90.0)
 - The title is also the name of a menu. Two menus with different titles remember their own focus.
 - The place and the label together tell two parts apart. A label can change at any time.
 - `begin_menu` draws over the game, so call it last. It ends a `clip` and a `shader`.
-- There is no keyboard on the screen for a gamepad. On a phone the system shows its own.
+- When activating a `field` or `text_area` with a gamepad, b2d opens a built-in on-screen keyboard (D-pad/stick to move, A to type, X backspace, Y space, LB shift, RB symbols, Start done, B cancel). On a phone the system shows its own.

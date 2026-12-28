@@ -29,7 +29,7 @@ g.triangle(560.0, 80.0, 600.0, 20.0, 640.0, 80.0)
 g.polygon([680.0, 20.0, 740.0, 30.0, 750.0, 70.0, 690.0, 80.0])
 ```
 
-A polygon must not have dents. Make a shape with dents from more than one polygon.
+A polygon can be convex or concave; b2d triangulates concave shapes automatically.
 
 Lines and outlines use the line width. An outline stays inside its shape.
 
@@ -221,6 +221,20 @@ Draw only inside a box:
 g.clip(100.0, 100.0, 200.0, 50.0)
 g.text("This text ends at the edge of the box.", 100.0, 100.0)
 g.no_clip()
+```
+
+### Stencil masks
+
+For rotated, circular, or arbitrary shapes, use a stencil mask:
+
+```blood
+g.begin_mask()
+g.circle(200.0, 200.0, 80.0)
+g.use_mask()
+g.image(ship, 120.0, 120.0)
+g.use_mask_out()
+g.rect(120.0, 120.0, 160.0, 160.0)
+g.end_mask()
 ```
 
 ## Canvases

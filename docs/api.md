@@ -44,6 +44,9 @@ enum Fit {
 /// How images look in another size: soft, or with square pixels as pixel art wants.
 enum Filter { Smooth, Sharp }
 
+/// The shape of the mouse pointer over the window.
+enum Cursor { Arrow, Hand, Text, Cross, Move, ResizeH, ResizeV, NotAllowed }
+
 /// How a colour goes over what is there.
 enum Blend {
     /// Over it, as paint does.
@@ -127,6 +130,24 @@ fn Game.set_title(mut g: Game, title: str)
 
 /// Fill the screen, or go back to a window. On a phone, a game always fills the screen.
 fn Game.set_fullscreen(mut g: Game, on: bool)
+
+/// Whether the window fills the screen now.
+fn Game.is_fullscreen(g: Game) -> bool
+
+/// Whether the window currently has keyboard focus.
+fn Game.has_focus(g: Game) -> bool
+
+/// Turn vertical sync on or off while the game runs.
+fn Game.set_vsync(mut g: Game, on: bool)
+
+/// Resize the window on desktop. Does nothing on a phone.
+fn Game.set_size(mut g: Game, w: i32, h: i32)
+
+/// Set the icon of the window from RGBA pixels (`w * h * 4` bytes).
+fn Game.set_icon(mut g: Game, w: u32, h: u32, pixels: [u8])
+
+/// Change the shape of the mouse pointer over the window.
+fn Game.set_cursor(mut g: Game, c: Cursor)
 
 /// Wait until the graphics card has drawn everything. A game does not need this: it is for measuring.
 fn Game.finish(mut g: Game)
@@ -293,7 +314,7 @@ fn Game.lines(mut g: Game, points: [f32])
 /// A filled triangle.
 fn Game.triangle(mut g: Game, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32)
 
-/// A filled shape with corners at these points: x and y in turn. It must not have dents.
+/// A filled shape with corners at these points: x and y in turn. Works for both convex and concave polygons.
 fn Game.polygon(mut g: Game, points: [f32])
 ```
 
@@ -411,6 +432,20 @@ fn Game.clip(mut g: Game, x: f32, y: f32, w: f32, h: f32)
 /// Draw everywhere again.
 fn Game.no_clip(mut g: Game)
 
+/// Start drawing an arbitrary stencil mask. Anything drawn before `use_mask` or `use_mask_out`
+/// defines the masked area (including rotated shapes, circles, concave polygons, text, and images)
+/// without changing the visible colours.
+fn Game.begin_mask(mut g: Game)
+
+/// Draw only inside the mask defined after `begin_mask`.
+fn Game.use_mask(mut g: Game)
+
+/// Draw only outside the mask defined after `begin_mask`.
+fn Game.use_mask_out(mut g: Game)
+
+/// Stop masking and draw everywhere again.
+fn Game.end_mask(mut g: Game)
+
 /// A program for the graphics card that decides the colour of each pixel.
 struct Shader { .. }
 
@@ -463,7 +498,7 @@ fn Game.pressed(g: Game, k: Key) -> bool
 fn Game.released(g: Game, k: Key) -> bool
 
 /// The mouse in this frame, in the game's units.
-struct Mouse { x: f32, y: f32, dx: f32, dy: f32, wheel: f32 }
+struct Mouse { x: f32, y: f32, dx: f32, dy: f32, wheel: f32, wheel_x: f32 = 0.0 }
 
 /// Where the mouse is, how far it moved, and how far its wheel turned.
 fn Game.mouse(g: Game) -> Mouse
@@ -488,6 +523,12 @@ fn Game.type_text(mut g: Game, on: bool)
 
 /// The text that the player typed since the last frame.
 fn Game.typed(g: Game) -> str
+
+/// Read the current text from the system clipboard.
+fn Game.clipboard(g: Game) -> str
+
+/// Put text onto the system clipboard.
+fn Game.set_clipboard(mut g: Game, text: str)
 
 /// The buttons of a gamepad, with the names of an Xbox controller.
 enum PadButton { A, B, X, Y, Back, Guide, Start, LeftStick, RightStick, LeftShoulder, RightShoulder, Up, Down, Left, Right }
@@ -784,9 +825,15 @@ fn Game.tabs(mut g: Game, all: [str], mut at: u64) -> bool
 /// A bar for life, time or a download. `v` goes from 0 to 1.
 fn Game.bar(mut g: Game, label: str, v: f32, c: Color)
 
-/// A field for text, such as a name or an address, with at most `most` characters. A press on it starts writing. Returns true when the player
-/// is done with Enter.
+/// A field for text, such as a name or an address, with at most `most` characters. A press on it starts writing.
+/// Supports text selection (`Shift+arrows`, `Ctrl+A/C/X/V`) and opens an on-screen keyboard when activated with a gamepad.
+/// Returns true when the player is done with Enter (or Done on a gamepad).
 fn Game.field(mut g: Game, label: str, mut s: str, most: u64) -> bool
+
+/// A multi-line text area with at most `most` characters and height `height` (in menu units).
+/// Supports newlines (`Enter`), selection (`Shift+arrows`, `Ctrl+A/C/X/V`), scrolling, and gamepad keyboard.
+/// Returns true when submitted with `Ctrl+Enter` (or Done on a gamepad).
+fn Game.text_area(mut g: Game, label: str, mut s: str, height: f32, most: u64) -> bool
 
 /// Start a list that scrolls, this high. 0 takes the rest of a menu with a fixed height.
 fn Game.begin_list(mut g: Game, height: f32)
@@ -3674,6 +3721,19 @@ fn Game.save(mut g: Game, name: str, text: str) fails
 
 /// The text that `save` kept, or `.None` if there is no such file.
 fn Game.load(g: Game, name: str) -> Option<str> fails
+
+/// Keep raw bytes in a file, in the player's folder for games with this title. If the computer stops
+/// halfway, the old file is still there.
+fn Game.save_bytes(mut g: Game, name: str, data: [u8]) fails
+
+/// The bytes that `save_bytes` kept, or `.None` if there is no such file.
+fn Game.load_bytes(g: Game, name: str) -> Option<Vec<u8>> fails
+
+/// Remove a saved file from the player's folder. Returns `true` if a file was removed.
+fn Game.delete_save(mut g: Game, name: str) -> bool fails
+
+/// The names of all saved files in the player's folder.
+fn Game.list_saves(g: Game) -> Vec<str> fails
 ```
 
 ## Files and errors

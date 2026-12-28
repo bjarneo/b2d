@@ -97,7 +97,10 @@ fn Game.listen(mut g: Game) needs { Host } {
             }
             6 => g.measure()
             // Without the keyboard, no key stays down.
-            7 => { if e.down == 0 { for k in mut g.in.keys { if k & 1 != 0 { k = 4 } } } }
+            7 => {
+                g.focused = e.down != 0
+                if e.down == 0 { for k in mut g.in.keys { if k & 1 != 0 { k = 4 } } }
+            }
             8 => {
                 g.in.hand = .Pad
                 g.leave_glass()
@@ -184,13 +187,13 @@ pub fn Game.released(g: Game, k: Key) -> bool { g.in.keys[k.code()] & 4 != 0 }
 
 /// The mouse in this frame, in the game's units.
 @derive(Copy)
-pub struct Mouse { x: f32, y: f32, dx: f32, dy: f32, wheel: f32 }
+pub struct Mouse { x: f32, y: f32, dx: f32, dy: f32, wheel: f32, wheel_x: f32 = 0.0 }
 /// Where the mouse is, how far it moved, and how far its wheel turned.
 pub fn Game.mouse(g: Game) -> Mouse needs { Host } {
     // SDL counts in the units of the desktop.
     let k = Sdl.density(g.window) / g.base.a
     Mouse {
-        x: g.in.x * k - g.base.x / g.base.a, y: g.in.y * k - g.base.y / g.base.a, dx: g.in.dx * k, dy: g.in.dy * k, wheel: g.in.wheel_y
+        x: g.in.x * k - g.base.x / g.base.a, y: g.in.y * k - g.base.y / g.base.a, dx: g.in.dx * k, dy: g.in.dy * k, wheel: g.in.wheel_y, wheel_x: g.in.wheel_x
     }
 }
 /// Whether a mouse button is down now.
@@ -209,6 +212,16 @@ pub fn Game.capture_mouse(mut g: Game, on: bool) needs { Host } { let _ = Sdl.re
 pub fn Game.type_text(mut g: Game, on: bool) needs { Host } { let _ = if on { Sdl.start_text(g.window) } else { Sdl.stop_text(g.window) } }
 /// The text that the player typed since the last frame.
 pub fn Game.typed(g: Game) -> str { g.in.text.clone() }
+/// Read the current text from the system clipboard.
+pub fn Game.clipboard(g: Game) -> str needs { Host } {
+    let to = Vec.filled<u8>(65536, 0)
+    let n = Shim.clipboard(mut to)
+    std.text.from_utf8_lossy(to[0..n])
+}
+/// Put text onto the system clipboard.
+pub fn Game.set_clipboard(mut g: Game, text: str) needs { Host } {
+    let _ = Shim.set_clipboard(std.bytes.of_str(text))
+}
 
 /// A gamepad, with the names of an Xbox controller.
 @derive(Copy)

@@ -135,8 +135,18 @@ fn Game.menu_turn(mut g: Game) needs { Host } {
     if sleeps { d = Did { x: d.x, y: d.y, how: d.how, dt: d.dt, thumb: d.thumb, ..NOTHING_DONE } }
     let writes = g.menu.writes
     let heard = g.menu.turn(d)
+    if g.menu.edit != 0 && g.menu.pad_kbd {
+        if g.any_pad(.Y) { g.menu.pad_char = " " }
+        if g.any_pad(.Start) {
+            g.menu.edit_over = true
+            g.menu.edit_enter = true
+            g.menu.pad_kbd = false
+        }
+    }
     if writes && g.menu.edit == 0 {
         g.menu.writes = false
+        g.menu.pad_kbd = false
+        g.menu.edit_multi = false
         g.type_text(false)
     }
     if heard != 0 { g.menu_heard(heard) }
@@ -907,13 +917,14 @@ fn characters(s: str) -> u64 {
     for i in 0..s.len() { if s.byte(i) & 0xC0 != 0x80 { n += 1 } }
     n
 }
-/// Put text in at a place, at most so many characters in all. Without the marks for new lines.
-fn write_in(mut s: str, mut at: u64, more: str, most: u64) {
+/// Put text in at a place, at most so many characters in all. When `multi` is true, newlines (`\n`) are kept.
+fn write_in_mode(mut s: str, mut at: u64, more: str, most: u64, multi: bool) {
     let have = characters(s)
     let i: u64 = 0
     while i < more.len() && have < most {
         let end = after(more, i)
-        if more.byte(i) >= 32 && more.byte(i) != 127 {
+        let b = more.byte(i)
+        if (b >= 32 && b != 127) || (multi && b == '\n') {
             s = "${s[0..at]}${more[i..end]}${s[at..s.len()]}"
             at += end - i
             have += 1
@@ -921,50 +932,195 @@ fn write_in(mut s: str, mut at: u64, more: str, most: u64) {
         i = end
     }
 }
+/// Put text in at a place, at most so many characters in all. Without the marks for new lines.
+fn write_in(mut s: str, mut at: u64, more: str, most: u64) { write_in_mode(mut s, mut at, more, most, false) }
 
-/// A field for text, such as a name or an address, with at most `most` characters. A press on it starts writing. Returns true when the player
-/// is done with Enter.
+/// Clamp `i` to a valid UTF-8 character boundary within `s`.
+fn snap_utf8(s: str, i: u64) -> u64 {
+    let k = least(i, s.len())
+    while k > 0 && k < s.len() && s.byte(k) & 0xC0 == 0x80 { k -= 1 }
+    k
+}
+/// Ordered `(start, end)` byte range of the current text selection.
+fn sel_range(a: u64, b: u64) -> (u64, u64) { if a <= b { (a, b) } else { (b, a) } }
+/// Delete the selected range if non-empty. Returns true when something was erased.
+fn erase_sel(mut s: str, mut at: u64, mut sel: u64) -> bool {
+    if at == sel { return false }
+    let (lo, hi) = sel_range(at, sel)
+    s = "${s[0..lo]}${s[hi..s.len()]}"
+    at = lo
+    sel = lo
+    true
+}
+
+/// Shared keyboard/gamepad text editing step for `field` and `text_area`.
+/// Returns true if Ctrl+Enter submitted a multi-line area.
+fn Game.edit_text(mut g: Game, mut s: str, most: u64, multi: bool) -> bool needs { Host } {
+    let at = snap_utf8(s, g.menu.caret)
+    let sel = snap_utf8(s, g.menu.sel)
+    let was = at
+    let changed = false
+    if g.in.text.len() > 0 {
+        let _ = erase_sel(mut s, mut at, mut sel)
+        write_in_mode(mut s, mut at, g.in.text, most, multi)
+        sel = at
+        changed = true
+    }
+    if g.menu.pad_char.len() > 0 {
+        let ch = std.mem.replace(mut g.menu.pad_char, "")
+        let _ = erase_sel(mut s, mut at, mut sel)
+        write_in_mode(mut s, mut at, ch, most, multi)
+        sel = at
+        changed = true
+    }
+    if g.menu.pad_bs {
+        g.menu.pad_bs = false
+        if !erase_sel(mut s, mut at, mut sel) && at > 0 {
+            let from = before(s, at)
+            s = "${s[0..from]}${s[at..s.len()]}"
+            at = from
+            sel = at
+        }
+        changed = true
+    }
+    let ctrl = g.down(.LeftCtrl) || g.down(.RightCtrl)
+    let shift = g.down(.LeftShift) || g.down(.RightShift)
+    if ctrl && g.pressed(.A) { sel = 0; at = s.len() }
+    if ctrl && g.pressed(.C) && at != sel {
+        let (lo, hi) = sel_range(at, sel)
+        g.set_clipboard(s[lo..hi])
+    }
+    if ctrl && g.pressed(.X) && at != sel {
+        let (lo, hi) = sel_range(at, sel)
+        g.set_clipboard(s[lo..hi])
+        let _ = erase_sel(mut s, mut at, mut sel)
+        changed = true
+    }
+    if ctrl && g.pressed(.V) {
+        let _ = erase_sel(mut s, mut at, mut sel)
+        write_in_mode(mut s, mut at, g.clipboard(), most, multi)
+        sel = at
+        changed = true
+    }
+    let submit_multi = false
+    if multi && g.pressed(.Enter) {
+        if ctrl {
+            submit_multi = true
+        } else {
+            let _ = erase_sel(mut s, mut at, mut sel)
+            write_in_mode(mut s, mut at, "\n", most, true)
+            sel = at
+            changed = true
+        }
+    }
+    if g.writes_now(.Backspace) {
+        if !erase_sel(mut s, mut at, mut sel) && at > 0 {
+            let from = if ctrl { 0 } else { before(s, at) }
+            s = "${s[0..from]}${s[at..s.len()]}"
+            at = from
+            sel = at
+        }
+        changed = true
+    }
+    if g.writes_now(.Delete) {
+        if !erase_sel(mut s, mut at, mut sel) && at < s.len() {
+            s = "${s[0..at]}${s[after(s, at)..s.len()]}"
+        }
+        changed = true
+    }
+    if g.writes_now(.Left) {
+        if !shift && at != sel { let (lo, _) = sel_range(at, sel); at = lo; sel = lo } else { at = before(s, at); if !shift { sel = at } }
+    }
+    if g.writes_now(.Right) {
+        if !shift && at != sel { let (_, hi) = sel_range(at, sel); at = hi; sel = hi } else { at = after(s, at); if !shift { sel = at } }
+    }
+    if g.pressed(.Home) {
+        if multi {
+            while at > 0 && s.byte(at - 1) != '\n' { at -= 1 }
+        } else { at = 0 }
+        if !shift { sel = at }
+    }
+    if g.pressed(.End) {
+        if multi {
+            while at < s.len() && s.byte(at) != '\n' { at += 1 }
+        } else { at = s.len() }
+        if !shift { sel = at }
+    }
+    if multi && g.writes_now(.Up) {
+        // Move to previous line at roughly the same column offset.
+        let ls = at
+        while ls > 0 && s.byte(ls - 1) != '\n' { ls -= 1 }
+        if ls > 0 {
+            let col = characters(s[ls..at])
+            let pe = ls - 1
+            let ps = pe
+            while ps > 0 && s.byte(ps - 1) != '\n' { ps -= 1 }
+            at = ps
+            let c: u64 = 0
+            while at < pe && c < col { at = after(s, at); c += 1 }
+            if !shift { sel = at }
+        }
+    }
+    if multi && g.writes_now(.Down) {
+        let ls = at
+        while ls > 0 && s.byte(ls - 1) != '\n' { ls -= 1 }
+        let le = at
+        while le < s.len() && s.byte(le) != '\n' { le += 1 }
+        if le < s.len() {
+            let col = characters(s[ls..at])
+            let ns = le + 1
+            let ne = ns
+            while ne < s.len() && s.byte(ne) != '\n' { ne += 1 }
+            at = ns
+            let c: u64 = 0
+            while at < ne && c < col { at = after(s, at); c += 1 }
+            if !shift { sel = at }
+        }
+    }
+    g.menu.caret = at
+    g.menu.sel = sel
+    g.menu.blink = if at != was || changed { 0.0 } else { g.menu.blink + g.menu.dt }
+    submit_multi
+}
+
+/// Start editing a text field or text area, opening the gamepad virtual keyboard when using a controller.
+fn Game.start_edit(mut g: Game, id: u64, s: str, z: Zone, multi: bool) needs { Host } {
+    g.menu.edit = id
+    g.menu.edit_over = false
+    g.menu.edit_enter = false
+    g.menu.edit_multi = multi
+    g.menu.caret = s.len()
+    g.menu.sel = s.len()
+    g.menu.edit_scroll = 0.0
+    g.menu.blink = 0.0
+    g.menu.writes = true
+    g.menu.pad_kbd = (g.in.hand is .Pad) && !g.glass.phone
+    g.menu.pad_x = 0
+    g.menu.pad_y = 0
+    // The keyboard of a phone then does not cover the field.
+    let density = std.f32.max(Sdl.density(g.window), 0.01)
+    Shim.type_at(g.window, (z.x / density).to_i32(), (z.y / density).to_i32(), (z.w / density).to_i32(), (z.h / density).to_i32())
+    g.type_text(true)
+}
+
+/// A field for text, such as a name or an address, with at most `most` characters. A press on it starts writing.
+/// Supports text selection (`Shift+arrows`, `Ctrl+A/C/X/V`) and opens an on-screen keyboard when activated with a gamepad.
+/// Returns true when the player is done with Enter (or Done on a gamepad).
 pub fn Game.field(mut g: Game, label: str, mut s: str, most: u64) -> bool needs { Host } {
     g.menu_ready()
     let z = g.menu.put(g.menu.px(g.menu.style.row))
     let p = g.menu.knob(z, tag_of(label), WRITES, false)
     let done = false
     if p.id == g.menu.edit {
-        g.menu.caret = least(g.menu.caret, s.len())
-        while g.menu.caret > 0 && g.menu.caret < s.len() && s.byte(g.menu.caret) & 0xC0 == 0x80 { g.menu.caret -= 1 }
-        let at = g.menu.caret
-        let was = at
-        if g.in.text.len() > 0 { write_in(mut s, mut at, g.in.text, most) }
-        let ctrl = g.down(.LeftCtrl) || g.down(.RightCtrl)
-        if ctrl && g.pressed(.V) { write_in(mut s, mut at, clipboard(), most) }
-        if g.writes_now(.Backspace) && at > 0 {
-            let from = if ctrl { 0 } else { before(s, at) }
-            s = "${s[0..from]}${s[at..s.len()]}"
-            at = from
-        }
-        if g.writes_now(.Delete) && at < s.len() { s = "${s[0..at]}${s[after(s, at)..s.len()]}" }
-        if g.writes_now(.Left) { at = before(s, at) }
-        if g.writes_now(.Right) { at = after(s, at) }
-        if g.pressed(.Home) { at = 0 }
-        if g.pressed(.End) { at = s.len() }
-        g.menu.caret = at
-        g.menu.blink = if at != was || g.in.text.len() > 0 { 0.0 } else { g.menu.blink + g.menu.dt }
+        let _ = g.edit_text(mut s, most, false)
         if g.menu.edit_over {
             done = g.menu.edit_enter
             g.menu.edit = 0
             g.menu.edit_over = false
+            g.menu.pad_kbd = false
         }
     } else if p.hit {
-        g.menu.edit = p.id
-        g.menu.edit_over = false
-        g.menu.edit_enter = false
-        g.menu.caret = s.len()
-        g.menu.blink = 0.0
-        g.menu.writes = true
-        // The keyboard of a phone then does not cover the field.
-        let density = std.f32.max(Sdl.density(g.window), 0.01)
-        Shim.type_at(g.window, (z.x / density).to_i32(), (z.y / density).to_i32(), (z.w / density).to_i32(), (z.h / density).to_i32())
-        g.type_text(true)
+        g.start_edit(p.id, s, z, false)
     }
     if p.seen {
         let b = g.brush()
@@ -987,11 +1143,120 @@ pub fn Game.field(mut g: Game, label: str, mut s: str, most: u64) -> bool needs 
     }
     done
 }
+
+/// A multi-line text area with at most `most` characters and height `height` (in menu units).
+/// Supports newlines (`Enter`), selection (`Shift+arrows`, `Ctrl+A/C/X/V`), scrolling, and gamepad keyboard.
+/// Returns true when submitted with `Ctrl+Enter` (or Done on a gamepad).
+pub fn Game.text_area(mut g: Game, label: str, mut s: str, height: f32, most: u64) -> bool needs { Host } {
+    g.menu_ready()
+    let has_label = label.len() > 0
+    let label_h = if has_label { g.menu.px(g.menu.style.text * 1.4) } else { 0.0 }
+    let z = g.menu.put(g.menu.px(std.f32.max(height, 72.0)) + label_h)
+    let p = g.menu.knob(z, tag_of(label) ^ 0xA1E4, WRITES, false)
+    let done = false
+    if p.id == g.menu.edit {
+        if g.edit_text(mut s, most, true) {
+            done = true
+            g.menu.edit = 0
+            g.menu.edit_over = false
+            g.menu.edit_multi = false
+            g.menu.pad_kbd = false
+        } else if g.menu.edit_over {
+            done = g.menu.edit_enter
+            g.menu.edit = 0
+            g.menu.edit_over = false
+            g.menu.edit_multi = false
+            g.menu.pad_kbd = false
+        }
+    } else if p.hit {
+        g.start_edit(p.id, s, z, true)
+    }
+    if p.seen {
+        let b = g.brush()
+        let _ = g.plate(Part { held: false, ..p }, false, false)
+        let e = g.menu.px(6.0)
+        if has_label {
+            g.words(label, Zone { x: z.x + g.menu.px(12.0), y: z.y + e * 0.5, w: z.w - g.menu.px(24.0), h: label_h }, g.menu.px(g.menu.style.text * 0.9), .Left, g.menu.style.soft)
+        }
+        let box = Zone { x: z.x + e, y: z.y + label_h + e, w: z.w - e * 2.0, h: z.h - label_h - e * 2.0 }
+        let writes = p.id == g.menu.edit
+        g.dye(Color { r: 0.0, g: 0.0, b: 0.02, a: 0.38 })
+        g.round_rect(box.x, box.y, box.w, box.h, g.menu.px(g.menu.style.round * 0.6))
+        if writes {
+            g.width = std.f32.max(g.menu.px(1.5), 1.0)
+            g.dye(g.menu.style.accent)
+            g.rect_line(box.x, box.y, box.w, box.h, g.menu.px(g.menu.style.round * 0.6))
+        }
+        let inner = Zone { x: box.x + g.menu.px(10.0), y: box.y + g.menu.px(8.0), w: std.f32.max(box.w - g.menu.px(20.0), 1.0), h: std.f32.max(box.h - g.menu.px(16.0), 1.0) }
+        g.written_multi(s, inner, writes)
+        g.brush_back(b)
+    }
+    done
+}
+
+/// Render multi-line text with optional selection highlight, caret, and vertical scroll to keep caret visible.
+fn Game.written_multi(mut g: Game, s: str, z: Zone, writes: bool) needs { Host } {
+    let face = if g.menu.style.font is .Some(f) { f.face } else { 0 }
+    g.font = Font { face, size: std.f32.max(g.menu.px(g.menu.style.text), 1.0) }
+    let lh = g.line_height()
+    // Split on explicit '\n' lines and track caret row/column.
+    let starts: Vec<u64> = [0]
+    let ends: Vec<u64> = []
+    for i in 0..s.len() {
+        if s.byte(i) == '\n' { ends.push(i); starts.push(i + 1) }
+    }
+    ends.push(s.len())
+    let caret = snap_utf8(s, g.menu.caret)
+    let sel = snap_utf8(s, g.menu.sel)
+    let (slo, shi) = sel_range(caret, sel)
+    let caret_row: u64 = 0
+    if writes {
+        for r in 0..starts.len() {
+            if caret >= starts[r] && caret <= ends[r] { caret_row = r; break }
+        }
+        let cy = caret_row.to_f32() * lh
+        if cy < g.menu.edit_scroll { g.menu.edit_scroll = cy }
+        if cy + lh > g.menu.edit_scroll + z.h { g.menu.edit_scroll = cy + lh - z.h }
+        let max_s = std.f32.max(starts.len().to_f32() * lh - z.h, 0.0)
+        g.menu.edit_scroll = std.f32.min(std.f32.max(g.menu.edit_scroll, 0.0), max_s)
+    }
+    let scroll = if writes { g.menu.edit_scroll } else { 0.0 }
+    let up = g.menu.areas[g.menu.piles[g.menu.piles.len() - 1].area.to_u64()]
+    let c = z.both(up.z)
+    g.clip(c.x, c.y, c.w + 2.0, c.h)
+    for r in 0..starts.len() {
+        let y = std.f32.floor(z.y + r.to_f32() * lh - scroll + 0.5)
+        if y + lh < z.y || y > z.y + z.h { continue }
+        let ls = starts[r]
+        let le = ends[r]
+        if writes && slo < shi && shi > ls && slo <= le {
+            let a = if slo > ls { slo } else { ls }
+            let b = if shi < le { shi } else { le }
+            let sx = g.text_width(s[ls..a])
+            let sw = std.f32.max(g.text_width(s[a..b]), if shi > le { g.menu.px(6.0) } else { 0.0 })
+            if sw > 0.0 {
+                g.dye(g.menu.style.accent.with_alpha(0.32))
+                g.rect(z.x + sx, y, sw, lh)
+            }
+        }
+        g.dye(g.menu.style.ink)
+        if le > ls { g.text(s[ls..le], z.x, y) }
+        if writes && r == caret_row && g.menu.blink % 1.1 < 0.65 {
+            let cx = g.text_width(s[ls..caret])
+            g.dye(g.menu.style.accent)
+            g.rect(std.f32.floor(z.x + cx), y, std.f32.max(g.menu.px(2.0), 1.0), lh)
+        }
+    }
+    g.clip_again(up)
+}
+
 /// The text that the player writes now, with the place where the next letter goes. A long text moves so that this place is in sight.
 fn Game.written_text(mut g: Game, s: str, z: Zone) needs { Host } {
     let face = if g.menu.style.font is .Some(f) { f.face } else { 0 }
     g.font = Font { face, size: std.f32.max(g.menu.px(g.menu.style.text), 1.0) }
-    let left = g.text_width(s[0..g.menu.caret])
+    let caret = snap_utf8(s, g.menu.caret)
+    let sel = snap_utf8(s, g.menu.sel)
+    let left = g.text_width(s[0..caret])
     let long = g.text_width(s)
     let by = if long <= z.w { 0.0 } else { std.f32.min(std.f32.max(left - z.w * 0.8, 0.0), long - z.w) }
     let clips = by > 0.0 || long > z.w
@@ -1000,9 +1265,16 @@ fn Game.written_text(mut g: Game, s: str, z: Zone) needs { Host } {
         let c = z.both(up.z)
         g.clip(c.x, c.y, c.w + 2.0, c.h)
     }
-    g.dye(g.menu.style.ink)
     let high = g.line_height()
     let y = std.f32.floor(z.y + (z.h - high) * 0.5 + 0.5)
+    if caret != sel {
+        let (lo, hi) = sel_range(caret, sel)
+        let x0 = g.text_width(s[0..lo])
+        let x1 = g.text_width(s[0..hi])
+        g.dye(g.menu.style.accent.with_alpha(0.32))
+        g.rect(std.f32.floor(z.x + x0 - by), y, std.f32.max(x1 - x0, 1.0), high)
+    }
+    g.dye(g.menu.style.ink)
     g.text(s, z.x - std.f32.floor(by), y)
     if g.menu.blink % 1.1 < 0.65 {
         g.dye(g.menu.style.accent)
@@ -1012,11 +1284,49 @@ fn Game.written_text(mut g: Game, s: str, z: Zone) needs { Host } {
 }
 /// Cut off what is outside of an area again, or nothing.
 fn Game.clip_again(mut g: Game, a: Area) needs { Host } { if a.id == 1 || a.most() <= 0.0 { g.no_clip() } else { g.clip(a.z.x, a.z.y, a.z.w, a.z.h) } }
-/// The text that the player copied, in this or in another program.
-fn clipboard() -> str needs { Host } {
-    let to: [u8; 1024] = [0; 1024]
-    let n = Shim.clipboard(mut to)
-    said(to, n)
+
+/// Draw the built-in on-screen virtual keyboard when editing a text field with a gamepad.
+fn Game.draw_pad_keyboard(mut g: Game) needs { Host } {
+    let room = g.menu.room
+    let kw = std.f32.min(room.w * 0.92, g.menu.px(640.0))
+    let kh = g.menu.px(230.0)
+    let kx = std.f32.floor(room.x + (room.w - kw) * 0.5)
+    let ky = std.f32.floor(room.y + room.h - kh - g.menu.px(16.0))
+    let pad = g.menu.px(10.0)
+    let gap = g.menu.px(6.0)
+    let r = g.menu.px(g.menu.style.round)
+    g.shadow_of(Zone { x: kx, y: ky, w: kw, h: kh }, g.menu.style.shadow, g.menu.px(22.0))
+    g.dye(g.menu.style.card.with_alpha(0.98))
+    g.round_rect(kx, ky, kw, kh, r)
+    g.width = std.f32.max(g.menu.px(1.5), 1.0)
+    g.dye(g.menu.style.accent.with_alpha(0.45))
+    g.rect_line(kx, ky, kw, kh, r)
+    let cell_w = (kw - pad * 2.0 - gap * 9.0) / 10.0
+    let cell_h = (kh - pad * 2.0 - gap * 3.0) / 4.0
+    let kr = g.menu.px(g.menu.style.round * 0.55)
+    let ts = g.menu.px(g.menu.style.text)
+    for row_i in 0..3u64 {
+        let row = if g.menu.pad_sym { KBD_SYM[row_i] } else if g.menu.pad_caps { KBD_UPPER[row_i] } else { KBD_LOWER[row_i] }
+        let ry = ky + pad + row_i.to_f32() * (cell_h + gap)
+        for col_i in 0..10u64 {
+            let rx = kx + pad + col_i.to_f32() * (cell_w + gap)
+            let sel = g.menu.pad_y == row_i.to_i32() && g.menu.pad_x == col_i.to_i32()
+            g.dye(if sel { g.menu.style.accent } else { g.menu.style.button })
+            g.round_rect(rx, ry, cell_w, cell_h, kr)
+            g.words(row[col_i..col_i + 1].clone(), Zone { x: rx, y: ry, w: cell_w, h: cell_h }, ts, .Center, if sel { g.menu.style.on_accent } else { g.menu.style.ink })
+        }
+    }
+    let acts = [if g.menu.pad_caps { "CAPS" } else { "Shift" }, if g.menu.pad_sym { "ABC" } else { "123" }, "Space", "Back", "Done"]
+    let act_w = (kw - pad * 2.0 - gap * 4.0) / 5.0
+    let ay = ky + pad + 3.0 * (cell_h + gap)
+    let cur_act = kbd_action(g.menu.pad_x)
+    for a in 0..5u64 {
+        let ax = kx + pad + a.to_f32() * (act_w + gap)
+        let sel = g.menu.pad_y == 3 && cur_act == a.to_i32()
+        g.dye(if sel { g.menu.style.accent } else if a == 4 { g.menu.style.accent.with_alpha(0.35) } else { g.menu.style.button })
+        g.round_rect(ax, ay, act_w, cell_h, kr)
+        g.words(acts[a], Zone { x: ax, y: ay, w: act_w, h: cell_h }, ts * 0.88, .Center, if sel { g.menu.style.on_accent } else { g.menu.style.ink })
+    }
 }
 
 /// Start a list that scrolls, this high. 0 takes the rest of a menu with a fixed height.
@@ -1185,13 +1495,15 @@ pub fn Game.tip(mut g: Game, text: str) { g.menu.tip = text.clone() }
 /// What lies over everything: the thing that the player carries, the tip and the messages.
 fn Game.menu_over(mut g: Game) needs { Host } {
     let carries = g.menu.load.on && g.menu.live
-    if !carries && g.menu.tip.len() == 0 && g.menu.notices.len() == 0 { return }
+    let kbd = g.menu.edit != 0 && g.menu.pad_kbd && g.menu.live
+    if !carries && !kbd && g.menu.tip.len() == 0 && g.menu.notices.len() == 0 { return }
     g.menu_ready()
     g.no_clip()
     g.no_shader()
     g.blend(.Alpha)
     g.menu.solid = 1.0
     let b = g.brush()
+    if kbd { g.draw_pad_keyboard() }
     let by_mouse = g.menu.how is .Mouse | .Touch
     if carries {
         if g.menu.load.picture is .Some(i) {
@@ -1266,6 +1578,13 @@ test "text changes at the place of the caret" {
     assert s.eq("12blåbær!") && at == 2
     write_in(mut s, mut at, "x", 9)
     assert s.eq("12blåbær!") && before("", 5) == 0 && after("", 5) == 0
+    // Selection erase and multi-line insert.
+    let sel: u64 = 2
+    at = 6
+    assert erase_sel(mut s, mut at, mut sel)
+    assert s.eq("12bær!") && at == 2 && sel == 2
+    write_in_mode(mut s, mut at, "a\nb", 20, true)
+    assert s.eq("12a\nbbær!") && at == 5
 }
 test "sliders stay on their scale" {
     let r = Range { from: 10.0, to: 20.0, step: 2.5, unit: " m" }
