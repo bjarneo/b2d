@@ -331,3 +331,82 @@ fn Game.use_program(mut g: Game, id: u32) needs { Host } {
     Gl.use_program(id)
     g.tell_view()
 }
+
+/// Built-in 2D post-processing settings for `draw_post`: bloom, vignette, colour grading, chromatic aberration, and CRT scanlines.
+@derive(Copy)
+pub struct Post2D {
+    /// Soft glow strength around bright pixels (`0.0` disables bloom).
+    bloom: f32 = 0.0
+    /// Brightness threshold above which pixels glow (`0.0` to `1.0`).
+    bloom_threshold: f32 = 0.72
+    /// Darkening toward the corners of the picture (`0.0` disables vignette).
+    vignette: f32 = 0.0
+    /// Colour saturation (`1.0` = normal, `0.0` = greyscale).
+    saturation: f32 = 1.0
+    /// Contrast around mid-grey (`1.0` = normal).
+    contrast: f32 = 1.0
+    /// Subtle RGB edge separation in texels (`0.0` = off).
+    chromatic: f32 = 0.0
+    /// Retro CRT horizontal scanline strength (`0.0` = off).
+    scanlines: f32 = 0.0
+}
+
+const POST2D_GLSL: str = "
+vec4 pixel(vec4 color, vec2 uv) {
+    vec4 p0 = value(0); // bloom, threshold, vignette, saturation
+    vec4 p1 = value(1); // contrast, chromatic, scanlines, inv_h
+    vec4 p2 = value(2); // inv_w, inv_h, 0, 0
+    vec2 px = p2.xy;
+    vec3 c = color.rgb;
+    if (p1.y > 0.001) {
+        vec2 off = (uv - 0.5) * px * p1.y * 4.0;
+        c.r = look(clamp(uv + off, 0.0, 1.0)).r;
+        c.b = look(clamp(uv - off, 0.0, 1.0)).b;
+    }
+    if (p0.x > 0.001) {
+        vec3 glow = vec3(0.0);
+        vec2 r1 = px * 2.0, r2 = px * 4.5;
+        vec2 taps[8] = vec2[8](
+            vec2(r1.x, 0.0), vec2(-r1.x, 0.0), vec2(0.0, r1.y), vec2(0.0, -r1.y),
+            vec2(r2.x, r2.y), vec2(-r2.x, r2.y), vec2(r2.x, -r2.y), vec2(-r2.x, -r2.y)
+        );
+        for (int i = 0; i < 8; i++) {
+            vec3 s = look(clamp(uv + taps[i], 0.0, 1.0)).rgb;
+            float l = max(s.r, max(s.g, s.b));
+            glow += s * max(l - p0.y, 0.0);
+        }
+        c += glow * (p0.x * 0.25);
+    }
+    float lum = dot(c, vec3(0.299, 0.587, 0.114));
+    c = mix(vec3(lum), c, p0.w);
+    c = (c - 0.5) * p1.x + 0.5;
+    if (p1.z > 0.001) {
+        float line = 0.5 + 0.5 * sin(uv.y / max(px.y, 1e-5) * 3.14159265);
+        c *= 1.0 - p1.z * (1.0 - line) * 0.45;
+    }
+    if (p0.z > 0.001) {
+        vec2 d = uv - 0.5;
+        float v = clamp(1.0 - dot(d, d) * 2.2 * p0.z, 0.0, 1.0);
+        c *= v;
+    }
+    return vec4(clamp(c, 0.0, 1.0), color.a);
+}
+"
+
+/// Draw a `Canvas` at `(x, y, w, h)` with built-in 2D post-processing (bloom, vignette, colour grading, chromatic aberration, scanlines).
+pub fn Game.draw_post(mut g: Game, c: Canvas, x: f32, y: f32, w: f32, h: f32, p: Post2D) needs { Host } {
+    let sh = match g.post2d {
+        .Some(s) => s
+        .None => match try g.make_shader(POST2D_GLSL) {
+            .Ok(s) => { g.post2d = .Some(s); s }
+            .Err(_) => { g.place(c.image, Place { x, y, sx: w / std.f32.max(c.image.w, 1.0), sy: h / std.f32.max(c.image.h, 1.0) }); return }
+        }
+    }
+    let prev = g.program
+    g.shader(sh)
+    g.shader_value(sh, 0, p.bloom, p.bloom_threshold, p.vignette, p.saturation)
+    g.shader_value(sh, 1, p.contrast, p.chromatic, p.scanlines, 0.0)
+    g.shader_value(sh, 2, 1.0 / std.f32.max(c.image.t.w, 1.0), 1.0 / std.f32.max(c.image.t.h, 1.0), 0.0, 0.0)
+    g.place(c.image, Place { x, y, sx: w / std.f32.max(c.image.w, 1.0), sy: h / std.f32.max(c.image.h, 1.0) })
+    g.use_program(prev)
+}

@@ -487,6 +487,96 @@ pub fn Game.lines(mut g: Game, points: [f32]) needs { Host } {
     }
 }
 
+/// A dashed line from `(x0, y0)` to `(x1, y1)` with segment length `dash` and blank length `gap`.
+pub fn Game.dashed_line(mut g: Game, x0: f32, y0: f32, x1: f32, y1: f32, dash: f32, gap: f32) needs { Host } {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len = std.f32.hypot(dx, dy)
+    if len <= 1.0e-5 || dash <= 0.0 { return }
+    let step = dash + std.f32.max(gap, 0.0)
+    if step <= 1.0e-5 { g.line(x0, y0, x1, y1); return }
+    let ux = dx / len
+    let uy = dy / len
+    let at: f32 = 0.0
+    while at < len {
+        let end = std.f32.min(at + dash, len)
+        g.line(x0 + ux * at, y0 + uy * at, x0 + ux * end, y0 + uy * end)
+        at += step
+    }
+}
+
+/// A smooth quadratic Bezier curve from `(x0, y0)` through control point `(cx, cy)` to `(x1, y1)`.
+pub fn Game.bezier(mut g: Game, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32) needs { Host } {
+    let chord = std.f32.hypot(cx - x0, cy - y0) + std.f32.hypot(x1 - cx, y1 - cy)
+    let steps = std.num.clamp((chord * g.m.scale * 0.2).to_u32() + 4, 4, 96)
+    let inv = 1.0 / steps.to_f32()
+    let (px, py) = (x0, y0)
+    for i in 1..steps + 1 {
+        let t = i.to_f32() * inv
+        let u = 1.0 - t
+        let nx = u * u * x0 + 2.0 * u * t * cx + t * t * x1
+        let ny = u * u * y0 + 2.0 * u * t * cy + t * t * y1
+        g.line(px, py, nx, ny)
+        px = nx; py = ny
+    }
+}
+
+/// A smooth cubic Bezier curve from `(x0, y0)` with control points `(c0x, c0y)` and `(c1x, c1y)` to `(x1, y1)`.
+pub fn Game.cubic_bezier(mut g: Game, x0: f32, y0: f32, c0x: f32, c0y: f32, c1x: f32, c1y: f32, x1: f32, y1: f32) needs { Host } {
+    let chord = std.f32.hypot(c0x - x0, c0y - y0) + std.f32.hypot(c1x - c0x, c1y - c0y) + std.f32.hypot(x1 - c1x, y1 - c1y)
+    let steps = std.num.clamp((chord * g.m.scale * 0.2).to_u32() + 6, 6, 128)
+    let inv = 1.0 / steps.to_f32()
+    let (px, py) = (x0, y0)
+    for i in 1..steps + 1 {
+        let t = i.to_f32() * inv
+        let u = 1.0 - t
+        let u2 = u * u
+        let t2 = t * t
+        let nx = u2 * u * x0 + 3.0 * u2 * t * c0x + 3.0 * u * t2 * c1x + t2 * t * x1
+        let ny = u2 * u * y0 + 3.0 * u2 * t * c0y + 3.0 * u * t2 * c1y + t2 * t * y1
+        g.line(px, py, nx, ny)
+        px = nx; py = ny
+    }
+}
+
+/// A filled rectangle with smooth hardware-interpolated corner colours (top-left, top-right, bottom-right, bottom-left).
+pub fn Game.rect_gradient(mut g: Game, x: f32, y: f32, w: f32, h: f32, top_left: Color, top_right: Color, bottom_right: Color, bottom_left: Color) needs { Host } {
+    let white = g.white_pixel()
+    g.quad(
+        white
+        Corner { x, y, u: 0.5, v: 0.5, color: top_left }
+        Corner { x: x + w, y, u: 0.5, v: 0.5, color: top_right }
+        Corner { x: x + w, y: y + h, u: 0.5, v: 0.5, color: bottom_right }
+        Corner { x, y: y + h, u: 0.5, v: 0.5, color: bottom_left }
+    )
+}
+
+/// A filled circle with a smooth radial gradient from `inner` at the centre to `outer` at radius `r`.
+pub fn Game.circle_gradient(mut g: Game, x: f32, y: f32, r: f32, inner: Color, outer: Color) needs { Host } {
+    if !(r > 0.0) { return }
+    let white = g.white_pixel()
+    let segs = std.num.clamp((r * g.m.scale * 0.5).to_u32() + 16, 16, 96)
+    let step = TAU / segs.to_f32()
+    let c0 = Corner { x, y, u: 0.5, v: 0.5, color: inner }
+    let i: u32 = 0
+    while i < segs {
+        let a0 = i.to_f32() * step
+        let a1 = (i + 1).to_f32() * step
+        let a2 = (if i + 2 <= segs { i + 2 } else { segs }).to_f32() * step
+        let (s0, c_0) = sin_cos(a0)
+        let (s1, c_1) = sin_cos(a1)
+        let (s2, c_2) = sin_cos(a2)
+        g.quad(
+            white
+            c0
+            Corner { x: x + c_0 * r, y: y + s0 * r, u: 0.5, v: 0.5, color: outer }
+            Corner { x: x + c_1 * r, y: y + s1 * r, u: 0.5, v: 0.5, color: outer }
+            Corner { x: x + c_2 * r, y: y + s2 * r, u: 0.5, v: 0.5, color: outer }
+        )
+        i += 2
+    }
+}
+
 /// A filled triangle.
 pub fn Game.triangle(mut g: Game, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32) needs { Host } { g.corners(x0, y0, x1, y1, x2, y2, 7) }
 
