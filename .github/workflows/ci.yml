@@ -28,7 +28,7 @@ jobs:
             libfreetype-dev libvorbis-dev libmpg123-dev \
             libgl-dev libegl-dev libgles2-mesa-dev libgl1-mesa-dri \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
-            libxi-dev libxfixes-dev libxss-dev libwayland-dev \
+            libxi-dev libxfixes-dev libxss-dev libxtst-dev libwayland-dev \
             libxkbcommon-dev libdrm-dev libgbm-dev libasound2-dev
 
       - name: Cache SDL3
@@ -36,7 +36,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /usr/local
-          key: sdl3-${{ runner.os }}-${{ env.SDL_VERSION }}
+          key: sdl3-v2-${{ runner.os }}-${{ env.SDL_VERSION }}
 
       - name: Build and install SDL3
         if: steps.cache-sdl.outputs.cache-hit != 'true'
@@ -46,7 +46,10 @@ jobs:
           cmake -S "/tmp/SDL3-${SDL_VERSION}" -B /tmp/sdl3-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX=/usr/local \
-            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
+            -DSDL_X11_XTEST=OFF -DSDL_WAYLAND=OFF \
+            -DSDL_PIPEWIRE=OFF -DSDL_PULSEAUDIO=OFF -DSDL_JACK=OFF \
+            -DSDL_SNDIO=OFF -DSDL_LIBUDEV=OFF -DSDL_DBUS=OFF
           cmake --build /tmp/sdl3-build -j"$(nproc)"
           sudo cmake --install /tmp/sdl3-build
           sudo ldconfig

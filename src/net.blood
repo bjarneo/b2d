@@ -151,7 +151,7 @@ pub struct BadNet {
 pub struct Traffic { bytes_in: u64, bytes_out: u64, packets_in: u64, packets_out: u64 }
 
 /// A person in the game.
-struct Person { on: bool, name: str, ping: f32, loss: f32, ip: u32, port: u32 }
+struct Person { on: bool, name: str, ping: f32, loss: f32, ip: u32, port: u32, relayed: bool }
 
 /// An address that wants a goodbye some more times, because it can get lost.
 struct Goodbye { slip: RawSlip, bytes: Vec<u8>, left: u32, next: f64 }
@@ -718,7 +718,7 @@ pub fn Net.update(mut n: Net) needs { Host } {
         n.box.full = false
     }
     n.set_clock()
-    if n.status != .Alone || n.finding {
+    if n.status != .Alone || n.finding || (n.stun_ip != 0 && n.pub_addr.len() == 0) {
         // At most 2048 packets, so that a flood of them cannot stop the game.
         for _ in 0..32u32 {
             n.hold_floods()
@@ -1092,8 +1092,8 @@ fn Net.tell_name(mut n: Net, who: u32) {
 }
 fn Net.set_person(mut n: Net, who: u32, move name: str) {
     let i = who.to_u64()
-    while n.folk.len() <= i { n.folk.push(Person { on: false, name: "", ping: 0.0, loss: 0.0, ip: 0, port: 0 }) }
-    n.folk[i] = Person { on: true, name: move name, ping: 0.0, loss: 0.0, ip: 0, port: 0 }
+    while n.folk.len() <= i { n.folk.push(Person { on: false, name: "", ping: 0.0, loss: 0.0, ip: 0, port: 0, relayed: false }) }
+    n.folk[i] = Person { on: true, name: move name, ping: 0.0, loss: 0.0, ip: 0, port: 0, relayed: false }
 }
 
 /// Look where a message goes: to the game, to other players, or to b2d itself.
@@ -1180,11 +1180,13 @@ fn Net.hear_system(mut n: Net, from: u64, to: u64) {
                 let who = n.m.u8().to_u32()
                 let ip = n.m.u32()
                 let port = n.m.u16().to_u32()
+                let rel = n.m.u8() != 0
                 if !n.m.ok() || !n.has(who) { continue }
                 // A player on the computer of the host is there for everybody else too.
                 let ip = if ip >> 24 == 127 { n.links[n.host.to_u64()].ip } else { ip }
                 n.folk[who.to_u64()].ip = ip
                 n.folk[who.to_u64()].port = port
+                n.folk[who.to_u64()].relayed = rel
             }
         }
         _ => {}
@@ -1697,6 +1699,7 @@ fn Net.tell_will(mut n: Net) {
         n.m.put_u8(i.to_u8())
         n.m.put_u32(n.links[i].ip)
         n.m.put_u16(n.links[i].port.to_u16())
+        n.m.put_u8(if n.links[i].relayed { 1 } else { 0 })
     }
     n.tell_all()
 }
@@ -1716,6 +1719,7 @@ fn Net.heir_link(n: Net, host: u32, guest: u32, side: u64) -> Link needs { Host 
 /// The host is gone and the game goes on. All players find the same next host without a word.
 fn Net.next_reign(mut n: Net, why: Why) needs { Host } {
     let old = n.host
+    let was_relayed = n.linked(old) && n.links[old.to_u64()].relayed
     if n.linked(old) { n.links[old.to_u64()] = Link.new() }
     if n.has(old) {
         n.folk[old.to_u64()].on = false
@@ -1733,18 +1737,37 @@ fn Net.next_reign(mut n: Net, why: Why) needs { Host } {
     while n.links.len() < n.folk.len() { n.links.push(Link.new()) }
     n.box.tell(.NewHost, n.host, .Left)
     if n.host != n.me {
-        n.links[n.host.to_u64()] = n.heir_link(n.host, n.me, 1)
+        let hi = n.host.to_u64()
+        let l = n.heir_link(n.host, n.me, 1)
+        if n.relay_ip != 0 && (was_relayed || n.folk[hi].relayed) {
+            l.relayed = true
+            n.mark_relayed(l.ip, l.port)
+        }
+        n.links[hi] = move l
         n.rebuild_link_map()
         n.heir_until = n.now + 3.0
         return
     }
-    for i in 0..n.folk.len() { if n.folk[i].on && i != n.me.to_u64() { n.links[i] = n.heir_link(n.me, i.to_u32(), 0) } }
+    for i in 0..n.folk.len() {
+        if n.folk[i].on && i != n.me.to_u64() {
+            let l = n.heir_link(n.me, i.to_u32(), 0)
+            if n.relay_ip != 0 && (was_relayed || n.folk[i].relayed) {
+                l.relayed = true
+                n.mark_relayed(l.ip, l.port)
+            }
+            n.links[i] = move l
+        }
+    }
     n.rebuild_link_map()
     n.status = .Host
     n.shift_to = n.shift
     n.id = Wire.random()
     n.will = Wire.random()
     n.near_next = 0.0
+    if n.relay_ip != 0 && n.room.len() == 6 {
+        n.relay_next = 0.0
+        n.send_relay_host()
+    }
     if why != .Closed { n.alone_until = n.now + std.f64.max(n.set.patience.to_f64(), 4.0) }
     n.tell_will()
 }
