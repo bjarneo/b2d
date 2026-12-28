@@ -124,16 +124,13 @@ for name in level.bones() {
 - Triangles, also as strips and fans, and in small or packed numbers (`KHR_mesh_quantization`, `EXT_meshopt_compression`).
 - Skeletons and clips. When more than four bones pull at a corner, b2d takes the four strongest.
 - The colour, the image and the light of each material, and whether it shows both sides. Colours of corners also work.
-- With `fine` in the `Look`: bumps, metal, how rough a surface is, and images of light. [Real surfaces](3d.md) tells what they do.
+- With `fine` in the `Look`: bumps, metal, how rough a surface is, ambient occlusion (`occlusionTexture` packed into ORM `surface` or baked from `TEXCOORD_1`), and images of light. [Real surfaces](3d.md) tells what they do.
 - Images as PNG, JPEG or WebP. An image that is larger than 4096 pixels becomes smaller.
-- Many copies of a mesh at one node, hidden nodes, and several scenes.
+- Many copies of a mesh at one node, hidden nodes, embedded cameras (`m.cameras()`), embedded lights (`KHR_lights_punctual`, `m.lights()`), and several scenes.
 
 What it does not read:
 
-- **`KHR_draco_mesh_compression`.** The error tells you about it. Export the file without this compression.
-- Images that make corners and gaps darker (occlusion).
-- Lamps and cameras in the file. Set them in the game.
-- A second list of places on an image, when a material uses two at the same time.
+- **`KHR_draco_mesh_compression`.** The error tells you about it. Export the file without this compression (or use `EXT_meshopt_compression`).
 
 A broken file gives `Error.BadModel` with the reason. It never stops the game.
 

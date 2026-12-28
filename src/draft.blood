@@ -81,6 +81,9 @@ struct Picture3 {
     times: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }
     /// For an image of directions: how much stronger they are than in the file.
     dents: f32 = 1.0
+    /// Ambient occlusion image packed into the red channel (glTF ORM), and its strength.
+    ao_raw: u32 = NO_PART
+    ao_much: f32 = 1.0
 }
 /// How one part moves in a clip: `n` moments, with their times from `time` on and their values from `first` on.
 @derive(Copy)
@@ -108,6 +111,8 @@ struct Draft {
     values: Vec<[f32; 4]>
     keys: Vec<Key3>
     much: Vec<f32>
+    lights: Vec<ModelLight>
+    cameras: Vec<ModelCamera>
 }
 
 /// Another colour for a material of a file, such as the jacket of one rider.
@@ -187,7 +192,7 @@ fn read_draft(move bytes: Vec<u8>, how: Reading) -> Draft fails { Flaw } { open_
 fn Glb.draft(move g: Glb, how: Reading) -> Draft fails { Flaw } {
     let g = move g
     g.fill()?
-    let d = Draft { joints: [], names: [], bones: [], skins: [], pieces: [], whole: [], pictures: [], raws: [], motions: [], times: [], values: [], keys: [], much: [] }
+    let d = Draft { joints: [], names: [], bones: [], skins: [], pieces: [], whole: [], pictures: [], raws: [], motions: [], times: [], values: [], keys: [], much: [], lights: [], cameras: [] }
     let desk = Desk { frames: [], frame_of: [], raw_of: [], corners: 0, work: 0 }
     if g.nodes.len() > MOST_NODES { fail .Because { why: "it has more than ${MOST_NODES} nodes" } }
     // The nodes in the order of a walk: each one comes directly before those that it holds.
@@ -228,6 +233,7 @@ fn Glb.draft(move g: Glb, how: Reading) -> Draft fails { Flaw } {
     g.read_images(from, how, mut desk, mut d)?
     let globals = d.at_rest()
     for m in globals { if !m.at().is_real() || !m.arrow(v3(1.0, 1.0, 1.0)).is_real() { fail .Because { why: "its nodes are too large" } } }
+    g.read_lights_and_cameras(from, hidden, globals, mut d)?
     // Which keys each node has.
     let key_of = Vec.filled<u32>(from.len(), NO_PART)
     for j in 0..from.len() { if !hidden[j] { key_of[j] = g.read_keys(g.nodes[from[j]], mut d)? } }
@@ -257,6 +263,52 @@ fn Glb.draft(move g: Glb, how: Reading) -> Draft fails { Flaw } {
     d.finish(move desk, still, how.still)
     d
 }
+/// Extract embedded glTF lights (`KHR_lights_punctual`) and `cameras` from visible nodes at rest.
+fn Glb.read_lights_and_cameras(g: Glb, from: Vec<u64>, hidden: Vec<bool>, globals: Vec<Mat4>, mut d: Draft) fails { Flaw } {
+    let empty_lights: Vec<GltfLight> = []
+    let file_lights = match g.all.extensions {
+        .Some(ext) => match ext.KHR_lights_punctual { .Some(list) => list.lights ?? empty_lights, .None => empty_lights }
+        .None => empty_lights
+    }
+    let empty_cams: Vec<GltfCamera> = []
+    let file_cams = g.all.cameras ?? empty_cams
+    for j in 0..from.len() {
+        if hidden[j] { continue }
+        let node = g.nodes[from[j]]
+        let m = globals[j]
+        let at = m.at()
+        // In glTF, lights and cameras look along local -Z with local +Y up.
+        let way = m.arrow(v3(0.0, 0.0, -1.0)).unit()
+        let up = m.arrow(UP).unit()
+        if node.extensions is .Some(more) {
+            if more.KHR_lights_punctual is .Some(nl) && nl.light < file_lights.len() {
+                let gl = file_lights[nl.light]
+                let kind: u32 = if gl.kind.eq("directional") { 0 } else if gl.kind.eq("spot") { 2 } else { 1 }
+                let col = match gl.color {
+                    .Some(c) => if c.n >= 3 { Color { r: seen_light(c.v[0]), g: seen_light(c.v[1]), b: seen_light(c.v[2]), a: 1.0 } } else { Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }
+                    .None => Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+                }
+                let name = match gl.name { .Some(s) => s.clone(), .None => match node.name { .Some(s) => s.clone(), .None => "" } }
+                let power = std.f32.max(gl.intensity ?? 1.0, 0.0)
+                let reach = gl.range ?? 15.0
+                let wide = match gl.spot { .Some(sp) => sp.outerConeAngle ?? 0.7853982, .None => 0.7853982 }
+                d.lights.push(ModelLight { name, kind, at, way, color: col, power, reach: if reach > 0.0 { reach } else { 15.0 }, wide })
+            }
+        }
+        if node.camera is .Some(ci) && ci < file_cams.len() {
+            let gc = file_cams[ci]
+            let name = match gc.name { .Some(s) => s.clone(), .None => match node.name { .Some(s) => s.clone(), .None => "" } }
+            if gc.kind.eq("orthographic") {
+                if gc.orthographic is .Some(o) {
+                    d.cameras.push(ModelCamera { name, at, way, up, fov: 1.0, ortho: std.f32.max(o.ymag * 2.0, 0.01), near: std.f32.max(o.znear, 0.001), far: std.f32.max(o.zfar, o.znear + 1.0) })
+                }
+            } else if gc.perspective is .Some(p) {
+                d.cameras.push(ModelCamera { name, at, way, up, fov: p.yfov, ortho: 0.0, near: std.f32.max(p.znear, 0.001), far: p.zfar ?? 1000.0 })
+            }
+        }
+    }
+}
+
 /// Put a node and everything that it holds into the list of parts.
 fn Glb.walk(g: Glb, root: u64, quiet: bool, mut place: Vec<u32>, mut from: Vec<u64>, mut hidden: Vec<bool>, mut d: Draft) fails { Flaw } {
     let wait: Vec<(u64, u32)> = [(root, NO_PART)]
@@ -545,6 +597,7 @@ fn Glb.read_image(g: Glb, k: u64) -> Raw3 fails { Flaw } {
 }
 fn Picture3.same(a: Picture3, b: Picture3) -> bool {
     a.raw == b.raw && a.how.repeat == b.how.repeat && a.how.sharp == b.how.sharp && a.how.holes == b.how.holes && a.across == b.across && a.down == b.down && a.full == b.full && a.alpha == b.alpha && a.shine == b.shine && a.times == b.times && a.dents == b.dents
+        && a.ao_raw == b.ao_raw && near_number(a.ao_much, b.ao_much)
         && (a.shine == NO_PART || (near_number(a.shine_color.x, b.shine_color.x) && near_number(a.shine_color.y, b.shine_color.y) && near_number(a.shine_color.z, b.shine_color.z) && a.flat == b.flat))
 }
 /// The picture for a texture of the file. Materials with the same picture share it.
@@ -688,20 +741,39 @@ fn Glb.surface(g: Glb, m: GltfMaterial, how: Reading, desk: Desk, mut d: Draft) 
         if !any { cut = own; any = true }
         if own.same(cut) { s.dents_image = g.picture(slot.index, Picture3 { raw: desk.raw_of[g.image_of(slot.index)?], dents: std.f32.min(std.f32.max(slot.scale ?? 1.0, -8.0), 8.0), ..data }, mut d)? }
     }
+    let rough_raw = NO_PART
+    let rough_slot: Option<u64> = .None
     if paint is .Some(p) { if p.metallicRoughnessTexture is .Some(slot) {
         let own = slot.cut()?
         if !any { cut = own; any = true }
-        if own.same(cut) { s.rough_image = g.picture(slot.index, Picture3 { raw: desk.raw_of[g.image_of(slot.index)?], ..data }, mut d)? }
+        if own.same(cut) {
+            rough_raw = desk.raw_of[g.image_of(slot.index)?]
+            rough_slot = .Some(slot.index)
+        }
     } }
+    let ao_raw = NO_PART
+    let ao_slot: Option<u64> = .None
     if m.occlusionTexture is .Some(slot) {
         let own = slot.cut()?
         if !any { cut = own; any = true }
-        if own.same(cut) { s.shade_image = g.picture(slot.index, Picture3 { raw: desk.raw_of[g.image_of(slot.index)?], ..data }, mut d)?; s.shade = std.f32.min(std.f32.max(slot.strength ?? 1.0, 0.0), 1.0) }
+        if own.same(cut) {
+            ao_raw = desk.raw_of[g.image_of(slot.index)?]
+            ao_slot = .Some(slot.index)
+            s.shade = std.f32.min(std.f32.max(slot.strength ?? 1.0, 0.0), 1.0)
+        }
+    }
+    if rough_slot is .Some(rs) {
+        s.rough_image = g.picture(rs, Picture3 { raw: rough_raw, ao_raw, ao_much: s.shade, ..data }, mut d)?
+        if ao_raw != NO_PART { s.shade_image = s.rough_image }
+    } else if ao_slot is .Some(aslot) {
+        // Standalone occlusionTexture: synthesize an ORM surface image with R=AO, G=1, B=1.
+        s.rough_image = g.picture(aslot, Picture3 { raw: NO_PART, flat: WHITE, ao_raw, ao_much: s.shade, ..data }, mut d)?
+        s.shade_image = s.rough_image
     }
     (s, color, cut)
 }
 /// The same picture with nothing on top of it.
-fn Picture3.plain(p: Picture3) -> Picture3 { Picture3 { how: Coat { holes: false, ..p.how }, alpha: 1.0, shine: NO_PART, shine_color: V3 {}, flat: WHITE, times: v3(1.0, 1.0, 1.0), dents: 1.0, ..p } }
+fn Picture3.plain(p: Picture3) -> Picture3 { Picture3 { how: Coat { holes: false, ..p.how }, alpha: 1.0, shine: NO_PART, shine_color: V3 {}, flat: WHITE, times: v3(1.0, 1.0, 1.0), dents: 1.0, ao_raw: NO_PART, ao_much: 1.0, ..p } }
 
 /// The corners of all triangles, three for each. Points and lines are not for b2d.
 fn Glb.triangles(g: Glb, p: GltfPart, n: u64) -> Vec<u32> fails { Flaw } {
@@ -816,6 +888,39 @@ fn Glb.read_piece(g: Glb, p: GltfPart, joint: u32, skin: u32, m: Mat4, key: u32,
             if !(std.f32.abs(u) + std.f32.abs(v) < 1.0e18) { fail no_end(k) }
             d.pieces[to].shape.points[first + i].u = cut.u.x * u + cut.u.y * v + cut.u.z
             d.pieces[to].shape.points[first + i].v = cut.v.x * u + cut.v.y * v + cut.v.z
+        }
+    }
+    // If the material has an occlusionTexture on a secondary UV set (`TEXCOORD_1` != `cut`), bake it into vertex colours.
+    if how.look.fine && surface.shade_image == NO_PART {
+        if p.material is .Some(mi) && mi < g.materials.len() {
+            if g.materials[mi].occlusionTexture is .Some(oslot) {
+                let ocut = oslot.cut()?
+                let ouv: Option<u64> = if ocut.set == 1 { p.attributes.TEXCOORD_1 } else if ocut.set == 0 { p.attributes.TEXCOORD_0 } else { .None }
+                if ouv is .Some(ok) && !ocut.same(cut) {
+                    let ao_raw = desk.raw_of[g.image_of(oslot.index)?].to_u64()
+                    let img = d.raws[ao_raw].p
+                    if img.w > 0 && img.h > 0 && img.bytes.len() >= img.w.to_u64() * img.h.to_u64() * 4 {
+                        let l = g.each(ok, [2], n)?
+                        let b = g.files[l.file]
+                        let str_ao = std.f32.min(std.f32.max(oslot.strength ?? 1.0, 0.0), 1.0)
+                        for i in 0..from.len() {
+                            let (u0, v0) = (l.number(b, from[i].to_u64(), 0), l.number(b, from[i].to_u64(), 1))
+                            let u = ocut.u.x * u0 + ocut.u.y * v0 + ocut.u.z
+                            let v = ocut.v.x * u0 + ocut.v.y * v0 + ocut.v.z
+                            let fu = u - std.f32.floor(u)
+                            let fv = v - std.f32.floor(v)
+                            let px = std.num.min((fu * img.w.to_f32()).to_u64(), img.w.to_u64() - 1)
+                            let py = std.num.min((fv * img.h.to_f32()).to_u64(), img.h.to_u64() - 1)
+                            let ao = 1.0 - str_ao + str_ao * (img.bytes[(py * img.w.to_u64() + px) * 4].to_f32() / 255.0)
+                            let vc = d.pieces[to].shape.points[first + i].color
+                            let r = ((vc & 255).to_f32() * ao + 0.5).to_u32()
+                            let gr = (((vc >> 8) & 255).to_f32() * ao + 0.5).to_u32()
+                            let bl = (((vc >> 16) & 255).to_f32() * ao + 0.5).to_u32()
+                            d.pieces[to].shape.points[first + i].color = r | (gr << 8) | (bl << 16) | (vc & 0xFF000000)
+                        }
+                    }
+                }
+            }
         }
     }
     if p.attributes.COLOR_0 is .Some(k) {
@@ -1239,4 +1344,16 @@ test "cut and damaged models never crash" {
         if why_not(small_glb(std.text.from_utf8_lossy(t))).len() > 0 { broken += 1 }
     }
     assert broken > 1000 && broken < 6000
+}
+test "glTF embedded lights and cameras load with node transforms" {
+    let extra = "\"cameras\":[{\"name\":\"MainCam\",\"type\":\"perspective\",\"perspective\":{\"yfov\":0.9,\"znear\":0.2,\"zfar\":500.0}},{\"name\":\"IsoCam\",\"type\":\"orthographic\",\"orthographic\":{\"xmag\":10.0,\"ymag\":6.0,\"znear\":0.1,\"zfar\":200.0}}],\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[{\"name\":\"Torch\",\"type\":\"spot\",\"color\":[1.0,0.8,0.5],\"intensity\":2.5,\"range\":18.0,\"spot\":{\"outerConeAngle\":0.6}}]}}"
+    let new_nodes = ",{\"name\":\"CamNode\",\"camera\":0,\"translation\":[1,2,3]},{\"name\":\"IsoNode\",\"camera\":1,\"translation\":[0,5,0]},{\"name\":\"LampNode\",\"translation\":[4,5,6],\"extensions\":{\"KHR_lights_punctual\":{\"light\":0}}}"
+    let text = small_text().replace("\"nodes\":[2,0]", "\"nodes\":[2,0,3,4,5]").replace("\"skin\":0}]", "\"skin\":0}${new_nodes}]").replace("\"asset\"", "${extra},\"asset\"")
+    let d = try { read_draft(small_glb(text), Reading {})? } catch { _ => { assert false; return } }
+    assert d.cameras.len() == 2 && d.lights.len() == 1
+    assert d.cameras[0].name.eq("MainCam") && near3(d.cameras[0].at, v3(1.0, 2.0, 3.0)) && std.f32.abs(d.cameras[0].fov - 0.9) < 0.01 && d.cameras[0].ortho == 0.0
+    assert d.cameras[1].name.eq("IsoCam") && std.f32.abs(d.cameras[1].ortho - 12.0) < 0.01
+    assert d.lights[0].name.eq("Torch") && d.lights[0].kind == 2 && near3(d.lights[0].at, v3(4.0, 5.0, 6.0)) && std.f32.abs(d.lights[0].reach - 18.0) < 0.01
+    let lamp = d.lights[0].as_lamp(Place3 {})
+    assert lamp.way.is_some() && std.f32.abs(lamp.wide - 0.6) < 0.01
 }

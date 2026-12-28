@@ -193,7 +193,7 @@ test "more than four bones pull" {
 fn on_paper(move d: Draft) -> Model {
     let rest = d.at_rest()
     let Draft { joints, names, bones, skins, motions, times, values, keys, much, .. } = move d
-    Model { joints, names, bones, skins, parts: [], whole: [], motions, times, values, keys, much, faces: [], images: [], rest, thick: 0.0, box: Box3 {}, count: 0 }
+    Model { joints, names, bones, skins, parts: [], whole: [], motions, times, values, keys, much, faces: [], images: [], lights: [], cameras: [], rest, thick: 0.0, box: Box3 {}, count: 0 }
 }
 test "clips with steps, curves, sizes and faces" {
     let m = Maker.new()
@@ -331,7 +331,7 @@ test "images in the text, and where they go" {
     assert small(m, lit)?.pictures.len() == 1
     let d = read_draft(m.file(lit), Reading { look: Look { fine: true } })?
     let s = d.pieces[0].surface
-    assert s.image != NO_PART && s.glow_image != NO_PART && s.dents_image != NO_PART && s.shade_image != NO_PART && s.rough_image == s.shade_image && s.shade == 0.5 && d.pictures.len() == 3
+    assert s.image != NO_PART && s.glow_image != NO_PART && s.dents_image != NO_PART && s.shade_image != NO_PART && s.rough_image == s.shade_image && s.shade == 0.5 && d.pictures.len() == 4
     // Bumps that are twice as strong, and only the blue of the light. The shader makes light 1.5 times as bright.
     let all: Vec<Vec<u8>> = []
     for i in 0..d.pictures.len() { all.push(d.pixels(i).bytes.clone()) }

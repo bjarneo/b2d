@@ -89,7 +89,10 @@ pub struct Look {
     /// An image with small bumps, as Blender and other programs make them: a normal map. Like the next two, it lies on the mesh as `image` does.
     bumps: Option<Image> = .None
     /// An image that says how rough (green) and how much metal (blue) each part is, times `rough` and `metal`.
+    /// When `ao` is true, its red channel is ambient occlusion (glTF ORM packing).
     surface: Option<Image> = .None
+    /// Use the red channel of `surface` as ambient occlusion (darkening ambient shade in crevices).
+    ao: bool = false
     /// An image of what shines by itself: windows at night, lava.
     shine: Option<Image> = .None
     /// A thing with the cover `Clear` or `Add` fades when it is so near in front of another one: smoke has no hard edge at the ground then.
@@ -610,7 +613,7 @@ fn Look.state(l: Look) -> u64 {
         // A real surface has its own numbers in the place of `gloss` and `glitter`.
         if l.rough < 1.0 || l.metal > 0.0 || l.surface.is_some() { to = (to & ~WITH_GLITTER) | WITH_REAL | WITH_FINE }
         if l.bumps.is_some() { to |= WITH_BUMPS | WITH_FINE }
-        if l.surface.is_some() { to |= WITH_SURFACE }
+        if l.surface.is_some() { to |= WITH_SURFACE; if l.ao { to |= WITH_AO } }
     } else if l.soft > 0.0 { to = (to & ~(WITH_FINE | WITH_GLITTER)) | WITH_SOFT }
     if l.shine.is_some() { to |= WITH_SHINE }
     if l.both_sides { to |= WITH_BACK }

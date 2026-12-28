@@ -1,0 +1,696 @@
+/// General 3D navigation meshes for sloped terrain, ramps, stairs, bridges, and Blender levels.
+/// Builds a walkable triangle adjacency graph from any `Shape3` or `Heights`, finds paths with A*,
+/// and string-pulls smooth 3D waypoints via the Simple Stupid Funnel Algorithm.
+namespace b2d
+
+/// Settings for building a `NavMesh` from geometry. Leave out what is fine as it is.
+@derive(Copy)
+pub struct NavBuild {
+    /// Maximum walkable slope angle in radians from horizontal (default ~45 degrees).
+    max_slope: f32 = 0.7853982
+    /// Maximum vertical step height across aligned boundary edges (for stairs and curbs).
+    step_height: f32 = 0.5
+    /// Distance within which nearby triangle corners are welded into one vertex.
+    weld: f32 = 0.02
+}
+
+const NAV_NONE: u32 = 0xFFFFFFFF
+
+@derive(Copy)
+struct NavTri {
+    a: u32
+    b: u32
+    c: u32
+    /// Neighbor triangle across edges `(a, b)`, `(b, c)`, `(c, a)`, or `NAV_NONE`.
+    adj: [u32; 3]
+    mid: V3
+    /// Connected component id for O(1) `joined`.
+    part: u32
+}
+
+/// A 3D navigation mesh over walkable triangles with O(1) spatial lookup, O(1) reachability,
+/// A* path search, funnel string pulling, and navmesh raycasting.
+pub struct NavMesh {
+    priv verts: Vec<V3>
+    priv tris: Vec<NavTri>
+    priv min_x: f32
+    priv min_z: f32
+    priv inv_cell: f32
+    priv gw: u64
+    priv gh: u64
+    priv cell_starts: Vec<u32>
+    priv cell_tris: Vec<u32>
+}
+
+@derive(Copy)
+struct NavEdge { u: u32, v: u32, tri: u32, side: u32 }
+
+/// 2D signed cross product in the XZ plane (looking down +Y: `> 0` means `c` is to the right of `a -> b`).
+@inline
+fn nav_cross_xz(a: V3, b: V3, c: V3) -> f32 {
+    (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x)
+}
+
+/// Closest point on triangle `(a, b, c)` to point `p` in 3D, plus squared distance.
+fn closest_on_tri(p: V3, a: V3, b: V3, c: V3) -> (V3, f32) {
+    let ab = b.sub(a)
+    let ac = c.sub(a)
+    let ap = p.sub(a)
+    let d1 = ab.dot(ap)
+    let d2 = ac.dot(ap)
+    if d1 <= 0.0 && d2 <= 0.0 { return (a, p.sub(a).dot(p.sub(a))) }
+    let bp = p.sub(b)
+    let d3 = ab.dot(bp)
+    let d4 = ac.dot(bp)
+    if d3 >= 0.0 && d4 <= d3 { return (b, p.sub(b).dot(p.sub(b))) }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3)
+        let q = a.plus(ab, v)
+        let d = p.sub(q)
+        return (q, d.dot(d))
+    }
+    let cp = p.sub(c)
+    let d5 = ab.dot(cp)
+    let d6 = ac.dot(cp)
+    if d6 >= 0.0 && d5 <= d6 { return (c, p.sub(c).dot(p.sub(c))) }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6)
+        let q = a.plus(ac, w)
+        let d = p.sub(q)
+        return (q, d.dot(d))
+    }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+        let q = b.plus(c.sub(b), w)
+        let d = p.sub(q)
+        return (q, d.dot(d))
+    }
+    let denom = 1.0 / (va + vb + vc)
+    let v = vb * denom
+    let w = vc * denom
+    let q = a.plus(ab, v).plus(ac, w)
+    let d = p.sub(q)
+    (q, d.dot(d))
+}
+
+/// Interpolate Y on triangle `(a, b, c)` at XZ coordinates `(px, pz)`.
+fn tri_y_at(px: f32, pz: f32, a: V3, b: V3, c: V3) -> f32 {
+    let det = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z)
+    if std.f32.abs(det) < 1.0e-8 { return (a.y + b.y + c.y) * 0.33333334 }
+    let inv = 1.0 / det
+    let l1 = ((b.z - c.z) * (px - c.x) + (c.x - b.x) * (pz - c.z)) * inv
+    let l2 = ((c.z - a.z) * (px - c.x) + (a.x - c.x) * (pz - c.z)) * inv
+    let l3 = 1.0 - l1 - l2
+    a.y * l1 + b.y * l2 + c.y * l3
+}
+
+/// Quantized spatial hash key for vertex welding.
+@overflow(wrap)
+fn weld_key(x: i64, y: i64, z: i64) -> u64 {
+    ((x.to_u64() * 73856093) ^ (y.to_u64() * 19349663) ^ (z.to_u64() * 83492791)) | 1
+}
+
+/// Union-find root with path halving.
+fn nav_uf_find(mut parent: [u32], x: u32) -> u32 {
+    let r = x
+    while parent[r.to_u64()] != r {
+        let p = parent[r.to_u64()]
+        parent[r.to_u64()] = parent[p.to_u64()]
+        r = p
+    }
+    r
+}
+
+/// Sort edges by `(u, v)` using heapsort (O(N log N), zero extra allocation).
+fn sort_edges(mut e: [NavEdge]) {
+    let n = e.len()
+    if n < 2 { return }
+    let i = n / 2
+    while i > 0 {
+        i -= 1
+        sift_edge(mut e, i, n)
+    }
+    let end = n
+    while end > 1 {
+        end -= 1
+        let tmp = e[0]; e[0] = e[end]; e[end] = tmp
+        sift_edge(mut e, 0, end)
+    }
+}
+@inline
+fn edge_less(a: NavEdge, b: NavEdge) -> bool { a.u < b.u || (a.u == b.u && a.v < b.v) }
+fn sift_edge(mut e: [NavEdge], start: u64, end: u64) {
+    let root = start
+    while root * 2 + 1 < end {
+        let child = root * 2 + 1
+        if child + 1 < end && edge_less(e[child], e[child + 1]) { child += 1 }
+        if !edge_less(e[root], e[child]) { return }
+        let tmp = e[root]; e[root] = e[child]; e[child] = tmp
+        root = child
+    }
+}
+
+/// Build a `NavMesh` from any 3D triangle mesh (`Shape3`), such as a level loaded with `load_shape`.
+pub fn NavMesh.from_shape(s: Shape3, how: NavBuild) -> NavMesh {
+    let min_ny = std.f32.cos(std.f32.min(std.f32.max(how.max_slope, 0.01), 1.56))
+    let weld = std.f32.max(how.weld, 1.0e-4)
+    let inv_w = 1.0 / weld
+    let verts: Vec<V3> = []
+    // Open-addressed hash table for vertex welding.
+    let cap: u64 = 1024
+    while cap < s.points.len() * 2 { cap *= 2 }
+    let keys = Vec.filled<u64>(cap, 0)
+    let vals = Vec.filled<u32>(cap, 0)
+    let mask = cap - 1
+    let tris: Vec<NavTri> = []
+    let t: u64 = 0
+    while t + 2 < s.order.len() {
+        let ia = s.order[t].to_u64()
+        let ib = s.order[t + 1].to_u64()
+        let ic = s.order[t + 2].to_u64()
+        t += 3
+        if ia >= s.points.len() || ib >= s.points.len() || ic >= s.points.len() { continue }
+        let pa = s.points[ia].at()
+        let pb = s.points[ib].at()
+        let pc = s.points[ic].at()
+        let n = pb.sub(pa).cross(pc.sub(pa))
+        let len = n.len()
+        if len < 1.0e-5 { continue }
+        if n.y / len < min_ny { continue }
+        // Ensure consistent CCW winding when viewed from +Y (normal pointing up).
+        let (v0, v1, v2) = (pa, pb, pc)
+        if nav_cross_xz(v0, v1, v2) > 0.0 {
+            let tmp = v1; v1 = v2; v2 = tmp
+        }
+        let ids: [u32; 3] = [0; 3]
+        let pts = [v0, v1, v2]
+        for k in 0..3u64 {
+            let p = pts[k]
+            let qx = std.f32.floor(p.x * inv_w + 0.5).to_i64()
+            let qy = std.f32.floor(p.y * inv_w + 0.5).to_i64()
+            let qz = std.f32.floor(p.z * inv_w + 0.5).to_i64()
+            let hk = weld_key(qx, qy, qz)
+            let slot = hk & mask
+            let found = NAV_NONE
+            while keys[slot] != 0 {
+                if keys[slot] == hk {
+                    let cand = vals[slot]
+                    if verts[cand.to_u64()].far(p) <= weld * 1.5 { found = cand; break }
+                }
+                slot = (slot + 1) & mask
+            }
+            if found == NAV_NONE {
+                found = verts.len().to_u32()
+                verts.push(p)
+                keys[slot] = hk
+                vals[slot] = found
+            }
+            ids[k] = found
+        }
+        if ids[0] == ids[1] || ids[1] == ids[2] || ids[2] == ids[0] { continue }
+        let mid = verts[ids[0].to_u64()].add(verts[ids[1].to_u64()]).add(verts[ids[2].to_u64()]).mul(0.33333334)
+        tris.push(NavTri { a: ids[0], b: ids[1], c: ids[2], adj: [NAV_NONE; 3], mid, part: 0 })
+    }
+    if tris.len() == 0 {
+        return NavMesh { verts: [], tris: [], min_x: 0.0, min_z: 0.0, inv_cell: 1.0, gw: 1, gh: 1, cell_starts: [0, 0], cell_tris: [] }
+    }
+    // Build shared-edge adjacency in O(T log T).
+    let edges: Vec<NavEdge> = Vec.with_capacity(tris.len() * 3)
+    for i in 0..tris.len() {
+        let tr = tris[i]
+        let pairs = [(tr.a, tr.b), (tr.b, tr.c), (tr.c, tr.a)]
+        for side in 0..3u64 {
+            let (p, q) = pairs[side]
+            let (u, v) = if p < q { (p, q) } else { (q, p) }
+            edges.push(NavEdge { u, v, tri: i.to_u32(), side: side.to_u32() })
+        }
+    }
+    sort_edges(mut edges)
+    let ei: u64 = 0
+    while ei + 1 < edges.len() {
+        if edges[ei].u == edges[ei + 1].u && edges[ei].v == edges[ei + 1].v {
+            let e0 = edges[ei]
+            let e1 = edges[ei + 1]
+            if e0.tri != e1.tri {
+                tris[e0.tri.to_u64()].adj[e0.side.to_u64()] = e1.tri
+                tris[e1.tri.to_u64()].adj[e1.side.to_u64()] = e0.tri
+            }
+            ei += 2
+        } else {
+            ei += 1
+        }
+    }
+    // Connect open boundary edges whose XZ endpoints align within `weld` and vertical gap <= `step_height` (stairs/curbs).
+    if how.step_height > 0.0 {
+        let open: Vec<(u32, u32, V3, V3)> = []
+        for i in 0..tris.len() {
+            let tr = tris[i]
+            let vs = [verts[tr.a.to_u64()], verts[tr.b.to_u64()], verts[tr.c.to_u64()]]
+            for side in 0..3u64 {
+                if tr.adj[side] == NAV_NONE {
+                    open.push((i.to_u32(), side.to_u32(), vs[side], vs[(side + 1) % 3]))
+                }
+            }
+        }
+        // Only run pairwise step matching on modest boundary counts (keeps large terrain builds instant).
+        if open.len() <= 2048 {
+            let eps = weld * 2.5
+            for i in 0..open.len() {
+                let (t0, s0, a0, b0) = open[i]
+                if tris[t0.to_u64()].adj[s0.to_u64()] != NAV_NONE { continue }
+                for j in i + 1..open.len() {
+                    let (t1, s1, a1, b1) = open[j]
+                    if t0 == t1 || tris[t1.to_u64()].adj[s1.to_u64()] != NAV_NONE { continue }
+                    let direct = std.f32.abs(a0.x - a1.x) <= eps && std.f32.abs(a0.z - a1.z) <= eps
+                        && std.f32.abs(b0.x - b1.x) <= eps && std.f32.abs(b0.z - b1.z) <= eps
+                        && std.f32.abs(a0.y - a1.y) <= how.step_height && std.f32.abs(b0.y - b1.y) <= how.step_height
+                    let flipped = !direct && std.f32.abs(a0.x - b1.x) <= eps && std.f32.abs(a0.z - b1.z) <= eps
+                        && std.f32.abs(b0.x - a1.x) <= eps && std.f32.abs(b0.z - a1.z) <= eps
+                        && std.f32.abs(a0.y - b1.y) <= how.step_height && std.f32.abs(b0.y - a1.y) <= how.step_height
+                    let overlap = direct || flipped
+                    if !overlap {
+                        // Also connect collinear overlapping boundary segments (T-junctions between adjacent meshes).
+                        let dx = b0.x - a0.x
+                        let dz = b0.z - a0.z
+                        let len2 = dx * dx + dz * dz
+                        if len2 > 1.0e-5 {
+                            let inv = 1.0 / std.f32.sqrt(len2)
+                            let d1 = std.f32.abs((a1.x - a0.x) * dz - (a1.z - a0.z) * dx) * inv
+                            let d2 = std.f32.abs((b1.x - a0.x) * dz - (b1.z - a0.z) * dx) * inv
+                            if d1 <= eps && d2 <= eps {
+                                let u1 = ((a1.x - a0.x) * dx + (a1.z - a0.z) * dz) / len2
+                                let u2 = ((b1.x - a0.x) * dx + (b1.z - a0.z) * dz) / len2
+                                let lo = std.f32.max(0.0, std.f32.min(u1, u2))
+                                let hi = std.f32.min(1.0, std.f32.max(u1, u2))
+                                if hi - lo > 0.05 && std.f32.abs((a0.y + b0.y) * 0.5 - (a1.y + b1.y) * 0.5) <= how.step_height {
+                                    overlap = true
+                                }
+                            }
+                        }
+                    }
+                    if overlap {
+                        tris[t0.to_u64()].adj[s0.to_u64()] = t1
+                        tris[t1.to_u64()].adj[s1.to_u64()] = t0
+                        break
+                    }
+                }
+            }
+        }
+    }
+    // Connected components via union-find.
+    let parent: Vec<u32> = Vec.with_capacity(tris.len())
+    for i in 0..tris.len() { parent.push(i.to_u32()) }
+    for i in 0..tris.len() {
+        let ra = nav_uf_find(mut parent, i.to_u32())
+        for side in 0..3u64 {
+            let nb = tris[i].adj[side]
+            if nb != NAV_NONE {
+                let rb = nav_uf_find(mut parent, nb)
+                if ra != rb { parent[rb.to_u64()] = ra }
+            }
+        }
+    }
+    for i in 0..tris.len() { tris[i].part = nav_uf_find(mut parent, i.to_u32()) }
+    // Build uniform 2D XZ spatial grid for fast triangle lookup.
+    let (min_x, max_x, min_z, max_z) = (verts[0].x, verts[0].x, verts[0].z, verts[0].z)
+    for v in verts {
+        if v.x < min_x { min_x = v.x }
+        if v.x > max_x { max_x = v.x }
+        if v.z < min_z { min_z = v.z }
+        if v.z > max_z { max_z = v.z }
+    }
+    let span = std.f32.max(max_x - min_x, max_z - min_z)
+    let side_cells = std.f32.min(std.f32.max(std.f32.sqrt(tris.len().to_f32()), 4.0), 64.0)
+    let cell = std.f32.max(span / side_cells, 0.5)
+    let inv_cell = 1.0 / cell
+    let gw = std.num.min(std.num.max(((max_x - min_x) * inv_cell).to_u64() + 1, 1), 64)
+    let gh = std.num.min(std.num.max(((max_z - min_z) * inv_cell).to_u64() + 1, 1), 64)
+    let counts = Vec.filled<u32>(gw * gh, 0)
+    for i in 0..tris.len() {
+        let tr = tris[i]
+        let (va, vb, vc) = (verts[tr.a.to_u64()], verts[tr.b.to_u64()], verts[tr.c.to_u64()])
+        let x0 = std.num.min(std.f32.max((std.f32.min(va.x, std.f32.min(vb.x, vc.x)) - min_x) * inv_cell, 0.0).to_u64(), gw - 1)
+        let x1 = std.num.min(std.f32.max((std.f32.max(va.x, std.f32.max(vb.x, vc.x)) - min_x) * inv_cell, 0.0).to_u64(), gw - 1)
+        let z0 = std.num.min(std.f32.max((std.f32.min(va.z, std.f32.min(vb.z, vc.z)) - min_z) * inv_cell, 0.0).to_u64(), gh - 1)
+        let z1 = std.num.min(std.f32.max((std.f32.max(va.z, std.f32.max(vb.z, vc.z)) - min_z) * inv_cell, 0.0).to_u64(), gh - 1)
+        for cz in z0..z1 + 1 { for cx in x0..x1 + 1 { counts[cz * gw + cx] += 1 } }
+    }
+    let cell_starts = Vec.filled<u32>(gw * gh + 1, 0)
+    let total: u32 = 0
+    for c in 0..gw * gh {
+        cell_starts[c] = total
+        total += counts[c]
+    }
+    cell_starts[gw * gh] = total
+    let cell_tris = Vec.filled<u32>(total.to_u64(), 0)
+    let cur = cell_starts.clone()
+    for i in 0..tris.len() {
+        let tr = tris[i]
+        let (va, vb, vc) = (verts[tr.a.to_u64()], verts[tr.b.to_u64()], verts[tr.c.to_u64()])
+        let x0 = std.num.min(std.f32.max((std.f32.min(va.x, std.f32.min(vb.x, vc.x)) - min_x) * inv_cell, 0.0).to_u64(), gw - 1)
+        let x1 = std.num.min(std.f32.max((std.f32.max(va.x, std.f32.max(vb.x, vc.x)) - min_x) * inv_cell, 0.0).to_u64(), gw - 1)
+        let z0 = std.num.min(std.f32.max((std.f32.min(va.z, std.f32.min(vb.z, vc.z)) - min_z) * inv_cell, 0.0).to_u64(), gh - 1)
+        let z1 = std.num.min(std.f32.max((std.f32.max(va.z, std.f32.max(vb.z, vc.z)) - min_z) * inv_cell, 0.0).to_u64(), gh - 1)
+        for cz in z0..z1 + 1 { for cx in x0..x1 + 1 {
+            let cid = cz * gw + cx
+            cell_tris[cur[cid].to_u64()] = i.to_u32()
+            cur[cid] += 1
+        } }
+    }
+    NavMesh { verts: move verts, tris: move tris, min_x, min_z, inv_cell, gw, gh, cell_starts: move cell_starts, cell_tris: move cell_tris }
+}
+
+/// Build a `NavMesh` directly from a `Heights` terrain grid, respecting `NO_GROUND` holes and `max_slope`.
+pub fn NavMesh.from_heights(h: Heights, how: NavBuild) -> NavMesh {
+    let s = Shape3 {}
+    let (w, d) = (h.w.to_u64(), h.d.to_u64())
+    if w < 2 || d < 2 { return NavMesh.from_shape(s, how) }
+    let idx = Vec.filled<u32>(w * d, NAV_NONE)
+    for z in 0..d {
+        for x in 0..w {
+            let y = h.at[z * w + x]
+            if y <= NONE_BELOW { continue }
+            idx[z * w + x] = s.point(corner(v3(h.x + x.to_f32() * h.cell, y, h.z + z.to_f32() * h.cell), UP, 0.0, 0.0, WHITE))
+        }
+    }
+    for z in 0..d - 1 {
+        for x in 0..w - 1 {
+            let (i00, i10, i01, i11) = (idx[z * w + x], idx[z * w + x + 1], idx[(z + 1) * w + x], idx[(z + 1) * w + x + 1])
+            if i00 != NAV_NONE && i01 != NAV_NONE && i10 != NAV_NONE { s.face(i00, i01, i10) }
+            if i10 != NAV_NONE && i01 != NAV_NONE && i11 != NAV_NONE { s.face(i10, i01, i11) }
+        }
+    }
+    NavMesh.from_shape(s, how)
+}
+
+/// How many walkable triangles the navmesh has.
+pub fn NavMesh.triangles(m: NavMesh) -> u64 { m.tris.len() }
+
+/// Nearest walkable triangle and exact closest 3D point on it.
+fn NavMesh.closest(m: NavMesh, at: V3) -> Option<(u32, V3)> {
+    if m.tris.len() == 0 { return .None }
+    let cx = std.num.min(std.f32.max((at.x - m.min_x) * m.inv_cell, 0.0).to_u64(), m.gw - 1)
+    let cz = std.num.min(std.f32.max((at.z - m.min_z) * m.inv_cell, 0.0).to_u64(), m.gh - 1)
+    let best_t = NAV_NONE
+    let best_d = 1.0e30f32
+    let best_p = at
+    // Search expanding rings around (cx, cz); stop once ring guarantees no closer triangle can exist.
+    let max_r = std.num.max(m.gw, m.gh)
+    for r in 0..max_r {
+        let x0 = if cx > r { cx - r } else { 0 }
+        let x1 = std.num.min(cx + r, m.gw - 1)
+        let z0 = if cz > r { cz - r } else { 0 }
+        let z1 = std.num.min(cz + r, m.gh - 1)
+        for z in z0..z1 + 1 {
+            for x in x0..x1 + 1 {
+                if r > 0 && x > x0 && x < x1 && z > z0 && z < z1 { continue }
+                let cid = z * m.gw + x
+                let a = m.cell_starts[cid].to_u64()
+                let b = m.cell_starts[cid + 1].to_u64()
+                for k in a..b {
+                    let ti = m.cell_tris[k].to_u64()
+                    let tr = m.tris[ti]
+                    let (q, d2) = closest_on_tri(at, m.verts[tr.a.to_u64()], m.verts[tr.b.to_u64()], m.verts[tr.c.to_u64()])
+                    if d2 < best_d {
+                        best_d = d2
+                        best_t = ti.to_u32()
+                        best_p = q
+                    }
+                }
+            }
+        }
+        if best_t != NAV_NONE {
+            let min_ring_dist = if r == 0 { 0.0 } else { (r - 1).to_f32() / m.inv_cell }
+            if best_d <= min_ring_dist * min_ring_dist { break }
+        }
+    }
+    if best_t == NAV_NONE { .None } else { .Some((best_t, best_p)) }
+}
+
+/// Closest point on the walkable surface to `at`.
+pub fn NavMesh.nearest(m: NavMesh, at: V3) -> Option<V3> {
+    match m.closest(at) { .Some((_, p)) => .Some(p), .None => .None }
+}
+
+/// Whether `a` and `b` lie on the same connected walkable region (O(1) query).
+pub fn NavMesh.joined(m: NavMesh, a: V3, b: V3) -> bool {
+    let .Some((ta, _)) = m.closest(a) else { return false }
+    let .Some((tb, _)) = m.closest(b) else { return false }
+    m.tris[ta.to_u64()].part == m.tris[tb.to_u64()].part
+}
+
+/// Shared portal edge `(left, right)` when crossing from `from_t` to `to_t`, viewed from `from_t` toward `to_t`.
+fn NavMesh.portal(m: NavMesh, from_t: u32, to_t: u32) -> (V3, V3) {
+    let tr = m.tris[from_t.to_u64()]
+    let vs = [m.verts[tr.a.to_u64()], m.verts[tr.b.to_u64()], m.verts[tr.c.to_u64()]]
+    for s in 0..3u64 {
+        if tr.adj[s] == to_t {
+            // Triangle is CCW viewed from +Y: walking outward across edge `(v[s], v[s+1])` puts `v[s]` on the right and `v[s+1]` on the left.
+            let right = vs[s]
+            let left = vs[(s + 1) % 3]
+            return (left, right)
+        }
+    }
+    (tr.mid, tr.mid)
+}
+
+/// Min-heap push for A* open list.
+fn heap_push(mut h: Vec<(f32, u32)>, f: f32, node: u32) {
+    let i = h.len()
+    h.push((f, node))
+    while i > 0 {
+        let p = (i - 1) / 2
+        if h[p].0 <= h[i].0 { break }
+        let tmp = h[p]; h[p] = h[i]; h[i] = tmp
+        i = p
+    }
+}
+/// Min-heap pop for A* open list.
+fn heap_pop(mut h: Vec<(f32, u32)>) -> u32 {
+    let top = h[0].1
+    let last = h.pop() ?? (0.0, 0)
+    if h.len() > 0 {
+        h[0] = last
+        let i: u64 = 0
+        let n = h.len()
+        while i * 2 + 1 < n {
+            let c = i * 2 + 1
+            if c + 1 < n && h[c + 1].0 < h[c].0 { c += 1 }
+            if h[i].0 <= h[c].0 { break }
+            let tmp = h[i]; h[i] = h[c]; h[c] = tmp
+            i = c
+        }
+    }
+    top
+}
+
+/// Find a smooth, shortest 3D walkable path from `start` to `goal` over the navmesh.
+/// Returns an empty list if no path exists.
+pub fn NavMesh.find(m: NavMesh, start: V3, goal: V3) -> Vec<V3> {
+    let .Some((t0, p0)) = m.closest(start) else { return [] }
+    let .Some((t1, p1)) = m.closest(goal) else { return [] }
+    if m.tris[t0.to_u64()].part != m.tris[t1.to_u64()].part { return [] }
+    if t0 == t1 { return [p0, p1] }
+    let nt = m.tris.len()
+    let g_cost = Vec.filled<f32>(nt, 1.0e30)
+    let came = Vec.filled<u32>(nt, NAV_NONE)
+    let closed = Vec.filled<bool>(nt, false)
+    let open: Vec<(f32, u32)> = []
+    g_cost[t0.to_u64()] = 0.0
+    heap_push(mut open, p0.far(p1), t0)
+    let reached = false
+    while open.len() > 0 {
+        let cur = heap_pop(mut open)
+        if cur == t1 { reached = true; break }
+        let ci = cur.to_u64()
+        if closed[ci] { continue }
+        closed[ci] = true
+        let tr = m.tris[ci]
+        let cur_g = g_cost[ci]
+        for s in 0..3u64 {
+            let nb = tr.adj[s]
+            if nb == NAV_NONE || closed[nb.to_u64()] { continue }
+            let step = tr.mid.far(m.tris[nb.to_u64()].mid)
+            let ng = cur_g + step
+            if ng < g_cost[nb.to_u64()] {
+                g_cost[nb.to_u64()] = ng
+                came[nb.to_u64()] = cur
+                heap_push(mut open, ng + m.tris[nb.to_u64()].mid.far(p1), nb)
+            }
+        }
+    }
+    if !reached { return [] }
+    // Reconstruct triangle corridor from t0 to t1.
+    let rev: Vec<u32> = []
+    let u = t1
+    while u != NAV_NONE {
+        rev.push(u)
+        if u == t0 { break }
+        u = came[u.to_u64()]
+    }
+    let corridor: Vec<u32> = Vec.with_capacity(rev.len())
+    let k = rev.len()
+    while k > 0 { k -= 1; corridor.push(rev[k]) }
+    // Build portals and run Simple Stupid Funnel Algorithm (SSFA) in XZ, retaining exact 3D vertex heights.
+    let lefts: Vec<V3> = [p0]
+    let rights: Vec<V3> = [p0]
+    for i in 0..corridor.len() - 1 {
+        let (l, r) = m.portal(corridor[i], corridor[i + 1])
+        lefts.push(l)
+        rights.push(r)
+    }
+    lefts.push(p1)
+    rights.push(p1)
+    let path: Vec<V3> = [p0]
+    let apex = p0
+    let f_left = p0
+    let f_right = p0
+    let (apex_i, left_i, right_i) = (0u64, 0u64, 0u64)
+    let i: u64 = 1
+    while i < lefts.len() {
+        let left = lefts[i]
+        let right = rights[i]
+        // Tighten right side.
+        if nav_cross_xz(apex, f_right, right) <= 0.0 {
+            if apex.far(f_right) < 1.0e-5 || nav_cross_xz(apex, f_left, right) > 0.0 {
+                f_right = right
+                right_i = i
+            } else {
+                // Right crossed over left: emit left corner and restart funnel from it.
+                if path[path.len() - 1].far(f_left) > 1.0e-4 { path.push(f_left) }
+                apex = f_left
+                apex_i = left_i
+                f_left = apex
+                f_right = apex
+                left_i = apex_i
+                right_i = apex_i
+                i = apex_i + 1
+                continue
+            }
+        }
+        // Tighten left side.
+        if nav_cross_xz(apex, f_left, left) >= 0.0 {
+            if apex.far(f_left) < 1.0e-5 || nav_cross_xz(apex, f_right, left) < 0.0 {
+                f_left = left
+                left_i = i
+            } else {
+                // Left crossed over right: emit right corner and restart funnel from it.
+                if path[path.len() - 1].far(f_right) > 1.0e-4 { path.push(f_right) }
+                apex = f_right
+                apex_i = right_i
+                f_left = apex
+                f_right = apex
+                left_i = apex_i
+                right_i = apex_i
+                i = apex_i + 1
+                continue
+            }
+        }
+        i += 1
+    }
+    if path[path.len() - 1].far(p1) > 1.0e-4 { path.push(p1) }
+    path
+}
+
+/// Walk the navmesh in XZ from `from` toward `to`. Returns `.None` if the straight path stays on walkable triangles,
+/// or `.Some(hit_point)` at the first navmesh boundary edge crossed.
+pub fn NavMesh.ray(m: NavMesh, from: V3, to: V3) -> Option<V3> {
+    let .Some((cur, start)) = m.closest(from) else { return .Some(from) }
+    let dx = to.x - start.x
+    let dz = to.z - start.z
+    if dx * dx + dz * dz < 1.0e-8 { return .None }
+    let t_cur = cur
+    let prev = NAV_NONE
+    for _ in 0..512u32 {
+        let tr = m.tris[t_cur.to_u64()]
+        let vs = [m.verts[tr.a.to_u64()], m.verts[tr.b.to_u64()], m.verts[tr.c.to_u64()]]
+        // Check if `to` lies inside `t_cur` in XZ (CCW: all cross products <= eps).
+        if nav_cross_xz(vs[0], vs[1], to) <= 1.0e-4 && nav_cross_xz(vs[1], vs[2], to) <= 1.0e-4 && nav_cross_xz(vs[2], vs[0], to) <= 1.0e-4 {
+            return .None
+        }
+        // Find which edge the ray exits through.
+        let exit_side = 3u64
+        let exit_u = 1.0e30f32
+        for s in 0..3u64 {
+            if tr.adj[s] == prev && prev != NAV_NONE { continue }
+            let a = vs[s]
+            let b = vs[(s + 1) % 3]
+            let ex = b.x - a.x
+            let ez = b.z - a.z
+            // Outward normal for CCW triangle (looking down +Y) is `(ez, -ex)`? Wait: cross(ab, p) > 0 is outside.
+            // Ray `(start + u * d)` intersects edge `(a + w * e)`:
+            let denom = dx * ez - dz * ex
+            if denom >= -1.0e-8 { continue } // Only consider edges we cross outward!
+            let qx = a.x - start.x
+            let qz = a.z - start.z
+            let u = (qx * ez - qz * ex) / denom
+            let w = (qx * dz - qz * dx) / denom
+            if u >= -1.0e-4 && u <= 1.0001 && w >= -1.0e-3 && w <= 1.001 && u < exit_u {
+                exit_u = u
+                exit_side = s
+            }
+        }
+        if exit_side == 3 { return .Some(start) }
+        let nb = tr.adj[exit_side]
+        if nb == NAV_NONE {
+            let hx = start.x + dx * std.f32.min(std.f32.max(exit_u, 0.0), 1.0)
+            let hz = start.z + dz * std.f32.min(std.f32.max(exit_u, 0.0), 1.0)
+            return .Some(v3(hx, tri_y_at(hx, hz, vs[0], vs[1], vs[2]), hz))
+        }
+        prev = t_cur
+        t_cur = nb
+    }
+    .Some(to)
+}
+
+/// Build a `Shape3` of all walkable navmesh triangles lifted by `lift` metres, for debug visualization.
+pub fn NavMesh.debug_shape(m: NavMesh, lift: f32) -> Shape3 {
+    let s = Shape3 {}
+    let col = pack(hex(0x40E090).with_alpha(0.5))
+    for v in m.verts { let _ = s.point(corner(v3(v.x, v.y + lift, v.z), UP, 0.0, 0.0, col)) }
+    for tr in m.tris { s.face(tr.a, tr.b, tr.c) }
+    s
+}
+
+test "navmesh builds from geometry, navigates around obstacles, climbs stairs, and raycasts" {
+    // 1. U-shaped corridor: two parallel 4x10 arms connected at z = -10, blocked in the middle.
+    let s = Shape3 {}
+    s.add(Shape3.plane(4.0, 10.0, 2), Place3 { at: v3(-4.0, 0.0, 0.0) })
+    s.add(Shape3.plane(4.0, 10.0, 2), Place3 { at: v3(4.0, 0.0, 0.0) })
+    s.add(Shape3.plane(12.0, 4.0, 2), Place3 { at: v3(0.0, 0.0, -7.0) })
+    // Add a steep vertical wall (must be excluded by max_slope).
+    s.add(Shape3.box(2.0, 4.0, 2.0), Place3 { at: v3(0.0, 2.0, 0.0) })
+    let nav = NavMesh.from_shape(s, NavBuild {})
+    assert nav.triangles() > 8
+    // Both arms are connected through the back bridge.
+    assert nav.joined(v3(-4.0, 0.0, 4.0), v3(4.0, 0.0, 4.0))
+    // Straight ray across the gap hits a boundary edge.
+    assert nav.ray(v3(-4.0, 0.0, 4.0), v3(4.0, 0.0, 4.0)) is .Some(_)
+    // Straight ray along the left arm stays walkable.
+    assert nav.ray(v3(-4.0, 0.0, 4.0), v3(-4.0, 0.0, -4.0)) is .None
+    // Funnel path goes around the U-turn with smooth corner waypoints (much fewer than raw triangles).
+    let path = nav.find(v3(-4.0, 0.0, 4.0), v3(4.0, 0.0, 4.0))
+    assert path.len() >= 4 && path.len() <= 8
+    assert path[0].far(v3(-4.0, 0.0, 4.0)) < 0.05 && path[path.len() - 1].far(v3(4.0, 0.0, 4.0)) < 0.05
+    // 2. Stairs: two platforms separated vertically by 0.4 m (within step_height 0.5 m) connect automatically.
+    let st = Shape3 {}
+    st.add(Shape3.plane(4.0, 4.0, 1), Place3 { at: v3(0.0, 0.0, 0.0) })
+    st.add(Shape3.plane(4.0, 4.0, 1), Place3 { at: v3(4.0, 0.4, 0.0) })
+    // Disconnected high platform 3 m above.
+    st.add(Shape3.plane(4.0, 4.0, 1), Place3 { at: v3(20.0, 3.0, 0.0) })
+    let nav2 = NavMesh.from_shape(st, NavBuild { step_height: 0.5 })
+    assert nav2.joined(v3(0.0, 0.0, 0.0), v3(4.0, 0.4, 0.0))
+    assert !nav2.joined(v3(0.0, 0.0, 0.0), v3(20.0, 3.0, 0.0))
+    let sp = nav2.find(v3(-1.0, 0.0, 0.0), v3(5.0, 0.4, 0.0))
+    assert sp.len() >= 2 && std.f32.abs(sp[sp.len() - 1].y - 0.4) < 0.05
+    // 3. Heights terrain navmesh.
+    let h = Heights.new(17, 17, 1.0)
+    h.fill { x, z => x * 0.2 }
+    let hnav = NavMesh.from_heights(h, NavBuild {})
+    assert hnav.triangles() == 16 * 16 * 2
+    assert hnav.joined(v3(-5.0, 0.0, -5.0), v3(5.0, 0.0, 5.0))
+    assert hnav.debug_shape(0.05).order.len() == hnav.triangles() * 3
+}

@@ -91,6 +91,20 @@ if flow.next(3, 20, 5) is .Some((x, y, z)) { score += 1 }
 
 It has `begin` and `work` too.
 
+## In any 3D level (`NavMesh`)
+
+For hills, ramps, stairs, bridges, or Blender levels (not only block grids), build a `NavMesh` from any `Shape3` or `Heights`:
+
+```blood
+let level = b2d.Shape3.plane(40.0, 40.0, 4)
+let nav = b2d.NavMesh.from_shape(level, b2d.NavBuild { max_slope: 0.78, step_height: 0.5 })
+for p in nav.find(b2d.v3(-10.0, 0.0, -10.0), b2d.v3(10.0, 0.0, 10.0)) { score += 1 }
+```
+
+- `NavMesh.from_heights(hills, b2d.NavBuild {})` builds directly from terrain heights.
+- `find` runs A* over walkable triangles and string-pulls smooth 3D waypoints with the funnel algorithm.
+- `joined`, `nearest`, `ray` and `debug_shape` check reachability, snap points, raycast navmesh edges, and visualize the walkable surface.
+
 ## What it costs
 
 A flat grid of 512 by 512 cells, where a third of the cells are walls:

@@ -102,6 +102,8 @@ struct GltfFile {
     accessors: Option<Vec<GltfAccessor>>
     bufferViews: Option<Vec<GltfView>>
     buffers: Option<Vec<GltfBuffer>>
+    cameras: Option<Vec<GltfCamera>>
+    extensions: Option<GltfFileMore>
     extensionsRequired: Option<Vec<str>>
 }
 fn GltfFile.of(n: Said) -> GltfFile fails { Flaw } {
@@ -119,15 +121,33 @@ fn GltfFile.of(n: Said) -> GltfFile fails { Flaw } {
         accessors: n.many("accessors", GltfAccessor.of)?
         bufferViews: n.many("bufferViews", GltfView.of)?
         buffers: n.many("buffers", GltfBuffer.of)?
+        cameras: n.many("cameras", GltfCamera.of)?
+        extensions: n.one("extensions", GltfFileMore.of)?
         extensionsRequired: n.all_words("extensionsRequired")?
     }
 }
+struct GltfFileMore { KHR_lights_punctual: Option<GltfLightList> }
+fn GltfFileMore.of(n: Said) -> GltfFileMore fails { Flaw } { GltfFileMore { KHR_lights_punctual: n.one("KHR_lights_punctual", GltfLightList.of)? } }
+struct GltfLightList { lights: Option<Vec<GltfLight>> }
+fn GltfLightList.of(n: Said) -> GltfLightList fails { Flaw } { GltfLightList { lights: n.many("lights", GltfLight.of)? } }
+struct GltfLight { name: Option<str>, kind: str, color: Option<Few>, intensity: Option<f32>, range: Option<f32>, spot: Option<GltfSpot> }
+fn GltfLight.of(n: Said) -> GltfLight fails { Flaw } { GltfLight { name: n.words("name")?, kind: n.must_words("type")?, color: n.few("color")?, intensity: n.real("intensity")?, range: n.real("range")?, spot: n.one("spot", GltfSpot.of)? } }
+struct GltfSpot { outerConeAngle: Option<f32> }
+fn GltfSpot.of(n: Said) -> GltfSpot fails { Flaw } { GltfSpot { outerConeAngle: n.real("outerConeAngle")? } }
+struct GltfCamera { name: Option<str>, kind: str, perspective: Option<GltfPersp>, orthographic: Option<GltfOrtho> }
+fn GltfCamera.of(n: Said) -> GltfCamera fails { Flaw } { GltfCamera { name: n.words("name")?, kind: n.must_words("type")?, perspective: n.one("perspective", GltfPersp.of)?, orthographic: n.one("orthographic", GltfOrtho.of)? } }
+struct GltfPersp { yfov: f32, znear: f32, zfar: Option<f32> }
+fn GltfPersp.of(n: Said) -> GltfPersp fails { Flaw } { GltfPersp { yfov: must("yfov", n.real("yfov")?)?, znear: must("znear", n.real("znear")?)?, zfar: n.real("zfar")? } }
+struct GltfOrtho { ymag: f32, znear: f32, zfar: f32 }
+fn GltfOrtho.of(n: Said) -> GltfOrtho fails { Flaw } { GltfOrtho { ymag: must("ymag", n.real("ymag")?)?, znear: must("znear", n.real("znear")?)?, zfar: must("zfar", n.real("zfar")?)? } }
 struct GltfScene { name: Option<str>, nodes: Option<Vec<u64>> }
 fn GltfScene.of(n: Said) -> GltfScene fails { Flaw } { GltfScene { name: n.words("name")?, nodes: n.wholes("nodes")? } }
-struct GltfNode { name: Option<str>, children: Option<Vec<u64>>, mesh: Option<u64>, skin: Option<u64>, matrix: Option<Few>, translation: Option<Few>, rotation: Option<Few>, scale: Option<Few>, weights: Option<Vec<f32>>, extensions: Option<GltfNodeMore> }
-fn GltfNode.of(n: Said) -> GltfNode fails { Flaw } { GltfNode { name: n.words("name")?, children: n.wholes("children")?, mesh: n.whole("mesh")?, skin: n.whole("skin")?, matrix: n.few("matrix")?, translation: n.few("translation")?, rotation: n.few("rotation")?, scale: n.few("scale")?, weights: n.reals("weights")?, extensions: n.one("extensions", GltfNodeMore.of)? } }
-struct GltfNodeMore { EXT_mesh_gpu_instancing: Option<GltfMany>, KHR_node_visibility: Option<GltfShown> }
-fn GltfNodeMore.of(n: Said) -> GltfNodeMore fails { Flaw } { GltfNodeMore { EXT_mesh_gpu_instancing: n.one("EXT_mesh_gpu_instancing", GltfMany.of)?, KHR_node_visibility: n.one("KHR_node_visibility", GltfShown.of)? } }
+struct GltfNode { name: Option<str>, children: Option<Vec<u64>>, mesh: Option<u64>, skin: Option<u64>, camera: Option<u64>, matrix: Option<Few>, translation: Option<Few>, rotation: Option<Few>, scale: Option<Few>, weights: Option<Vec<f32>>, extensions: Option<GltfNodeMore> }
+fn GltfNode.of(n: Said) -> GltfNode fails { Flaw } { GltfNode { name: n.words("name")?, children: n.wholes("children")?, mesh: n.whole("mesh")?, skin: n.whole("skin")?, camera: n.whole("camera")?, matrix: n.few("matrix")?, translation: n.few("translation")?, rotation: n.few("rotation")?, scale: n.few("scale")?, weights: n.reals("weights")?, extensions: n.one("extensions", GltfNodeMore.of)? } }
+struct GltfNodeMore { EXT_mesh_gpu_instancing: Option<GltfMany>, KHR_node_visibility: Option<GltfShown>, KHR_lights_punctual: Option<GltfNodeLight> }
+fn GltfNodeMore.of(n: Said) -> GltfNodeMore fails { Flaw } { GltfNodeMore { EXT_mesh_gpu_instancing: n.one("EXT_mesh_gpu_instancing", GltfMany.of)?, KHR_node_visibility: n.one("KHR_node_visibility", GltfShown.of)?, KHR_lights_punctual: n.one("KHR_lights_punctual", GltfNodeLight.of)? } }
+struct GltfNodeLight { light: u64 }
+fn GltfNodeLight.of(n: Said) -> GltfNodeLight fails { Flaw } { GltfNodeLight { light: n.must_whole("light")? } }
 struct GltfMany { attributes: GltfPlaces }
 fn GltfMany.of(n: Said) -> GltfMany fails { Flaw } { GltfMany { attributes: must("attributes", n.one("attributes", GltfPlaces.of)?)? } }
 struct GltfPlaces { TRANSLATION: Option<u64>, ROTATION: Option<u64>, SCALE: Option<u64> }

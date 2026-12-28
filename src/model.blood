@@ -1,6 +1,68 @@
 /// Models from files: figures with bones that move, and things with parts.
 namespace b2d
 
+/// A light imported from a glTF file (`KHR_lights_punctual`), in the model's local space.
+pub struct ModelLight {
+    name: str
+    /// `0` = directional (sun), `1` = point lamp, `2` = spot lamp.
+    kind: u32
+    at: V3
+    /// Direction the light shines (unit vector).
+    way: V3
+    color: Color
+    /// Intensity from the file.
+    power: f32
+    /// Reach in metres.
+    reach: f32
+    /// Outer cone angle in radians for spot lights.
+    wide: f32
+}
+/// Convert an imported glTF point or spot light into a `Lamp`, transformed by the model's placement `p`.
+pub fn ModelLight.as_lamp(l: ModelLight, p: Place3) -> Lamp {
+    let m = p.matrix()
+    let at = m.point(l.at)
+    let way = m.arrow(l.way).unit()
+    let bright = std.f32.min(std.f32.max(l.power, 0.0), 8.0)
+    Lamp {
+        at
+        color: Color { r: l.color.r, g: l.color.g, b: l.color.b, a: bright }
+        reach: l.reach * p.size
+        way: if l.kind == 2 { .Some(way) } else { .None }
+        wide: l.wide
+    }
+}
+/// Convert an imported glTF directional light into a `Sun`, transformed by the model's placement `p`.
+pub fn ModelLight.as_sun(l: ModelLight, p: Place3) -> Sun {
+    // `Sun.way` points toward the sun (opposite of the direction the light travels).
+    let way = p.matrix().arrow(l.way.mul(-1.0)).unit()
+    let k = std.f32.min(std.f32.max(l.power, 0.0), 4.0)
+    Sun { way, color: Color { r: l.color.r * k, g: l.color.g * k, b: l.color.b * k, a: 1.0 } }
+}
+
+/// A camera imported from a glTF file, in the model's local space.
+pub struct ModelCamera {
+    name: str
+    at: V3
+    /// Look direction (unit vector).
+    way: V3
+    /// Up direction (unit vector).
+    up: V3
+    /// Vertical field of view in radians (for perspective cameras).
+    fov: f32
+    /// Orthographic view height in world units (`0.0` for perspective).
+    ortho: f32
+    near: f32
+    far: f32
+}
+/// Convert an imported glTF camera into a `Camera3`, transformed by the model's placement `p`.
+pub fn ModelCamera.as_camera(c: ModelCamera, p: Place3) -> Camera3 {
+    let m = p.matrix()
+    let eye = m.point(c.at)
+    let way = m.arrow(c.way).unit()
+    let up = m.arrow(c.up).unit()
+    Camera3 { eye, target: eye.add(way), up, fov: c.fov, ortho: c.ortho * p.size, near: c.near, far: c.far }
+}
+
 /// A model on the graphics card. `g.model` draws it at rest, and `g.figure` draws it in a stance.
 pub struct Model {
     priv joints: Vec<Joint3>
@@ -17,6 +79,8 @@ pub struct Model {
     priv much: Vec<f32>
     priv faces: Vec<Face3>
     priv images: Vec<Image>
+    priv lights: Vec<ModelLight>
+    priv cameras: Vec<ModelCamera>
     /// The matrices of all parts at rest.
     priv rest: Vec<Mat4>
     /// No corner is farther than this from the bone that pulls most at it.
@@ -98,7 +162,10 @@ fn Game.finish_model(mut g: Game, move d: Draft, look: Look) -> Model needs { Ho
         if look.fine {
             // A real surface, unless the game asks for one of its own.
             if look.rough == 1.0 && look.metal == 0.0 { l.rough = s.rough; l.metal = s.metal }
-            if look.surface.is_none() { l.surface = picked(images, s.rough_image) }
+            if look.surface.is_none() {
+                l.surface = picked(images, s.rough_image)
+                if s.shade_image != NO_PART { l.ao = true }
+            }
             if look.bumps.is_none() { l.bumps = picked(images, s.dents_image) }
             if look.shine.is_none() { l.shine = picked(images, s.glow_image) }
         }
@@ -116,8 +183,8 @@ fn Game.finish_model(mut g: Game, move d: Draft, look: Look) -> Model needs { Ho
         }
         parts.push(part)
     }
-    let Draft { joints, names, bones, skins, motions, times, values, keys, much, .. } = move d
-    Model { joints, names, bones, skins, parts: move parts, whole: move whole, motions, times, values, keys, much, faces: move faces, images: move images, rest: move rest, thick, box, count: count.to_u32() }
+    let Draft { joints, names, bones, skins, motions, times, values, keys, much, lights, cameras, .. } = move d
+    Model { joints, names, bones, skins, parts: move parts, whole: move whole, motions, times, values, keys, much, faces: move faces, images: move images, lights, cameras, rest: move rest, thick, box, count: count.to_u32() }
 }
 fn picked(images: Vec<Image>, i: u32) -> Option<Image> { if i == NO_PART { .None } else { .Some(images[i.to_u64()]) } }
 /// How far each shape key is in the file.
@@ -129,19 +196,52 @@ fn Draft.first_keys(d: Draft) -> Vec<f32> {
 /// The pixels of a picture. Ask for all pictures from the first to the last: an image that no later one needs moves out of the draft, so that a large one is there only once.
 fn Draft.pixels(mut d: Draft, i: u64) -> Pixels {
     let p = d.pictures[i]
-    let last = p.shine != p.raw
-    for k in i + 1..d.pictures.len() { if d.pictures[k].raw == p.raw || d.pictures[k].shine == p.raw { last = false } }
+    let last = p.shine != p.raw && p.ao_raw != p.raw
+    for k in i + 1..d.pictures.len() { if d.pictures[k].raw == p.raw || d.pictures[k].shine == p.raw || d.pictures[k].ao_raw == p.raw { last = false } }
     let to = Pixels { w: 1, h: 1, bytes: [] }
     if p.raw != NO_PART {
         let from = p.raw.to_u64()
         to.w = d.raws[from].p.w
         to.h = d.raws[from].p.h
         to.bytes = if last { std.mem.take(mut d.raws[from].p.bytes) } else { d.raws[from].p.bytes.clone() }
-    } else {
+    } else if p.shine != NO_PART {
         // Only light on one colour.
         to.w = d.raws[p.shine.to_u64()].p.w
         to.h = d.raws[p.shine.to_u64()].p.h
         for _ in 0..to.w.to_u64() * to.h.to_u64() { to.bytes.push_u32_le(p.flat) }
+    } else if p.ao_raw != NO_PART {
+        // Standalone occlusion image: start from white (R=1, G=1, B=1) and pack AO into R.
+        to.w = d.raws[p.ao_raw.to_u64()].p.w
+        to.h = d.raws[p.ao_raw.to_u64()].p.h
+        to.bytes = Vec.filled<u8>(to.w.to_u64() * to.h.to_u64() * 4, 255)
+    }
+    if p.ao_raw != NO_PART {
+        let s = d.raws[p.ao_raw.to_u64()].p
+        let str_ao = p.ao_much
+        if s.w == to.w && s.h == to.h {
+            if p.ao_raw == p.raw {
+                // Already ORM-packed in the same image: only apply strength if < 1.
+                if str_ao < 0.999 {
+                    for q in 0..to.bytes.len() / 4 {
+                        let v = 255.0 * (1.0 - str_ao) + to.bytes[q * 4].to_f32() * str_ao
+                        to.bytes[q * 4] = (v + 0.5).to_u8()
+                    }
+                }
+            } else {
+                for q in 0..to.bytes.len() / 4 {
+                    let v = 255.0 * (1.0 - str_ao) + s.bytes[q * 4].to_f32() * str_ao
+                    to.bytes[q * 4] = (v + 0.5).to_u8()
+                }
+            }
+        } else if s.w > 0 && s.h > 0 {
+            let at: u64 = 0
+            for y in 0..to.h { for x in 0..to.w {
+                let from = ((y.to_u64() * s.h.to_u64() / to.h.to_u64()) * s.w.to_u64() + x.to_u64() * s.w.to_u64() / to.w.to_u64()) * 4
+                let v = 255.0 * (1.0 - str_ao) + s.bytes[from].to_f32() * str_ao
+                to.bytes[at] = (v + 0.5).to_u8()
+                at += 4
+            } }
+        }
     }
     if p.shine != NO_PART {
         let s = d.raws[p.shine.to_u64()].p
@@ -213,6 +313,10 @@ pub fn Game.free_model(mut g: Game, move m: Model) needs { Host } {
 pub fn Model.bounds(m: Model) -> Box3 { m.box }
 /// How many triangles a model has.
 pub fn Model.triangles(m: Model) -> u32 { m.count }
+/// Embedded lights (`KHR_lights_punctual`) imported from the glTF file.
+pub fn Model.lights(m: Model) -> Vec<ModelLight> { m.lights.clone() }
+/// Embedded cameras imported from the glTF file.
+pub fn Model.cameras(m: Model) -> Vec<ModelCamera> { m.cameras.clone() }
 /// The clip with this name, as Blender shows it.
 pub fn Model.clip(m: Model, name: str) -> Option<Clip> {
     for i in 0..m.motions.len() { if m.motions[i].name.eq(name) { return .Some(Clip { at: i.to_u32(), length: m.motions[i].length }) } }
@@ -614,7 +718,7 @@ test "a figure moves" {
     // The corners at the bottom are at most 1 from the root, and those at the top are 1.414 from the tip.
     assert close(thick, std.f32.sqrt(2.0))
     let Draft { joints, names, bones, skins, motions, times, values, keys, much, .. } = move d
-    let m = Model { joints, names, bones, skins, parts: [], whole: [], motions, times, values, keys, much, faces: [], images: [], rest, thick, box: Box3 {}, count: 0 }
+    let m = Model { joints, names, bones, skins, parts: [], whole: [], motions, times, values, keys, much, faces: [], images: [], lights: [], cameras: [], rest, thick, box: Box3 {}, count: 0 }
     let .Some(wave) = m.clip("wave") else {
         assert false
         return
@@ -664,7 +768,7 @@ test "a hand reaches a point" {
         let n = joints.len().to_u32()
         joints.push(Joint3 { up: if n == 0 { NO_PART } else { n - 1 }, all: 4 - n, rest: Limb { at: v3(0.0, y, 0.0), turn: Turn.angles(0.3, 0.2, 0.1), size: v3(1.0, 1.0, 1.0) } })
     }
-    let m = Model { joints: move joints, names: ["body", "arm", "low", "hand"], bones: [], skins: [], parts: [], whole: [], motions: [], times: [], values: [], keys: [], much: [], faces: [], images: [], rest: [], thick: 0.0, box: Box3 {}, count: 0 }
+    let m = Model { joints: move joints, names: ["body", "arm", "low", "hand"], bones: [], skins: [], parts: [], whole: [], motions: [], times: [], values: [], keys: [], much: [], faces: [], images: [], lights: [], cameras: [], rest: [], thick: 0.0, box: Box3 {}, count: 0 }
     let s = m.stance()
     let shoulder = s.bone_at(m, 1)
     for way in [v3(1.0, 0.0, 0.0), v3(0.3, -1.0, 0.4), v3(0.0, 0.5, -0.7), v3(-0.4, 0.2, 0.1)] {

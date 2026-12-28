@@ -4,7 +4,7 @@ import os, re
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('batch', 'Drawing: many things and layers'), ('text', 'Text'), ('target', 'Canvases, clipping and shaders'),
          ('input', 'Input'), ('touch', 'Touch screens'), ('action', 'Own keys'), ('widgets', 'Menus'), ('menu', 'Menus: look and place'),
-         ('sprite', 'Animation and movement'), ('map', 'Maps of tiles'), ('path', 'Find ways'), ('night', 'Light and dark'),
+         ('sprite', 'Animation and movement'), ('map', 'Maps of tiles'), ('path', 'Find ways'), ('navmesh', '3D: navigation meshes'), ('night', 'Light and dark'),
          ('sound', 'Sound'), ('ear', 'Sound in 3D'), ('physics', 'Physics'), ('particles', 'Particles'),
          ('space', '3D: points, turns and places'), ('scene', '3D: scenes, light and meshes'), ('light', '3D: lamps'), ('effects', '3D: effects'), ('water', '3D: water'),
          ('shape3', '3D: shapes'), ('coat', '3D: textures'), ('ground', '3D: ground'), ('many', '3D: many things'), ('grains', '3D: particles'),

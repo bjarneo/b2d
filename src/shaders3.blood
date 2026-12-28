@@ -53,15 +53,17 @@ const WITH_MORE_MAPS: u64 = 67108864
 const WITH_SKYBOX: u64 = 134217728
 /// A screen-space projected 3D box decal.
 const WITH_DECAL: u64 = 268435456
+/// Ambient occlusion stored in the red channel of `b2d_surface`.
+const WITH_AO: u64 = 536870912
 /// The shader of the game is in the bits from here on.
 const OWN_AT: u64 = 32
 
 /// The names of these bits in the text of the shaders.
-const NAMES3: [(u64, str); 27] = [
+const NAMES3: [(u64, str); 28] = [
     (1, "BONES"), (2, "IMAGE"), (4, "HOLES"), (8, "ADD"), (16, "CLEAR"), (32, "FINE"), (64, "GLITTER"), (128, "BACK"), (512, "FLAKES"), (65536, "SKY")
     (1024, "FOG"), (2048, "MIST"), (4096, "LAMPS"), (8192, "MAP"), (16384, "SOFT_MAP"), (32768, "ONLY_DEPTH"), (262144, "SPOTS")
     (524288, "REAL"), (1048576, "BUMPS"), (2097152, "SURFACE"), (4194304, "SHINE"), (8388608, "SOFT"), (16777216, "WATER"), (33554432, "CELLS"), (67108864, "MORE_MAPS")
-    (134217728, "SKYBOX"), (268435456, "DECAL")
+    (134217728, "SKYBOX"), (268435456, "DECAL"), (536870912, "AO")
 ]
 
 /// The numbers of a scene. They are the same for everything in it, so nothing has to change between two draws.
@@ -542,12 +544,16 @@ void main() {
     n = b2d_bump(n);
 #endif
     float rough = 1.0;
+    float ao = 1.0;
     vec3 base = vec3(0.0);
 #ifdef REAL
     float metal = look_of.w;
     rough = 1.0 - look_of.z;
 #ifdef SURFACE
     vec3 made_of = texture(b2d_surface, uv).rgb;
+#ifdef AO
+    ao = made_of.r;
+#endif
     rough *= made_of.g;
     metal *= made_of.b;
 #endif
@@ -556,6 +562,9 @@ void main() {
     c.rgb *= 1.0 - metal;
 #endif
     b2d_light(at, n, look_of, shade, sun);
+#ifdef AO
+    shade *= ao;
+#endif
 #ifdef CELLS
     b2d_near_lamps(far, n, to_eye, rough, base, shade, more);
 #endif

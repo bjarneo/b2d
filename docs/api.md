@@ -1482,6 +1482,50 @@ fn BlockFlow.next(f: BlockFlow, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32
 fn BlockFlow.far(f: BlockFlow, x: i32, y: i32, z: i32) -> f32
 ```
 
+## 3D: navigation meshes
+
+```text
+/// Settings for building a `NavMesh` from geometry. Leave out what is fine as it is.
+struct NavBuild {
+    /// Maximum walkable slope angle in radians from horizontal (default ~45 degrees).
+    max_slope: f32 = 0.7853982
+    /// Maximum vertical step height across aligned boundary edges (for stairs and curbs).
+    step_height: f32 = 0.5
+    /// Distance within which nearby triangle corners are welded into one vertex.
+    weld: f32 = 0.02
+}
+
+/// A 3D navigation mesh over walkable triangles with O(1) spatial lookup, O(1) reachability,
+/// A* path search, funnel string pulling, and navmesh raycasting.
+struct NavMesh { .. }
+
+/// Build a `NavMesh` from any 3D triangle mesh (`Shape3`), such as a level loaded with `load_shape`.
+fn NavMesh.from_shape(s: Shape3, how: NavBuild) -> NavMesh
+
+/// Build a `NavMesh` directly from a `Heights` terrain grid, respecting `NO_GROUND` holes and `max_slope`.
+fn NavMesh.from_heights(h: Heights, how: NavBuild) -> NavMesh
+
+/// How many walkable triangles the navmesh has.
+fn NavMesh.triangles(m: NavMesh) -> u64
+
+/// Closest point on the walkable surface to `at`.
+fn NavMesh.nearest(m: NavMesh, at: V3) -> Option<V3>
+
+/// Whether `a` and `b` lie on the same connected walkable region (O(1) query).
+fn NavMesh.joined(m: NavMesh, a: V3, b: V3) -> bool
+
+/// Find a smooth, shortest 3D walkable path from `start` to `goal` over the navmesh.
+/// Returns an empty list if no path exists.
+fn NavMesh.find(m: NavMesh, start: V3, goal: V3) -> Vec<V3>
+
+/// Walk the navmesh in XZ from `from` toward `to`. Returns `.None` if the straight path stays on walkable triangles,
+/// or `.Some(hit_point)` at the first navmesh boundary edge crossed.
+fn NavMesh.ray(m: NavMesh, from: V3, to: V3) -> Option<V3>
+
+/// Build a `Shape3` of all walkable navmesh triangles lifted by `lift` metres, for debug visualization.
+fn NavMesh.debug_shape(m: NavMesh, lift: f32) -> Shape3
+```
+
 ## Light and dark
 
 ```text
@@ -2230,7 +2274,10 @@ struct Look {
     /// An image with small bumps, as Blender and other programs make them: a normal map. Like the next two, it lies on the mesh as `image` does.
     bumps: Option<Image> = .None
     /// An image that says how rough (green) and how much metal (blue) each part is, times `rough` and `metal`.
+    /// When `ao` is true, its red channel is ambient occlusion (glTF ORM packing).
     surface: Option<Image> = .None
+    /// Use the red channel of `surface` as ambient occlusion (darkening ambient shade in crevices).
+    ao: bool = false
     /// An image of what shines by itself: windows at night, lava.
     shine: Option<Image> = .None
     /// A thing with the cover `Clear` or `Add` fades when it is so near in front of another one: smoke has no hard edge at the ground then.
@@ -2711,6 +2758,48 @@ fn Shape3.work(s: Shape3) -> f32
 ## 3D: models and figures
 
 ```text
+/// A light imported from a glTF file (`KHR_lights_punctual`), in the model's local space.
+struct ModelLight {
+    name: str
+    /// `0` = directional (sun), `1` = point lamp, `2` = spot lamp.
+    kind: u32
+    at: V3
+    /// Direction the light shines (unit vector).
+    way: V3
+    color: Color
+    /// Intensity from the file.
+    power: f32
+    /// Reach in metres.
+    reach: f32
+    /// Outer cone angle in radians for spot lights.
+    wide: f32
+}
+
+/// Convert an imported glTF point or spot light into a `Lamp`, transformed by the model's placement `p`.
+fn ModelLight.as_lamp(l: ModelLight, p: Place3) -> Lamp
+
+/// Convert an imported glTF directional light into a `Sun`, transformed by the model's placement `p`.
+fn ModelLight.as_sun(l: ModelLight, p: Place3) -> Sun
+
+/// A camera imported from a glTF file, in the model's local space.
+struct ModelCamera {
+    name: str
+    at: V3
+    /// Look direction (unit vector).
+    way: V3
+    /// Up direction (unit vector).
+    up: V3
+    /// Vertical field of view in radians (for perspective cameras).
+    fov: f32
+    /// Orthographic view height in world units (`0.0` for perspective).
+    ortho: f32
+    near: f32
+    far: f32
+}
+
+/// Convert an imported glTF camera into a `Camera3`, transformed by the model's placement `p`.
+fn ModelCamera.as_camera(c: ModelCamera, p: Place3) -> Camera3
+
 /// A model on the graphics card. `g.model` draws it at rest, and `g.figure` draws it in a stance.
 struct Model { .. }
 
@@ -2744,6 +2833,12 @@ fn Model.bounds(m: Model) -> Box3
 
 /// How many triangles a model has.
 fn Model.triangles(m: Model) -> u32
+
+/// Embedded lights (`KHR_lights_punctual`) imported from the glTF file.
+fn Model.lights(m: Model) -> Vec<ModelLight>
+
+/// Embedded cameras imported from the glTF file.
+fn Model.cameras(m: Model) -> Vec<ModelCamera>
 
 /// The clip with this name, as Blender shows it.
 fn Model.clip(m: Model, name: str) -> Option<Clip>
