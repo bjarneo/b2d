@@ -447,6 +447,131 @@ void b2d_song_to(unsigned long at, long to) {
 	}
 }
 
+/* Real-time post-mix DSP: master low-pass filter + Schroeder/Freeverb room reverb. */
+static SDL_SpinLock dsp_lock;
+static struct {
+	float lp_hz;        /* <= 0 or >= 20000 disables low-pass */
+	float lp_l[2], lp_r[2];
+	int rev_on;
+	float rev_long, rev_echo, rev_soft;
+	int rev_rate;
+	float *comb_l[8], *comb_r[8], *ap_l[3], *ap_r[3];
+	int comb_n[8], comb_at[8], ap_n[3], ap_at[3];
+	float comb_lo_l[8], comb_lo_r[8];
+} dsp;
+
+static void dsp_init_reverb(int rate) {
+	static const float RINGS[8] = { 0.0253f, 0.0269f, 0.0289f, 0.0307f, 0.0322f, 0.0338f, 0.0353f, 0.0366f };
+	static const float ALLS[3] = { 0.0051f, 0.0077f, 0.0113f };
+	if (rate < 8000) rate = 48000;
+	if (dsp.rev_rate == rate && dsp.comb_l[0]) return;
+	for (int i = 0; i < 8; i++) {
+		SDL_free(dsp.comb_l[i]); SDL_free(dsp.comb_r[i]);
+		int n = (int)((float)rate * RINGS[i]) + 16;
+		dsp.comb_n[i] = n;
+		dsp.comb_at[i] = 0;
+		dsp.comb_lo_l[i] = dsp.comb_lo_r[i] = 0.0f;
+		dsp.comb_l[i] = SDL_calloc((size_t)n, sizeof(float));
+		dsp.comb_r[i] = SDL_calloc((size_t)n, sizeof(float));
+	}
+	for (int i = 0; i < 3; i++) {
+		SDL_free(dsp.ap_l[i]); SDL_free(dsp.ap_r[i]);
+		int n = (int)((float)rate * ALLS[i]) + 8;
+		dsp.ap_n[i] = n;
+		dsp.ap_at[i] = 0;
+		dsp.ap_l[i] = SDL_calloc((size_t)n, sizeof(float));
+		dsp.ap_r[i] = SDL_calloc((size_t)n, sizeof(float));
+	}
+	dsp.rev_rate = rate;
+}
+
+static void SDLCALL b2d_postmix(void *user, const SDL_AudioSpec *spec, float *buf, int buflen) {
+	int frames, ch;
+	float lp_hz, rev_long, rev_echo, rev_soft;
+	int rev_on;
+	(void)user;
+	if (!spec || spec->channels < 1 || buflen <= 0) return;
+	ch = spec->channels;
+	frames = buflen / (int)(sizeof(float) * (size_t)ch);
+	SDL_LockSpinlock(&dsp_lock);
+	lp_hz = dsp.lp_hz;
+	rev_on = dsp.rev_on;
+	rev_long = dsp.rev_long;
+	rev_echo = dsp.rev_echo;
+	rev_soft = dsp.rev_soft;
+	SDL_UnlockSpinlock(&dsp_lock);
+	if (!rev_on && (lp_hz <= 0.0f || lp_hz >= 20000.0f)) return;
+	if (rev_on && ch >= 2) {
+		dsp_init_reverb(spec->freq);
+		if (dsp.comb_l[0]) {
+			float soft = rev_soft < 0.0f ? 0.0f : rev_soft > 1.0f ? 1.0f : rev_soft;
+			soft *= 0.7f;
+			float inv_soft = 1.0f - soft;
+			float decay = rev_long < 0.05f ? 0.05f : rev_long > 10.0f ? 10.0f : rev_long;
+			float keep[8];
+			for (int k = 0; k < 8; k++) keep[k] = SDL_powf(0.001f, (float)dsp.comb_n[k] / ((float)spec->freq * decay));
+			for (int f = 0; f < frames; f++) {
+				float xl = buf[f * ch], xr = buf[f * ch + 1];
+				float wl = 0.0f, wr = 0.0f;
+				for (int k = 0; k < 8; k++) {
+					int at = dsp.comb_at[k], n = dsp.comb_n[k];
+					int at_r = (at + 11) % n;
+					float vl = dsp.comb_l[k][at], vr = dsp.comb_r[k][at_r];
+					dsp.comb_lo_l[k] = vl * inv_soft + dsp.comb_lo_l[k] * soft;
+					dsp.comb_lo_r[k] = vr * inv_soft + dsp.comb_lo_r[k] * soft;
+					dsp.comb_l[k][at] = xl + dsp.comb_lo_l[k] * keep[k];
+					dsp.comb_r[k][at_r] = xr + dsp.comb_lo_r[k] * keep[k];
+					wl += vl; wr += vr;
+					if (++at >= n) at = 0;
+					dsp.comb_at[k] = at;
+				}
+				wl *= 0.065f; wr *= 0.065f;
+				for (int k = 0; k < 3; k++) {
+					int at = dsp.ap_at[k], n = dsp.ap_n[k];
+					float vl = dsp.ap_l[k][at], vr = dsp.ap_r[k][at];
+					dsp.ap_l[k][at] = wl + vl * 0.5f;
+					dsp.ap_r[k][at] = wr + vr * 0.5f;
+					wl = vl - wl * 0.5f;
+					wr = vr - wr * 0.5f;
+					if (++at >= n) at = 0;
+					dsp.ap_at[k] = at;
+				}
+				buf[f * ch] = xl + wl * rev_echo;
+				buf[f * ch + 1] = xr + wr * rev_echo;
+			}
+		}
+	}
+	if (lp_hz > 0.0f && lp_hz < 20000.0f) {
+		float rc = 1.0f / (6.2831853f * lp_hz);
+		float dt = 1.0f / (float)(spec->freq > 0 ? spec->freq : 48000);
+		float a = dt / (rc + dt);
+		for (int f = 0; f < frames; f++) {
+			dsp.lp_l[0] += (buf[f * ch] - dsp.lp_l[0]) * a;
+			dsp.lp_l[1] += (dsp.lp_l[0] - dsp.lp_l[1]) * a;
+			buf[f * ch] = dsp.lp_l[1];
+			if (ch >= 2) {
+				dsp.lp_r[0] += (buf[f * ch + 1] - dsp.lp_r[0]) * a;
+				dsp.lp_r[1] += (dsp.lp_r[0] - dsp.lp_r[1]) * a;
+				buf[f * ch + 1] = dsp.lp_r[1];
+			}
+		}
+	}
+}
+
+void b2d_audio_filter(float cutoff_hz) {
+	SDL_LockSpinlock(&dsp_lock);
+	dsp.lp_hz = cutoff_hz;
+	SDL_UnlockSpinlock(&dsp_lock);
+}
+void b2d_audio_reverb(int on, float long_s, float echo, float soft) {
+	SDL_LockSpinlock(&dsp_lock);
+	dsp.rev_on = on;
+	dsp.rev_long = long_s;
+	dsp.rev_echo = echo;
+	dsp.rev_soft = soft;
+	SDL_UnlockSpinlock(&dsp_lock);
+}
+
 /* A way to the speakers for sound of this kind. SDL mixes all that are open. */
 static SDL_AudioDeviceID speakers;
 unsigned long b2d_voice(int rate, int channels) {
@@ -456,6 +581,7 @@ unsigned long b2d_voice(int rate, int channels) {
 		if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0;
 		speakers = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, 0);
 		if (!speakers) return 0;
+		SDL_SetAudioPostmixCallback(speakers, b2d_postmix, 0);
 	}
 	v = SDL_CreateAudioStream(&spec, 0);
 	if (v && !SDL_BindAudioStream(speakers, v)) { SDL_DestroyAudioStream(v); v = 0; }
@@ -494,20 +620,45 @@ void b2d_pan(short *restrict to, const short *restrict from, unsigned long n, fl
 		to[2 * i + 1] = (short)(from[2 * i + 1] * r >> 15);
 	}
 }
+/* Pan + cascaded one-pole low-pass filter (`alpha` in (0, 1]; 1.0 = bypass). */
+void b2d_pan_filter(short *restrict to, const short *restrict from, unsigned long n, float left, float right, float alpha) {
+	float l0 = 0.0f, l1 = 0.0f, r0 = 0.0f, r1 = 0.0f;
+	if (alpha >= 0.999f) { b2d_pan(to, from, n, left, right); return; }
+	if (alpha < 0.002f) alpha = 0.002f;
+	for (unsigned long i = 0; i < n; i++) {
+		float sl = (float)from[2 * i] * left, sr = (float)from[2 * i + 1] * right;
+		l0 += (sl - l0) * alpha; l1 += (l0 - l1) * alpha;
+		r0 += (sr - r0) * alpha; r1 += (r0 - r1) * alpha;
+		int il = (int)l1, ir = (int)r1;
+		to[2 * i] = (short)(il < -32768 ? -32768 : il > 32767 ? 32767 : il);
+		to[2 * i + 1] = (short)(ir < -32768 ? -32768 : ir > 32767 ? 32767 : ir);
+	}
+}
 
 /* A voice without speakers keeps its place in the sound. */
 /* A sound that plays over and over. The thread of the speakers takes what it needs, so there is no gap, and a new side is heard at once. */
-typedef struct { const short *data; unsigned long n, at; float side[2], to[2]; } Turn;
+typedef struct { const short *data; unsigned long n, at; float side[2], to[2], alpha, to_alpha, lp0[2], lp1[2]; } Turn;
 static void SDLCALL turn_more(void *user, SDL_AudioStream *v, int more, int total) {
 	Turn *t = user;
 	short out[1024];
 	(void)total;
 	while (more > 0) {
 		for (int i = 0; i < 1024; i += 2) {
+			t->alpha += (t->to_alpha - t->alpha) * 0.01f;
+			int filt = t->alpha < 0.995f;
 			/* A step to the new side takes about a hundredth of a second, so it does not click. */
 			for (int k = 0; k < 2; k++) {
 				t->side[k] += (t->to[k] - t->side[k]) * 0.01f;
-				out[i + k] = (short)((float)t->data[t->at * 2 + (unsigned)k] * t->side[k]);
+				float s = (float)t->data[t->at * 2 + (unsigned)k] * t->side[k];
+				if (filt) {
+					t->lp0[k] += (s - t->lp0[k]) * t->alpha;
+					t->lp1[k] += (t->lp0[k] - t->lp1[k]) * t->alpha;
+					s = t->lp1[k];
+				} else {
+					t->lp0[k] = t->lp1[k] = s;
+				}
+				int iv = (int)s;
+				out[i + k] = (short)(iv < -32768 ? -32768 : iv > 32767 ? 32767 : iv);
 			}
 			if (++t->at >= t->n) t->at = 0;
 		}
@@ -523,6 +674,15 @@ void b2d_loop_side(unsigned long v, float left, float right) {
 	t->to[0] = left; t->to[1] = right;
 	SDL_UnlockAudioStream((SDL_AudioStream *)v);
 }
+void b2d_loop_filter(unsigned long v, float alpha) {
+	Turn *t = turn_of(v);
+	if (!t) return;
+	if (alpha < 0.002f) alpha = 0.002f;
+	if (alpha > 1.0f) alpha = 1.0f;
+	SDL_LockAudioStream((SDL_AudioStream *)v);
+	t->to_alpha = alpha;
+	SDL_UnlockAudioStream((SDL_AudioStream *)v);
+}
 /* `data` has `n` pairs of samples, left and right. It must stay until b2d_loop_end. */
 unsigned long b2d_loop_start(int rate, const short *data, unsigned long n, float left, float right) {
 	unsigned long v = n ? b2d_voice(rate, 2) : 0;
@@ -532,6 +692,7 @@ unsigned long b2d_loop_start(int rate, const short *data, unsigned long n, float
 	if (!t) { SDL_DestroyAudioStream((SDL_AudioStream *)v); return 0; }
 	t->data = data; t->n = n;
 	t->side[0] = t->to[0] = left; t->side[1] = t->to[1] = right;
+	t->alpha = t->to_alpha = 1.0f;
 	SDL_SetPointerProperty(SDL_GetAudioStreamProperties((SDL_AudioStream *)v), "b2d.turn", t);
 	SDL_SetAudioStreamGetCallback((SDL_AudioStream *)v, turn_more, t);
 	return v;
@@ -902,6 +1063,8 @@ void b2d_forget(void) {
 	SDL_free(crates.all);
 	SDL_free(crates.mixed);
 	memset(&crates, 0, sizeof crates);
+	b2d_audio_filter(0.0f);
+	b2d_audio_reverb(0, 1.6f, 0.35f, 0.4f);
 }
 static GLenum light_part(GLenum kind, const char *src, int slots, int sharp, int multiply, int shapes) {
 	GLenum s = glCreateShader(kind);

@@ -5,6 +5,11 @@ namespace b2d
 @derive(Copy)
 pub struct Sound { priv at: u32 }
 
+/// An audio mixer bus. Every sound and music track belongs to a bus whose volume, mute, and low-pass filter can be controlled independently.
+@derive(Copy, Eq)
+pub enum Bus { Master, Sfx, Music, Voice, Ui, Ambience }
+fn Bus.slot(b: Bus) -> u64 { match b { .Master => 0, .Sfx => 1, .Music => 2, .Voice => 3, .Ui => 4, .Ambience => 5 } }
+
 /// How to play a sound. Leave out what is fine as it is.
 @derive(Copy)
 pub struct Play {
@@ -14,6 +19,10 @@ pub struct Play {
     pitch: f32 = 1.0
     /// From the left (-1) to the right (1).
     pan: f32 = 0.0
+    /// Which mixer bus this sound routes through.
+    bus: Bus = Bus.Sfx
+    /// Low-pass muffle amount from 0 (clear) to 1 (heavily muffled, e.g. behind a wall or underwater).
+    muffle: f32 = 0.0
 }
 
 /// A sound that plays over and over. It is small, so copy it freely.
@@ -44,24 +53,31 @@ pub struct Song {
 
 /// A sound that repeats, and its voice.
 @derive(Copy)
-struct Turning { voice: u64, sound: u32 }
+struct Turning { voice: u64, sound: u32, bus: Bus, base_vol: f32, muffle: f32 }
 
 struct Samples { data: Vec<i16>, rate: i32, channels: i32 }
 
 /// A way to the speakers, which is used again when its sound has ended.
 @derive(Copy)
-struct Voice { at: u64, rate: i32, started: u64 }
+struct Voice { at: u64, rate: i32, started: u64, bus: Bus, base_vol: f32 }
+
+/// One synchronized layer of adaptive multi-stem music.
+@derive(Copy)
+struct StemDeck { deck: Deck, volume: f32, target: f32, speed: f32 }
 
 struct Audio {
     sounds: Vec<Samples>
     voices: Vec<Voice>
     count: u64
-    volume: f32
+    bus_vol: [f32; 6]
+    bus_mute: [bool; 6]
+    bus_hz: [f32; 6]
+    bus_dirty: bool
     loops: Vec<Turning>
-    /// The music that plays, the music that gets quiet, and a piece on its way from a file to a voice.
+    /// The music that plays, synchronized extra stems, the music that gets quiet, and a piece on its way from a file to a voice.
     deck: Deck
+    stems: Vec<StemDeck>
     old: Vec<Deck>
-    song_volume: f32
     held: bool
     /// The music that a thread opens in the background.
     asked: Vec<(str, u64)>
@@ -88,8 +104,56 @@ const VOICES: u64 = 64
 
 fn Audio.new() -> Audio {
     Audio {
-        sounds: [], voices: [], count: 0, volume: 1.0, loops: [], deck: SILENCE, old: [], song_volume: 1.0, held: false, asked: [], piece: [], both: [], ear: Ear {}
+        sounds: [], voices: [], count: 0, bus_vol: [1.0; 6], bus_mute: [false; 6], bus_hz: [0.0; 6], bus_dirty: false
+        loops: [], deck: SILENCE, stems: [], old: [], held: false, asked: [], piece: [], both: [], ear: Ear {}
     }
+}
+
+/// Effective gain for a bus, combining master and bus volume/mute.
+@inline
+fn Audio.bus_gain(a: Audio, bus: Bus) -> f32 {
+    if a.bus_mute[0] { return 0.0 }
+    let i = bus.slot()
+    if i == 0 { return a.bus_vol[0] }
+    if a.bus_mute[i] { 0.0 } else { a.bus_vol[0] * a.bus_vol[i] }
+}
+
+/// Effective one-pole low-pass alpha in (0, 1] combining `muffle` (0..1) and bus cutoff frequency.
+fn Audio.filter_alpha(a: Audio, bus: Bus, muffle: f32, rate: i32) -> f32 {
+    let hz: f32 = 22000.0
+    let b_hz = a.bus_hz[bus.slot()]
+    if b_hz > 0.0 && b_hz < hz { hz = b_hz }
+    if muffle > 0.001 {
+        let m = std.f32.min(std.f32.max(muffle, 0.0), 1.0)
+        // Map muffle 0..1 exponentially from 18000 Hz down to 250 Hz.
+        let m_hz = 18000.0 * std.f32.pow(250.0 / 18000.0, m)
+        if m_hz < hz { hz = m_hz }
+    }
+    if hz >= 20000.0 || rate <= 0 { return 1.0 }
+    let rc = 1.0 / (6.2831853 * hz)
+    let dt = 1.0 / rate.to_f32()
+    dt / (rc + dt)
+}
+
+/// Push current bus volumes and filters to all active voices, loops, music deck, and stems.
+fn Audio.sync_gains(mut a: Audio) needs { Host } {
+    a.bus_dirty = false
+    for v in a.voices {
+        if v.at != 0 && Sdl.audio_left(v.at) > 0 {
+            let _ = Sdl.audio_gain(v.at, v.base_vol * a.bus_gain(v.bus))
+        }
+    }
+    for l in a.loops {
+        if l.voice != 0 {
+            let _ = Sdl.audio_gain(l.voice, l.base_vol * a.bus_gain(l.bus))
+            let rate = if l.sound.to_u64() < a.sounds.len() { a.sounds[l.sound.to_u64()].rate } else { 44100 }
+            Shim.loop_filter(l.voice, a.filter_alpha(l.bus, l.muffle, rate))
+        }
+    }
+    let mg = a.bus_gain(.Music)
+    if a.deck.voice != 0 { let _ = Sdl.audio_gain(a.deck.voice, mg) }
+    for st in a.stems { if st.deck.voice != 0 { let _ = Sdl.audio_gain(st.deck.voice, mg * st.volume) } }
+    for d in a.old { if d.voice != 0 { let _ = Sdl.audio_gain(d.voice, mg * d.level) } }
 }
 
 /// The thread of the speakers reads the sounds of the loops. So the sounds stay with the caller until all loops have ended.
@@ -97,6 +161,7 @@ fn Audio.close(mut a: Audio) needs { Host } {
     for v in a.voices { Sdl.close_audio(v.at) }
     for l in a.loops { if l.voice != 0 { Shim.loop_end(l.voice) } }
     a.deck.close()
+    for st in a.stems { st.deck.close() }
     for d in a.old { d.close() }
     for q in a.asked { drop_ask(q.1) }
 }
@@ -167,11 +232,12 @@ pub fn Game.play_with(mut g: Game, s: Sound, how: Play) needs { Host } {
     let at = s.at.to_u64()
     if at >= g.audio.sounds.len() || g.audio.sounds[at].data.len() == 0 { return }
     let rate = g.audio.sounds[at].rate
-    let v = g.audio.voice(rate)
+    let v = g.audio.voice(rate, how.bus, how.volume)
     if v == 0 { return }
-    let _ = Sdl.audio_gain(v, how.volume * g.audio.volume)
+    let _ = Sdl.audio_gain(v, how.volume * g.audio.bus_gain(how.bus))
     let _ = Sdl.audio_ratio(v, std.f32.min(std.f32.max(how.pitch, 0.01), 100.0))
-    g.audio.put(v, at, how.pan)
+    let alpha = g.audio.filter_alpha(how.bus, how.muffle, rate)
+    g.audio.put(v, at, how.pan, alpha)
     let _ = Sdl.flush_audio(v)
 }
 
@@ -181,24 +247,27 @@ fn sides(pan: f32) -> (f32, f32) {
     (if p > 0.0 { 1.0 - p } else { 1.0 }, if p < 0.0 { 1.0 + p } else { 1.0 })
 }
 /// Give all of a sound to a voice.
-fn Audio.put(mut a: Audio, v: u64, at: u64, pan: f32) needs { Host } {
+fn Audio.put(mut a: Audio, v: u64, at: u64, pan: f32, alpha: f32) needs { Host } {
     let bytes = (a.sounds[at].data.len() * 2).to_i32()
-    if pan == 0.0 { let _ = Sdl.put_audio(v, a.sounds[at].data, bytes) } else {
+    if pan == 0.0 && alpha >= 0.999 { let _ = Sdl.put_audio(v, a.sounds[at].data, bytes) } else {
         let (left, right) = sides(pan)
         let n = a.sounds[at].data.len()
         while a.both.len() < n { a.both.push(0) }
-        Shim.pan(mut a.both, a.sounds[at].data, n / 2, left, right)
+        if alpha >= 0.999 { Shim.pan(mut a.both, a.sounds[at].data, n / 2, left, right) }
+        else { Shim.pan_filter(mut a.both, a.sounds[at].data, n / 2, left, right, alpha) }
         let _ = Sdl.put_audio(v, a.both, bytes)
     }
 }
 
 /// A voice that is free, a new one, or the one that has played for the longest time.
-fn Audio.voice(mut a: Audio, rate: i32) -> u64 needs { Host } {
+fn Audio.voice(mut a: Audio, rate: i32, bus: Bus, base_vol: f32) -> u64 needs { Host } {
     a.count += 1
     let oldest: u64 = 0
     for i in 0..a.voices.len() {
         if a.voices[i].rate == rate && Sdl.audio_left(a.voices[i].at) <= 0 {
             a.voices[i].started = a.count
+            a.voices[i].bus = bus
+            a.voices[i].base_vol = base_vol
             return a.voices[i].at
         }
         if a.voices[i].started < a.voices[oldest].started { oldest = i }
@@ -210,7 +279,7 @@ fn Audio.voice(mut a: Audio, rate: i32) -> u64 needs { Host } {
         a.voices.truncate(last)
     }
     let v = Shim.voice(rate, 2)
-    if v != 0 { a.voices.push(Voice { at: v, rate, started: a.count }) }
+    if v != 0 { a.voices.push(Voice { at: v, rate, started: a.count, bus, base_vol }) }
     v
 }
 
@@ -224,7 +293,7 @@ pub fn Game.play_loop(mut g: Game, s: Sound, how: Play) -> Loop needs { Host } {
     // The place of a loop that has stopped is free again.
     let n = 0u64
     while n < g.audio.loops.len() && g.audio.loops[n].voice != 0 { n += 1 }
-    let l = Turning { voice: v, sound: s.at }
+    let l = Turning { voice: v, sound: s.at, bus: how.bus, base_vol: how.volume, muffle: how.muffle }
     if n == g.audio.loops.len() { g.audio.loops.push(l) } else { g.audio.loops[n] = l }
     let q = Loop { at: n.to_u32() }
     g.change_loop(q, how)
@@ -235,9 +304,15 @@ pub fn Game.change_loop(mut g: Game, l: Loop, how: Play) needs { Host } {
     let i = l.at.to_u64()
     let v = g.audio.loops[i].voice
     if v == 0 { return }
+    g.audio.loops[i].bus = how.bus
+    g.audio.loops[i].base_vol = how.volume
+    g.audio.loops[i].muffle = how.muffle
     let (left, right) = sides(how.pan)
     Shim.loop_side(v, left, right)
-    let _ = Sdl.audio_gain(v, how.volume * g.audio.volume)
+    let sid = g.audio.loops[i].sound.to_u64()
+    let rate = if sid < g.audio.sounds.len() { g.audio.sounds[sid].rate } else { 44100 }
+    Shim.loop_filter(v, g.audio.filter_alpha(how.bus, how.muffle, rate))
+    let _ = Sdl.audio_gain(v, how.volume * g.audio.bus_gain(how.bus))
     let _ = Sdl.audio_ratio(v, std.f32.min(std.f32.max(how.pitch, 0.01), 100.0))
 }
 /// Hold a loop where it is, or let it go on.
@@ -252,8 +327,39 @@ pub fn Game.stop_loop(mut g: Game, l: Loop) needs { Host } {
     g.audio.loops[i].voice = 0
 }
 
-/// How loud all sounds that start after this are, from 0 to 1.
-pub fn Game.sound_volume(mut g: Game, volume: f32) { g.audio.volume = volume }
+/// How loud sound effects on `.Sfx` are, from 0 to 1. Updates active sounds and loops immediately on the next frame.
+pub fn Game.sound_volume(mut g: Game, volume: f32) {
+    g.audio.bus_vol[1] = volume
+    g.audio.bus_dirty = true
+}
+
+/// Set the volume (0 to 1) of a mixer bus and update all playing voices, loops, and music immediately.
+pub fn Game.bus_volume(mut g: Game, bus: Bus, volume: f32) needs { Host } {
+    g.audio.bus_vol[bus.slot()] = volume
+    g.audio.sync_gains()
+}
+/// Mute or unmute a mixer bus immediately.
+pub fn Game.bus_mute(mut g: Game, bus: Bus, mute: bool) needs { Host } {
+    g.audio.bus_mute[bus.slot()] = mute
+    g.audio.sync_gains()
+}
+/// Set a real-time low-pass filter cutoff frequency in Hz for a mixer bus (`0.0` disables it).
+pub fn Game.bus_filter(mut g: Game, bus: Bus, cutoff_hz: f32) needs { Host } {
+    g.audio.bus_hz[bus.slot()] = cutoff_hz
+    if bus is .Master { Shim.audio_filter(cutoff_hz) } else { g.audio.sync_gains() }
+}
+/// Set a real-time master low-pass filter in Hz across all output audio (`0.0` disables it, e.g. `600.0` for underwater).
+pub fn Game.audio_filter(mut g: Game, cutoff_hz: f32) needs { Host } {
+    g.audio.bus_hz[0] = cutoff_hz
+    Shim.audio_filter(cutoff_hz)
+}
+/// Enable or disable real-time room reverb across the live audio mix. Pass `.None` to turn reverb off.
+pub fn Game.audio_reverb(mut g: Game, room: Option<Room>) needs { Host } {
+    match room {
+        .Some(r) => Shim.audio_reverb(1, r.long, r.echo, r.soft)
+        .None => Shim.audio_reverb(0, 1.6, 0.35, 0.4)
+    }
+}
 
 /// Play music from a file, over and over. Other music stops.
 pub fn Game.play_music(mut g: Game, path: str) needs { Host } fails { Error } { g.play_music_with(path, Song {})? }
@@ -297,19 +403,99 @@ pub fn Game.play_music_with(mut g: Game, path: str, how: Song) needs { Host } fa
     let hz = rate.to_f32()
     let d = Deck { song, voice, rate, channels, at: 0, end: -1, again: if how.again < 0.0 { -1 } else { (how.again * hz + 0.5).to_i64() }, over: false, level: 1.0, fall: 0.0 }
     if how.from > 0.0 { d.at = (how.from * hz + 0.5).to_i64(); Shim.song_to(song, d.at) }
-    if voice != 0 { let _ = Sdl.audio_gain(voice, g.audio.song_volume); if g.audio.held { Shim.hold(voice, 1) } }
+    if voice != 0 { let _ = Sdl.audio_gain(voice, g.audio.bus_gain(.Music)); if g.audio.held { Shim.hold(voice, 1) } }
     g.audio.deck = d
     g.audio.feed(0.0)
 }
-/// Stop the music.
+/// Play multiple synchronized music layers (stems) together for adaptive music (up to 8 files).
+/// Stem 0 starts at volume 1.0; additional stems start at 0.0 until raised with `stem_volume` or `stem_fade`.
+pub fn Game.play_stems(mut g: Game, paths: [str], how: Song) needs { Host } fails { Error } {
+    if paths.len() == 0 { g.stop_music(); return }
+    let n = if paths.len() > 8 { 8u64 } else { paths.len() }
+    // Open all stems before stopping existing music so an error leaves current music intact.
+    let decks: Vec<Deck> = []
+    for i in 0..n {
+        let rate: i32 = 0
+        let channels: i32 = 0
+        let song = Shim.song(read_file(paths[i])?, mut rate, mut channels)
+        if song == 0 {
+            for d in decks { d.close() }
+            fail .BadFile { path: paths[i].clone() }
+        }
+        let voice = Shim.voice(rate, channels)
+        let hz = rate.to_f32()
+        let d = Deck { song, voice, rate, channels, at: 0, end: -1, again: if how.again < 0.0 { -1 } else { (how.again * hz + 0.5).to_i64() }, over: false, level: 1.0, fall: 0.0 }
+        if how.from > 0.0 { d.at = (how.from * hz + 0.5).to_i64(); Shim.song_to(song, d.at) }
+        decks.push(d)
+    }
+    if how.fade > 0.0 && g.audio.deck.voice != 0 {
+        let d = g.audio.deck
+        d.fall = 1.0 / how.fade
+        g.audio.old.push(d)
+        g.audio.deck = SILENCE
+        for st in g.audio.stems {
+            if st.deck.voice != 0 {
+                let sd = st.deck
+                sd.level = st.volume
+                sd.fall = if st.volume > 0.001 { st.volume / how.fade } else { 100.0 }
+                g.audio.old.push(sd)
+            }
+        }
+        g.audio.stems.clear()
+    }
+    g.stop_music()
+    let mg = g.audio.bus_gain(.Music)
+    g.audio.deck = decks[0]
+    if g.audio.deck.voice != 0 {
+        let _ = Sdl.audio_gain(g.audio.deck.voice, mg)
+        if g.audio.held { Shim.hold(g.audio.deck.voice, 1) }
+    }
+    for i in 1..decks.len() {
+        let d = decks[i]
+        if d.voice != 0 {
+            let _ = Sdl.audio_gain(d.voice, 0.0)
+            if g.audio.held { Shim.hold(d.voice, 1) }
+        }
+        g.audio.stems.push(StemDeck { deck: d, volume: 0.0, target: 0.0, speed: 0.0 })
+    }
+    g.audio.feed(0.0)
+}
+/// Set the volume (0 to 1) of a music stem immediately (`0` is the base track, `1..` are extra stems from `play_stems`).
+pub fn Game.stem_volume(mut g: Game, index: u32, volume: f32) needs { Host } {
+    let v = std.f32.min(std.f32.max(volume, 0.0), 2.0)
+    let mg = g.audio.bus_gain(.Music)
+    if index == 0 {
+        g.audio.deck.level = v
+        if g.audio.deck.voice != 0 { let _ = Sdl.audio_gain(g.audio.deck.voice, mg * v) }
+        return
+    }
+    let k = (index - 1).to_u64()
+    if k >= g.audio.stems.len() { return }
+    g.audio.stems[k].volume = v
+    g.audio.stems[k].target = v
+    g.audio.stems[k].speed = 0.0
+    if g.audio.stems[k].deck.voice != 0 { let _ = Sdl.audio_gain(g.audio.stems[k].deck.voice, mg * v) }
+}
+/// Smoothly fade a music stem (`1..`) to `target` volume over `seconds`.
+pub fn Game.stem_fade(mut g: Game, index: u32, target: f32, seconds: f32) needs { Host } {
+    let v = std.f32.min(std.f32.max(target, 0.0), 2.0)
+    if seconds <= 0.001 || index == 0 { g.stem_volume(index, v); return }
+    let k = (index - 1).to_u64()
+    if k >= g.audio.stems.len() { return }
+    g.audio.stems[k].target = v
+    g.audio.stems[k].speed = std.f32.abs(v - g.audio.stems[k].volume) / seconds
+}
+/// Stop the music and any active music stems.
 pub fn Game.stop_music(mut g: Game) needs { Host } {
     g.audio.deck.close()
     g.audio.deck = SILENCE
+    for st in g.audio.stems { st.deck.close() }
+    g.audio.stems.clear()
 }
 /// How loud the music is, from 0 to 1.
 pub fn Game.music_volume(mut g: Game, volume: f32) needs { Host } {
-    g.audio.song_volume = volume
-    if g.audio.deck.voice != 0 { let _ = Sdl.audio_gain(g.audio.deck.voice, volume) }
+    g.audio.bus_vol[2] = volume
+    g.audio.sync_gains()
 }
 /// Hold the music, or let it go on from the same place.
 pub fn Game.pause_music(mut g: Game, pause: bool) needs { Host } {
@@ -317,6 +503,7 @@ pub fn Game.pause_music(mut g: Game, pause: bool) needs { Host } {
     g.audio.held = pause
     let on = if pause { 1 } else { 0i32 }
     if g.audio.deck.voice != 0 { Shim.hold(g.audio.deck.voice, on) }
+    for st in g.audio.stems { if st.deck.voice != 0 { Shim.hold(st.deck.voice, on) } }
     for d in g.audio.old { Shim.hold(d.voice, on) }
 }
 /// Where the music is in its file, in seconds.
@@ -333,10 +520,24 @@ pub fn Game.music_plays(g: Game) -> bool needs { Host } { let d = g.audio.deck; 
 
 /// Keep a second of music ready, so that a slow frame is not heard. Old music gets quiet and goes.
 fn Audio.feed(mut a: Audio, dt: f32) needs { Host } {
+    if a.bus_dirty { a.sync_gains() }
     if a.piece.len() == 0 { a.piece = Vec.filled<i16>(16384, 0) }
     let d = a.deck
     d.feed(mut a.piece)
     a.deck = d
+    let mg = a.bus_gain(.Music)
+    for i in 0..a.stems.len() {
+        let st = a.stems[i]
+        st.deck.feed(mut a.piece)
+        if !a.held && st.speed > 0.0 && st.volume != st.target {
+            let step = st.speed * dt
+            if std.f32.abs(st.target - st.volume) <= step { st.volume = st.target; st.speed = 0.0 }
+            else if st.target > st.volume { st.volume += step }
+            else { st.volume -= step }
+            if st.deck.voice != 0 { let _ = Sdl.audio_gain(st.deck.voice, mg * st.volume) }
+        }
+        a.stems[i] = st
+    }
     if a.held { return }
     let i = a.old.len()
     while i > 0 {
@@ -350,7 +551,7 @@ fn Audio.feed(mut a: Audio, dt: f32) needs { Host } {
             continue
         }
         q.feed(mut a.piece)
-        let _ = Sdl.audio_gain(q.voice, a.song_volume * q.level)
+        let _ = Sdl.audio_gain(q.voice, mg * q.level)
         a.old[i] = q
     }
 }

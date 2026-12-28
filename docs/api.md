@@ -1544,6 +1544,9 @@ fn Game.free_night(mut g: Game, move n: Night)
 /// A sound in memory. It is small, so copy it freely.
 struct Sound { .. }
 
+/// An audio mixer bus. Every sound and music track belongs to a bus whose volume, mute, and low-pass filter can be controlled independently.
+enum Bus { Master, Sfx, Music, Voice, Ui, Ambience }
+
 /// How to play a sound. Leave out what is fine as it is.
 struct Play {
     /// From 0 to 1, and higher if a file is too quiet.
@@ -1552,6 +1555,10 @@ struct Play {
     pitch: f32 = 1.0
     /// From the left (-1) to the right (1).
     pan: f32 = 0.0
+    /// Which mixer bus this sound routes through.
+    bus: Bus = Bus.Sfx
+    /// Low-pass muffle amount from 0 (clear) to 1 (heavily muffled, e.g. behind a wall or underwater).
+    muffle: f32 = 0.0
 }
 
 /// A sound that plays over and over. It is small, so copy it freely.
@@ -1604,8 +1611,23 @@ fn Game.pause_loop(mut g: Game, l: Loop, pause: bool)
 /// Stop a loop.
 fn Game.stop_loop(mut g: Game, l: Loop)
 
-/// How loud all sounds that start after this are, from 0 to 1.
+/// How loud sound effects on `.Sfx` are, from 0 to 1. Updates active sounds and loops immediately on the next frame.
 fn Game.sound_volume(mut g: Game, volume: f32)
+
+/// Set the volume (0 to 1) of a mixer bus and update all playing voices, loops, and music immediately.
+fn Game.bus_volume(mut g: Game, bus: Bus, volume: f32)
+
+/// Mute or unmute a mixer bus immediately.
+fn Game.bus_mute(mut g: Game, bus: Bus, mute: bool)
+
+/// Set a real-time low-pass filter cutoff frequency in Hz for a mixer bus (`0.0` disables it).
+fn Game.bus_filter(mut g: Game, bus: Bus, cutoff_hz: f32)
+
+/// Set a real-time master low-pass filter in Hz across all output audio (`0.0` disables it, e.g. `600.0` for underwater).
+fn Game.audio_filter(mut g: Game, cutoff_hz: f32)
+
+/// Enable or disable real-time room reverb across the live audio mix. Pass `.None` to turn reverb off.
+fn Game.audio_reverb(mut g: Game, room: Option<Room>)
 
 /// Play music from a file, over and over. Other music stops.
 fn Game.play_music(mut g: Game, path: str) fails
@@ -1616,7 +1638,17 @@ fn Game.prepare_music(mut g: Game, path: str) -> bool
 /// Play music from a place in its file, one time or over and over. The music before it can get quiet slowly.
 fn Game.play_music_with(mut g: Game, path: str, how: Song) fails
 
-/// Stop the music.
+/// Play multiple synchronized music layers (stems) together for adaptive music (up to 8 files).
+/// Stem 0 starts at volume 1.0; additional stems start at 0.0 until raised with `stem_volume` or `stem_fade`.
+fn Game.play_stems(mut g: Game, paths: [str], how: Song) fails
+
+/// Set the volume (0 to 1) of a music stem immediately (`0` is the base track, `1..` are extra stems from `play_stems`).
+fn Game.stem_volume(mut g: Game, index: u32, volume: f32)
+
+/// Smoothly fade a music stem (`1..`) to `target` volume over `seconds`.
+fn Game.stem_fade(mut g: Game, index: u32, target: f32, seconds: f32)
+
+/// Stop the music and any active music stems.
 fn Game.stop_music(mut g: Game)
 
 /// How loud the music is, from 0 to 1.
@@ -1641,14 +1673,29 @@ fn Game.echo_sound(mut g: Game, s: Sound, room: Room) -> Sound
 /// Sounds with a place reach this camera from now on. Call it in each frame.
 fn Game.listen_at(mut g: Game, c: Camera3)
 
+/// Like `listen_at`, also providing the camera's velocity in metres per second for Doppler pitch shift.
+fn Game.listen_moving(mut g: Game, c: Camera3, vel: V3)
+
+/// Scale the Doppler pitch shift effect (`1.0` is physical speed of sound at 343 m/s, `0.0` disables Doppler).
+fn Game.doppler(mut g: Game, factor: f32)
+
 /// How a sound from a place reaches the camera: how loud it is there, and from which side it comes. Nobody hears it farther away than `reach`.
 fn Game.heard(g: Game, at: V3, reach: f32, how: Play) -> Play
+
+/// Like `heard`, also applying Doppler pitch shift from the source's velocity in metres per second.
+fn Game.heard_moving(g: Game, at: V3, vel: V3, reach: f32, how: Play) -> Play
 
 /// Play a sound at a place in the world: a step, a shot, a door.
 fn Game.play_at(mut g: Game, s: Sound, at: V3, reach: f32, how: Play)
 
+/// Play a sound at a moving place in the world with Doppler pitch shift.
+fn Game.play_at_moving(mut g: Game, s: Sound, at: V3, vel: V3, reach: f32, how: Play)
+
 /// Bring a loop to a place in the world: an engine, a waterfall. Call it in each frame if the camera or the thing moves.
 fn Game.place_loop(mut g: Game, l: Loop, at: V3, reach: f32, how: Play)
+
+/// Bring a moving loop to a place in the world with Doppler pitch shift.
+fn Game.place_loop_moving(mut g: Game, l: Loop, at: V3, vel: V3, reach: f32, how: Play)
 ```
 
 ## Physics

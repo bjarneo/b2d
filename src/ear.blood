@@ -1,12 +1,36 @@
 /// Sounds that come from a place in the world.
 namespace b2d
 
-/// Who hears the sounds of the world: the place, and what is to the right.
+/// Who hears the sounds of the world: the place, what is to the right, listener velocity, and Doppler scale.
 @derive(Copy)
-struct Ear { at: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }, right: V3 = V3 { x: 1.0, y: 0.0, z: 0.0 } }
+struct Ear { at: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }, right: V3 = V3 { x: 1.0, y: 0.0, z: 0.0 }, vel: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }, doppler: f32 = 1.0 }
 
 /// Sounds with a place reach this camera from now on. Call it in each frame.
-pub fn Game.listen_at(mut g: Game, c: Camera3) { g.audio.ear = Ear { at: c.eye, right: Turn.facing(c.eye.sub(c.target), c.up).apply(V3 { x: 1.0 }) } }
+pub fn Game.listen_at(mut g: Game, c: Camera3) {
+    g.audio.ear = Ear { at: c.eye, right: Turn.facing(c.eye.sub(c.target), c.up).apply(V3 { x: 1.0 }), vel: V3 {}, doppler: g.audio.ear.doppler }
+}
+/// Like `listen_at`, also providing the camera's velocity in metres per second for Doppler pitch shift.
+pub fn Game.listen_moving(mut g: Game, c: Camera3, vel: V3) {
+    g.audio.ear = Ear { at: c.eye, right: Turn.facing(c.eye.sub(c.target), c.up).apply(V3 { x: 1.0 }), vel, doppler: g.audio.ear.doppler }
+}
+/// Scale the Doppler pitch shift effect (`1.0` is physical speed of sound at 343 m/s, `0.0` disables Doppler).
+pub fn Game.doppler(mut g: Game, factor: f32) { g.audio.ear.doppler = std.f32.max(factor, 0.0) }
+
+/// Physical Doppler pitch multiplier from listener and source velocities along the vector between them.
+fn doppler_pitch(ear_at: V3, ear_vel: V3, at: V3, vel: V3, factor: f32) -> f32 {
+    if factor <= 0.0 { return 1.0 }
+    let to = at.sub(ear_at)
+    let far = to.len()
+    if far < 0.001 { return 1.0 }
+    let dir = to.mul(1.0 / far)
+    let vl = ear_vel.dot(dir) * factor
+    let vs = vel.dot(dir) * factor
+    let c = 343.0f32
+    let num = std.f32.max(c + vl, 1.0)
+    let den = std.f32.max(c + vs, 1.0)
+    std.f32.min(std.f32.max(num / den, 0.5), 2.0)
+}
+
 /// How a sound from a place reaches the camera: how loud it is there, and from which side it comes. Nobody hears it farther away than `reach`.
 pub fn Game.heard(g: Game, at: V3, reach: f32, how: Play) -> Play {
     let to = at.sub(g.audio.ear.at)
@@ -14,11 +38,21 @@ pub fn Game.heard(g: Game, at: V3, reach: f32, how: Play) -> Play {
     let k = std.f32.max(1.0 - far / std.f32.max(reach, 0.001), 0.0)
     // Very near, a sound is on both sides.
     let side = to.dot(g.audio.ear.right) / std.f32.max(far, 1.0)
-    Play { volume: how.volume * k * k, pan: std.f32.min(std.f32.max(how.pan + side * 0.85, -1.0), 1.0), pitch: how.pitch }
+    Play { volume: how.volume * k * k, pan: std.f32.min(std.f32.max(how.pan + side * 0.85, -1.0), 1.0), ..how }
+}
+/// Like `heard`, also applying Doppler pitch shift from the source's velocity in metres per second.
+pub fn Game.heard_moving(g: Game, at: V3, vel: V3, reach: f32, how: Play) -> Play {
+    let p = g.heard(at, reach, how)
+    Play { pitch: p.pitch * doppler_pitch(g.audio.ear.at, g.audio.ear.vel, at, vel, g.audio.ear.doppler), ..p }
 }
 /// Play a sound at a place in the world: a step, a shot, a door.
 pub fn Game.play_at(mut g: Game, s: Sound, at: V3, reach: f32, how: Play) needs { Host } {
     let p = g.heard(at, reach, how)
+    if p.volume > 0.002 { g.play_with(s, p) }
+}
+/// Play a sound at a moving place in the world with Doppler pitch shift.
+pub fn Game.play_at_moving(mut g: Game, s: Sound, at: V3, vel: V3, reach: f32, how: Play) needs { Host } {
+    let p = g.heard_moving(at, vel, reach, how)
     if p.volume > 0.002 { g.play_with(s, p) }
 }
 /// Bring a loop to a place in the world: an engine, a waterfall. Call it in each frame if the camera or the thing moves.
@@ -26,10 +60,21 @@ pub fn Game.place_loop(mut g: Game, l: Loop, at: V3, reach: f32, how: Play) need
     let p = g.heard(at, reach, how)
     g.change_loop(l, p)
 }
+/// Bring a moving loop to a place in the world with Doppler pitch shift.
+pub fn Game.place_loop_moving(mut g: Game, l: Loop, at: V3, vel: V3, reach: f32, how: Play) needs { Host } {
+    let p = g.heard_moving(at, vel, reach, how)
+    g.change_loop(l, p)
+}
 
-test "the side and the loudness of a sound" {
+test "the side, loudness and doppler pitch of a sound" {
     let ear = Ear {}
     assert ear.right.x == 1.0
     let right = Turn.facing(v3(0.0, 0.0, 5.0), UP).apply(V3 { x: 1.0 })
     assert close(right.x, 1.0) && close(right.z, 0.0)
+    // Source moving toward listener raises pitch; moving away lowers pitch.
+    let approach = doppler_pitch(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 10.0), v3(0.0, 0.0, -34.3), 1.0)
+    let recede = doppler_pitch(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 10.0), v3(0.0, 0.0, 34.3), 1.0)
+    assert approach > 1.08 && approach < 1.15
+    assert recede > 0.88 && recede < 0.93
+    assert close(doppler_pitch(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 10.0), v3(0.0, 0.0, -50.0), 0.0), 1.0)
 }

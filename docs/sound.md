@@ -15,6 +15,8 @@ g.play_with(hit, b2d.Play { volume: 0.5, pitch: 1.2, pan: -0.5 })
 - `volume`: 1 is the loudness of the file.
 - `pitch`: 2 is twice as quick and an octave higher.
 - `pan`: -1 is left, 0 is the middle, 1 is right.
+- `bus`: mixer bus (`.Sfx`, `.Ui`, `.Voice`, `.Ambience`, `.Music`, `.Master`).
+- `muffle`: 0 is clear, 1 is heavily low-pass muffled (for sounds behind walls or underwater).
 
 A sound that plays often is less boring with a small random pitch:
 
@@ -56,6 +58,7 @@ g.place_loop(engine, car, 80.0, b2d.Play { pitch: 0.8 + speed * 0.01 })
 - `play_at` plays a sound at a place. It gets quiet with the distance, and nobody hears it farther away than the number says.
 - `place_loop` moves a loop of `play_loop`. Call it in each frame for a car or for a waterfall.
 - `heard` gives you the numbers only, for example to let a wall make a sound quiet.
+- `listen_moving`, `heard_moving`, `play_at_moving` and `place_loop_moving` add physical Doppler pitch shift from camera and source velocities (`g.doppler(factor)` scales it).
 
 ## Music
 
@@ -95,26 +98,35 @@ if g.prepare_music("art/fight.ogg") { g.play_music("art/fight.ogg")? }
 
 `g.pause_music(true)` holds the music, and `g.pause_music(false)` lets it go on.
 
-## Echo
+### Layered adaptive music
 
-`echo_sound` makes a copy of a sound with the echo of a room. It runs on the processor using SIMD-parallel comb filters — a few milliseconds for a short sound, so still call it once when loading rather than in the loop.
+`play_stems` plays up to 8 synchronized music layers together so combat or intensity layers fade in on-beat:
 
 ```blood
-let step = g.load_sound("art/step.wav")?
-let cave_step = g.echo_sound(step, b2d.Room { long: 2.0, echo: 0.5 })
+g.play_stems(["art/explore.ogg", "art/drums.ogg"], b2d.Song { fade: 0.5 })?
+g.stem_fade(1, 1.0, 1.5)
 ```
 
-- `long`: the seconds until the echo is gone.
-- `echo`: how loud the echo is. 1 is as loud as the sound.
-- `soft`: 0 is a room of stone, 1 is a room of cloth.
+## Echo and live DSP
 
-## Volume settings
-
-`sound_volume` is for all sounds that start after it. `music_volume` is for the music.
+`echo_sound` makes a copy of a sound with the echo of a room offline. For real-time effects across the live mix, use `audio_reverb` and `audio_filter`:
 
 ```blood
-g.sound_volume(0.8)
-g.music_volume(0.4)
+g.audio_reverb(.Some(b2d.Room { long: 1.8, echo: 0.35 }))
+g.audio_filter(600.0)   // underwater / muffled
+g.audio_filter(0.0)     // clear again
+g.audio_reverb(.None)
+```
+
+## Volume settings and mixer buses
+
+`sound_volume` and `music_volume` adjust `.Sfx` and `.Music`, updating playing sounds and loops immediately. For finer control across buses (`.Master`, `.Sfx`, `.Music`, `.Voice`, `.Ui`, `.Ambience`):
+
+```blood
+g.bus_volume(.Master, 0.9)
+g.bus_volume(.Ui, 0.6)
+g.bus_mute(.Ambience, true)
+g.bus_filter(.Sfx, 1200.0)
 ```
 
 A computer without speakers is not an error. The game runs without sound.

@@ -63,6 +63,27 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
         g.free_sound(hall)
         g.play(hall)
         g.stop_loop(doomed)
+        // Mixer buses, live DSP (low-pass + real-time reverb), muffled sounds, multi-stem adaptive music, and Doppler.
+        g.bus_volume(.Master, 0.9)
+        g.bus_volume(.Ui, 0.5)
+        g.bus_mute(.Ambience, true)
+        g.bus_filter(.Sfx, 2500.0)
+        g.play_with(wav, b2d.Play { bus: .Ui, muffle: 0.6, volume: 0.2 })
+        g.audio_filter(800.0)
+        g.audio_reverb(.Some(b2d.Room { long: 1.2, echo: 0.3 }))
+        g.play_stems(["tone.ogg", "tone.wav"], b2d.Song { fade: 0.1 })?
+        g.stem_volume(1, 0.2)
+        g.stem_fade(1, 0.8, 0.2)
+        let st_t = g.time()
+        while g.next() && g.time() < st_t + 0.3 {}
+        g.stop_music()
+        g.audio_filter(0.0)
+        g.audio_reverb(.None)
+        g.bus_filter(.Sfx, 0.0)
+        g.bus_mute(.Ambience, false)
+        g.listen_moving(b2d.Camera3 { eye: b2d.v3(0.0, 0.0, 0.0), target: b2d.v3(0.0, 0.0, -10.0) }, b2d.v3(0.0, 0.0, 0.0))
+        let fast = g.heard_moving(b2d.v3(0.0, 0.0, -20.0), b2d.v3(0.0, 0.0, 50.0), 100.0, b2d.Play {})
+        assert fast.pitch > 1.1
         assert (try g.load_sound("workspace.blood")) is .Err(_)
         std.sys.Stdio.write_out("sound ok\n")?
     }
