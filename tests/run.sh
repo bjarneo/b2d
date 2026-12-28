@@ -32,16 +32,29 @@ echo 'FRAME XPlain=50,25,100,40 X50%25%20%3D%20%C3%B6=0,0,1,1 XEdge=-10,-10,20,2
 B2D_FILM=1:things.y4m ./things
 test "$(sed -n '2p;2q' things.y4m)" = FRAME
 rm -r art
-./files.b2d & "$plays" ./menus & (mkdir tiled && cd tiled && python3 "$make_maps" maps > /dev/null && ../maps) & ./nights & (mkdir nightes && cd nightes && B2D_GL=es ../nights) & ./world & ./solid3 & ./pictures & ./crowds & ./shaders & (mkdir es && cd es && B2D_GL=es ../crowds && B2D_GL=es ../shaders 2> log && ! grep -A3 'a short shader' log) & ./sounds &
+pids=""
+bg() { "$@" & pids="$pids $!"; }
+bg ./files.b2d
+bg "$plays" ./menus
+(mkdir tiled && cd tiled && python3 "$make_maps" maps > /dev/null && ../maps) & pids="$pids $!"
+bg ./nights
+(mkdir nightes && cd nightes && B2D_GL=es ../nights) & pids="$pids $!"
+bg ./world
+bg ./solid3
+bg ./pictures
+bg ./crowds
+bg ./shaders
+(mkdir es && cd es && B2D_GL=es ../crowds && B2D_GL=es ../shaders 2> log && ! grep -A3 'a short shader' log) & pids="$pids $!"
+bg ./sounds
 # 3D on both kinds of OpenGL. The driver looks for mistakes in the calls.
-(mkdir space45 && cd space45 && cp "$rider" . && B2D_CHECK=1 B2D_GL=45 ../space 2> log && B2D_CHECK=1 B2D_GL=45 ../lights 2>> log && ! grep 'has a mistake\|a program for' log) &
-(mkdir spacees && cd spacees && cp "$rider" . && B2D_CHECK=1 B2D_GL=es ../space 2> log && B2D_CHECK=1 B2D_GL=es ../lights 2>> log && ! grep 'has a mistake\|a program for' log) &
+(mkdir space45 && cd space45 && cp "$rider" . && B2D_CHECK=1 B2D_GL=45 ../space 2> log && B2D_CHECK=1 B2D_GL=45 ../lights 2>> log && ! grep 'has a mistake\|a program for' log) & pids="$pids $!"
+(mkdir spacees && cd spacees && cp "$rider" . && B2D_CHECK=1 B2D_GL=es ../space 2> log && B2D_CHECK=1 B2D_GL=es ../lights 2>> log && ! grep 'has a mistake\|a program for' log) & pids="$pids $!"
 # And as a chip that cannot take a list of orders.
-(mkdir spaceplain && cd spaceplain && cp "$rider" . && B2D_CHECK=1 B2D_GL=es B2D_LISTS=0 ../space 2> log && B2D_CHECK=1 B2D_GL=es B2D_LISTS=0 ../lights 2>> log && ! grep 'has a mistake\|a program for' log) &
-(mkdir models45 && cd models45 && cp "$rider" . && B2D_CHECK=1 B2D_GL=45 ../models 2> log && ! grep 'has a mistake\|a program for' log) &
-(mkdir modelses && cd modelses && cp "$rider" . && B2D_CHECK=1 B2D_GL=es ../models 2> log && ! grep 'has a mistake\|a program for' log) &
-for e in $games; do B2D_SHOT=60:$e.png ./$e & done
-for job in $(jobs -p); do wait "$job"; done
+(mkdir spaceplain && cd spaceplain && cp "$rider" . && B2D_CHECK=1 B2D_GL=es B2D_LISTS=0 ../space 2> log && B2D_CHECK=1 B2D_GL=es B2D_LISTS=0 ../lights 2>> log && ! grep 'has a mistake\|a program for' log) & pids="$pids $!"
+(mkdir models45 && cd models45 && cp "$rider" . && B2D_CHECK=1 B2D_GL=45 ../models 2> log && ! grep 'has a mistake\|a program for' log) & pids="$pids $!"
+(mkdir modelses && cd modelses && cp "$rider" . && B2D_CHECK=1 B2D_GL=es ../models 2> log && ! grep 'has a mistake\|a program for' log) & pids="$pids $!"
+for e in $games; do B2D_SHOT=60:$e.png ./$e & pids="$pids $!"; done
+for job in $pids; do wait "$job"; done
 # These measure time, so they run alone.
 ./net
 "$several" ./net
