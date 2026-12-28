@@ -156,3 +156,20 @@ int b2d_pack(void) {
 	else SDL_RemovePath(out);
 	return ok ? 1 : 2;
 }
+
+/* Last-modified Unix timestamp (seconds) of a file on disk, or 0 if unavailable (for hot-reload). */
+uint64_t b2d_file_mtime(const char *path, size_t n) {
+	char name[4096], beside[8192];
+	SDL_PathInfo info;
+	if (!path || n == 0 || n >= sizeof name) return 0;
+	memcpy(name, path, n);
+	name[n] = 0;
+	if (SDL_GetPathInfo(name, &info) && info.modify_time > 0)
+		return (uint64_t)(info.modify_time / 1000000000LL);
+	if (name[0] != '/' && SDL_GetBasePath()) {
+		SDL_snprintf(beside, sizeof beside, "%s%s", SDL_GetBasePath(), name);
+		if (SDL_GetPathInfo(beside, &info) && info.modify_time > 0)
+			return (uint64_t)(info.modify_time / 1000000000LL);
+	}
+	return 0;
+}

@@ -10,7 +10,7 @@ PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('batch', 'Drawing: 
          ('shape3', '3D: shapes'), ('coat', '3D: textures'), ('ground', '3D: ground'), ('many', '3D: many things'), ('grains', '3D: particles'),
          ('draft', '3D: files'), ('tidy', '3D: the order of triangles'), ('model', '3D: models and figures'),
          ('shadow', '3D: shadows'), ('weather', '3D: sky, snow and shaders'), ('trail', '3D: trails'), ('solid3', '3D: physics'), ('walker', '3D: walkers'), ('car', '3D: cars'),
-         ('ragdoll', '3D: ragdolls'), ('soft', 'Ropes and cloth'), ('debug', 'Debug visualizers and profiler'),
+         ('ragdoll', '3D: ragdolls'), ('soft', 'Ropes and cloth'), ('debug', 'Debug visualizers and profiler'), ('replay', 'Input replay'),
          ('net', 'Network play'), ('message', 'Messages'), ('glide', 'Smooth movement of others'),
          ('random', 'Random numbers'), ('save', 'Saved files'), ('host', 'Files and errors')]
 HIDDEN = re.compile(r'Raw[A-Z]|struct (Moved|Drawn|Event|Record|Pull|Skin|Put3|Walls|View3|Command|Beam3|Eye3|Grain3|Rules3|Stand3|Pose3)\b|extern service')

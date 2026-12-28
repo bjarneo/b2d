@@ -1492,6 +1492,147 @@ pub fn Game.note_as(mut g: Game, text: str, seconds: f32, c: Color) {
 /// Text beside the mouse or beside the part that has the focus, for this frame: what a thing is.
 pub fn Game.tip(mut g: Game, text: str) { g.menu.tip = text.clone() }
 
+/// Show a floating tooltip when the immediately preceding menu widget is hovered or focused.
+pub fn Game.tooltip(mut g: Game, text: str) {
+    if g.menu.last_hot && text.len() > 0 {
+        g.menu.load_z = g.menu.last_z
+        g.menu.tip = text.clone()
+    }
+}
+
+/// A collapsible dropdown selector inside a menu. Returns `true` when `chosen` changes.
+pub fn Game.dropdown(mut g: Game, label: str, options: [str], mut chosen: u64) -> bool needs { Host } {
+    g.menu_ready()
+    let z = g.menu.put(g.menu.px(g.menu.style.row))
+    let tag = tag_of(label) ^ 0xD00B
+    let p = g.menu.knob(z, tag, 0, options.len() == 0)
+    if options.len() == 0 { return false }
+    if chosen >= options.len() { chosen = 0 }
+    if p.hit {
+        g.menu.open_drop = if g.menu.open_drop == p.id { 0 } else { p.id }
+    }
+    let open = g.menu.open_drop == p.id
+    if p.seen {
+        let b = g.brush()
+        let z = g.plate(p, open, false)
+        let in = g.with_label(label, z)
+        let arrow = if open { "▲" } else { "▼" }
+        let aw = g.menu.px(22.0)
+        g.words(options[chosen], Zone { w: std.f32.max(in.w - aw, 1.0), ..in }, g.menu.px(g.menu.style.text), .Left, g.menu.style.ink)
+        g.words(arrow, Zone { x: in.x + in.w - aw, w: aw, ..in }, g.menu.px(g.menu.style.text * 0.78), .Right, g.menu.style.soft)
+        g.brush_back(b)
+    }
+    let changed = false
+    if open {
+        for i in 0..options.len() {
+            let oz = g.menu.put(g.menu.px(g.menu.style.row * 0.84))
+            let op = g.menu.knob(oz, tag ^ (i + 1) * 0x9E37, 0, false)
+            if op.hit {
+                if chosen != i { chosen = i; changed = true }
+                g.menu.open_drop = 0
+                g.menu_heard(HEARD_CHANGE)
+            }
+            if op.seen {
+                let b = g.brush()
+                let is_sel = i == chosen
+                let oz2 = g.plate(op, is_sel, false)
+                let pad = g.menu.px(18.0)
+                g.words(options[i], Zone { x: oz2.x + pad, w: std.f32.max(oz2.w - pad * 2.0, 1.0), ..oz2 }, g.menu.px(g.menu.style.text * 0.94), .Left, if is_sel { g.menu.style.accent } else { g.menu.style.ink })
+                g.brush_back(b)
+            }
+        }
+    }
+    changed
+}
+
+/// An inline color picker widget showing a color swatch that expands into RGBA sliders on click.
+/// Returns `true` when `color` changes.
+pub fn Game.color_picker(mut g: Game, label: str, mut color: Color) -> bool needs { Host } {
+    g.menu_ready()
+    let z = g.menu.put(g.menu.px(g.menu.style.row))
+    let tag = tag_of(label) ^ 0xC010
+    let p = g.menu.knob(z, tag, 0, false)
+    if p.hit {
+        g.menu.open_color = if g.menu.open_color == p.id { 0 } else { p.id }
+    }
+    let open = g.menu.open_color == p.id
+    if p.seen {
+        let b = g.brush()
+        let z = g.plate(p, open, false)
+        let pad = g.menu.px(15.0)
+        let sw = g.menu.px(54.0)
+        let sh = g.menu.px(24.0)
+        g.words(label, Zone { x: z.x + pad, w: std.f32.max(z.w - pad * 3.0 - sw, 1.0), ..z }, g.menu.px(g.menu.style.text), .Left, g.menu.style.ink)
+        let sx = z.x + z.w - pad - sw
+        let sy = std.f32.floor(z.y + (z.h - sh) * 0.5)
+        let r = g.menu.px(6.0)
+        g.dye(Color { r: 0.25, g: 0.25, b: 0.28, a: 1.0 })
+        g.round_rect(sx, sy, sw, sh, r)
+        g.dye(color)
+        g.round_rect(sx, sy, sw, sh, r)
+        g.width = std.f32.max(g.menu.px(1.5), 1.0)
+        g.dye(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.35 })
+        g.rect_line(sx, sy, sw, sh, r)
+        g.brush_back(b)
+    }
+    let changed = false
+    if open {
+        let cr = color.r
+        let cg = color.g
+        let cb = color.b
+        let ca = color.a
+        if g.slider("R", mut cr, Range { from: 0.0, to: 1.0, step: 0.01 }) { color.r = cr; changed = true }
+        if g.slider("G", mut cg, Range { from: 0.0, to: 1.0, step: 0.01 }) { color.g = cg; changed = true }
+        if g.slider("B", mut cb, Range { from: 0.0, to: 1.0, step: 0.01 }) { color.b = cb; changed = true }
+        if g.slider("A", mut ca, Range { from: 0.0, to: 1.0, step: 0.01 }) { color.a = ca; changed = true }
+    }
+    changed
+}
+
+/// Draw a modal confirmation dialog centered over the screen.
+/// Returns `1` when confirmed, `-1` when cancelled (or Escape/Back pressed), or `0` while still open.
+pub fn Game.confirm(mut g: Game, title: str, message: str, ok_label: str, cancel_label: str) -> i32 needs { Host } {
+    g.begin_menu(title, Panel { width: 420.0, dim: 0.62, card: true, align: .Center })
+    if message.len() > 0 { g.label_as(message, .Center, g.menu.style.ink) }
+    g.space(8.0)
+    g.row([1.0, 1.0])
+    let res: i32 = 0
+    if g.button(cancel_label) { res = -1 }
+    if g.button_with(ok_label, Item { main: true }) { res = 1 }
+    let back = g.menu_back()
+    g.end_menu()
+    if res == 0 && back { res = -1 }
+    res
+}
+
+/// A scrollable rich-colored text log (chat, combat feed, console) inside a menu.
+pub fn Game.rich_log(mut g: Game, lines: [Vec<Span>], height: f32) needs { Host } {
+    g.begin_list(height)
+    let ts = std.f32.max(g.menu.px(g.menu.style.text * 0.9), 1.0)
+    let face = if g.menu.style.font is .Some(f) { f.face } else { 0 }
+    for k in 0..lines.len() {
+        if lines[k].len() == 0 { continue }
+        let b = g.brush()
+        g.font = Font { face, size: ts }
+        // Estimate wrapped height from concatenated plain text of the spans.
+        let plain = ""
+        for sp in lines[k] { plain = "${plain}${sp.text}" }
+        let p = g.menu.piles[g.menu.piles.len() - 1]
+        let pad = g.menu.px(8.0)
+        let w = std.f32.max(p.w - pad * 2.0, 16.0)
+        let h = std.f32.max(g.text_height(plain, w), g.line_height()) + g.menu.px(4.0)
+        g.brush_back(b)
+        let z = g.menu.put(h)
+        if g.menu.sees(z) {
+            let b2 = g.brush()
+            g.font = Font { face, size: ts }
+            g.rich_text_in(lines[k], z.x + pad, z.y + g.menu.px(2.0), w, .Left)
+            g.brush_back(b2)
+        }
+    }
+    g.end_list()
+}
+
 /// What lies over everything: the thing that the player carries, the tip and the messages.
 fn Game.menu_over(mut g: Game) needs { Host } {
     let carries = g.menu.load.on && g.menu.live
@@ -1593,6 +1734,39 @@ test "sliders stay on their scale" {
     assert number_text(-0.5, Range { from: -1.0, step: 0.1 }).eq("-0.5") && number_text(90.0, Range { from: 60.0, to: 120.0, step: 1.0, unit: "°" }).eq("90°")
     // A scale that goes down, and one without a length.
     assert Range { from: 1.0, to: 0.0 }.near(3.0) == 1.0 && Range { from: 4.0, to: 4.0 }.near(3.0) == 4.0
+}
+test "dropdown, color_picker, tooltip, confirm, rich_log, and OS helpers work cleanly" {
+    provide { Host } {
+        let g = try { open(Setup { width: 320, height: 240, vsync: false })? } catch { _ => return }
+        defer g.close()
+        assert g.locale().len() >= 2
+        let _ = g.displays()
+        let _ = g.dropped_files()
+        let _ = g.accel()
+        let _ = g.gyro()
+        assert g.pick_file("All", "*").is_none()
+        let saved_ok = try {
+            g.save("__b2d_mtime_test", "ok")?
+            let p = g.saved("__b2d_mtime_test")?
+            let t = file_mtime(p)
+            let _ = g.delete_save("__b2d_mtime_test")?
+            t > 0
+        } catch { _ => false }
+        assert saved_ok && file_mtime("nonexistent_b2d_file_xyz") == 0
+        let chosen: u64 = 1
+        let col = hex(0xFF8040)
+        let log: Vec<Vec<Span>> = [[Span { text: "[System] ", color: hex(0xFFD040) }, Span { text: "Connected.", color: hex(0xFFFFFF) }]]
+        for _ in 0..2u32 {
+            let _ = g.next()
+            g.begin_menu("Settings", Panel { width: 280.0 })
+            let _ = g.dropdown("Quality", ["Low", "Med", "High"], mut chosen)
+            g.tooltip("Select rendering quality")
+            let _ = g.color_picker("Team", mut col)
+            g.rich_log(log, 60.0)
+            g.end_menu()
+            let _ = g.confirm("Quit", "Leave match?", "Yes", "No")
+        }
+    }
 }
 test "strange numbers do not stop a menu" {
     provide { Host } {

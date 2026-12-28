@@ -304,6 +304,11 @@ struct Menu {
     /// The last cell under the hand, and the text beside it.
     load_z: Zone
     tip: str
+    /// The last widget emitted (for `tooltip`), plus currently expanded dropdown/color picker IDs.
+    last_z: Zone
+    last_hot: bool
+    open_drop: u64
+    open_color: u64
 }
 
 /// The grid of cells that is drawn now.
@@ -320,7 +325,7 @@ fn Menu.new() -> Menu {
         focus: 0, focus_tag: 0, focus_z: NO_ZONE, aim_x: 0.0, aim_y: 0.0, side: 0, tab: 0, back: false, x: 0.0, y: 0.0, from_x: 0.0, from_y: 0.0, held_for: 0.0, down: false
         dt: 0.0, time: 0.0, pull: 0, pulls: false, decided: false, last_y: 0.0, thumb: 1.0, go_x: 0, go_y: 0, go_left: 0.0, ring: NO_ZONE, ring_area: 0, ring_to: NO_ZONE, ring_seen: 0
         edit: 0, edit_over: false, edit_enter: false, edit_multi: false, caret: 0, sel: 0, edit_scroll: 0.0, blink: 0.0, again: 0, again_left: 0.0, pad_kbd: false, pad_x: 0, pad_y: 0, pad_caps: false, pad_sym: false, pad_char: "", pad_bs: false, load: NO_LOAD, carried: .None, grid: NO_GRID, notices: [], heights: Map.new(), soft: .None
-        writes: false, sleeps: false, looks: 0, rest: 0, bar_y: 0.0, load_z: NO_ZONE, tip: ""
+        writes: false, sleeps: false, looks: 0, rest: 0, bar_y: 0.0, load_z: NO_ZONE, tip: "", last_z: NO_ZONE, last_hot: false, open_drop: 0, open_color: 0
     }
 }
 
@@ -966,7 +971,10 @@ fn Menu.knob(mut m: Menu, z: Zone, tag: u64, kind: u32, off: bool) -> Part {
         m.ring_area = area
         m.ring_seen = m.now
     }
-    Part { id, z, seen, hot: id == m.hot, held: id == m.held, hit: id == m.hit, focus }
+    let hot = id == m.hot
+    m.last_z = z
+    m.last_hot = hot || focus
+    Part { id, z, seen, hot, held: id == m.held, hit: id == m.hit, focus }
 }
 
 // For tests: a menu without a window.

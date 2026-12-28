@@ -50,8 +50,10 @@ struct Input {
     pads: [Pad; 4]
     /// What the player used last.
     hand: Hand
+    /// Files dragged and dropped onto the window during this frame.
+    dropped: Vec<str>
 }
-fn Input.new() -> Input { Input { keys: [0; 512], buttons: [0; 8], x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, wheel_x: 0.0, wheel_y: 0.0, text: "", pads: [NO_PAD; 4], hand: .Mouse } }
+fn Input.new() -> Input { Input { keys: [0; 512], buttons: [0; 8], x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, wheel_x: 0.0, wheel_y: 0.0, text: "", pads: [NO_PAD; 4], hand: .Mouse, dropped: [] } }
 
 fn change(was: u8, down: bool) -> u8 { if down { (was & 4) | 3 } else { (was & 2) | 4 } }
 
@@ -64,6 +66,7 @@ fn Game.listen(mut g: Game) needs { Host } {
     g.in.wheel_x = 0.0
     g.in.wheel_y = 0.0
     g.in.text = ""
+    g.in.dropped.clear()
     for p in mut g.in.pads {
         for b in mut p.buttons { b &= 1 }
         p.was = p.axes
@@ -141,6 +144,12 @@ fn Game.listen(mut g: Game) needs { Host } {
             }
             _ => {}
         }
+    }
+    let drop_buf: [u8; 4096] = [0; 4096]
+    loop {
+        let dn = Shim.dropped_take(mut drop_buf)
+        if dn == 0 { break }
+        g.in.dropped.push(said(drop_buf, dn))
     }
     g.feel(std.f32.max(Sdl.density(g.window), 0.01))
 }

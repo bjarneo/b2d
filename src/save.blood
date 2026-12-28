@@ -58,3 +58,9 @@ pub fn Game.list_saves(g: Game) -> Vec<str> needs { Host } fails { Error } {
     }
     out
 }
+
+/// Last-modified Unix timestamp (seconds) of a file on disk, or `0` if unavailable.
+/// Compare across frames to hot-reload shaders, levels, or JSON data during development.
+pub fn file_mtime(path: str) -> u64 needs { Host } {
+    Shim.file_mtime(std.bytes.of_str(path))
+}

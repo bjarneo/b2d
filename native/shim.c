@@ -176,6 +176,137 @@ int b2d_file_save(const char *path, unsigned long n, const char *data, unsigned 
 typedef struct { unsigned kind, code, down, which; float x, y, dx, dy; unsigned char text[32]; } Event;
 enum { NOTHING, QUIT, KEY, BUTTON, MOTION, WHEEL, SIZED, FOCUS, PAD, AXIS, PAD_ADDED, PAD_GONE, TEXT, FINGER, LEAVE };
 
+/* Drag-and-drop file paths received during SDL_PollEvent. */
+#define DROP_CAP 32
+static char *drop_ring[DROP_CAP];
+static int drop_head, drop_tail;
+static void drop_push(const char *path) {
+	if (!path || !*path) return;
+	int next = (drop_tail + 1) % DROP_CAP;
+	if (next == drop_head) { SDL_free(drop_ring[drop_head]); drop_ring[drop_head] = 0; drop_head = (drop_head + 1) % DROP_CAP; }
+	drop_ring[drop_tail] = SDL_strdup(path);
+	drop_tail = next;
+}
+uint64_t b2d_dropped_take(char *to, size_t cap) {
+	if (drop_head == drop_tail || !to || cap == 0) return 0;
+	char *s = drop_ring[drop_head];
+	drop_ring[drop_head] = 0;
+	drop_head = (drop_head + 1) % DROP_CAP;
+	if (!s) return 0;
+	size_t n = strlen(s);
+	if (n > cap) n = cap;
+	memcpy(to, s, n);
+	SDL_free(s);
+	return (uint64_t)n;
+}
+
+typedef struct { unsigned id; int x, y, width, height; float hz, scale; } B2dDisplay;
+uint64_t b2d_displays(B2dDisplay *to, size_t cap) {
+	int count = 0;
+	SDL_DisplayID *ids = SDL_GetDisplays(&count);
+	if (!ids || count <= 0) return 0;
+	size_t out = 0;
+	for (int i = 0; i < count && out < cap; i++) {
+		SDL_Rect b = { 0, 0, 0, 0 };
+		SDL_GetDisplayBounds(ids[i], &b);
+		const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(ids[i]);
+		float sc = SDL_GetDisplayContentScale(ids[i]);
+		to[out].id = (unsigned)ids[i];
+		to[out].x = b.x; to[out].y = b.y;
+		to[out].width = b.w; to[out].height = b.h;
+		to[out].hz = m && m->refresh_rate > 0.0f ? m->refresh_rate : 60.0f;
+		to[out].scale = sc > 0.0f ? sc : 1.0f;
+		out++;
+	}
+	SDL_free(ids);
+	return (uint64_t)out;
+}
+int b2d_set_display(uint64_t window, unsigned id) {
+	SDL_Window *w = (SDL_Window *)(uintptr_t)window;
+	SDL_Rect b = { 0, 0, 0, 0 };
+	if (!w || !id || !SDL_GetDisplayBounds((SDL_DisplayID)id, &b)) return 0;
+	int ww = 0, wh = 0;
+	SDL_GetWindowSize(w, &ww, &wh);
+	return SDL_SetWindowPosition(w, b.x + (b.w - ww) / 2, b.y + (b.h - wh) / 2) ? 1 : 0;
+}
+uint64_t b2d_locale(char *to, size_t cap) {
+	if (!to || cap == 0) return 0;
+	int n = 0;
+	SDL_Locale **locs = SDL_GetPreferredLocales(&n);
+	char buf[64] = "en";
+	if (locs && n > 0 && locs[0] && locs[0]->language) {
+		if (locs[0]->country && locs[0]->country[0])
+			SDL_snprintf(buf, sizeof buf, "%s-%s", locs[0]->language, locs[0]->country);
+		else
+			SDL_snprintf(buf, sizeof buf, "%s", locs[0]->language);
+	}
+	SDL_free(locs);
+	size_t len = strlen(buf);
+	if (len > cap) len = cap;
+	memcpy(to, buf, len);
+	return (uint64_t)len;
+}
+
+static int sensors_inited;
+static SDL_Sensor *accel_dev, *gyro_dev;
+static void sensors_open(void) {
+	if (sensors_inited) return;
+	sensors_inited = 1;
+	if (!SDL_InitSubSystem(SDL_INIT_SENSOR)) return;
+	int count = 0;
+	SDL_SensorID *ids = SDL_GetSensors(&count);
+	for (int i = 0; ids && i < count; i++) {
+		SDL_SensorType t = SDL_GetSensorTypeForID(ids[i]);
+		if (t == SDL_SENSOR_ACCEL && !accel_dev) accel_dev = SDL_OpenSensor(ids[i]);
+		else if (t == SDL_SENSOR_GYRO && !gyro_dev) gyro_dev = SDL_OpenSensor(ids[i]);
+	}
+	SDL_free(ids);
+}
+void b2d_sensors(float *accel3, float *gyro3) {
+	accel3[0] = accel3[1] = accel3[2] = 0.0f;
+	gyro3[0] = gyro3[1] = gyro3[2] = 0.0f;
+	sensors_open();
+	if (accel_dev) SDL_GetSensorData(accel_dev, accel3, 3);
+	if (gyro_dev) SDL_GetSensorData(gyro_dev, gyro3, 3);
+}
+
+typedef struct { int done; char path[4096]; } PickRes;
+static void SDLCALL pick_cb(void *userdata, const char *const *filelist, int filter) {
+	PickRes *r = (PickRes *)userdata;
+	(void)filter;
+	if (filelist && filelist[0]) SDL_strlcpy(r->path, filelist[0], sizeof r->path);
+	r->done = 1;
+}
+uint64_t b2d_pick_file(uint64_t window, int save, const char *fname, size_t fn_len, const char *fext, size_t fe_len, char *to, size_t cap) {
+	if (!to || cap == 0) return 0;
+	const char *drv = SDL_GetCurrentVideoDriver();
+	if (!drv || !strcmp(drv, "offscreen") || !strcmp(drv, "dummy")) return 0;
+	char nbuf[128], ebuf[256];
+	SDL_DialogFileFilter flt;
+	int nflt = 0;
+	if (fn_len > 0 && fe_len > 0) {
+		if (fn_len >= sizeof nbuf) fn_len = sizeof nbuf - 1;
+		if (fe_len >= sizeof ebuf) fe_len = sizeof ebuf - 1;
+		memcpy(nbuf, fname, fn_len); nbuf[fn_len] = 0;
+		memcpy(ebuf, fext, fe_len); ebuf[fe_len] = 0;
+		flt.name = nbuf; flt.pattern = ebuf;
+		nflt = 1;
+	}
+	PickRes res = { 0 };
+	if (save) SDL_ShowSaveFileDialog(pick_cb, &res, (SDL_Window *)(uintptr_t)window, nflt ? &flt : 0, nflt, 0);
+	else SDL_ShowOpenFileDialog(pick_cb, &res, (SDL_Window *)(uintptr_t)window, nflt ? &flt : 0, nflt, 0, false);
+	Uint64 start = SDL_GetTicks();
+	while (!res.done && SDL_GetTicks() - start < 120000) {
+		SDL_PumpEvents();
+		SDL_Delay(10);
+	}
+	size_t len = strlen(res.path);
+	if (len == 0) return 0;
+	if (len > cap) len = cap;
+	memcpy(to, res.path, len);
+	return (uint64_t)len;
+}
+
 int b2d_left(void);
 int b2d_poll(Event *to) {
 	SDL_Event e;
@@ -217,6 +348,7 @@ int b2d_poll(Event *to) {
 		break;
 	case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e.gdevice.which); *to = (Event){ PAD_ADDED, 0, 0, e.gdevice.which }; break;
 	case SDL_EVENT_GAMEPAD_REMOVED: SDL_CloseGamepad(SDL_GetGamepadFromID(e.gdevice.which)); *to = (Event){ PAD_GONE, 0, 0, e.gdevice.which }; break;
+	case SDL_EVENT_DROP_FILE: drop_push(e.drop.data); break;
 	}
 	return 1;
 }
@@ -1221,6 +1353,7 @@ void b2d_forget(void) {
 	memset(&crates, 0, sizeof crates);
 	b2d_audio_filter(0.0f);
 	b2d_audio_reverb(0, 1.6f, 0.35f, 0.4f);
+	b2d_audio_delay(0, 0.0f, 0.0f, 0.0f);
 }
 static GLenum light_part(GLenum kind, const char *src, int slots, int sharp, int multiply, int shapes) {
 	GLenum s = glCreateShader(kind);

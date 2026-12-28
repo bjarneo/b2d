@@ -1,0 +1,200 @@
+/// Deterministic input recording & playback (`Replay`) with compact RLE serialization and FNV-1a verification checksum.
+namespace b2d
+
+/// One fixed-tick snapshot of player input (32 button bits + two 2D analog sticks / axes).
+@derive(Copy, Eq)
+pub struct ReplayInput {
+    /// Bitmask of pressed actions/buttons (up to 32 boolean inputs).
+    bits: u32 = 0
+    /// Primary 2D stick / movement axis (`-1..1`, quantized to 16-bit signed on save).
+    ax: f32 = 0.0
+    ay: f32 = 0.0
+    /// Secondary 2D stick / aim axis (`-1..1`, quantized to 16-bit signed on save).
+    rx: f32 = 0.0
+    ry: f32 = 0.0
+}
+
+@derive(Copy, Eq)
+struct QuantInput {
+    bits: u32
+    ax: i16
+    ay: i16
+    rx: i16
+    ry: i16
+}
+
+@inline
+fn quant_axis(v: f32) -> i16 {
+    let c = std.f32.min(std.f32.max(v, -1.0), 1.0)
+    std.f32.round(c * 32767.0).to_i32().to_i16()
+}
+
+@inline
+fn unquant_axis(v: i16) -> f32 {
+    v.to_f32() / 32767.0
+}
+
+@inline
+fn ReplayInput.quant(r: ReplayInput) -> QuantInput {
+    QuantInput { bits: r.bits, ax: quant_axis(r.ax), ay: quant_axis(r.ay), rx: quant_axis(r.rx), ry: quant_axis(r.ry) }
+}
+
+@inline
+fn QuantInput.unquant(q: QuantInput) -> ReplayInput {
+    ReplayInput { bits: q.bits, ax: unquant_axis(q.ax), ay: unquant_axis(q.ay), rx: unquant_axis(q.rx), ry: unquant_axis(q.ry) }
+}
+
+/// Deterministic input replay stream storing RNG seed, tick rate, game version, and quantized per-frame inputs.
+pub struct Replay {
+    /// Deterministic RNG seed (pass to `Random.new(replay.seed)`).
+    seed: u64
+    /// Simulation ticks per second (e.g. `60`).
+    rate: u32
+    /// User-defined game/rules version tag so incompatible replays are rejected cleanly.
+    version: u32
+    priv frames: Vec<QuantInput>
+    priv cursor: u64
+}
+
+/// Start a new empty replay with RNG `seed`, tick `rate` (Hz), and `version`.
+pub fn Replay.new(seed: u64, rate: u32, version: u32) -> Replay {
+    Replay { seed, rate: if rate == 0 { 60 } else { rate }, version, frames: [], cursor: 0 }
+}
+
+/// Append one tick of player input.
+pub fn Replay.record(mut r: Replay, input: ReplayInput) {
+    r.frames.push(input.quant())
+}
+
+/// Number of recorded ticks.
+pub fn Replay.len(r: Replay) -> u64 { r.frames.len() }
+
+/// Read the recorded input at `frame`, or `.None` if out of range.
+pub fn Replay.at(r: Replay, frame: u64) -> Option<ReplayInput> {
+    if frame < r.frames.len() { .Some(r.frames[frame].unquant()) } else { .None }
+}
+
+/// Reset playback cursor back to frame 0.
+pub fn Replay.rewind(mut r: Replay) { r.cursor = 0 }
+
+/// Advance playback by one frame and return its input, or `.None` at end of replay.
+pub fn Replay.next(mut r: Replay) -> Option<ReplayInput> {
+    if r.cursor >= r.frames.len() { return .None }
+    let out = r.frames[r.cursor].unquant()
+    r.cursor += 1
+    .Some(out)
+}
+
+@inline
+fn fnv_u8(h: u64, b: u8) -> u64 { (h ^ b.to_u64()).wrapping_mul(1099511628211) }
+@inline
+fn fnv_u32(h: u64, v: u32) -> u64 {
+    let a = fnv_u8(h, (v & 255).to_u8())
+    let b = fnv_u8(a, ((v >> 8) & 255).to_u8())
+    let c = fnv_u8(b, ((v >> 16) & 255).to_u8())
+    fnv_u8(c, ((v >> 24) & 255).to_u8())
+}
+@inline
+fn fnv_u64(h: u64, v: u64) -> u64 { fnv_u32(fnv_u32(h, (v & 0xFFFFFFFF).to_u32()), (v >> 32).to_u32()) }
+
+/// Deterministic 64-bit FNV-1a checksum covering seed, rate, version, and all recorded frames.
+pub fn Replay.checksum(r: Replay) -> u64 {
+    let h: u64 = 14695981039346656037
+    h = fnv_u64(h, r.seed)
+    h = fnv_u32(h, r.rate)
+    h = fnv_u32(h, r.version)
+    h = fnv_u64(h, r.frames.len())
+    for q in r.frames {
+        h = fnv_u32(h, q.bits)
+        h = fnv_u32(h, (q.ax.to_u16().to_u32()) | (q.ay.to_u16().to_u32() << 16))
+        h = fnv_u32(h, (q.rx.to_u16().to_u32()) | (q.ry.to_u16().to_u32() << 16))
+    }
+    h
+}
+
+fn push_u16(mut to: Vec<u8>, v: u16) { to.push((v & 255).to_u8()); to.push((v >> 8).to_u8()) }
+fn push_u32(mut to: Vec<u8>, v: u32) { push_u16(mut to, (v & 65535).to_u16()); push_u16(mut to, (v >> 16).to_u16()) }
+fn push_u64(mut to: Vec<u8>, v: u64) { push_u32(mut to, (v & 0xFFFFFFFF).to_u32()); push_u32(mut to, (v >> 32).to_u32()) }
+
+fn read_u16(b: [u8], at: u64) -> u16 { b[at].to_u16() | (b[at + 1].to_u16() << 8) }
+fn read_u32(b: [u8], at: u64) -> u32 { read_u16(b, at).to_u32() | (read_u16(b, at + 2).to_u32() << 16) }
+fn read_u64(b: [u8], at: u64) -> u64 { read_u32(b, at).to_u64() | (read_u32(b, at + 4).to_u64() << 32) }
+
+/// Serialize the replay to compact RLE-compressed bytes (`"B2DRPL01"` header + runs + FNV-1a checksum).
+pub fn Replay.save_bytes(r: Replay) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(48 + r.frames.len() * 4)
+    for b in std.bytes.of_str("B2DRPL01") { out.push(b) }
+    push_u64(mut out, r.seed)
+    push_u32(mut out, r.rate)
+    push_u32(mut out, r.version)
+    push_u64(mut out, r.frames.len())
+    push_u64(mut out, r.checksum())
+    let i: u64 = 0
+    while i < r.frames.len() {
+        let q = r.frames[i]
+        let run: u32 = 1
+        while i + run.to_u64() < r.frames.len() && run < 65535 && r.frames[i + run.to_u64()] == q {
+            run += 1
+        }
+        push_u16(mut out, run.to_u16())
+        push_u32(mut out, q.bits)
+        push_u16(mut out, q.ax.to_u16())
+        push_u16(mut out, q.ay.to_u16())
+        push_u16(mut out, q.rx.to_u16())
+        push_u16(mut out, q.ry.to_u16())
+        i += run.to_u64()
+    }
+    out
+}
+
+/// Deserialize and checksum-verify a replay saved by `Replay.save_bytes`. Returns `.None` if corrupt or truncated.
+pub fn Replay.load_bytes(bytes: [u8]) -> Option<Replay> {
+    if bytes.len() < 40 { return .None }
+    let magic = std.bytes.of_str("B2DRPL01")
+    for k in 0..8u64 { if bytes[k] != magic[k] { return .None } }
+    let seed = read_u64(bytes, 8)
+    let rate = read_u32(bytes, 16)
+    let version = read_u32(bytes, 20)
+    let count = read_u64(bytes, 24)
+    let want_sum = read_u64(bytes, 32)
+    if count > 5000000 { return .None }
+    let frames: Vec<QuantInput> = Vec.with_capacity(count)
+    let at: u64 = 40
+    while at < bytes.len() {
+        if at + 14 > bytes.len() { return .None }
+        let run = read_u16(bytes, at).to_u64()
+        if run == 0 || frames.len() + run > count { return .None }
+        let q = QuantInput {
+            bits: read_u32(bytes, at + 2)
+            ax: read_u16(bytes, at + 6).to_i16()
+            ay: read_u16(bytes, at + 8).to_i16()
+            rx: read_u16(bytes, at + 10).to_i16()
+            ry: read_u16(bytes, at + 12).to_i16()
+        }
+        for _ in 0..run { frames.push(q) }
+        at += 14
+    }
+    if frames.len() != count { return .None }
+    let rep = Replay { seed, rate: if rate == 0 { 60 } else { rate }, version, frames: move frames, cursor: 0 }
+    if rep.checksum() != want_sum { return .None }
+    .Some(move rep)
+}
+
+test "Replay records, RLE-compresses, roundtrips with checksum verification, and rejects corruption" {
+    let r = Replay.new(0x123456789ABCDEF0, 60, 1)
+    for _ in 0..120u32 { r.record(ReplayInput { bits: 1, ax: 1.0, ay: 0.0 }) }
+    for _ in 0..60u32 { r.record(ReplayInput { bits: 3, ax: -0.5, ay: 0.75, rx: 0.25, ry: -1.0 }) }
+    assert r.len() == 180
+    let saved = r.save_bytes()
+    // Two RLE runs (14 bytes each) + 40 byte header = 68 bytes for 180 frames!
+    assert saved.len() == 68
+    let .Some(loaded) = Replay.load_bytes(saved) else { assert false; return }
+    assert loaded.seed == r.seed && loaded.rate == 60 && loaded.len() == 180 && loaded.checksum() == r.checksum()
+    let .Some(f0) = loaded.next() else { assert false; return }
+    assert f0.bits == 1 && std.f32.abs(f0.ax - 1.0) < 0.001
+    let .Some(f125) = loaded.at(125) else { assert false; return }
+    assert f125.bits == 3 && std.f32.abs(f125.ax + 0.5) < 0.001 && std.f32.abs(f125.ay - 0.75) < 0.001
+    // Corrupting a byte fails checksum verification cleanly.
+    saved[50] ^= 0xFF
+    assert Replay.load_bytes(saved) is .None
+}

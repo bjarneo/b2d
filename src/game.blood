@@ -554,6 +554,77 @@ pub fn Game.set_cursor(mut g: Game, c: Cursor) needs { Host } {
     Shim.set_cursor(k)
 }
 
+/// Information about a connected monitor / display.
+@repr(C) @derive(Copy)
+pub struct Display {
+    /// OS display identifier (pass to `Game.set_display`).
+    id: u32
+    /// Top-left position in desktop coordinates.
+    x: i32
+    y: i32
+    /// Resolution in desktop units.
+    width: i32
+    height: i32
+    /// Refresh rate in Hz.
+    hz: f32
+    /// DPI content scale factor (e.g. `1.0`, `2.0`).
+    scale: f32
+}
+
+/// Paths of files dragged and dropped onto the game window during this frame.
+pub fn Game.dropped_files(g: Game) -> Vec<str> { g.in.dropped.clone() }
+
+/// All connected displays / monitors.
+pub fn Game.displays(g: Game) -> Vec<Display> needs { Host } {
+    let buf: [Display; 16] = [Display { id: 0, x: 0, y: 0, width: 0, height: 0, hz: 60.0, scale: 1.0 }; 16]
+    let n = Shim.displays(mut buf)
+    let out: Vec<Display> = Vec.with_capacity(n)
+    for i in 0..n { out.push(buf[i]) }
+    out
+}
+
+/// Move the game window centered onto the display with identifier `id` (from `Game.displays`). Returns `true` on success.
+pub fn Game.set_display(mut g: Game, id: u32) -> bool needs { Host } {
+    if g.glass.phone { false } else { Shim.set_display(g.window, id) != 0 }
+}
+
+/// The player's preferred OS language / locale tag (e.g. `"en-US"`, `"nb-NO"`, `"ja-JP"`).
+pub fn Game.locale(g: Game) -> str needs { Host } {
+    let buf: [u8; 64] = [0; 64]
+    let n = Shim.locale(mut buf)
+    if n == 0 { "en" } else { said(buf, n) }
+}
+
+/// Live device accelerometer reading in m/s² (mobile / handheld / motion controllers), or `(0, 0, 0)` if unavailable.
+pub fn Game.accel(g: Game) -> V3 needs { Host } {
+    let a: [f32; 3] = [0.0; 3]
+    let gy: [f32; 3] = [0.0; 3]
+    Shim.sensors(mut a, mut gy)
+    v3(a[0], a[1], a[2])
+}
+
+/// Live device gyroscope reading in rad/s (mobile / handheld / motion controllers), or `(0, 0, 0)` if unavailable.
+pub fn Game.gyro(g: Game) -> V3 needs { Host } {
+    let a: [f32; 3] = [0.0; 3]
+    let gy: [f32; 3] = [0.0; 3]
+    Shim.sensors(mut a, mut gy)
+    v3(gy[0], gy[1], gy[2])
+}
+
+/// Open a native OS "Open File" dialog with optional filter (e.g. `"Levels"`, `"json;b2d"`). Returns `.None` if cancelled or headless.
+pub fn Game.pick_file(mut g: Game, filter_name: str, filter_ext: str) -> Option<str> needs { Host } {
+    let to: [u8; 4096] = [0; 4096]
+    let n = Shim.pick_file(g.window, 0, std.bytes.of_str(filter_name), std.bytes.of_str(filter_ext), mut to)
+    if n == 0 { .None } else { .Some(said(to, n)) }
+}
+
+/// Open a native OS "Save File" dialog with optional filter (e.g. `"Save"`, `"sav"`). Returns `.None` if cancelled or headless.
+pub fn Game.pick_save(mut g: Game, filter_name: str, filter_ext: str) -> Option<str> needs { Host } {
+    let to: [u8; 4096] = [0; 4096]
+    let n = Shim.pick_file(g.window, 1, std.bytes.of_str(filter_name), std.bytes.of_str(filter_ext), mut to)
+    if n == 0 { .None } else { .Some(said(to, n)) }
+}
+
 /// Wait until the graphics card has drawn everything. A game does not need this: it is for measuring.
 pub fn Game.finish(mut g: Game) needs { Host } {
     g.s.submit()

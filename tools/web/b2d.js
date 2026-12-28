@@ -260,6 +260,29 @@ int findLSB(uint v) {
       }
     }, { passive: false });
   }
+  // Drag-and-drop files + DeviceMotion sensors
+  const droppedQueue = [];
+  const fileMtimes = new Map();
+  const sensorAccel = [0, 0, 0], sensorGyro = [0, 0, 0];
+  canvas.addEventListener('dragover', (e) => { e.preventDefault(); });
+  canvas.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const list = e.dataTransfer?.files;
+    if (!list) return;
+    for (const f of list) {
+      f.arrayBuffer().then((ab) => {
+        assetFiles.set(f.name, new Uint8Array(ab));
+        fileMtimes.set(f.name, Math.floor((f.lastModified || Date.now()) / 1000));
+        droppedQueue.push(f.name);
+      }).catch(() => {});
+    }
+  });
+  window.addEventListener('devicemotion', (e) => {
+    const a = e.accelerationIncludingGravity || e.acceleration;
+    if (a) { sensorAccel[0] = a.x || 0; sensorAccel[1] = a.y || 0; sensorAccel[2] = a.z || 0; }
+    const r = e.rotationRate;
+    if (r) { sensorGyro[0] = (r.beta || 0) * Math.PI / 180; sensorGyro[1] = (r.gamma || 0) * Math.PI / 180; sensorGyro[2] = (r.alpha || 0) * Math.PI / 180; }
+  });
   window.addEventListener('focus', () => pushEv(7, 0, 1));
   window.addEventListener('blur', () => pushEv(7, 0, 0));
   window.addEventListener('resize', resizeCanvas);
@@ -572,6 +595,33 @@ int findLSB(uint v) {
       clipboardText = readStr(ptr, n);
       if (navigator.clipboard?.writeText) navigator.clipboard.writeText(clipboardText).catch(() => {});
       return 1;
+    },
+    b2d_dropped_take: (toPtr, cap) => {
+      if (droppedQueue.length === 0) return 0n;
+      return BigInt(writeStr(toPtr, cap, droppedQueue.shift()));
+    },
+    b2d_displays: (toPtr, cap) => {
+      if (!cap) return 0n;
+      const b = toPtr >>> 2;
+      u32()[b + 0] = 1;
+      i32()[b + 1] = 0; i32()[b + 2] = 0;
+      i32()[b + 3] = window.screen?.width || canvas.width;
+      i32()[b + 4] = window.screen?.height || canvas.height;
+      f32()[b + 5] = 60.0;
+      f32()[b + 6] = Math.max(window.devicePixelRatio || 1, 1);
+      return 1n;
+    },
+    b2d_set_display: () => 1,
+    b2d_locale: (toPtr, cap) => BigInt(writeStr(toPtr, cap, navigator.language || 'en-US')),
+    b2d_sensors: (aPtr, gPtr) => {
+      const fa = aPtr >>> 2, fg = gPtr >>> 2;
+      f32()[fa] = sensorAccel[0]; f32()[fa + 1] = sensorAccel[1]; f32()[fa + 2] = sensorAccel[2];
+      f32()[fg] = sensorGyro[0]; f32()[fg + 1] = sensorGyro[1]; f32()[fg + 2] = sensorGyro[2];
+    },
+    b2d_pick_file: () => 0n,
+    b2d_file_mtime: (pathPtr, n) => {
+      const p = readStr(pathPtr, n);
+      return BigInt(fileMtimes.get(p) || 0);
     },
     b2d_key_name: (code, toPtr, cap) => {
       for (const [k, v] of Object.entries(CODE_TO_SDL)) {
