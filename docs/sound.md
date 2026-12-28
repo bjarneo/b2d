@@ -57,7 +57,7 @@ g.place_loop(engine, car, 80.0, b2d.Play { pitch: 0.8 + speed * 0.01 })
 - Call `listen_at` in each frame, with the camera of the scene.
 - `play_at` plays a sound at a place. It gets quiet with the distance, and nobody hears it farther away than the number says.
 - `place_loop` moves a loop of `play_loop`. Call it in each frame for a car or for a waterfall.
-- Each sound with a place comes from its direction: left, right, in front, behind, above or below. The engine uses the measurements of a real head for this. When the camera turns, the sounds that already play turn too.
+- Each sound with a place comes from its direction: left, right, in front, behind, above or below. The engine uses measurements with a dummy head for this. When the camera turns, the sounds that already play turn too.
 - This is made for headphones. `g.headphones(false)` uses only the left and the right side, which is better for speakers. Put it into the settings of your game.
 - `g.to_ear(place)` gives you the direction as numbers: `x` is to the right, `y` is up, and `z` is to the front. Use it for a sign on the screen that shows where a sound comes from.
 - A sound with one channel (mono) needs half the memory. Use mono files for everything that has a place.

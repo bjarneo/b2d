@@ -1,4 +1,7 @@
 /* A game's files: inside the program itself if it was packed, inside the app on Android, or in a folder. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <SDL3/SDL.h>
 #include <string.h>
 #ifdef _WIN32
@@ -201,13 +204,18 @@ uint64_t b2d_file_mtime(const char *path, size_t n) {
 /* A touchpad that works while keys are held. Desktops switch it off while somebody types, and a player always holds keys.
  * Hyprland can change this for the time of a game. Other desktops keep their own rule. */
 #if defined(__linux__) && !defined(__ANDROID__)
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
+extern char **environ;
 static int hypr_ask(const char *say, char *back, size_t cap) {
 	const char *run = getenv("XDG_RUNTIME_DIR"), *who = getenv("HYPRLAND_INSTANCE_SIGNATURE");
 	struct sockaddr_un at = { .sun_family = AF_UNIX };
@@ -233,7 +241,42 @@ static void pad_rule(int on) {
 	snprintf(say, sizeof say, "keyword input:touchpad:disable_while_typing %s", on ? "true" : "false");
 	hypr_ask(say, back, sizeof back);
 }
-static void pad_back(void) { if (pad_changed) { pad_changed = 0; pad_rule(1); } }
+/* A game can crash, and then nothing in it sets the rule back. So a small shell waits at a pipe for the time of the change.
+ * A line in the pipe tells it that all is well. If the pipe only closes, the game is gone, and the shell sets the rule back. */
+static int guard_pipe = -1;
+static pid_t guard;
+static void guard_start(void) {
+	static char *const run[] = { "sh", "-c",
+		"trap '' HUP INT TERM; exec >/dev/null 2>&1; read -r _ || "
+		"hyprctl eval 'hl.config({ input = { touchpad = { disable_while_typing = true } } })' | grep -q '^ok' || "
+		"hyprctl keyword input:touchpad:disable_while_typing true", NULL };
+	posix_spawn_file_actions_t files;
+	posix_spawnattr_t how;
+	int p[2];
+	if (guard_pipe >= 0 || pipe(p)) return;
+	fcntl(p[0], F_SETFD, FD_CLOEXEC);
+	fcntl(p[1], F_SETFD, FD_CLOEXEC);
+	posix_spawn_file_actions_init(&files);
+	posix_spawn_file_actions_adddup2(&files, p[0], 0);
+	posix_spawnattr_init(&how);
+#ifdef POSIX_SPAWN_SETSID
+	/* Ctrl+C in a terminal goes to the game, not to the shell that waits for it. */
+	posix_spawnattr_setflags(&how, POSIX_SPAWN_SETSID);
+#endif
+	if (posix_spawn(&guard, "/bin/sh", &files, &how, run, environ) == 0) guard_pipe = p[1];
+	else close(p[1]);
+	close(p[0]);
+	posix_spawnattr_destroy(&how);
+	posix_spawn_file_actions_destroy(&files);
+}
+static void guard_end(void) {
+	if (guard_pipe < 0) return;
+	/* The shell reads until the game closes the pipe, so this never writes to a pipe without a reader. */
+	if (waitpid(guard, NULL, WNOHANG) == 0 && write(guard_pipe, "\n", 1) == 1) waitpid(guard, NULL, 0);
+	close(guard_pipe);
+	guard_pipe = -1;
+}
+static void pad_back(void) { if (pad_changed) { pad_changed = 0; pad_rule(1); guard_end(); } }
 void b2d_touchpad(int always) {
 	static int now, ready;
 	char back[256];
@@ -245,6 +288,7 @@ void b2d_touchpad(int always) {
 	if (!strstr(back, "true") && !strstr(back, "int: 1")) return;
 	if (!ready) { ready = 1; atexit(pad_back); }
 	pad_changed = 1;
+	guard_start();
 	pad_rule(0);
 }
 #else
