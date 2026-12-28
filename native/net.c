@@ -3,21 +3,37 @@
 #define _GNU_SOURCE
 #endif
 #include <SDL3/SDL.h>
-#include <arpa/inet.h>
 #include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include <bcrypt.h>
+typedef SOCKET b2d_sock_t;
+#define B2D_BAD_SOCK INVALID_SOCKET
+#define b2d_sock_close(s) closesocket(s)
+#define b2d_sock_err() WSAGetLastError()
+#else
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+typedef int b2d_sock_t;
+#define B2D_BAD_SOCK (-1)
+#define b2d_sock_close(s) close(s)
+#define b2d_sock_err() errno
+#endif
 #ifdef __x86_64__
 #include <immintrin.h>
 #endif
@@ -32,7 +48,8 @@ typedef struct { float loss, twice, harm, delay, jitter, rate; unsigned here; } 
 
 typedef struct { double due; unsigned ip, port, len; unsigned char *data; } Late;
 typedef struct {
-	int fd, v6;
+	b2d_sock_t fd;
+	int v6;
 	unsigned port;
 	Bad bad;
 	int is_bad;
@@ -44,6 +61,19 @@ typedef struct {
 	unsigned n_v6;
 } Net;
 
+#ifdef _WIN32
+static void wsa_init(void) {
+	static int started;
+	if (!started) { WSADATA w; if (WSAStartup(MAKEWORD(2, 2), &w) == 0) started = 1; }
+}
+double b2d_net_now(void) { return (double)SDL_GetTicksNS() * 1e-9; }
+static void rand_bytes(unsigned char *to, size_t n) {
+	if (BCryptGenRandom(NULL, to, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+		uint64_t x = SDL_GetTicksNS() ^ (uintptr_t)to;
+		for (size_t i = 0; i < n; i++) { x = x * 0x9E3779B97F4A7C15ull + 1; to[i] = (unsigned char)(x >> 56); }
+	}
+}
+#else
 static double clock_of(clockid_t c) {
 	struct timespec t;
 	clock_gettime(c, &t);
@@ -62,8 +92,9 @@ static void rand_bytes(unsigned char *to, size_t n) {
 		}
 	}
 }
+#endif
 
-unsigned long b2d_net_random(void) {
+uint64_t b2d_net_random(void) {
 	uint64_t r = 0;
 	rand_bytes((unsigned char *)&r, sizeof r);
 	return r;
@@ -72,9 +103,9 @@ unsigned long b2d_net_random(void) {
 /* SipHash-1-3: fast MAC for LAN discovery/handshake cookies and optional unencrypted mode. */
 #define ROL64(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
 #define SIP_ROUND do { a += b; b = ROL64(b, 13); b ^= a; a = ROL64(a, 32); c += d; d = ROL64(d, 16); d ^= c; a += d; d = ROL64(d, 21); d ^= a; c += b; b = ROL64(b, 17); b ^= c; c = ROL64(c, 32); } while (0)
-unsigned long b2d_net_seal(unsigned long k0, unsigned long k1, const unsigned char *p, unsigned long n) {
+uint64_t b2d_net_seal(uint64_t k0, uint64_t k1, const unsigned char *p, size_t n) {
 	uint64_t a = k0 ^ 0x736f6d6570736575ull, b = k1 ^ 0x646f72616e646f6dull, c = k0 ^ 0x6c7967656e657261ull, d = k1 ^ 0x7465646279746573ull, m, last = (uint64_t)n << 56;
-	unsigned long i = 0;
+	size_t i = 0;
 	for (; i + 8 <= n; i += 8) { memcpy(&m, p + i, 8); d ^= m; SIP_ROUND; a ^= m; }
 	switch (n & 7) {
 	case 7: last |= (uint64_t)p[i + 6] << 48; /* fallthrough */
@@ -91,439 +122,7 @@ unsigned long b2d_net_seal(unsigned long k0, unsigned long k1, const unsigned ch
 	return a ^ b ^ c ^ d;
 }
 
-/* --- Constant-time X25519 (RFC 7748, TweetNaCl 16-limb GF(2^255-19)) --- */
-typedef int64_t fe[16];
-static void fe_carry(fe o) {
-	for (int i = 0; i < 16; i++) {
-		o[i] += (1LL << 16);
-		int64_t c = o[i] >> 16;
-		o[(i + 1) * (i < 15)] += c - 1 + 37 * (c - 1) * (i == 15);
-		o[i] -= c << 16;
-	}
-}
-static void fe_swap(fe p, fe q, int b) {
-	int64_t c = ~(int64_t)(b - 1);
-	for (int i = 0; i < 16; i++) { int64_t t = c & (p[i] ^ q[i]); p[i] ^= t; q[i] ^= t; }
-}
-static void fe_from(fe o, const unsigned char *n) {
-	for (int i = 0; i < 16; i++) o[i] = (int64_t)n[2 * i] + ((int64_t)n[2 * i + 1] << 8);
-	o[15] &= 0x7fff;
-}
-static void fe_to(unsigned char *o, const fe n) {
-	fe t, m;
-	for (int i = 0; i < 16; i++) t[i] = n[i];
-	fe_carry(t); fe_carry(t); fe_carry(t);
-	for (int j = 0; j < 2; j++) {
-		m[0] = t[0] - 0xffed;
-		for (int i = 1; i < 15; i++) { m[i] = t[i] - 0xffff - ((m[i - 1] >> 16) & 1); m[i - 1] &= 0xffff; }
-		m[15] = t[15] - 0x7fff - ((m[14] >> 16) & 1);
-		int b = (int)((m[15] >> 16) & 1);
-		m[14] &= 0xffff;
-		fe_swap(t, m, 1 - b);
-	}
-	for (int i = 0; i < 16; i++) { o[2 * i] = (unsigned char)(t[i] & 0xff); o[2 * i + 1] = (unsigned char)(t[i] >> 8); }
-}
-static void fe_add(fe o, const fe a, const fe b) { for (int i = 0; i < 16; i++) o[i] = a[i] + b[i]; }
-static void fe_sub(fe o, const fe a, const fe b) { for (int i = 0; i < 16; i++) o[i] = a[i] - b[i]; }
-static void fe_mul(fe o, const fe a, const fe b) {
-	int64_t t[31] = { 0 };
-	for (int i = 0; i < 16; i++) for (int j = 0; j < 16; j++) t[i + j] += a[i] * b[j];
-	for (int i = 0; i < 15; i++) t[i] += 38 * t[i + 16];
-	for (int i = 0; i < 16; i++) o[i] = t[i];
-	fe_carry(o); fe_carry(o);
-}
-static void fe_sq(fe o, const fe a) { fe_mul(o, a, a); }
-static void fe_inv(fe o, const fe i) {
-	fe c;
-	for (int a = 0; a < 16; a++) c[a] = i[a];
-	for (int a = 253; a >= 0; a--) { fe_sq(c, c); if (a != 2 && a != 4) fe_mul(c, c, i); }
-	for (int a = 0; a < 16; a++) o[a] = c[a];
-}
-static void x25519_scalarmult(unsigned char q[32], const unsigned char n[32], const unsigned char p[32]) {
-	static const fe _121665 = { 0xdb41, 1 };
-	unsigned char z[32];
-	fe x, a = { 1 }, b, c = { 0 }, d = { 1 }, e, f;
-	memcpy(z, n, 32);
-	z[31] = (unsigned char)((z[31] & 127) | 64);
-	z[0] &= 248;
-	fe_from(x, p);
-	for (int i = 0; i < 16; i++) b[i] = x[i];
-	for (int i = 254; i >= 0; i--) {
-		int r = (z[i >> 3] >> (i & 7)) & 1;
-		fe_swap(a, b, r); fe_swap(c, d, r);
-		fe_add(e, a, c); fe_sub(a, a, c); fe_add(c, b, d); fe_sub(b, b, d);
-		fe_sq(d, e); fe_sq(f, a); fe_mul(a, c, a); fe_mul(c, b, e);
-		fe_add(e, a, c); fe_sub(a, a, c); fe_sq(b, a); fe_sub(c, d, f);
-		fe_mul(a, c, _121665); fe_add(a, a, d); fe_mul(c, c, a); fe_mul(a, d, f);
-		fe_mul(d, b, x); fe_sq(b, e);
-		fe_swap(a, b, r); fe_swap(c, d, r);
-	}
-	fe_inv(c, c);
-	fe_mul(a, a, c);
-	fe_to(q, a);
-}
-
-/* --- ChaCha20 + Poly1305 AEAD (RFC 8439) --- */
-static inline uint32_t load32_le(const unsigned char *p) { uint32_t v; memcpy(&v, p, 4); return v; }
-static inline uint64_t load64_le(const unsigned char *p) { uint64_t v; memcpy(&v, p, 8); return v; }
-static inline void store32_le(unsigned char *p, uint32_t v) { memcpy(p, &v, 4); }
-static inline void store64_le(unsigned char *p, uint64_t v) { memcpy(p, &v, 8); }
-#define ROTL32(v, n) (((v) << (n)) | ((v) >> (32 - (n))))
-#define QR(a, b, c, d) do { a += b; d ^= a; d = ROTL32(d, 16); c += d; b ^= c; b = ROTL32(b, 12); a += b; d ^= a; d = ROTL32(d, 8); c += d; b ^= c; b = ROTL32(b, 7); } while (0)
-
-#ifdef __x86_64__
-static inline __m128i rotl32_sse2(__m128i v, int n) {
-	return _mm_or_si128(_mm_slli_epi32(v, n), _mm_srli_epi32(v, 32 - n));
-}
-#define SSE2_HALF(r0, r1, r2, r3) do { \
-	r0 = _mm_add_epi32(r0, r1); r3 = _mm_xor_si128(r3, r0); r3 = rotl32_sse2(r3, 16); \
-	r2 = _mm_add_epi32(r2, r3); r1 = _mm_xor_si128(r1, r2); r1 = rotl32_sse2(r1, 12); \
-	r0 = _mm_add_epi32(r0, r1); r3 = _mm_xor_si128(r3, r0); r3 = rotl32_sse2(r3, 8); \
-	r2 = _mm_add_epi32(r2, r3); r1 = _mm_xor_si128(r1, r2); r1 = rotl32_sse2(r1, 7); \
-} while (0)
-
-static void chacha20_block(const unsigned char key[32], uint32_t counter, const unsigned char nonce[12], unsigned char out[64]) {
-	__m128i s0 = _mm_setr_epi32(0x61707865, 0x3320646e, 0x79622d32, 0x6b206574);
-	__m128i s1 = _mm_loadu_si128((const __m128i *)(key));
-	__m128i s2 = _mm_loadu_si128((const __m128i *)(key + 16));
-	__m128i s3 = _mm_setr_epi32((int)counter, (int)load32_le(nonce), (int)load32_le(nonce + 4), (int)load32_le(nonce + 8));
-	__m128i r0 = s0, r1 = s1, r2 = s2, r3 = s3;
-	for (int i = 0; i < 10; i++) {
-		SSE2_HALF(r0, r1, r2, r3);
-		r1 = _mm_shuffle_epi32(r1, 0x39); r2 = _mm_shuffle_epi32(r2, 0x4E); r3 = _mm_shuffle_epi32(r3, 0x93);
-		SSE2_HALF(r0, r1, r2, r3);
-		r1 = _mm_shuffle_epi32(r1, 0x93); r2 = _mm_shuffle_epi32(r2, 0x4E); r3 = _mm_shuffle_epi32(r3, 0x39);
-	}
-	_mm_storeu_si128((__m128i *)(out + 0), _mm_add_epi32(r0, s0));
-	_mm_storeu_si128((__m128i *)(out + 16), _mm_add_epi32(r1, s1));
-	_mm_storeu_si128((__m128i *)(out + 32), _mm_add_epi32(r2, s2));
-	_mm_storeu_si128((__m128i *)(out + 48), _mm_add_epi32(r3, s3));
-}
-
-__attribute__((target("avx2")))
-static void chacha20_xor_avx2(const unsigned char key[32], uint32_t counter, const unsigned char nonce[12], const unsigned char *in, unsigned char *out, unsigned long n) {
-	const __m256i shuf16 = _mm256_setr_epi8(2,3,0,1, 6,7,4,5, 10,11,8,9, 14,15,12,13, 2,3,0,1, 6,7,4,5, 10,11,8,9, 14,15,12,13);
-	const __m256i shuf8  = _mm256_setr_epi8(3,0,1,2, 7,4,5,6, 11,8,9,10, 15,12,13,14, 3,0,1,2, 7,4,5,6, 11,8,9,10, 15,12,13,14);
-	const __m256i c0 = _mm256_set1_epi32(0x61707865), c1 = _mm256_set1_epi32(0x3320646e);
-	const __m256i c2 = _mm256_set1_epi32(0x79622d32), c3 = _mm256_set1_epi32(0x6b206574);
-	const __m256i k0 = _mm256_set1_epi32((int)load32_le(key + 0)),  k1 = _mm256_set1_epi32((int)load32_le(key + 4));
-	const __m256i k2 = _mm256_set1_epi32((int)load32_le(key + 8)),  k3 = _mm256_set1_epi32((int)load32_le(key + 12));
-	const __m256i k4 = _mm256_set1_epi32((int)load32_le(key + 16)), k5 = _mm256_set1_epi32((int)load32_le(key + 20));
-	const __m256i k6 = _mm256_set1_epi32((int)load32_le(key + 24)), k7 = _mm256_set1_epi32((int)load32_le(key + 28));
-	const __m256i n0 = _mm256_set1_epi32((int)load32_le(nonce + 0)), n1 = _mm256_set1_epi32((int)load32_le(nonce + 4)), n2 = _mm256_set1_epi32((int)load32_le(nonce + 8));
-	const __m256i ramp = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
-#define QR8(a, b, c, d) do { \
-	a = _mm256_add_epi32(a, b); d = _mm256_shuffle_epi8(_mm256_xor_si256(d, a), shuf16); \
-	c = _mm256_add_epi32(c, d); b = _mm256_xor_si256(b, c); b = _mm256_or_si256(_mm256_slli_epi32(b, 12), _mm256_srli_epi32(b, 20)); \
-	a = _mm256_add_epi32(a, b); d = _mm256_shuffle_epi8(_mm256_xor_si256(d, a), shuf8); \
-	c = _mm256_add_epi32(c, d); b = _mm256_xor_si256(b, c); b = _mm256_or_si256(_mm256_slli_epi32(b, 7), _mm256_srli_epi32(b, 25)); \
-} while (0)
-#define TR4(v0, v1, v2, v3, u0, u1, u2, u3) do { \
-	__m256i t0 = _mm256_unpacklo_epi32(v0, v1), t1 = _mm256_unpackhi_epi32(v0, v1); \
-	__m256i t2 = _mm256_unpacklo_epi32(v2, v3), t3 = _mm256_unpackhi_epi32(v2, v3); \
-	u0 = _mm256_unpacklo_epi64(t0, t2); u1 = _mm256_unpackhi_epi64(t0, t2); \
-	u2 = _mm256_unpacklo_epi64(t1, t3); u3 = _mm256_unpackhi_epi64(t1, t3); \
-} while (0)
-#define XOR_PAIR(a, b, off0, off4) do { \
-	__m256i lo = _mm256_permute2x128_si256(a, b, 0x20), hi = _mm256_permute2x128_si256(a, b, 0x31); \
-	_mm256_storeu_si256((__m256i *)(out + i + (off0)), _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)(in + i + (off0))), lo)); \
-	_mm256_storeu_si256((__m256i *)(out + i + (off4)), _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)(in + i + (off4))), hi)); \
-} while (0)
-#define CHACHA8_CORE(ctr_val) \
-	__m256i ctr = _mm256_add_epi32(_mm256_set1_epi32((int)(ctr_val)), ramp); \
-	__m256i x0 = c0, x1 = c1, x2 = c2, x3 = c3, x4 = k0, x5 = k1, x6 = k2, x7 = k3; \
-	__m256i x8 = k4, x9 = k5, x10 = k6, x11 = k7, x12 = ctr, x13 = n0, x14 = n1, x15 = n2; \
-	for (int r = 0; r < 10; r++) { \
-		QR8(x0, x4, x8, x12);  QR8(x1, x5, x9, x13);  QR8(x2, x6, x10, x14); QR8(x3, x7, x11, x15); \
-		QR8(x0, x5, x10, x15); QR8(x1, x6, x11, x12); QR8(x2, x7, x8, x13);  QR8(x3, x4, x9, x14); \
-	} \
-	x0 = _mm256_add_epi32(x0, c0);   x1 = _mm256_add_epi32(x1, c1);   x2 = _mm256_add_epi32(x2, c2);   x3 = _mm256_add_epi32(x3, c3); \
-	x4 = _mm256_add_epi32(x4, k0);   x5 = _mm256_add_epi32(x5, k1);   x6 = _mm256_add_epi32(x6, k2);   x7 = _mm256_add_epi32(x7, k3); \
-	x8 = _mm256_add_epi32(x8, k4);   x9 = _mm256_add_epi32(x9, k5);   x10 = _mm256_add_epi32(x10, k6); x11 = _mm256_add_epi32(x11, k7); \
-	x12 = _mm256_add_epi32(x12, ctr); x13 = _mm256_add_epi32(x13, n0); x14 = _mm256_add_epi32(x14, n1); x15 = _mm256_add_epi32(x15, n2);
-	unsigned long i = 0;
-	for (; i + 512 <= n; i += 512, counter += 8) {
-		CHACHA8_CORE(counter)
-		__m256i a0, a1, a2, a3, b0, b1, b2, b3;
-		TR4(x0, x1, x2, x3, a0, a1, a2, a3);
-		TR4(x4, x5, x6, x7, b0, b1, b2, b3);
-		XOR_PAIR(a0, b0, 0, 256); XOR_PAIR(a1, b1, 64, 320); XOR_PAIR(a2, b2, 128, 384); XOR_PAIR(a3, b3, 192, 448);
-		TR4(x8, x9, x10, x11, a0, a1, a2, a3);
-		TR4(x12, x13, x14, x15, b0, b1, b2, b3);
-		XOR_PAIR(a0, b0, 32, 288); XOR_PAIR(a1, b1, 96, 352); XOR_PAIR(a2, b2, 160, 416); XOR_PAIR(a3, b3, 224, 480);
-	}
-	if (n - i >= 192) {
-		unsigned char ks[512] __attribute__((aligned(32)));
-		CHACHA8_CORE(counter)
-		__m256i a0, a1, a2, a3, b0, b1, b2, b3;
-#define ST_PAIR(a, b, off0, off4) do { \
-	_mm256_store_si256((__m256i *)(ks + (off0)), _mm256_permute2x128_si256(a, b, 0x20)); \
-	_mm256_store_si256((__m256i *)(ks + (off4)), _mm256_permute2x128_si256(a, b, 0x31)); \
-} while (0)
-		TR4(x0, x1, x2, x3, a0, a1, a2, a3);
-		TR4(x4, x5, x6, x7, b0, b1, b2, b3);
-		ST_PAIR(a0, b0, 0, 256); ST_PAIR(a1, b1, 64, 320); ST_PAIR(a2, b2, 128, 384); ST_PAIR(a3, b3, 192, 448);
-		TR4(x8, x9, x10, x11, a0, a1, a2, a3);
-		TR4(x12, x13, x14, x15, b0, b1, b2, b3);
-		ST_PAIR(a0, b0, 32, 288); ST_PAIR(a1, b1, 96, 352); ST_PAIR(a2, b2, 160, 416); ST_PAIR(a3, b3, 224, 480);
-#undef ST_PAIR
-		unsigned long rem = n - i, k = 0;
-		for (; k + 32 <= rem; k += 32)
-			_mm256_storeu_si256((__m256i *)(out + i + k), _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)(in + i + k)), _mm256_load_si256((const __m256i *)(ks + k))));
-		for (; k < rem; k++) out[i + k] = in[i + k] ^ ks[k];
-		return;
-	}
-#undef CHACHA8_CORE
-#undef QR8
-#undef TR4
-#undef XOR_PAIR
-	unsigned char blk[64];
-	while (i < n) {
-		chacha20_block(key, counter++, nonce, blk);
-		unsigned long chunk = n - i < 64 ? n - i : 64;
-		if (chunk == 64) {
-			for (int k = 0; k < 64; k += 16)
-				_mm_storeu_si128((__m128i *)(out + i + k), _mm_xor_si128(_mm_loadu_si128((const __m128i *)(in + i + k)), _mm_loadu_si128((const __m128i *)(blk + k))));
-		} else {
-			for (unsigned long k = 0; k < chunk; k++) out[i + k] = in[i + k] ^ blk[k];
-		}
-		i += chunk;
-	}
-}
-
-static void chacha20_xor(const unsigned char key[32], uint32_t counter, const unsigned char nonce[12], const unsigned char *in, unsigned char *out, unsigned long n) {
-	static int has_avx2 = -1;
-	if (has_avx2 < 0) has_avx2 = __builtin_cpu_supports("avx2") != 0;
-	if (has_avx2 && n >= 192) { chacha20_xor_avx2(key, counter, nonce, in, out, n); return; }
-	unsigned char blk[64];
-	unsigned long i = 0;
-	while (i + 64 <= n) {
-		chacha20_block(key, counter++, nonce, blk);
-		for (int k = 0; k < 64; k += 16)
-			_mm_storeu_si128((__m128i *)(out + i + k), _mm_xor_si128(_mm_loadu_si128((const __m128i *)(in + i + k)), _mm_loadu_si128((const __m128i *)(blk + k))));
-		i += 64;
-	}
-	if (i < n) {
-		chacha20_block(key, counter, nonce, blk);
-		for (unsigned long k = 0; i + k < n; k++) out[i + k] = in[i + k] ^ blk[k];
-	}
-}
-#else
-static void chacha20_block(const unsigned char key[32], uint32_t counter, const unsigned char nonce[12], unsigned char out[64]) {
-	uint32_t s[16], x[16];
-	s[0] = 0x61707865u; s[1] = 0x3320646eu; s[2] = 0x79622d32u; s[3] = 0x6b206574u;
-	for (int i = 0; i < 8; i++) s[4 + i] = load32_le(key + i * 4);
-	s[12] = counter;
-	for (int i = 0; i < 3; i++) s[13 + i] = load32_le(nonce + i * 4);
-	memcpy(x, s, sizeof x);
-	for (int i = 0; i < 10; i++) {
-		QR(x[0], x[4], x[8], x[12]); QR(x[1], x[5], x[9], x[13]); QR(x[2], x[6], x[10], x[14]); QR(x[3], x[7], x[11], x[15]);
-		QR(x[0], x[5], x[10], x[15]); QR(x[1], x[6], x[11], x[12]); QR(x[2], x[7], x[8], x[13]); QR(x[3], x[4], x[9], x[14]);
-	}
-	for (int i = 0; i < 16; i++) store32_le(out + i * 4, x[i] + s[i]);
-}
-static void chacha20_xor(const unsigned char key[32], uint32_t counter, const unsigned char nonce[12], const unsigned char *in, unsigned char *out, unsigned long n) {
-	unsigned char blk[64];
-	unsigned long i = 0;
-	while (i < n) {
-		chacha20_block(key, counter++, nonce, blk);
-		unsigned long chunk = n - i < 64 ? n - i : 64;
-		for (unsigned long k = 0; k < chunk; k++) out[i + k] = in[i + k] ^ blk[k];
-		i += chunk;
-	}
-}
-#endif
-
-#ifdef __SIZEOF_INT128__
-/* 64-bit 3-limb Poly1305: 6 multiplies per 16-byte block instead of 25. */
-typedef struct { uint64_t r0, r1, s1, h0, h1, h2, pad0, pad1; unsigned char buf[16]; unsigned long left; } Poly;
-static void poly_init(Poly *st, const unsigned char key[32]) {
-	memset(st, 0, sizeof *st);
-	st->r0 = load64_le(key + 0) & 0x0ffffffc0fffffffULL;
-	st->r1 = load64_le(key + 8) & 0x0ffffffc0ffffffcULL;
-	st->s1 = st->r1 + (st->r1 >> 2);
-	st->pad0 = load64_le(key + 16);
-	st->pad1 = load64_le(key + 24);
-}
-static inline void poly_block(Poly *st, const unsigned char m[16], uint64_t hibit) {
-	uint64_t r0 = st->r0, r1 = st->r1, s1 = st->s1;
-	__uint128_t t0 = (__uint128_t)st->h0 + load64_le(m + 0);
-	uint64_t h0 = (uint64_t)t0;
-	__uint128_t t1 = (__uint128_t)st->h1 + load64_le(m + 8) + (uint64_t)(t0 >> 64);
-	uint64_t h1 = (uint64_t)t1;
-	uint64_t h2 = st->h2 + hibit + (uint64_t)(t1 >> 64);
-	__uint128_t d0 = (__uint128_t)h0 * r0 + (__uint128_t)h1 * s1;
-	__uint128_t d1 = (__uint128_t)h0 * r1 + (__uint128_t)h1 * r0 + (__uint128_t)h2 * s1 + (uint64_t)(d0 >> 64);
-	uint64_t c = (uint64_t)(d1 >> 64) + h2 * r0;
-	__uint128_t f0 = (__uint128_t)(uint64_t)d0 + (c & ~3ULL) + (c >> 2);
-	__uint128_t f1 = (__uint128_t)(uint64_t)d1 + (uint64_t)(f0 >> 64);
-	st->h0 = (uint64_t)f0;
-	st->h1 = (uint64_t)f1;
-	st->h2 = (c & 3ULL) + (uint64_t)(f1 >> 64);
-}
-static void poly_update(Poly *st, const unsigned char *m, unsigned long n) {
-	while (n > 0) {
-		if (st->left == 0 && n >= 16) { poly_block(st, m, 1ULL); m += 16; n -= 16; continue; }
-		unsigned long take = 16 - st->left;
-		if (take > n) take = n;
-		memcpy(st->buf + st->left, m, take);
-		st->left += take; m += take; n -= take;
-		if (st->left == 16) { poly_block(st, st->buf, 1ULL); st->left = 0; }
-	}
-}
-static void poly_pad16(Poly *st) {
-	if (st->left) {
-		memset(st->buf + st->left, 0, 16 - st->left);
-		poly_block(st, st->buf, 1ULL);
-		st->left = 0;
-	}
-}
-static void poly_finish(Poly *st, unsigned char mac[16]) {
-	if (st->left) {
-		st->buf[st->left++] = 1;
-		while (st->left < 16) st->buf[st->left++] = 0;
-		poly_block(st, st->buf, 0ULL);
-	}
-	uint64_t h0 = st->h0, h1 = st->h1, h2 = st->h2;
-	__uint128_t g0 = (__uint128_t)h0 + 5ULL;
-	__uint128_t g1 = (__uint128_t)h1 + (uint64_t)(g0 >> 64);
-	uint64_t g2 = h2 + (uint64_t)(g1 >> 64);
-	uint64_t mask = (uint64_t)(-(int64_t)(g2 >> 2));
-	h0 = (h0 & ~mask) | ((uint64_t)g0 & mask);
-	h1 = (h1 & ~mask) | ((uint64_t)g1 & mask);
-	__uint128_t f0 = (__uint128_t)h0 + st->pad0;
-	uint64_t f1 = h1 + st->pad1 + (uint64_t)(f0 >> 64);
-	store64_le(mac + 0, (uint64_t)f0);
-	store64_le(mac + 8, f1);
-}
-#else
-typedef struct { uint32_t r[5], h[5], pad[4]; unsigned char buf[16]; unsigned long left; } Poly;
-static void poly_init(Poly *st, const unsigned char key[32]) {
-	memset(st, 0, sizeof *st);
-	st->r[0] = (load32_le(key + 0)) & 0x3ffffffu;
-	st->r[1] = (load32_le(key + 3) >> 2) & 0x3ffff03u;
-	st->r[2] = (load32_le(key + 6) >> 4) & 0x3ffc0ffu;
-	st->r[3] = (load32_le(key + 9) >> 6) & 0x3f03fffu;
-	st->r[4] = (load32_le(key + 12) >> 8) & 0x00fffffu;
-	for (int i = 0; i < 4; i++) st->pad[i] = load32_le(key + 16 + i * 4);
-}
-static void poly_block(Poly *st, const unsigned char m[16], uint32_t hibit) {
-	uint32_t r0 = st->r[0], r1 = st->r[1], r2 = st->r[2], r3 = st->r[3], r4 = st->r[4];
-	uint32_t s1 = r1 * 5, s2 = r2 * 5, s3 = r3 * 5, s4 = r4 * 5;
-	uint32_t h0 = st->h[0] + (load32_le(m + 0) & 0x3ffffffu);
-	uint32_t h1 = st->h[1] + ((load32_le(m + 3) >> 2) & 0x3ffffffu);
-	uint32_t h2 = st->h[2] + ((load32_le(m + 6) >> 4) & 0x3ffffffu);
-	uint32_t h3 = st->h[3] + ((load32_le(m + 9) >> 6) & 0x3ffffffu);
-	uint32_t h4 = st->h[4] + ((load32_le(m + 12) >> 8) | hibit);
-	uint64_t d0 = (uint64_t)h0 * r0 + (uint64_t)h1 * s4 + (uint64_t)h2 * s3 + (uint64_t)h3 * s2 + (uint64_t)h4 * s1;
-	uint64_t d1 = (uint64_t)h0 * r1 + (uint64_t)h1 * r0 + (uint64_t)h2 * s4 + (uint64_t)h3 * s3 + (uint64_t)h4 * s2;
-	uint64_t d2 = (uint64_t)h0 * r2 + (uint64_t)h1 * r1 + (uint64_t)h2 * r0 + (uint64_t)h3 * s4 + (uint64_t)h4 * s3;
-	uint64_t d3 = (uint64_t)h0 * r3 + (uint64_t)h1 * r2 + (uint64_t)h2 * r1 + (uint64_t)h3 * r0 + (uint64_t)h4 * s4;
-	uint64_t d4 = (uint64_t)h0 * r4 + (uint64_t)h1 * r3 + (uint64_t)h2 * r2 + (uint64_t)h3 * r1 + (uint64_t)h4 * r0;
-	uint32_t c;
-	c = (uint32_t)(d0 >> 26); h0 = (uint32_t)d0 & 0x3ffffffu; d1 += c;
-	c = (uint32_t)(d1 >> 26); h1 = (uint32_t)d1 & 0x3ffffffu; d2 += c;
-	c = (uint32_t)(d2 >> 26); h2 = (uint32_t)d2 & 0x3ffffffu; d3 += c;
-	c = (uint32_t)(d3 >> 26); h3 = (uint32_t)d3 & 0x3ffffffu; d4 += c;
-	c = (uint32_t)(d4 >> 26); h4 = (uint32_t)d4 & 0x3ffffffu; h0 += c * 5;
-	c = h0 >> 26; h0 &= 0x3ffffffu; h1 += c;
-	st->h[0] = h0; st->h[1] = h1; st->h[2] = h2; st->h[3] = h3; st->h[4] = h4;
-}
-static void poly_update(Poly *st, const unsigned char *m, unsigned long n) {
-	while (n > 0) {
-		if (st->left == 0 && n >= 16) { poly_block(st, m, 1u << 24); m += 16; n -= 16; continue; }
-		unsigned long take = 16 - st->left;
-		if (take > n) take = n;
-		memcpy(st->buf + st->left, m, take);
-		st->left += take; m += take; n -= take;
-		if (st->left == 16) { poly_block(st, st->buf, 1u << 24); st->left = 0; }
-	}
-}
-static void poly_pad16(Poly *st) {
-	if (st->left) {
-		unsigned char zero[16] = { 0 };
-		poly_update(st, zero, 16 - st->left);
-	}
-}
-static void poly_finish(Poly *st, unsigned char mac[16]) {
-	if (st->left) {
-		st->buf[st->left++] = 1;
-		while (st->left < 16) st->buf[st->left++] = 0;
-		poly_block(st, st->buf, 0);
-	}
-	uint32_t h0 = st->h[0], h1 = st->h[1], h2 = st->h[2], h3 = st->h[3], h4 = st->h[4], c;
-	c = h1 >> 26; h1 &= 0x3ffffffu; h2 += c;
-	c = h2 >> 26; h2 &= 0x3ffffffu; h3 += c;
-	c = h3 >> 26; h3 &= 0x3ffffffu; h4 += c;
-	c = h4 >> 26; h4 &= 0x3ffffffu; h0 += c * 5;
-	c = h0 >> 26; h0 &= 0x3ffffffu; h1 += c;
-	uint32_t g0 = h0 + 5; c = g0 >> 26; g0 &= 0x3ffffffu;
-	uint32_t g1 = h1 + c; c = g1 >> 26; g1 &= 0x3ffffffu;
-	uint32_t g2 = h2 + c; c = g2 >> 26; g2 &= 0x3ffffffu;
-	uint32_t g3 = h3 + c; c = g3 >> 26; g3 &= 0x3ffffffu;
-	uint32_t g4 = h4 + c - (1u << 26);
-	uint32_t mask = (g4 >> 31) - 1u;
-	h0 = (h0 & ~mask) | (g0 & mask); h1 = (h1 & ~mask) | (g1 & mask);
-	h2 = (h2 & ~mask) | (g2 & mask); h3 = (h3 & ~mask) | (g3 & mask); h4 = (h4 & ~mask) | (g4 & mask);
-	uint64_t f;
-	f = (uint64_t)((h0) | (h1 << 26)) + st->pad[0]; h0 = (uint32_t)f;
-	f = (uint64_t)((h1 >> 6) | (h2 << 20)) + st->pad[1] + (f >> 32); h1 = (uint32_t)f;
-	f = (uint64_t)((h2 >> 12) | (h3 << 14)) + st->pad[2] + (f >> 32); h2 = (uint32_t)f;
-	f = (uint64_t)((h3 >> 18) | (h4 << 8)) + st->pad[3] + (f >> 32); h3 = (uint32_t)f;
-	store32_le(mac + 0, h0); store32_le(mac + 4, h1); store32_le(mac + 8, h2); store32_le(mac + 12, h3);
-}
-#endif
-
-static void aead_tag(const unsigned char otk[32], const unsigned char *aad, unsigned long aad_len, const unsigned char *ct, unsigned long ct_len, unsigned char tag[16]) {
-	Poly st;
-	unsigned char lens[16];
-	poly_init(&st, otk);
-	if (aad_len) { poly_update(&st, aad, aad_len); poly_pad16(&st); }
-	if (ct_len) { poly_update(&st, ct, ct_len); poly_pad16(&st); }
-	store64_le(lens, aad_len);
-	store64_le(lens + 8, ct_len);
-	poly_update(&st, lens, 16);
-	poly_finish(&st, tag);
-}
-
-void b2d_net_keypair(unsigned char *priv, unsigned long pn, unsigned char *pub, unsigned long bn) {
-	static const unsigned char BASE[32] = { 9 };
-	if (pn < 32 || bn < 32) return;
-	rand_bytes(priv, 32);
-	priv[0] &= 248;
-	priv[31] = (unsigned char)((priv[31] & 127) | 64);
-	x25519_scalarmult(pub, priv, BASE);
-}
-void b2d_net_shared(const unsigned char *priv, unsigned long pn, const unsigned char *peer_pub, unsigned long bn, unsigned long nonce, unsigned char *out_key, unsigned long on) {
-	unsigned char ss[32], n12[12] = { 'b', '2', 'd', 'K' }, blk[64];
-	if (pn < 32 || bn < 32 || on < 32) return;
-	x25519_scalarmult(ss, priv, peer_pub);
-	store64_le(n12 + 4, nonce);
-	chacha20_block(ss, 0, n12, blk);
-	memcpy(out_key, blk, 32);
-}
-void b2d_net_encrypt(const unsigned char *key, unsigned long kn, unsigned long side, unsigned long pkt_id, const unsigned char *aad, unsigned long aad_len, const unsigned char *plain, unsigned long plen, unsigned char *out, unsigned long on) {
-	unsigned char nonce[12], otk[64];
-	if (kn < 32 || on < plen + 16) return;
-	store32_le(nonce, (uint32_t)side);
-	store64_le(nonce + 4, pkt_id);
-	chacha20_block(key, 0, nonce, otk);
-	chacha20_xor(key, 1, nonce, plain, out, plen);
-	aead_tag(otk, aad, aad_len, out, plen, out + plen);
-}
-int b2d_net_decrypt(const unsigned char *key, unsigned long kn, unsigned long side, unsigned long pkt_id, const unsigned char *aad, unsigned long aad_len, const unsigned char *ct, unsigned long total_len, unsigned char *plain, unsigned long pn) {
-	unsigned char nonce[12], otk[64], want[16], diff = 0;
-	if (kn < 32 || total_len < 16 || pn < total_len - 16) return 0;
-	unsigned long clen = total_len - 16;
-	store32_le(nonce, (uint32_t)side);
-	store64_le(nonce + 4, pkt_id);
-	chacha20_block(key, 0, nonce, otk);
-	aead_tag(otk, aad, aad_len, ct, clen, want);
-	for (int i = 0; i < 16; i++) diff |= want[i] ^ ct[clen + (unsigned long)i];
-	if (diff != 0) return 0;
-	chacha20_xor(key, 1, nonce, ct, plain, clen);
-	return 1;
-}
+#include "crypto.h"
 
 /* --- Address helpers: dual-stack IPv4 + synthetic IPv6 handles (0xFF000001..0xFF0000FF) --- */
 static int is_v4_mapped(const struct in6_addr *a) {
@@ -593,23 +192,39 @@ static Bad wanted(void) {
 static int is_bad(const Bad *b) { return b->loss > 0 || b->twice > 0 || b->harm > 0 || b->delay > 0 || b->jitter > 0 || b->rate > 0; }
 
 /* Open a dual-stack IPv6+IPv4 UDP socket (falling back to IPv4-only if IPv6 is disabled). */
-unsigned long b2d_net_open(unsigned port, unsigned many, unsigned *got, int *why) {
+uint64_t b2d_net_open(unsigned port, unsigned many, unsigned *got, int *why) {
 	Bad bad = wanted();
 	int yes = 1, no = 0, room = 4 << 20, done = 0, v6 = 1;
-	int fd = socket(AF_INET6, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-	if (fd >= 0) {
-		if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &no, sizeof no) != 0) { close(fd); fd = -1; }
+#ifdef _WIN32
+	wsa_init();
+	b2d_sock_t fd = socket(AF_INET6, SOCK_DGRAM, 0);
+	if (fd != B2D_BAD_SOCK) {
+		if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&no, sizeof no) != 0) { b2d_sock_close(fd); fd = B2D_BAD_SOCK; }
 	}
-	if (fd < 0) {
+	if (fd == B2D_BAD_SOCK) { v6 = 0; fd = socket(AF_INET, SOCK_DGRAM, 0); }
+	*why = b2d_sock_err();
+	if (fd == B2D_BAD_SOCK) return 0;
+	u_long nb = 1;
+	ioctlsocket(fd, FIONBIO, &nb);
+	setsockopt(fd, SOL_SOCKET, SO_BROADCAST, (const char *)&yes, sizeof yes);
+	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (const char *)&room, sizeof room);
+	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, (const char *)&room, sizeof room);
+#else
+	b2d_sock_t fd = socket(AF_INET6, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	if (fd >= 0) {
+		if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &no, sizeof no) != 0) { b2d_sock_close(fd); fd = B2D_BAD_SOCK; }
+	}
+	if (fd == B2D_BAD_SOCK) {
 		v6 = 0;
 		fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
 	}
-	*why = errno;
-	if (fd < 0) return 0;
+	*why = b2d_sock_err();
+	if (fd == B2D_BAD_SOCK) return 0;
 	setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, sizeof yes);
 	setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &yes, sizeof yes);
 	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &room, sizeof room);
 	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &room, sizeof room);
+#endif
 	unsigned bound_port = 0;
 	if (v6) {
 		struct sockaddr_in6 at = { .sin6_family = AF_INET6, .sin6_addr = in6addr_any };
@@ -618,8 +233,8 @@ unsigned long b2d_net_open(unsigned port, unsigned many, unsigned *got, int *why
 			at.sin6_port = i < many ? htons((uint16_t)(port + i)) : 0;
 			done = !bind(fd, (struct sockaddr *)&at, sizeof at);
 		}
-		*why = errno;
-		if (!done || getsockname(fd, (struct sockaddr *)&at, &size)) { close(fd); return 0; }
+		*why = b2d_sock_err();
+		if (!done || getsockname(fd, (struct sockaddr *)&at, &size)) { b2d_sock_close(fd); return 0; }
 		bound_port = ntohs(at.sin6_port);
 	} else {
 		struct sockaddr_in at = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(bad.here ? INADDR_LOOPBACK : INADDR_ANY) };
@@ -628,19 +243,19 @@ unsigned long b2d_net_open(unsigned port, unsigned many, unsigned *got, int *why
 			at.sin_port = i < many ? htons((uint16_t)(port + i)) : 0;
 			done = !bind(fd, (struct sockaddr *)&at, sizeof at);
 		}
-		*why = errno;
-		if (!done || getsockname(fd, (struct sockaddr *)&at, &size)) { close(fd); return 0; }
+		*why = b2d_sock_err();
+		if (!done || getsockname(fd, (struct sockaddr *)&at, &size)) { b2d_sock_close(fd); return 0; }
 		bound_port = ntohs(at.sin_port);
 	}
 	Net *n = calloc(1, sizeof *n);
-	if (!n) { close(fd); return 0; }
+	if (!n) { b2d_sock_close(fd); return 0; }
 	n->fd = fd;
 	n->v6 = v6;
 	*got = n->port = bound_port;
 	n->bad = bad;
 	n->is_bad = is_bad(&n->bad);
 	n->dice = b2d_net_random();
-	return (unsigned long)n;
+	return (uint64_t)(uintptr_t)n;
 }
 
 /* Resolve an IPv4, IPv6 (`[::1]:28700` or `::1`), or DNS hostname (`play.example.com:28700`) address. */
@@ -733,15 +348,26 @@ static float dice(Net *n) {
 	return (float)((z ^ (z >> 31)) >> 40) / 16777216.0f;
 }
 
-static void send_all(Net *n, const unsigned char *from, unsigned long size, const Slip *list, unsigned long count) {
+static void send_all(Net *n, const unsigned char *from, size_t size, const Slip *list, size_t count) {
+#ifdef _WIN32
+	for (size_t i = 0; i < count; i++) {
+		const Slip *s = list + i;
+		struct sockaddr_storage to;
+		socklen_t slen = 0;
+		if (!fill_sockaddr(n, s->ip, s->port, &to, &slen)) continue;
+		int fits = s->at <= size && s->len <= size - s->at;
+		int sent = sendto(n->fd, (const char *)(from + (fits ? s->at : 0)), fits ? (int)s->len : 0, 0, (struct sockaddr *)&to, slen);
+		if (sent < 0 && WSAGetLastError() == WSAEWOULDBLOCK) return;
+	}
+#else
 	struct mmsghdr m[BATCH];
 	struct iovec v[BATCH];
 	struct sockaddr_storage to[BATCH];
-	unsigned long i = 0;
+	size_t i = 0;
 	while (i < count) {
 		unsigned k = 0;
 		int sent;
-		unsigned long advanced = 0;
+		size_t advanced = 0;
 		for (; k < BATCH && i + advanced < count; advanced++) {
 			const Slip *s = list + i + advanced;
 			socklen_t slen = 0;
@@ -758,6 +384,7 @@ static void send_all(Net *n, const unsigned char *from, unsigned long size, cons
 		else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) return;
 		else if (errno != EINTR) i++;
 	}
+#endif
 }
 
 static void later(Net *n, double due, const unsigned char *data, const Slip *s) {
@@ -813,16 +440,38 @@ void b2d_net_give(unsigned long net, const unsigned char *from, unsigned long si
 	on_time(n, now);
 }
 
-unsigned long b2d_net_take(unsigned long net, unsigned char *to, unsigned long size, Slip *list, unsigned long count) {
-	Net *n = (Net *)net;
+uint64_t b2d_net_take(uint64_t net, unsigned char *to, size_t size, Slip *list, size_t count) {
+	Net *n = (Net *)(uintptr_t)net;
+	double now = b2d_net_now();
+	if (n->is_bad) on_time(n, now);
+#ifdef _WIN32
+	unsigned out = 0;
+	for (unsigned k = 0; k < BATCH && k < count && (size_t)(k + 1) * SLOT <= size; k++) {
+		struct sockaddr_storage from;
+		int flen = sizeof from;
+		int got = recvfrom(n->fd, (char *)(to + (size_t)k * SLOT), SLOT, 0, (struct sockaddr *)&from, &flen);
+		if (got <= 0) break;
+		unsigned ip = 0, port = 0;
+		if (from.ss_family == AF_INET) {
+			struct sockaddr_in *s4 = (struct sockaddr_in *)&from;
+			ip = ntohl(s4->sin_addr.s_addr);
+			port = ntohs(s4->sin_port);
+		} else if (from.ss_family == AF_INET6) {
+			struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)&from;
+			ip = intern_v6(n, &s6->sin6_addr);
+			port = ntohs(s6->sin6_port);
+		}
+		if (!ip) continue;
+		list[out++] = (Slip){ ip, port, k * SLOT, (unsigned)got, now };
+	}
+	return out;
+#else
 	struct mmsghdr m[BATCH];
 	struct iovec v[BATCH];
 	struct sockaddr_storage from[BATCH];
 	union { struct cmsghdr h; char room[CMSG_SPACE(sizeof(struct timespec))]; } c[BATCH];
 	unsigned k = 0, out = 0;
-	double now = b2d_net_now();
 	int got;
-	if (n->is_bad) on_time(n, now);
 	for (; k < BATCH && k < count && (k + 1ul) * SLOT <= size; k++) {
 		v[k] = (struct iovec){ to + k * SLOT, SLOT };
 		m[k].msg_hdr = (struct msghdr){ .msg_name = from + k, .msg_namelen = sizeof from[k], .msg_iov = v + k, .msg_iovlen = 1, .msg_control = c + k, .msg_controllen = sizeof c[k] };
@@ -854,18 +503,47 @@ unsigned long b2d_net_take(unsigned long net, unsigned char *to, unsigned long s
 		list[out++] = (Slip){ ip, port, (unsigned)i * SLOT, m[i].msg_hdr.msg_flags & MSG_TRUNC ? 0 : m[i].msg_len, when };
 	}
 	return out;
+#endif
 }
 
-void b2d_net_bad(unsigned long net, const Bad *b) {
-	Net *n = (Net *)net;
+void b2d_net_bad(uint64_t net, const Bad *b) {
+	Net *n = (Net *)(uintptr_t)net;
 	n->bad = *b;
 	n->is_bad = is_bad(b) || n->n_late;
 }
 
-unsigned long b2d_net_cards(unsigned long net, Card *to, unsigned long cap) {
-	Net *n = (Net *)net;
+uint64_t b2d_net_cards(uint64_t net, Card *to, size_t cap) {
+	Net *n = (Net *)(uintptr_t)net;
+#ifdef _WIN32
+	if (cap == 0) return 0;
+	ULONG sz = 16384;
+	IP_ADAPTER_ADDRESSES *all = malloc(sz);
+	if (!all) return 0;
+	if (GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, 0, all, &sz) == ERROR_BUFFER_OVERFLOW) {
+		free(all); all = malloc(sz);
+	}
+	if (!all || GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, 0, all, &sz) != NO_ERROR) {
+		free(all);
+		to[0] = (Card){ 0x7F000001u, 0xFF000000u, 0, 1 };
+		return 1;
+	}
+	size_t k = 0;
+	for (IP_ADAPTER_ADDRESSES *a = all; a && k < cap; a = a->Next) {
+		if (a->OperStatus != IfOperStatusUp) continue;
+		int here = a->IfType == IF_TYPE_SOFTWARE_LOOPBACK;
+		if (n->bad.here && !here) continue;
+		for (IP_ADAPTER_UNICAST_ADDRESS *u = a->FirstUnicastAddress; u && k < cap; u = u->Next) {
+			if (!u->Address.lpSockaddr || u->Address.lpSockaddr->sa_family != AF_INET) continue;
+			unsigned ip = ntohl(((struct sockaddr_in *)u->Address.lpSockaddr)->sin_addr.s_addr);
+			unsigned mask = u->OnLinkPrefixLength >= 32 ? 0xFFFFFFFFu : u->OnLinkPrefixLength == 0 ? 0u : (~0u << (32 - u->OnLinkPrefixLength));
+			to[k++] = (Card){ ip, mask, (!here && mask && ~mask) ? (ip | ~mask) : 0, (unsigned)here };
+		}
+	}
+	free(all);
+	return (uint64_t)k;
+#else
 	struct ifaddrs *all, *a;
-	unsigned long k = 0;
+	size_t k = 0;
 	if (getifaddrs(&all)) return 0;
 	for (a = all; a && k < cap; a = a->ifa_next) {
 		const unsigned up = IFF_UP | IFF_RUNNING;
@@ -879,31 +557,32 @@ unsigned long b2d_net_cards(unsigned long net, Card *to, unsigned long cap) {
 		to[k++] = c;
 	}
 	freeifaddrs(all);
-	return k;
+	return (uint64_t)k;
+#endif
 }
 
-unsigned long b2d_net_near(unsigned long net, unsigned *to, unsigned long cap) {
-#ifdef __ANDROID__
+uint64_t b2d_net_near(uint64_t net, unsigned *to, size_t cap) {
+#if defined(__ANDROID__) || defined(_WIN32)
 	(void)net; (void)to; (void)cap;
 	return 0;
 #else
-	unsigned long k = 0;
+	size_t k = 0;
 	char line[256];
-	FILE *f = ((Net *)net)->bad.here ? 0 : fopen("/proc/net/arp", "re");
+	FILE *f = ((Net *)(uintptr_t)net)->bad.here ? 0 : fopen("/proc/net/arp", "re");
 	if (!f) return 0;
 	while (k < cap && fgets(line, sizeof line, f)) {
 		unsigned a, b, c, d, kind, flags;
 		if (sscanf(line, "%u.%u.%u.%u 0x%x 0x%x", &a, &b, &c, &d, &kind, &flags) == 6 && flags & 2) to[k++] = a << 24 | b << 16 | c << 8 | d;
 	}
 	fclose(f);
-	return k;
+	return (uint64_t)k;
 #endif
 }
 
-void b2d_net_close(unsigned long net) {
-	Net *n = (Net *)net;
+void b2d_net_close(uint64_t net) {
+	Net *n = (Net *)(uintptr_t)net;
 	on_time(n, 1e300);
-	close(n->fd);
+	b2d_sock_close(n->fd);
 	free(n->late);
 	free(n);
 }

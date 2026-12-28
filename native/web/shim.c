@@ -28,6 +28,11 @@ extern uint64_t js_list(const char *dir, size_t n, char *to, size_t cap);
 extern int js_decode_audio(const unsigned char *data, size_t n, int *rate, int *channels, short **out_pcm, size_t *out_len);
 extern double js_now_ms(void);
 extern uint64_t js_random_u64(void);
+extern uint64_t js_net_open(unsigned port);
+extern void js_net_close(uint64_t net);
+extern int js_net_resolve(uint64_t net, const char *text, size_t len, unsigned *ip, unsigned *port);
+extern void js_net_send(uint64_t net, unsigned ip, unsigned port, const unsigned char *data, size_t len);
+extern int js_net_recv(uint64_t net, unsigned *ip, unsigned *port, unsigned char *to, size_t cap);
 
 extern const unsigned char b2d_vera[];
 extern const unsigned long b2d_vera_size;
@@ -324,9 +329,18 @@ void b2d_type_at(uint64_t w, int x, int y, int ww, int hh) { (void)w; (void)x; (
 unsigned b2d_pad_kind(unsigned id) { (void)id; return 0; }
 void b2d_net_awake(int on) { (void)on; }
 
-/* --- Network primitives --- */
+/* --- Network primitives (WebSocket relay transport + full X25519 / ChaCha20-Poly1305 AEAD) --- */
 double b2d_net_now(void) { return js_now_ms() * 1e-3; }
 uint64_t b2d_net_random(void) { return js_random_u64(); }
+static void rand_bytes(unsigned char *to, size_t n) {
+	size_t i = 0;
+	while (i < n) {
+		uint64_t r = js_random_u64();
+		size_t take = n - i < 8 ? n - i : 8;
+		memcpy(to + i, &r, take);
+		i += take;
+	}
+}
 #define ROL64(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
 #define SIP_ROUND do { a += b; b = ROL64(b, 13); b ^= a; a = ROL64(a, 32); c += d; d = ROL64(d, 16); d ^= c; a += d; d = ROL64(d, 21); d ^= a; c += b; b = ROL64(b, 17); b ^= c; c = ROL64(c, 32); } while (0)
 uint64_t b2d_net_seal(uint64_t k0, uint64_t k1, const unsigned char *p, size_t n) {
@@ -347,16 +361,64 @@ uint64_t b2d_net_seal(uint64_t k0, uint64_t k1, const unsigned char *p, size_t n
 	c ^= 0xff; SIP_ROUND; SIP_ROUND; SIP_ROUND;
 	return a ^ b ^ c ^ d;
 }
-uint64_t b2d_net_open(unsigned port, unsigned many, unsigned *got, int *why) { (void)port; (void)many; *got = 0; *why = 95; return 0; }
-void b2d_net_close(uint64_t net) { (void)net; }
-void b2d_net_give(uint64_t net, const unsigned char *from, size_t size, const void *list, size_t count) { (void)net; (void)from; (void)size; (void)list; (void)count; }
-uint64_t b2d_net_take(uint64_t net, unsigned char *to, size_t size, void *list, size_t count) { (void)net; (void)to; (void)size; (void)list; (void)count; return 0; }
+#include "../crypto.h"
+
+typedef struct { unsigned ip, port, at, len; double when; } WebSlip;
+uint64_t b2d_net_open(unsigned port, unsigned many, unsigned *got, int *why) {
+	(void)many;
+	uint64_t id = js_net_open(port);
+	*got = port ? port : 28700;
+	*why = id ? 0 : 95;
+	return id;
+}
+void b2d_net_close(uint64_t net) { js_net_close(net); }
+void b2d_net_give(uint64_t net, const unsigned char *from, size_t size, const void *list, size_t count) {
+	const WebSlip *sl = (const WebSlip *)list;
+	for (size_t i = 0; i < count; i++) {
+		if (sl[i].at <= size && sl[i].len <= size - sl[i].at && sl[i].len > 0)
+			js_net_send(net, sl[i].ip, sl[i].port, from + sl[i].at, sl[i].len);
+	}
+}
+uint64_t b2d_net_take(uint64_t net, unsigned char *to, size_t size, void *list, size_t count) {
+	WebSlip *sl = (WebSlip *)list;
+	size_t out = 0;
+	double now = b2d_net_now();
+	while (out < count && (out + 1) * 1280 <= size) {
+		unsigned ip = 0, port = 0;
+		int got = js_net_recv(net, &ip, &port, to + out * 1280, 1280);
+		if (got <= 0) break;
+		sl[out] = (WebSlip){ ip, port, (unsigned)(out * 1280), (unsigned)got, now };
+		out++;
+	}
+	return (uint64_t)out;
+}
 void b2d_net_bad(uint64_t net, const void *b) { (void)net; (void)b; }
 uint64_t b2d_net_cards(uint64_t net, void *to, size_t cap) { (void)net; (void)to; (void)cap; return 0; }
 uint64_t b2d_net_near(uint64_t net, unsigned *to, size_t cap) { (void)net; (void)to; (void)cap; return 0; }
-int b2d_net_resolve(uint64_t net, const char *text, size_t len, unsigned *ip, unsigned *port) { (void)net; (void)text; (void)len; *ip = 0; *port = 0; return 0; }
-uint64_t b2d_net_show(uint64_t net, unsigned ip, unsigned port, char *to, size_t cap) { (void)net; (void)ip; (void)port; (void)to; (void)cap; return 0; }
-void b2d_net_keypair(unsigned char *priv, size_t pn, unsigned char *pub, size_t bn) { (void)priv; (void)pn; (void)pub; (void)bn; }
-void b2d_net_shared(const unsigned char *priv, size_t pn, const unsigned char *peer, size_t bn, uint64_t nonce, unsigned char *out, size_t on) { (void)priv; (void)pn; (void)peer; (void)bn; (void)nonce; (void)out; (void)on; }
-void b2d_net_encrypt(const unsigned char *key, size_t kn, uint64_t side, uint64_t pkt, const unsigned char *aad, size_t al, const unsigned char *p, size_t pl, unsigned char *out, size_t ol) { (void)key; (void)kn; (void)side; (void)pkt; (void)aad; (void)al; (void)p; (void)pl; (void)out; (void)ol; }
-int b2d_net_decrypt(const unsigned char *key, size_t kn, uint64_t side, uint64_t pkt, const unsigned char *aad, size_t al, const unsigned char *ct, size_t tl, unsigned char *p, size_t pl) { (void)key; (void)kn; (void)side; (void)pkt; (void)aad; (void)al; (void)ct; (void)tl; (void)p; (void)pl; return 0; }
+int b2d_net_resolve(uint64_t net, const char *text, size_t len, unsigned *ip, unsigned *port) {
+	return js_net_resolve(net, text, len, ip, port);
+}
+uint64_t b2d_net_show(uint64_t net, unsigned ip, unsigned port, char *to, size_t cap) {
+	(void)net;
+	char tmp[64];
+	unsigned a = ip >> 24, b = (ip >> 16) & 255, c = (ip >> 8) & 255, d = ip & 255;
+	size_t pos = 0;
+	unsigned parts[4] = { a, b, c, d };
+	for (int k = 0; k < 4; k++) {
+		if (k) tmp[pos++] = '.';
+		unsigned v = parts[k];
+		if (v >= 100) tmp[pos++] = (char)('0' + v / 100);
+		if (v >= 10) tmp[pos++] = (char)('0' + (v / 10) % 10);
+		tmp[pos++] = (char)('0' + v % 10);
+	}
+	if (port) {
+		tmp[pos++] = ':';
+		char pbuf[8]; int pn = 0;
+		unsigned pv = port;
+		do { pbuf[pn++] = (char)('0' + pv % 10); pv /= 10; } while (pv);
+		while (pn > 0) tmp[pos++] = pbuf[--pn];
+	}
+	if (pos > cap) pos = cap;
+	memcpy(to, tmp, pos);
+	return (uint64_t)pos;
+}

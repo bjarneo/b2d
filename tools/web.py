@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / 'native' / 'web'
 CACHE = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'b2d' / 'web'
 # Platform-specific native C files replaced by `native/web/shim.c` on wasm32.
-SKIP_C = {'shim.c', 'files.c', 'android.c', 'net.c', 'play.c'}
+SKIP_C = {'shim.c', 'files.c', 'android.c', 'net.c', 'http.c', 'play.c'}
 
 
 def stop(why):
@@ -30,7 +30,7 @@ def run(*cmd, **kw):
 
 def web_runtime():
     """Compile `native/web/libc.c` and `native/web/shim.c` to wasm32 objects, cached by content hash."""
-    sources = [WEB_DIR / 'libc.c', WEB_DIR / 'shim.c']
+    sources = [WEB_DIR / 'libc.c', WEB_DIR / 'shim.c', WEB_DIR.parent / 'crypto.h']
     headers = sorted((WEB_DIR / 'include').rglob('*.h'))
     h = hashlib.sha256()
     for f in sources + headers:

@@ -1,7 +1,20 @@
 /* A game's files: inside the program itself if it was packed, inside the app on Android, or in a folder. */
 #include <SDL3/SDL.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static const char *b2d_self_exe(char *buf, size_t cap) {
+	DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)cap);
+	return (n > 0 && n < cap) ? buf : NULL;
+}
+#else
 #include <sys/stat.h>
+static const char *b2d_self_exe(char *buf, size_t cap) {
+	(void)buf; (void)cap;
+	return "/proc/self/exe";
+}
+#endif
 
 /* A packed game is the program, then the files, then a list of them, then this. */
 typedef struct { Uint64 list, count; char magic[8]; } Tail;
@@ -17,7 +30,9 @@ static void look(void) {
 #ifdef __ANDROID__
 	return; /* The files are in the app, and SDL reads them there. */
 #endif
-	pack.io = SDL_IOFromFile("/proc/self/exe", "rb");
+	char exe_buf[4096];
+	const char *exe = b2d_self_exe(exe_buf, sizeof exe_buf);
+	pack.io = exe ? SDL_IOFromFile(exe, "rb") : 0;
 	if (!pack.io) return;
 	end = SDL_GetIOSize(pack.io) - (Sint64)sizeof t;
 	if (end > 0 && SDL_SeekIO(pack.io, end, SDL_IO_SEEK_SET) == end && SDL_ReadIO(pack.io, &t, sizeof t) == sizeof t
@@ -43,7 +58,9 @@ static void *from_pack(const char *name, size_t *size) {
 		if (e.name > (Uint64)(end - p)) return 0;
 		if (e.name == want && !memcmp(p, name, want)) {
 			/* Each read has a stream of its own, because music in the background reads at the same time. */
-			SDL_IOStream *io = SDL_IOFromFile("/proc/self/exe", "rb");
+			char exe_buf[4096];
+			const char *exe = b2d_self_exe(exe_buf, sizeof exe_buf);
+			SDL_IOStream *io = exe ? SDL_IOFromFile(exe, "rb") : 0;
 			char *data = io ? SDL_malloc(e.size + 1) : 0;
 			if (data && (SDL_SeekIO(io, (Sint64)e.at, SDL_IO_SEEK_SET) < 0 || SDL_ReadIO(io, data, e.size) != e.size)) { SDL_free(data); data = 0; }
 			if (io) SDL_CloseIO(io);
@@ -125,7 +142,9 @@ int b2d_pack(void) {
 	/* A game that is packed already gives only its program. */
 	if (!pack.looked) look();
 	if (pack.list && pack.count) memcpy(&most, pack.list, 8);
-	ok = copy(to, "/proc/self/exe", &at, most);
+	char exe_buf[4096];
+	const char *exe = b2d_self_exe(exe_buf, sizeof exe_buf);
+	ok = exe && copy(to, exe, &at, most);
 	all = folder[0] ? SDL_GlobDirectory(folder, 0, 0, &n) : 0;
 	if (folder[0] && !all) { SDL_Log("b2d: there is no folder %s", folder); ok = 0; }
 	for (int i = 0; i < n; i++) size += sizeof(Entry) + strlen(all[i]) + strlen(folder) + 1;
@@ -152,7 +171,12 @@ int b2d_pack(void) {
 	ok = SDL_CloseIO(to) && ok;
 	SDL_free(list);
 	SDL_free(all);
-	if (ok) { chmod(out, 0755); SDL_Log("b2d: wrote %s with %d files", out, (int)t.count); }
+	if (ok) {
+#ifndef _WIN32
+		chmod(out, 0755);
+#endif
+		SDL_Log("b2d: wrote %s with %d files", out, (int)t.count);
+	}
 	else SDL_RemovePath(out);
 	return ok ? 1 : 2;
 }

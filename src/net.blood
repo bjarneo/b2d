@@ -245,6 +245,21 @@ pub linear struct Net {
     priv pub_ip: u32
     priv pub_port: u32
     priv pub_addr: str
+    priv room_public: bool
+    priv room_name: str
+    priv public_list: Vec<PublicRoom>
+}
+
+/// An open public room reported by `Lan.relay` via `Net.query_rooms` / `Net.public_rooms`.
+pub struct PublicRoom {
+    /// 6-character room code (pass to `Net.join_room`).
+    code: str
+    /// Display name set by the host.
+    name: str
+    /// Current players in the room.
+    players: u32
+    /// Maximum players allowed in the room.
+    max_players: u32
 }
 
 const MOST_PLAYERS: u64 = 64
@@ -258,6 +273,8 @@ const R_JOIN: u8 = 3
 const R_PEER: u8 = 4
 const R_PUNCH: u8 = 5
 const R_FORWARD: u8 = 6
+const R_LIST: u8 = 7
+const R_ROOMS: u8 = 8
 const ROOM_CHARS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 const EDITION: u8 = 1
 const L_SEEK: u8 = 1
@@ -331,6 +348,7 @@ pub fn Net.open(move set: Lan) -> Net needs { Host } fails { Error } {
         goodbyes: [], will: 0, heir_until: 0.0, alone_until: 0.0, knocked: [0.0; 64], awake: false, second_at: now, traffic: QUIET, here: ""
         priv_key, pub_key, plain: [0; 1280], relay_ip, relay_port, relay_next: 0.0, room: "", relayed_peers: [], punches: []
         stun_ip, stun_port, stun_id, stun_next: if stun_ip != 0 { 0.0 } else { 1.0e30 }, pub_ip: 0, pub_port: 0, pub_addr: ""
+        room_public: false, room_name: "", public_list: []
     }
     n.look_here()
     if n.stun_ip != 0 { n.send_stun() }
@@ -382,10 +400,33 @@ pub fn Net.host_room(mut n: Net, move party: Party) -> str needs { Host } {
         code.push(ROOM_CHARS[idx..idx + 1])
     }
     n.room = code.clone()
+    n.room_public = false
+    n.room_name = ""
     n.relay_next = 0.0
     n.send_relay_host()
     code
 }
+/// Host a public internet room visible to other players calling `query_rooms()` / `public_rooms()` on the same `Lan.relay`.
+pub fn Net.host_public_room(mut n: Net, move party: Party, name: str) -> str needs { Host } {
+    let code = n.host_room(move party)
+    if code.len() == 6 {
+        n.room_public = true
+        n.room_name = clean(name, 32)
+        n.send_relay_host()
+    }
+    code
+}
+/// Ask `Lan.relay` for the list of open public rooms for this `Lan.game`. Read results from `public_rooms()`.
+pub fn Net.query_rooms(mut n: Net) {
+    if n.relay_ip == 0 { return }
+    let start = n.out.bytes.len()
+    n.out.bytes.push_byte(RELAY_MAGIC)
+    n.out.bytes.push_byte(R_LIST)
+    n.out.bytes.push_u64_le(n.tag)
+    n.post(start, n.relay_ip, n.relay_port)
+}
+/// The latest list of public internet rooms received from `Lan.relay` after `query_rooms()`.
+pub fn Net.public_rooms(n: Net) -> Vec<PublicRoom> { n.public_list.clone() }
 /// The 6-character room code for the current internet room, or `""` if none.
 pub fn Net.room_code(n: Net) -> str { n.room.clone() }
 /// Join a remote game by its 6-character room code via `Lan.relay`.
@@ -786,6 +827,8 @@ pub fn Net.flush(mut n: Net) needs { Host } {
 }
 fn Net.peer_is_relayed(n: Net, ip: u32, port: u32) -> bool {
     if n.relay_ip == 0 || n.room.len() != 6 { return false }
+    // Synthetic 198.18.0.0/15 peer IDs (WebSocket browsers & pure-IPv6 relay peers) always route directly via relay with zero hole-punch wait.
+    if (ip & 0xFFFE0000) == 0xC6120000 || (n.relay_ip & 0xFFFE0000) == 0xC6120000 { return true }
     if n.status == .Joining && n.going.relayed && ip == n.going.ip && port == n.going.port { return true }
     for p in n.relayed_peers { if p.0 == ip && p.1 == port { return true } }
     let idx = n.find_link(ip, port)
@@ -920,6 +963,17 @@ fn Net.send_relay_host(mut n: Net) {
     n.out.bytes.push_byte(R_HOST)
     n.out.bytes.push_u64_le(n.tag)
     n.out.bytes.push_str(n.room)
+    if n.room_public {
+        let nb = std.bytes.of_str(n.room_name)
+        let nlen = if nb.len() > 32 { 32u64 } else { nb.len() }
+        let cur_p = std.num.clamp(n.folk.len(), 1, 255).to_u8()
+        let max_p = std.num.clamp(n.party.most.to_u64(), 1, 255).to_u8()
+        n.out.bytes.push_byte(1)
+        n.out.bytes.push_byte(max_p)
+        n.out.bytes.push_byte(cur_p)
+        n.out.bytes.push_byte(nlen.to_u8())
+        for i in 0..nlen { n.out.bytes.push_byte(nb[i]) }
+    }
     n.post(start, n.relay_ip, n.relay_port)
     n.relay_next = n.now + 10.0
 }
@@ -946,22 +1000,47 @@ fn Net.add_punch(mut n: Net, ip: u32, port: u32) {
 }
 /// Handle a rendezvous / hole-punching / relay packet (`0xB5`).
 fn Net.hear_relay(mut n: Net, s: RawSlip) needs { Host } {
-    if s.len < 8 { return }
+    if s.len < 3 { return }
     let from = s.at.to_u64()
     let to = from + s.len.to_u64()
     let kind = n.bytes[from + 1]
     if kind == R_PUNCH { return }
+    if kind == R_ROOMS {
+        let count = n.bytes[from + 2].to_u64()
+        let pos = from + 3
+        let out: Vec<PublicRoom> = []
+        for _ in 0..count {
+            if pos + 9 > to { break }
+            let code = std.text.from_utf8_lossy(n.bytes[pos..pos + 6])
+            let players = n.bytes[pos + 6].to_u32()
+            let max_players = n.bytes[pos + 7].to_u32()
+            let nlen = n.bytes[pos + 8].to_u64()
+            pos += 9
+            if pos + nlen > to { break }
+            let name = clean(std.text.from_utf8_lossy(n.bytes[pos..pos + nlen]), 32)
+            pos += nlen
+            out.push(PublicRoom { code, name, players, max_players })
+        }
+        n.public_list = move out
+        return
+    }
     if s.len < 14 { return }
     let pip = (n.bytes[from + 8].to_u32() << 24) | (n.bytes[from + 9].to_u32() << 16) | (n.bytes[from + 10].to_u32() << 8) | n.bytes[from + 11].to_u32()
     let pport = (n.bytes[from + 12].to_u32() << 8) | n.bytes[from + 13].to_u32()
     match kind {
         R_HOSTED => { n.set_public(pip, pport) }
         R_PEER => {
-            // Simultaneous UDP NAT hole-punching toward introduced peer.
-            n.add_punch(pip, pport)
+            if (pip & 0xFFFE0000) == 0xC6120000 || (n.relay_ip & 0xFFFE0000) == 0xC6120000 {
+                // Synthetic relay peer (WebSocket browser or IPv6): skip UDP punch and connect immediately via encrypted relay.
+                n.mark_relayed(pip, pport)
+            } else {
+                // Simultaneous UDP NAT hole-punching toward introduced IPv4 peer.
+                n.add_punch(pip, pport)
+            }
             if n.status == .Joining && n.going.ip == 0 && pip != 0 && pport != 0 {
                 n.going.ip = pip
                 n.going.port = pport
+                if (pip & 0xFFFE0000) == 0xC6120000 || (n.relay_ip & 0xFFFE0000) == 0xC6120000 { n.going.relayed = true }
                 n.going.next = 0.0
             }
         }
@@ -982,15 +1061,16 @@ fn Net.hear_relay(mut n: Net, s: RawSlip) needs { Host } {
 
 /// One packet came.
 fn Net.hear(mut n: Net, s: RawSlip) needs { Host } {
-    if s.len < 8 { return }
+    if s.len < 3 { return }
     let (from, to) = (s.at.to_u64(), (s.at + s.len).to_u64())
     let first = n.bytes[from]
-    if first == 0x01 && s.len >= 20 && n.bytes[from + 1] == 0x01 {
-        n.hear_stun(from, to)
-        return
-    }
     if first == RELAY_MAGIC {
         n.hear_relay(s)
+        return
+    }
+    if s.len < 8 { return }
+    if first == 0x01 && s.len >= 20 && n.bytes[from + 1] == 0x01 {
+        n.hear_stun(from, to)
         return
     }
     if s.len < 9 { return }
@@ -2013,5 +2093,17 @@ test "encrypted multiplayer works over IPv6 loopback and STUN responses parse" {
         for i in 0..pkt.len() { host.bytes[i] = pkt[i] }
         host.hear_stun(0, pkt.len())
         assert host.public_address().eq("203.0.113.42:54321")
+        // Verify public room list (R_ROOMS) decoding and synthetic WebSocket/IPv6 relay auto-routing.
+        let rpkt: Vec<u8> = [RELAY_MAGIC, R_ROOMS, 1]
+        for b in std.bytes.of_str("K7M2QP") { rpkt.push(b) }
+        rpkt.push(3); rpkt.push(8); rpkt.push(5)
+        for b in std.bytes.of_str("Arena") { rpkt.push(b) }
+        for i in 0..rpkt.len() { host.bytes[i] = rpkt[i] }
+        host.hear(RawSlip { ip: 0x7F000001, port: 28709, at: 0, len: rpkt.len().to_u32(), when: 0.0 })
+        let rooms = host.public_rooms()
+        assert rooms.len() == 1 && rooms[0].code.eq("K7M2QP") && rooms[0].name.eq("Arena") && rooms[0].players == 3 && rooms[0].max_players == 8
+        host.relay_ip = 0x7F000001
+        host.room = "K7M2QP"
+        assert host.peer_is_relayed(0xC6120001, 40001)
     }
 }

@@ -392,6 +392,11 @@ int findLSB(uint v) {
   }
   const mics = new Map();
   let nextMicId = 1;
+  // --- WebSocket Relay Transport & Browser Fetch HTTP ---
+  const netSockets = new Map();
+  let nextNetId = 1;
+  const httpJobs = new Map();
+  let nextHttpId = 1;
   function unlockAudio() {
     if (actx && actx.state === 'suspended') actx.resume().catch(() => {});
   }
@@ -622,6 +627,131 @@ int findLSB(uint v) {
     b2d_file_mtime: (pathPtr, n) => {
       const p = readStr(pathPtr, n);
       return BigInt(fileMtimes.get(p) || 0);
+    },
+    // Non-blocking browser fetch() HTTP client
+    b2d_http_start: (mPtr, mLen, uPtr, uLen, hPtr, hLen, bPtr, bLen) => {
+      const id = nextHttpId++;
+      const method = readStr(mPtr, mLen) || 'GET';
+      const url = readStr(uPtr, uLen);
+      const hdrText = readStr(hPtr, hLen);
+      const headers = {};
+      for (const line of hdrText.split('\r\n')) {
+        const idx = line.indexOf(':');
+        if (idx > 0) headers[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+      }
+      const init = { method, headers };
+      if (Number(bLen) > 0 && method !== 'GET' && method !== 'HEAD') {
+        init.body = u8().slice(bPtr >>> 0, (bPtr >>> 0) + Number(bLen));
+      }
+      const job = { done: false, cancelled: false, status: 0, body: new Uint8Array(0), err: '' };
+      httpJobs.set(id, job);
+      fetch(url, init).then(async (res) => {
+        job.status = res.status;
+        job.body = new Uint8Array(await res.arrayBuffer());
+        job.done = true;
+        if (job.cancelled) httpJobs.delete(id);
+      }).catch((e) => {
+        job.err = String(e?.message || e || 'fetch failed');
+        job.done = true;
+        if (job.cancelled) httpJobs.delete(id);
+      });
+      return BigInt(id);
+    },
+    b2d_http_poll: (id, stPtr, blPtr, elPtr) => {
+      const job = httpJobs.get(Number(id));
+      if (!job || !job.done) return 0;
+      i32()[stPtr >>> 2] = job.status;
+      const errBytes = new TextEncoder().encode(job.err);
+      new BigUint64Array(wasmMem.buffer)[blPtr >>> 3] = BigInt(job.body.length);
+      new BigUint64Array(wasmMem.buffer)[elPtr >>> 3] = BigInt(errBytes.length);
+      return 1;
+    },
+    b2d_http_take: (id, bPtr, bCap, ePtr, eCap) => {
+      const num = Number(id);
+      const job = httpJobs.get(num);
+      if (!job) return;
+      if (job.body.length && Number(bCap) > 0) {
+        const n = Math.min(job.body.length, Number(bCap));
+        u8().set(job.body.subarray(0, n), bPtr >>> 0);
+      }
+      if (job.err.length && Number(eCap) > 0) writeStr(ePtr, eCap, job.err);
+      httpJobs.delete(num);
+    },
+    b2d_http_cancel: (id) => {
+      const num = Number(id);
+      const job = httpJobs.get(num);
+      if (!job) return;
+      job.cancelled = true;
+      if (job.done) httpJobs.delete(num);
+    },
+    // WebSocket multiplayer relay bridge (`js_net_*`)
+    js_net_open: () => {
+      const id = nextNetId++;
+      netSockets.set(id, { endpoints: new Map(), rx: [], seq: 1 });
+      return BigInt(id);
+    },
+    js_net_close: (netId) => {
+      const st = netSockets.get(Number(netId));
+      if (!st) return;
+      for (const ep of st.endpoints.values()) { try { ep.ws?.close(); } catch (_) {} }
+      netSockets.delete(Number(netId));
+    },
+    js_net_resolve: (netId, textPtr, len, ipPtr, portPtr) => {
+      const st = netSockets.get(Number(netId));
+      if (!st) return 0;
+      const raw = readStr(textPtr, len).trim();
+      if (!raw) return 0;
+      let url = raw;
+      if (!/^wss?:\/\//i.test(url)) {
+        const proto = (location.protocol === 'https:') ? 'wss://' : 'ws://';
+        url = proto + url;
+      }
+      let port = 28710;
+      try { const u = new URL(url); if (u.port) port = parseInt(u.port, 10) || 28710; else port = u.protocol === 'wss:' ? 443 : 80; } catch (_) { return 0; }
+      for (const ep of st.endpoints.values()) {
+        if (ep.url === url) { u32()[ipPtr >>> 2] = ep.ip; u32()[portPtr >>> 2] = ep.port; return 1; }
+      }
+      const ip = (0xC6130000 | (st.seq++ & 0xFFFF)) >>> 0;
+      const ep = { ip, port, url, ws: null, tx: [] };
+      const connect = () => {
+        try {
+          const ws = new WebSocket(url);
+          ws.binaryType = 'arraybuffer';
+          ws.onopen = () => {
+            while (ep.tx.length > 0 && ws.readyState === 1) ws.send(ep.tx.shift());
+          };
+          ws.onmessage = (ev) => {
+            if (ev.data instanceof ArrayBuffer && st.rx.length < 256) {
+              st.rx.push({ ip: ep.ip, port: ep.port, data: new Uint8Array(ev.data) });
+            }
+          };
+          ep.ws = ws;
+        } catch (_) {}
+      };
+      connect();
+      st.endpoints.set(`${ip}:${port}`, ep);
+      u32()[ipPtr >>> 2] = ip;
+      u32()[portPtr >>> 2] = port;
+      return 1;
+    },
+    js_net_send: (netId, ip, port, dataPtr, len) => {
+      const st = netSockets.get(Number(netId));
+      if (!st || !len) return;
+      const ep = st.endpoints.get(`${ip >>> 0}:${port >>> 0}`);
+      if (!ep || !ep.ws) return;
+      const pkt = u8().slice(dataPtr >>> 0, (dataPtr >>> 0) + Number(len));
+      if (ep.ws.readyState === 1) ep.ws.send(pkt);
+      else if (ep.ws.readyState === 0 && ep.tx.length < 64) ep.tx.push(pkt);
+    },
+    js_net_recv: (netId, ipPtr, portPtr, toPtr, cap) => {
+      const st = netSockets.get(Number(netId));
+      if (!st || st.rx.length === 0) return 0;
+      const item = st.rx.shift();
+      const n = Math.min(item.data.length, Number(cap));
+      u8().set(item.data.subarray(0, n), toPtr >>> 0);
+      u32()[ipPtr >>> 2] = item.ip;
+      u32()[portPtr >>> 2] = item.port;
+      return n;
     },
     b2d_key_name: (code, toPtr, cap) => {
       for (const [k, v] of Object.entries(CODE_TO_SDL)) {

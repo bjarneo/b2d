@@ -1,0 +1,87 @@
+/// Non-blocking HTTP/HTTPS client (`http_get`, `http_post`, `http_request`) for leaderboards, lobbies, patches, and webhooks.
+namespace b2d
+
+/// Completed HTTP response returned by `HttpReq.poll`.
+pub struct HttpRes {
+    /// HTTP status code (e.g. `200`, `404`), or `0` on connection/DNS/TLS error.
+    status: i32
+    /// Raw response body bytes.
+    body: Vec<u8>
+    /// Error message when `status == 0`, otherwise `""`.
+    error: str
+}
+
+/// True when the response succeeded (`200..299`).
+pub fn HttpRes.ok(r: HttpRes) -> bool { r.status >= 200 && r.status < 300 }
+
+/// Decode the response body as UTF-8 text.
+pub fn HttpRes.text(r: HttpRes) -> str { std.text.from_utf8_lossy(r.body) }
+
+/// Handle to an in-flight non-blocking HTTP/HTTPS request. Poll once per frame with `poll()`.
+pub struct HttpReq { priv id: u64 }
+
+/// Start a non-blocking HTTP/HTTPS `GET` request.
+pub fn http_get(url: str) -> HttpReq needs { Host } {
+    http_request("GET", url, [], [])
+}
+
+/// Start a non-blocking HTTP/HTTPS `POST` request with `body` and `content_type` (e.g. `"application/json"`).
+pub fn http_post(url: str, body: [u8], content_type: str) -> HttpReq needs { Host } {
+    let hdrs: Vec<(str, str)> = if content_type.len() > 0 { [("Content-Type", content_type.clone())] } else { [] }
+    http_request("POST", url, hdrs, body)
+}
+
+/// Start a non-blocking HTTP/HTTPS request with custom `method`, `headers`, and `body`.
+pub fn http_request(method: str, url: str, headers: [(str, str)], body: [u8]) -> HttpReq needs { Host } {
+    let hdr_str = ""
+    for h in headers {
+        if h.0.len() > 0 { hdr_str = "${hdr_str}${h.0}: ${h.1}\r\n" }
+    }
+    let id = Shim.http_start(std.bytes.of_str(method), std.bytes.of_str(url), std.bytes.of_str(hdr_str), body)
+    HttpReq { id }
+}
+
+/// True when the request has finished (or been consumed/cancelled).
+pub fn HttpReq.done(r: HttpReq) -> bool needs { Host } {
+    if r.id == 0 { return true }
+    let st: i32 = 0
+    let bl: u64 = 0
+    let el: u64 = 0
+    Shim.http_poll(r.id, mut st, mut bl, mut el) != 0
+}
+
+/// Non-blocking poll: returns `.Some(HttpRes)` once the request completes (consuming the handle), or `.None` while still in flight.
+pub fn HttpReq.poll(mut r: HttpReq) -> Option<HttpRes> needs { Host } {
+    if r.id == 0 { return .None }
+    let status: i32 = 0
+    let blen: u64 = 0
+    let elen: u64 = 0
+    if Shim.http_poll(r.id, mut status, mut blen, mut elen) == 0 { return .None }
+    let body = Vec.zeroed_u8(blen)
+    let err_buf = Vec.zeroed_u8(elen)
+    Shim.http_take(r.id, mut body, mut err_buf)
+    r.id = 0
+    .Some(HttpRes { status, body: move body, error: std.text.from_utf8_lossy(err_buf) })
+}
+
+/// Cancel an in-flight request and release its resources without waiting for completion.
+pub fn HttpReq.cancel(mut r: HttpReq) needs { Host } {
+    if r.id != 0 {
+        Shim.http_cancel(r.id)
+        r.id = 0
+    }
+}
+
+test "Http handles invalid URLs non-blockingly without hanging" {
+    provide { Host } {
+        let req = http_get("not-a-valid-url")
+        let got: Option<HttpRes> = .None
+        for _ in 0..200u32 {
+            got = req.poll()
+            if got.is_some() { break }
+            Sdl.wait(5000000)
+        }
+        let .Some(res) = got else { assert false; return }
+        assert res.status == 0 && !res.ok() && res.error.len() > 0
+    }
+}
