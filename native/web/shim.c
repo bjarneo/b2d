@@ -33,6 +33,7 @@ extern void js_net_close(uint64_t net);
 extern int js_net_resolve(uint64_t net, const char *text, size_t len, unsigned *ip, unsigned *port);
 extern void js_net_send(uint64_t net, unsigned ip, unsigned port, const unsigned char *data, size_t len);
 extern int js_net_recv(uint64_t net, unsigned *ip, unsigned *port, unsigned char *to, size_t cap);
+extern unsigned js_bound_buf(GLenum target);
 
 extern const unsigned char b2d_vera[];
 extern const unsigned long b2d_vera_size;
@@ -50,33 +51,54 @@ void b2d_send(uint64_t room, uint64_t at, uint64_t n) {
 	glBufferSubData(0x8892, (int64_t)at, (int64_t)n, (const char *)(uintptr_t)room + (size_t)at);
 }
 
-/* Emulate glMapBufferRange / glFlushMappedBufferRange / glUnmapBuffer for 3D scene staging in native/space.c. */
-static struct { char *buf; size_t cap; int64_t offset; int64_t len; int active; int flushed; } stage_map;
-void *glMapBufferRange(GLenum target, int64_t offset, int64_t length, unsigned access) {
-	(void)target; (void)access;
-	if (length <= 0) return 0;
-	if ((size_t)length > stage_map.cap) {
-		char *nb = realloc(stage_map.buf, (size_t)length);
-		if (!nb) return 0;
-		stage_map.buf = nb;
-		stage_map.cap = (size_t)length;
+/* Emulate glMapBufferRange / glFlushMappedBufferRange / glUnmapBuffer per GL buffer ID (multiple 3D staging buffers are mapped concurrently!). */
+#define MAP_SLOTS 64
+typedef struct { unsigned id; char *buf; size_t cap; int64_t offset; int64_t len; int active; int flushed; } MapSlot;
+static MapSlot map_slots[MAP_SLOTS];
+static MapSlot *map_slot_for(unsigned id, int create) {
+	MapSlot *free_s = 0;
+	for (int i = 0; i < MAP_SLOTS; i++) {
+		if (map_slots[i].id == id && id != 0) return &map_slots[i];
+		if (!free_s && map_slots[i].id == 0) free_s = &map_slots[i];
 	}
-	stage_map.offset = offset;
-	stage_map.len = length;
-	stage_map.active = 1;
-	stage_map.flushed = 0;
-	return stage_map.buf;
+	if (!create || !id) return 0;
+	if (!free_s) {
+		for (int i = 0; i < MAP_SLOTS; i++) if (!map_slots[i].active) { free_s = &map_slots[i]; break; }
+	}
+	if (free_s) free_s->id = id;
+	return free_s;
+}
+void *glMapBufferRange(GLenum target, int64_t offset, int64_t length, unsigned access) {
+	(void)access;
+	if (length <= 0) return 0;
+	unsigned bid = js_bound_buf(target);
+	MapSlot *s = map_slot_for(bid, 1);
+	if (!s) return 0;
+	if ((size_t)length > s->cap) {
+		char *nb = realloc(s->buf, (size_t)length);
+		if (!nb) return 0;
+		s->buf = nb;
+		s->cap = (size_t)length;
+	}
+	s->offset = offset;
+	s->len = length;
+	s->active = 1;
+	s->flushed = 0;
+	return s->buf;
 }
 void glFlushMappedBufferRange(GLenum target, int64_t offset, int64_t length) {
-	if (!stage_map.active || length <= 0) return;
-	glBufferSubData(target, stage_map.offset + offset, length, stage_map.buf + (size_t)offset);
-	stage_map.flushed = 1;
+	if (length <= 0) return;
+	MapSlot *s = map_slot_for(js_bound_buf(target), 0);
+	if (!s || !s->active) return;
+	glBufferSubData(target, s->offset + offset, length, s->buf + (size_t)offset);
+	s->flushed = 1;
 }
 unsigned char glUnmapBuffer(GLenum target) {
-	if (stage_map.active && !stage_map.flushed && stage_map.len > 0) {
-		glBufferSubData(target, stage_map.offset, stage_map.len, stage_map.buf);
+	MapSlot *s = map_slot_for(js_bound_buf(target), 0);
+	if (s && s->active) {
+		if (!s->flushed && s->len > 0) glBufferSubData(target, s->offset, s->len, s->buf);
+		s->active = 0;
 	}
-	stage_map.active = 0;
 	return 1;
 }
 uint64_t b2d_map_range(GLenum target, uint64_t offset, uint64_t length, unsigned access) {

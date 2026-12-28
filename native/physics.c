@@ -15,6 +15,9 @@ unsigned b2d_world(float gx, float gy, int cores) {
 	b2SetLengthUnitsPerMeter(64.0f);
 	b2WorldDef d = b2DefaultWorldDef();
 	d.gravity = (b2Vec2){ gx, gy };
+#ifdef __wasm__
+	cores = 1;
+#endif
 	d.workerCount = cores;
 	return b2StoreWorldId(b2CreateWorld(&d));
 }

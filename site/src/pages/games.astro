@@ -8,14 +8,14 @@ import { games } from '../data/games';
 import { base, docs } from '../data/links';
 const kinds = [['linux', 'Linux', 'Linux on a PC'], ['arm', 'Linux ARM', 'Linux on 64-bit ARM'], ['android', 'Android', 'Android']] as const;
 ---
-<Base title="Games made with b2d, for Linux and Android" text="Free games for Linux and Android, all made with the engine b2d. Each game is one file: get it and play." path="games/">
+<Base title="Games made with b2d — play in your browser, on Linux, or Android" text="Free games made with the engine b2d. Play all 14 release games directly in your browser (WebAssembly + WebGL2), or download one self-contained file for Linux or Android." path="games/">
   <a href="#list" class="fixed top-3 left-3 z-60 -translate-y-24 bg-white px-4 py-2 font-bold text-ink focus:translate-y-0">Go to the list</a>
   <Header />
   <main>
     <section id="top" class="gutter bg-red pt-32 pb-28 text-ink md:pt-44 md:pb-40">
       <h1 class="display text-[clamp(5rem,21vw,21rem)] leading-[0.8]!">Games</h1>
       <div class="mt-8 flex flex-wrap items-end justify-between gap-x-16 gap-y-6 md:mt-12">
-        <p class="max-w-[44ch] text-xl leading-snug font-semibold md:text-2xl">All of them are free, for Linux and for Android. You need no compiler and no account. Each game is one file.</p>
+        <p class="max-w-[46ch] text-xl leading-snug font-semibold md:text-2xl">All of them are free. Play right in your browser, or grab one file for Linux or Android. No compiler and no account.</p>
         <a href="#how" class="py-2 text-lg font-bold underline decoration-3 underline-offset-6 hover:text-white">How to start a game</a>
       </div>
     </section>
@@ -35,6 +35,7 @@ const kinds = [['linux', 'Linux', 'Linux on a PC'], ['arm', 'Linux ARM', 'Linux 
                 <p class="mt-2 text-base leading-snug text-fog">You play it with: {g.keys}.{g.code && <> <a href={g.code} class="font-semibold whitespace-nowrap text-white underline decoration-2 underline-offset-4 hover:text-(--g)">Read the code, {g.lines} lines <Icon name="out" class="inline size-3.5" /></a></>}</p>
               </div>
               <p class="mt-5 flex flex-wrap gap-x-4 gap-y-3 pl-2 text-base md:gap-x-5 font-bold whitespace-nowrap text-ink lg:mt-0 lg:flex-col lg:items-end">
+                {g.web && <a href={g.web} aria-label={`Play ${g.name} in your browser`} class="plate flex items-center gap-2 px-4 py-2 md:px-5 hover:[--plate:var(--g)] lg:w-38" style="--plate:#fff"><Icon name="play" class="size-4" />Play</a>}
                 {kinds.map(([kind, name, long]) => g[kind] && <a href={g[kind]} aria-label={`${g.name} for ${long}`} class="plate flex items-center gap-2 px-4 py-2 md:px-5 hover:[--plate:#fff] lg:w-38" style="--plate:var(--g)"><Icon name="down" class="size-4 max-md:hidden" />{name}</a>)}
               </p>
             </div>
@@ -48,7 +49,9 @@ const kinds = [['linux', 'Linux', 'Linux on a PC'], ['arm', 'Linux ARM', 'Linux 
         <h2 class="display text-huge">How to start a game</h2>
         <div class="mt-12 grid gap-x-16 gap-y-12 md:mt-16 lg:grid-cols-2">
           <div class="min-w-0">
-            <h3 class="text-2xl font-bold italic">On Linux</h3>
+            <h3 class="text-2xl font-bold italic">In your browser</h3>
+            <p class="mt-1.5 max-w-[52ch] font-medium">Press <strong>Play</strong> on any of the 14 open-source games above. Each one compiles the exact same Blood source code to WebAssembly, WebGL2, and WebAudio — with keyboard, mouse, touch, and gamepad support.</p>
+            <h3 class="mt-10 text-2xl font-bold italic">On Linux</h3>
             <p class="mt-1.5 mb-4 max-w-[52ch] font-medium">Allow the file to run, and start it.</p>
             <Command text={'chmod +x swarm-x86_64.b2d\n./swarm-x86_64.b2d'} />
             <p class="mt-6 mb-4 max-w-[52ch] font-medium">A game needs SDL 3, FreeType, libvorbis and mpg123, and a graphics driver with OpenGL 4.5 or OpenGL ES 3.1. This gets the libraries on Arch Linux:</p>

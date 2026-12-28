@@ -27,7 +27,8 @@ Start with [Get started](getting-started.md). After that, read the pages in any 
 - [Make it fast](performance.md): what costs time, and what does not.
 - [Share your game](sharing.md): one file that starts.
 - [Make an Android app](android.md): your game on a phone.
-- [Run in a browser](web.md): WebAssembly and WebGL2.
+- [Run in a browser](web.md): WebAssembly, WebGL2, and browser multiplayer.
+- [Build on Windows](windows.md): Win32 / Winsock2 portability notes.
 - [Solve problems](troubleshooting.md): messages and what to do.
 
 ## Look up

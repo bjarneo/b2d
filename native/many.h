@@ -41,7 +41,7 @@ static unsigned IN(touches)(const Walls *w, const float *c, const float *h) {
 	return _mm256_movemask_ps((__m256)(at < r)) ? 1 : 2;
 #else
 	I8 out = at < -r, cut = at < r;
-	unsigned long a[4], b[4];
+	uint64_t a[4], b[4];
 	memcpy(a, &out, 32);
 	memcpy(b, &cut, 32);
 	if (a[0] | a[1] | a[2] | a[3]) return 0;
@@ -59,7 +59,7 @@ static inline unsigned IN(seen_by)(const Walls *w, const float *r, const float *
 	return !_mm256_movemask_ps((__m256)(dist < -rad));
 #else
 	I8 out = dist < -rad;
-	unsigned long q[4];
+	uint64_t q[4];
 	memcpy(q, &out, 32);
 	return !(q[0] | q[1] | q[2] | q[3]);
 #endif

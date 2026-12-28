@@ -63,6 +63,9 @@ unsigned b2d_solid_world(const b3Vec3 *gravity, int cores) {
 	memset(s, 0, sizeof *s);
 	b3SetLogFcn(quiet);
 	s->gravity = d.gravity = bound3(*gravity, 1000);
+#ifdef __wasm__
+	cores = 1;
+#endif
 	d.workerCount = (uint32_t)b3ClampInt(cores, 1, B3_MAX_WORKERS);
 	/* Box3D measures the speed of a hit only for its own list of hits. b2d takes it from the contact, and the list stays empty. */
 	d.hitEventThreshold = 1e6f;

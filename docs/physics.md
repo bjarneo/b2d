@@ -128,3 +128,8 @@ This body hits only group 0. Both bodies must agree, or they pass through each o
 let big = b2d.World.open_wide(0.0, 900.0, 2)
 defer big.close()
 ```
+
+## Platformer controller & debug visualizer
+
+- **`Mover2`**: `let hero = w.add_mover(x, y, 28.0, 48.0, b2d.Mover2Setup {})` creates a 2D platformer character controller with coyote time, jump buffering, variable jump height, ground/wall/ceiling probes, and moving-platform velocity carry. Advance each tick with `hero.step(mut w, dt, move_x, jump_down, drop_through)`.
+- **Debug draw**: `w.debug_draw(mut g)` renders every 2D collider (boxes, circles, capsules, polygons) with color-coded motion states (fixed, dynamic, kinematic, sensor).

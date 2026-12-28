@@ -123,19 +123,48 @@ def index_html(title):
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-  <title>{title}</title>
+  <title>{title} — b2d</title>
   <style>
-    html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0d0d12; }}
-    canvas {{ display: block; width: 100vw; height: 100vh; touch-action: none; }}
+    html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0e0d12; color: #f4f2ee; font: 600 14px/1.4 system-ui, -apple-system, sans-serif; }}
+    canvas {{ display: block; width: 100vw; height: 100vh; touch-action: none; outline: none; }}
+    #b2d-loading, #b2d-err {{ position: fixed; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; background: #0e0d12; }}
+    #b2d-err {{ display: none; }}
+    #b2d-err p {{ max-width: 44ch; margin: 12px auto 0; color: #b7b4c2; font-weight: 500; }}
+    #b2d-err a {{ display: inline-block; margin-top: 18px; padding: 10px 18px; background: #ff4238; color: #0e0d12; text-decoration: none; font-weight: 700; }}
+    #b2d-bar {{ position: fixed; top: 10px; right: 10px; z-index: 20; display: flex; gap: 6px; opacity: 0.35; transition: opacity 0.2s; }}
+    #b2d-bar:hover, #b2d-bar:focus-within {{ opacity: 1; }}
+    #b2d-bar a, #b2d-bar button {{ appearance: none; border: 1px solid rgba(255,255,255,0.18); background: rgba(14,13,18,0.82); color: #f4f2ee; padding: 6px 11px; font: 600 12px/1 system-ui, sans-serif; text-decoration: none; cursor: pointer; }}
+    #b2d-bar a:hover, #b2d-bar button:hover {{ background: #f4f2ee; color: #0e0d12; }}
   </style>
 </head>
 <body>
-  <canvas id="b2d"></canvas>
+  <canvas id="b2d" tabindex="0"></canvas>
+  <div id="b2d-loading">Loading {title}…</div>
+  <div id="b2d-err"><div><strong>Could not start {title} in this browser</strong><p id="b2d-err-msg"></p><a href="../../games/">Back to games</a></div></div>
+  <div id="b2d-bar">
+    <a href="../../games/">All games</a>
+    <button type="button" id="b2d-fs">Fullscreen</button>
+  </div>
   <script type="module">
     import {{ startB2D }} from './b2d.js';
-    startB2D(document.getElementById('b2d'), 'game.wasm', 'assets.pack').catch((err) => {{
+    const canvas = document.getElementById('b2d');
+    const bar = document.getElementById('b2d-bar');
+    if (new URLSearchParams(location.search).has('shot')) bar.remove();
+    if (!location.pathname.includes('/play/')) bar?.querySelector('a')?.remove();
+    document.getElementById('b2d-fs')?.addEventListener('click', () => {{
+      if (document.fullscreenElement) document.exitFullscreen?.();
+      else canvas.requestFullscreen?.().catch(() => {{}});
+      canvas.focus();
+    }});
+    canvas.focus();
+    startB2D(canvas, 'game.wasm', 'assets.pack').catch((err) => {{
       console.error('b2d web error:', err);
       window.__B2D_ERR = String(err);
+      document.getElementById('b2d-loading')?.remove();
+      const box = document.getElementById('b2d-err');
+      const msg = document.getElementById('b2d-err-msg');
+      if (msg) msg.textContent = String(err?.message || err);
+      if (box) box.style.display = 'grid';
     }});
   </script>
 </body>

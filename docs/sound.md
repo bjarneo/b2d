@@ -130,3 +130,9 @@ g.bus_filter(.Sfx, 1200.0)
 ```
 
 A computer without speakers is not an error. The game runs without sound.
+
+## Master delay, 3D occlusion & microphone voice
+
+- **Stereo echo/delay & soft limiter:** `g.audio_delay(0.25, 0.4, 0.3)` enables real-time master stereo echo (`g.no_audio_delay()` disables it). A smooth post-mix soft limiter keeps loud mixes from harsh clipping on both native SDL3 and WebAudio (which also supports `ConvolverNode` reverb).
+- **3D wall occlusion:** `g.occlude_sound(world3, at, b2d.Seek3 {})` raycasts between listener and source; `g.play_at_occluded` automatically attenuates and muffles sounds behind walls.
+- **Microphone & IMA-ADPCM voice codec:** `b2d.Mic.open(16000)` captures live mono 16-bit PCM (`mic.read(mut buf)`, `mic.close()`). Compress 4:1 for voice chat over `b2d.Net` with `b2d.adpcm_encode` and `b2d.adpcm_decode` (`b2d.AdpcmState`).

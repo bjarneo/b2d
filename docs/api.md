@@ -149,6 +149,46 @@ fn Game.set_icon(mut g: Game, w: u32, h: u32, pixels: [u8])
 /// Change the shape of the mouse pointer over the window.
 fn Game.set_cursor(mut g: Game, c: Cursor)
 
+/// Information about a connected monitor / display.
+struct Display {
+    /// OS display identifier (pass to `Game.set_display`).
+    id: u32
+    /// Top-left position in desktop coordinates.
+    x: i32
+    y: i32
+    /// Resolution in desktop units.
+    width: i32
+    height: i32
+    /// Refresh rate in Hz.
+    hz: f32
+    /// DPI content scale factor (e.g. `1.0`, `2.0`).
+    scale: f32
+}
+
+/// Paths of files dragged and dropped onto the game window during this frame.
+fn Game.dropped_files(g: Game) -> Vec<str>
+
+/// All connected displays / monitors.
+fn Game.displays(g: Game) -> Vec<Display>
+
+/// Move the game window centered onto the display with identifier `id` (from `Game.displays`). Returns `true` on success.
+fn Game.set_display(mut g: Game, id: u32) -> bool
+
+/// The player's preferred OS language / locale tag (e.g. `"en-US"`, `"nb-NO"`, `"ja-JP"`).
+fn Game.locale(g: Game) -> str
+
+/// Live device accelerometer reading in m/s² (mobile / handheld / motion controllers), or `(0, 0, 0)` if unavailable.
+fn Game.accel(g: Game) -> V3
+
+/// Live device gyroscope reading in rad/s (mobile / handheld / motion controllers), or `(0, 0, 0)` if unavailable.
+fn Game.gyro(g: Game) -> V3
+
+/// Open a native OS "Open File" dialog with optional filter (e.g. `"Levels"`, `"json;b2d"`). Returns `.None` if cancelled or headless.
+fn Game.pick_file(mut g: Game, filter_name: str, filter_ext: str) -> Option<str>
+
+/// Open a native OS "Save File" dialog with optional filter (e.g. `"Save"`, `"sav"`). Returns `.None` if cancelled or headless.
+fn Game.pick_save(mut g: Game, filter_name: str, filter_ext: str) -> Option<str>
+
 /// Wait until the graphics card has drawn everything. A game does not need this: it is for measuring.
 fn Game.finish(mut g: Game)
 
@@ -311,6 +351,21 @@ fn Game.line(mut g: Game, x0: f32, y0: f32, x1: f32, y1: f32)
 /// Lines from point to point. The list holds x and y in turn.
 fn Game.lines(mut g: Game, points: [f32])
 
+/// A dashed line from `(x0, y0)` to `(x1, y1)` with segment length `dash` and blank length `gap`.
+fn Game.dashed_line(mut g: Game, x0: f32, y0: f32, x1: f32, y1: f32, dash: f32, gap: f32)
+
+/// A smooth quadratic Bezier curve from `(x0, y0)` through control point `(cx, cy)` to `(x1, y1)`.
+fn Game.bezier(mut g: Game, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32)
+
+/// A smooth cubic Bezier curve from `(x0, y0)` with control points `(c0x, c0y)` and `(c1x, c1y)` to `(x1, y1)`.
+fn Game.cubic_bezier(mut g: Game, x0: f32, y0: f32, c0x: f32, c0y: f32, c1x: f32, c1y: f32, x1: f32, y1: f32)
+
+/// A filled rectangle with smooth hardware-interpolated corner colours (top-left, top-right, bottom-right, bottom-left).
+fn Game.rect_gradient(mut g: Game, x: f32, y: f32, w: f32, h: f32, top_left: Color, top_right: Color, bottom_right: Color, bottom_left: Color)
+
+/// A filled circle with a smooth radial gradient from `inner` at the centre to `outer` at radius `r`.
+fn Game.circle_gradient(mut g: Game, x: f32, y: f32, r: f32, inner: Color, outer: Color)
+
 /// A filled triangle.
 fn Game.triangle(mut g: Game, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32)
 
@@ -377,6 +432,12 @@ enum Align { Left, Center, Right }
 /// Load a font: TrueType or OpenType.
 fn Game.load_font(mut g: Game, path: str, size: f32) -> Font fails
 
+/// Register a fallback font (e.g. for CJK, Cyrillic, or symbols) tried automatically whenever the active font lacks a glyph.
+fn Game.add_fallback_font(mut g: Game, f: Font)
+
+/// Remove all registered fallback fonts.
+fn Game.clear_fallback_fonts(mut g: Game)
+
 /// Give the memory of a loaded font back. b2d's built-in font stays. Do not use the font after that.
 fn Game.free_font(mut g: Game, f: Font)
 
@@ -400,6 +461,38 @@ fn Game.text_width(mut g: Game, s: str) -> f32
 
 /// The height of a text in a column of this width.
 fn Game.text_height(mut g: Game, s: str, width: f32) -> f32
+
+/// Outline and drop-shadow styling for `text_styled` and `text_in_styled`. Leave out what is fine as it is.
+struct TextStyle {
+    /// Drop shadow horizontal offset in game units.
+    shadow_x: f32 = 0.0
+    /// Drop shadow vertical offset in game units.
+    shadow_y: f32 = 0.0
+    /// Colour of the drop shadow.
+    shadow_color: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.65 }
+    /// Outline thickness around letters in game units (`0.0` disables outline).
+    outline: f32 = 0.0
+    /// Colour of the outline.
+    outline_color: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+}
+
+/// Draw text with optional drop shadow and crisp 8-way outline, using the cached quad path.
+fn Game.text_styled(mut g: Game, s: str, x: f32, y: f32, style: TextStyle)
+
+/// Draw aligned, wrapped text with optional drop shadow and crisp 8-way outline.
+fn Game.text_in_styled(mut g: Game, s: str, x: f32, y: f32, width: f32, align: Align, style: TextStyle)
+
+/// One coloured text segment for `rich_text` and `rich_text_in`.
+struct Span {
+    text: str
+    color: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
+}
+
+/// Draw inline multi-coloured text spans starting at `(x, y)` (supports `\n` line breaks).
+fn Game.rich_text(mut g: Game, spans: [Span], x: f32, y: f32)
+
+/// Draw inline multi-coloured text spans wrapped and aligned within `width`.
+fn Game.rich_text_in(mut g: Game, spans: [Span], x: f32, y: f32, width: f32, align: Align)
 ```
 
 ## Canvases, clipping and shaders
@@ -482,6 +575,27 @@ fn Game.shader(mut g: Game, s: Shader)
 
 /// Draw without a shader of your own again.
 fn Game.no_shader(mut g: Game)
+
+/// Built-in 2D post-processing settings for `draw_post`: bloom, vignette, colour grading, chromatic aberration, and CRT scanlines.
+struct Post2D {
+    /// Soft glow strength around bright pixels (`0.0` disables bloom).
+    bloom: f32 = 0.0
+    /// Brightness threshold above which pixels glow (`0.0` to `1.0`).
+    bloom_threshold: f32 = 0.72
+    /// Darkening toward the corners of the picture (`0.0` disables vignette).
+    vignette: f32 = 0.0
+    /// Colour saturation (`1.0` = normal, `0.0` = greyscale).
+    saturation: f32 = 1.0
+    /// Contrast around mid-grey (`1.0` = normal).
+    contrast: f32 = 1.0
+    /// Subtle RGB edge separation in texels (`0.0` = off).
+    chromatic: f32 = 0.0
+    /// Retro CRT horizontal scanline strength (`0.0` = off).
+    scanlines: f32 = 0.0
+}
+
+/// Draw a `Canvas` at `(x, y, w, h)` with built-in 2D post-processing (bloom, vignette, colour grading, chromatic aberration, scanlines).
+fn Game.draw_post(mut g: Game, c: Canvas, x: f32, y: f32, w: f32, h: f32, p: Post2D)
 ```
 
 ## Input
@@ -878,6 +992,23 @@ fn Game.note_as(mut g: Game, text: str, seconds: f32, c: Color)
 
 /// Text beside the mouse or beside the part that has the focus, for this frame: what a thing is.
 fn Game.tip(mut g: Game, text: str)
+
+/// Show a floating tooltip when the immediately preceding menu widget is hovered or focused.
+fn Game.tooltip(mut g: Game, text: str)
+
+/// A collapsible dropdown selector inside a menu. Returns `true` when `chosen` changes.
+fn Game.dropdown(mut g: Game, label: str, options: [str], mut chosen: u64) -> bool
+
+/// An inline color picker widget showing a color swatch that expands into RGBA sliders on click.
+/// Returns `true` when `color` changes.
+fn Game.color_picker(mut g: Game, label: str, mut color: Color) -> bool
+
+/// Draw a modal confirmation dialog centered over the screen.
+/// Returns `1` when confirmed, `-1` when cancelled (or Escape/Back pressed), or `0` while still open.
+fn Game.confirm(mut g: Game, title: str, message: str, ok_label: str, cancel_label: str) -> i32
+
+/// A scrollable rich-colored text log (chat, combat feed, console) inside a menu.
+fn Game.rich_log(mut g: Game, lines: [Vec<Span>], height: f32)
 ```
 
 ## Menus: look and place
@@ -1526,7 +1657,21 @@ fn NavMesh.find(m: NavMesh, start: V3, goal: V3) -> Vec<V3>
 /// or `.Some(hit_point)` at the first navmesh boundary edge crossed.
 fn NavMesh.ray(m: NavMesh, from: V3, to: V3) -> Option<V3>
 
-/// Build a `Shape3` of all walkable navmesh triangles lifted by `lift` metres, for debug visualization.
+/// Temporarily block walkable triangles within horizontal `radius` of `center` (e.g. placed barricades, closed doors, craters).
+/// Returns an obstacle handle for `remove_obstacle`.
+fn NavMesh.add_obstacle(mut m: NavMesh, center: V3, radius: f32) -> u32
+
+/// Temporarily block walkable triangles overlapping an axis-aligned 3D `Box3` (doors, walls, buildings).
+/// Returns an obstacle handle for `remove_obstacle`.
+fn NavMesh.add_box_obstacle(mut m: NavMesh, box: Box3) -> u32
+
+/// Remove a dynamic obstacle added by `add_obstacle` or `add_box_obstacle`, restoring walkability immediately.
+fn NavMesh.remove_obstacle(mut m: NavMesh, id: u32)
+
+/// Remove all dynamic obstacles from the navmesh.
+fn NavMesh.clear_obstacles(mut m: NavMesh)
+
+/// Build a `Shape3` of all currently walkable navmesh triangles lifted by `lift` metres, for debug visualization.
 fn NavMesh.debug_shape(m: NavMesh, lift: f32) -> Shape3
 ```
 
@@ -1690,6 +1835,12 @@ fn Game.audio_filter(mut g: Game, cutoff_hz: f32)
 /// Enable or disable real-time room reverb across the live audio mix. Pass `.None` to turn reverb off.
 fn Game.audio_reverb(mut g: Game, room: Option<Room>)
 
+/// Enable a real-time stereo echo/delay effect on the master output (`seconds` up to 2.0, `feedback` in 0..0.92, `mix` in 0..1).
+fn Game.audio_delay(mut g: Game, seconds: f32, feedback: f32, mix: f32)
+
+/// Turn off the master echo/delay effect.
+fn Game.no_audio_delay(mut g: Game)
+
 /// Play music from a file, over and over. Other music stops.
 fn Game.play_music(mut g: Game, path: str) fails
 
@@ -1726,6 +1877,30 @@ fn Game.music_plays(g: Game) -> bool
 
 /// The same sound in a room, with its echo. This is slow work, so do it once for each sound.
 fn Game.echo_sound(mut g: Game, s: Sound, room: Room) -> Sound
+
+/// Live microphone capture stream (mono 16-bit PCM). Pair with `adpcm_encode`/`adpcm_decode` for voice chat over `Net`.
+struct Mic { .. }
+
+/// Open the system default microphone at `rate` Hz (e.g. `16000` for voice chat). Returns `.None` if no mic or permission is denied.
+fn Mic.open(rate: i32) -> Option<Mic>
+
+/// Read up to `out.len()` newly captured mono 16-bit samples without blocking. Returns the count read.
+fn Mic.read(mut m: Mic, mut out: [i16]) -> u64
+
+/// Close the microphone stream and release the recording device.
+fn Mic.close(mut m: Mic)
+
+/// Running state for IMA-ADPCM 4:1 voice compression (carry across packets or reset per packet with header).
+struct AdpcmState {
+    predictor: i32 = 0
+    index: i32 = 0
+}
+
+/// Compress mono 16-bit PCM `samples` 4:1 using IMA-ADPCM into `out` (appends `samples.len() / 2` bytes; odd trailing sample padded with 0).
+fn adpcm_encode(samples: [i16], mut state: AdpcmState, mut out: Vec<u8>)
+
+/// Decompress IMA-ADPCM `bytes` back into mono 16-bit PCM samples (appends `bytes.len() * 2` samples to `out`).
+fn adpcm_decode(bytes: [u8], mut state: AdpcmState, mut out: Vec<i16>)
 ```
 
 ## Sound in 3D
@@ -1757,6 +1932,13 @@ fn Game.place_loop(mut g: Game, l: Loop, at: V3, reach: f32, how: Play)
 
 /// Bring a moving loop to a place in the world with Doppler pitch shift.
 fn Game.place_loop_moving(mut g: Game, l: Loop, at: V3, vel: V3, reach: f32, how: Play)
+
+/// Raycast `w` between the current 3D listener (`listen_at`) and sound source `at`.
+/// Returns a `muffle` factor (`0.0` = unobstructed, `0.78` = occluded behind walls/obstacles).
+fn Game.occlude_sound(g: Game, w: World3, at: V3, seek: Seek3) -> f32
+
+/// Play a 3D sound at `at` with automatic wall occlusion muffling and volume attenuation via `World3`.
+fn Game.play_at_occluded(mut g: Game, w: World3, s: Sound, at: V3, reach: f32, how: Play, seek: Seek3)
 ```
 
 ## Physics
@@ -1990,6 +2172,53 @@ fn World.bend(w: World, l: Link2) -> f32
 
 /// Current constraint force magnitude pulling on a joint (useful for breakable joints).
 fn World.strain(w: World, l: Link2) -> f32
+
+/// Settings for a 2D platformer / character controller (`Mover2`).
+struct Mover2Setup {
+    /// Horizontal run speed in game units per second.
+    speed: f32 = 280.0
+    /// Ground horizontal acceleration.
+    accel: f32 = 2400.0
+    /// Air horizontal acceleration.
+    air_accel: f32 = 1400.0
+    /// Upward jump impulse speed (positive value, applied upward `-y`).
+    jump_speed: f32 = 520.0
+    /// Grace time after walking off a ledge during which jumping still works (seconds).
+    coyote: f32 = 0.11
+    /// Time before landing during which a jump press is remembered (seconds).
+    jump_buffer: f32 = 0.12
+    /// Multiplier applied to upward velocity when releasing jump early (`0.5` = variable jump height).
+    jump_cut: f32 = 0.5
+    /// Collision group of the character body (`0` to `31`).
+    group: u32 = 0
+    /// Collision mask for solid walls & ground.
+    hits: u32 = 0xFFFFFFFF
+    /// Optional collision mask for one-way platforms that can be dropped through (`0` = none).
+    one_way: u32 = 0
+}
+
+/// An ergonomic 2D platformer character controller (coyote time, jump buffer, variable jump, ground/wall detection, moving platforms).
+struct Mover2 {
+    /// Underlying Box2D body.
+    body: Body
+    /// Half-width and half-height of the character collider.
+    hw: f32
+    hh: f32
+    setup: Mover2Setup
+    /// True when standing on solid ground.
+    on_ground: bool
+    /// `-1` when touching a left wall, `+1` when touching a right wall, `0` otherwise.
+    on_wall: i32
+    /// True when touching a ceiling.
+    on_ceiling: bool
+}
+
+/// Create a 2D character controller (`Mover2`) at `(x, y)` with width `w` and height `h`.
+fn World.add_mover(mut w: World, x: f32, y: f32, width: f32, height: f32, setup: Mover2Setup) -> Mover2
+
+/// Step the 2D character controller: `move_x` in `-1..1`, `jump_down` while jump key/button is held, `drop_through` to drop through one-way platforms.
+/// Returns `true` on the frame a jump starts.
+fn Mover2.step(mut m: Mover2, mut w: World, dt: f32, move_x: f32, jump_down: bool, drop_through: bool) -> bool
 ```
 
 ## Particles
@@ -2592,6 +2821,9 @@ struct Ground { .. }
 /// Bring a grid of heights to the graphics card.
 fn Game.make_ground(mut g: Game, h: Heights, look: Look, how: Tiles) -> Ground
 
+/// Incrementally rebuild only the terrain pieces overlapping circle `(x, z, radius)` after editing `Heights` (e.g. craters or sculpting).
+fn Ground.update_area(mut gr: Ground, mut g: Game, h: Heights, x: f32, z: f32, radius: f32)
+
 /// Draw the ground.
 fn Game.ground(mut g: Game, ground: Ground)
 
@@ -2856,6 +3088,15 @@ fn Model.bone(m: Model, name: str) -> Option<u32>
 /// The names of all bones and parts. Their places in the list are their numbers.
 fn Model.bones(m: Model) -> Vec<str>
 
+/// How many bones and parts the model has.
+fn Model.bone_count(m: Model) -> u32
+
+/// The parent bone index of `bone`, or `0xFFFFFFFF` if it is a root.
+fn Model.bone_parent(m: Model, bone: u32) -> u32
+
+/// The name of `bone`, or `""` if out of range.
+fn Model.bone_name(m: Model, bone: u32) -> str
+
 /// The model as it is in the file, ready to move.
 fn Model.stance(m: Model) -> Stance
 
@@ -2907,6 +3148,18 @@ fn Stance.scale(mut s: Stance, bone: u32, k: f32)
 
 /// Where a bone starts, in the space of the model.
 fn Stance.bone_at(s: Stance, m: Model, bone: u32) -> V3
+
+/// World-in-model orientation of `bone` (combining its local turn with all parent bones).
+fn Stance.bone_turn(s: Stance, m: Model, bone: u32) -> Turn
+
+/// Look-at / aim IK: smoothly rotate `bone` so its local `forward` direction points at `target` in model space (`weight` in `0..1`).
+fn Stance.aim_bone(mut s: Stance, m: Model, bone: u32, target: V3, forward: V3, weight: f32)
+
+/// Extract root-motion translation and rotation delta for `bone` in `clip` between `from_time` and `to_time` (handles looping clips).
+fn Model.root_delta(m: Model, c: Clip, bone: u32, from_time: f32, to_time: f32) -> (V3, Turn)
+
+/// 2D locomotion blend space: smoothly blend multiple `(clip, sample_x, sample_y)` poses around `(x, y)` using inverse-distance weights.
+fn Stance.blend_2d(mut s: Stance, m: Model, samples: [(Clip, f32, f32)], x: f32, y: f32, time: f32, weight: f32)
 
 /// Bring the end of a leg or an arm to a point in the space of the model, such as a hand to a board. `bone` is the foot or the hand.
 /// The two bones above it turn for that, and the knee or the elbow goes to the side of `knee`.
@@ -3532,6 +3785,222 @@ fn World3.wheel_floor(w: World3, car: Body3, wheel: i32) -> Option<Body3>
 fn World3.pace(w: World3, car: Body3) -> f32
 ```
 
+## 3D: ragdolls
+
+```text
+/// Settings for creating a `Ragdoll` from a skeletal `Model`.
+struct RagdollSetup {
+    /// Capsule radius around each bone segment (in metres).
+    radius: f32 = 0.08
+    /// Cone swing limit at each joint in radians.
+    cone: f32 = 0.95
+    /// Twist limit at each joint in radians.
+    twist: f32 = 0.5
+    /// Joint damping/stiffness in newton metres.
+    stiff: f32 = 0.4
+    /// Friction of ragdoll limbs against the ground.
+    friction: f32 = 0.65
+    /// Physics collision group (`0` to `31`).
+    group: u32 = 0
+    /// Which collision groups ragdoll limbs collide with.
+    hits: u32 = 0xFFFFFFFF
+}
+
+/// A live physics ragdoll built from a `Model`'s skeleton inside a `World3`.
+struct Ragdoll { .. }
+
+/// Spawn a physics ragdoll matching `m`'s current `stance` at world `place`.
+fn Ragdoll.from_model(mut w: World3, m: Model, s: Stance, place: Place3, setup: RagdollSetup) -> Ragdoll
+
+/// Apply an impulse `v` (m/s) to all limbs of the ragdoll (e.g. knockback from a shot or blast).
+fn Ragdoll.kick(r: Ragdoll, mut w: World3, v: V3)
+
+/// Current world position of the ragdoll's root limb (use as the `Place3.at` when drawing the figure).
+fn Ragdoll.root_at(r: Ragdoll, w: World3) -> V3
+
+/// Blend live physics poses from `w` into `s` (`weight` in `0.0..1.0`: `1.0` = full ragdoll, `0.3` = hit reaction).
+fn Ragdoll.apply(r: Ragdoll, w: World3, m: Model, place: Place3, mut s: Stance, weight: f32)
+
+/// Remove all ragdoll rigid bodies (and their joints) from `w`.
+fn Ragdoll.free(mut r: Ragdoll, mut w: World3)
+```
+
+## Ropes and cloth
+
+```text
+/// A Verlet-simulated rope / chain / cable in 2D or 3D.
+struct Rope {
+    /// Velocity damping per step (`0.985` default).
+    damping: f32
+}
+
+/// Make a rope of `nodes` points stretched straight from `from` to `to`. The first point starts pinned.
+fn Rope.new(from: V3, to: V3, nodes: u64) -> Rope
+
+/// Pin node `i` to a fixed position `at`.
+fn Rope.pin(mut r: Rope, i: u64, at: V3)
+
+/// Release a pinned node so it moves freely.
+fn Rope.unpin(mut r: Rope, i: u64)
+
+/// All current node positions.
+fn Rope.points(r: Rope) -> [V3]
+
+/// Advance the rope by `dt` seconds with `gravity`, `wind`, optional floor height `floor_y`, and constraint `iters` (e.g. `6`).
+fn Rope.step(mut r: Rope, dt: f32, gravity: V3, wind: V3, floor_y: Option<f32>, iters: u32)
+
+/// Draw the rope in 2D using `(x, y)` coordinates with the current `Game.color` and `Game.line_width`.
+fn Rope.draw_2d(r: Rope, mut g: Game)
+
+/// Build a 3D tubular `Shape3` of radius `radius` along the rope (for `make_mesh` / `change_mesh`).
+fn Rope.shape_3d(r: Rope, radius: f32, sides: u32, color: Color) -> Shape3
+
+/// A Verlet-simulated cloth grid (capes, flags, banners, curtains) with structural + shear constraints and sphere collisions.
+struct Cloth {
+    /// Velocity damping per step (`0.985` default).
+    damping: f32
+}
+
+/// Make a cloth grid of `cols` by `rows` vertices starting at `origin`, spanning vectors `right` and `down`.
+/// The top row (`row == 0`) starts pinned.
+fn Cloth.new(origin: V3, right: V3, down: V3, cols: u64, rows: u64) -> Cloth
+
+/// Pin cloth vertex `(col, row)` to position `at`.
+fn Cloth.pin(mut c: Cloth, col: u64, row: u64, at: V3)
+
+/// Release cloth vertex `(col, row)` so it moves freely.
+fn Cloth.unpin(mut c: Cloth, col: u64, row: u64)
+
+/// Push cloth vertices outside a collision sphere (e.g. a character's torso or head).
+fn Cloth.collide_sphere(mut c: Cloth, center: V3, radius: f32)
+
+/// Advance the cloth by `dt` seconds with `gravity`, `wind`, optional `floor_y`, and solver `iters` (e.g. `4`).
+fn Cloth.step(mut c: Cloth, dt: f32, gravity: V3, wind: V3, floor_y: Option<f32>, iters: u32)
+
+/// Build a smooth-normal 3D `Shape3` of the cloth (use with `Look { both_sides: true }` and `make_mesh` / `change_mesh`).
+fn Cloth.shape(c: Cloth, color: Color) -> Shape3
+```
+
+## Debug visualizers and profiler
+
+```text
+/// Draw all 2D physics colliders in the world as crisp wireframe outlines (dynamic = green, static = blue, kinematic = cyan, sensor = yellow).
+fn World.debug_draw(w: World, mut g: Game)
+
+/// Build a 3D wireframe `Shape3` of all non-terrain/non-block rigid body collider AABBs in `w`.
+/// Draw it inside `begin_3d`/`end_3d` with a cached mesh or call `World3.debug_draw` directly.
+fn World3.debug_shape(w: World3, line_width: f32) -> Shape3
+
+/// Draw wireframe bounding boxes for all 3D physics bodies inside `begin_3d`/`end_3d` (for debugging only).
+fn World3.debug_draw(w: World3, mut g: Game)
+
+/// Draw a translucent overlay of all walkable `NavMesh` triangles inside `begin_3d`/`end_3d` (for debugging).
+fn NavMesh.debug_draw(m: NavMesh, mut g: Game, lift: f32)
+
+/// Rolling 120-frame performance profiler HUD (frame-time graph, FPS, 2D quads/draws, 3D triangles/draws).
+struct Profiler { .. }
+
+/// Create a new frame-time `Profiler` HUD. Keep one and call `prof.draw(mut g, x, y)` in your loop.
+fn Profiler.new() -> Profiler
+
+/// Record the last frame's stats and draw a compact performance overlay at screen coordinates `(x, y)`.
+fn Profiler.draw(mut p: Profiler, mut g: Game, x: f32, y: f32)
+```
+
+## Input replay
+
+```text
+/// One fixed-tick snapshot of player input (32 button bits + two 2D analog sticks / axes).
+struct ReplayInput {
+    /// Bitmask of pressed actions/buttons (up to 32 boolean inputs).
+    bits: u32 = 0
+    /// Primary 2D stick / movement axis (`-1..1`, quantized to 16-bit signed on save).
+    ax: f32 = 0.0
+    ay: f32 = 0.0
+    /// Secondary 2D stick / aim axis (`-1..1`, quantized to 16-bit signed on save).
+    rx: f32 = 0.0
+    ry: f32 = 0.0
+}
+
+/// Deterministic input replay stream storing RNG seed, tick rate, game version, and quantized per-frame inputs.
+struct Replay {
+    /// Deterministic RNG seed (pass to `Random.new(replay.seed)`).
+    seed: u64
+    /// Simulation ticks per second (e.g. `60`).
+    rate: u32
+    /// User-defined game/rules version tag so incompatible replays are rejected cleanly.
+    version: u32
+}
+
+/// Start a new empty replay with RNG `seed`, tick `rate` (Hz), and `version`.
+fn Replay.new(seed: u64, rate: u32, version: u32) -> Replay
+
+/// Append one tick of player input.
+fn Replay.record(mut r: Replay, input: ReplayInput)
+
+/// Number of recorded ticks.
+fn Replay.len(r: Replay) -> u64
+
+/// Read the recorded input at `frame`, or `.None` if out of range.
+fn Replay.at(r: Replay, frame: u64) -> Option<ReplayInput>
+
+/// Reset playback cursor back to frame 0.
+fn Replay.rewind(mut r: Replay)
+
+/// Advance playback by one frame and return its input, or `.None` at end of replay.
+fn Replay.next(mut r: Replay) -> Option<ReplayInput>
+
+/// Deterministic 64-bit FNV-1a checksum covering seed, rate, version, and all recorded frames.
+fn Replay.checksum(r: Replay) -> u64
+
+/// Serialize the replay to compact RLE-compressed bytes (`"B2DRPL01"` header + runs + FNV-1a checksum).
+fn Replay.save_bytes(r: Replay) -> Vec<u8>
+
+/// Deserialize and checksum-verify a replay saved by `Replay.save_bytes`. Returns `.None` if corrupt or truncated.
+fn Replay.load_bytes(bytes: [u8]) -> Option<Replay>
+```
+
+## HTTP client
+
+```text
+/// Completed HTTP response returned by `HttpReq.poll`.
+struct HttpRes {
+    /// HTTP status code (e.g. `200`, `404`), or `0` on connection/DNS/TLS error.
+    status: i32
+    /// Raw response body bytes.
+    body: Vec<u8>
+    /// Error message when `status == 0`, otherwise `""`.
+    error: str
+}
+
+/// True when the response succeeded (`200..299`).
+fn HttpRes.ok(r: HttpRes) -> bool
+
+/// Decode the response body as UTF-8 text.
+fn HttpRes.text(r: HttpRes) -> str
+
+/// Handle to an in-flight non-blocking HTTP/HTTPS request. Poll once per frame with `poll()`.
+struct HttpReq { .. }
+
+/// Start a non-blocking HTTP/HTTPS `GET` request.
+fn http_get(url: str) -> HttpReq
+
+/// Start a non-blocking HTTP/HTTPS `POST` request with `body` and `content_type` (e.g. `"application/json"`).
+fn http_post(url: str, body: [u8], content_type: str) -> HttpReq
+
+/// Start a non-blocking HTTP/HTTPS request with custom `method`, `headers`, and `body`.
+fn http_request(method: str, url: str, headers: [(str, str)], body: [u8]) -> HttpReq
+
+/// True when the request has finished (or been consumed/cancelled).
+fn HttpReq.done(r: HttpReq) -> bool
+
+/// Non-blocking poll: returns `.Some(HttpRes)` once the request completes (consuming the handle), or `.None` while still in flight.
+fn HttpReq.poll(mut r: HttpReq) -> Option<HttpRes>
+
+/// Cancel an in-flight request and release its resources without waiting for completion.
+fn HttpReq.cancel(mut r: HttpReq)
+```
+
 ## Network play
 
 ```text
@@ -3669,6 +4138,18 @@ struct Traffic { bytes_in: u64, bytes_out: u64, packets_in: u64, packets_out: u6
 /// Your place on the network. Open it one time, call `update` in each frame, and `close` it at the end.
 linear struct Net { .. }
 
+/// An open public room reported by `Lan.relay` via `Net.query_rooms` / `Net.public_rooms`.
+struct PublicRoom {
+    /// 6-character room code (pass to `Net.join_room`).
+    code: str
+    /// Display name set by the host.
+    name: str
+    /// Current players in the room.
+    players: u32
+    /// Maximum players allowed in the room.
+    max_players: u32
+}
+
 /// Go to the network. It fails only if the system does not let this program use it.
 fn Net.open(move set: Lan) -> Net fails
 
@@ -3681,6 +4162,15 @@ fn Net.host(mut n: Net, move party: Party)
 /// Host a game and register a 6-character room code on `Lan.relay` for internet play (NAT hole-punching + encrypted relay fallback).
 /// Returns the room code (e.g. `"K7M2QP"`), or `""` if no `Lan.relay` server is configured.
 fn Net.host_room(mut n: Net, move party: Party) -> str
+
+/// Host a public internet room visible to other players calling `query_rooms()` / `public_rooms()` on the same `Lan.relay`.
+fn Net.host_public_room(mut n: Net, move party: Party, name: str) -> str
+
+/// Ask `Lan.relay` for the list of open public rooms for this `Lan.game`. Read results from `public_rooms()`.
+fn Net.query_rooms(mut n: Net)
+
+/// The latest list of public internet rooms received from `Lan.relay` after `query_rooms()`.
+fn Net.public_rooms(n: Net) -> Vec<PublicRoom>
 
 /// The 6-character room code for the current internet room, or `""` if none.
 fn Net.room_code(n: Net) -> str
@@ -4045,6 +4535,10 @@ fn Game.delete_save(mut g: Game, name: str) -> bool fails
 
 /// The names of all saved files in the player's folder.
 fn Game.list_saves(g: Game) -> Vec<str> fails
+
+/// Last-modified Unix timestamp (seconds) of a file on disk, or `0` if unavailable.
+/// Compare across frames to hot-reload shaders, levels, or JSON data during development.
+fn file_mtime(path: str) -> u64
 ```
 
 ## Files and errors

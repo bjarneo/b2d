@@ -130,3 +130,10 @@ FRAME XPink%20slime=410,220,96,88 XTree=40,12,60,130
 ```
 
 The numbers are the left side, the top, the width and the height, in pixels of the film. A thing at the edge can lie partly outside. In a name, `%20` stands for a space, as in the address of a web page. The words with `X` are comments in the format Y4M, but many tools take only short lines. So use the setting only for a program that reads them.
+
+## Profiler HUD, replays, hot-reload & HTTP
+
+- **Live Profiler HUD (`b2d.Profiler`)**: Call `prof.record(g)` each frame and `prof.draw(mut g, 16.0, 16.0)` to display FPS, rolling frame-time graph, draw calls, quads, and 3D triangles.
+- **Deterministic Replays (`b2d.Replay`)**: Record fixed-tick `ReplayInput` snapshots with `r.record(...)`, serialize compactly with RLE compression & FNV-1a checksum (`r.save_bytes()`), and verify/playback with `b2d.Replay.load_bytes(bytes)`.
+- **Hot-reload timestamps**: `b2d.file_mtime(path)` returns the last-modified Unix timestamp so development builds can reload shaders, maps, or data live on save.
+- **Non-blocking HTTP/HTTPS (`b2d.http_get`, `http_post`, `http_request`)**: Runs on a background thread on native (with TLS 1.2/1.3 + SNI via dynamic OpenSSL) and browser `fetch()` on WebAssembly; poll once per frame with `req.poll()`.

@@ -2,22 +2,22 @@
 import Icon from './Icon.astro';
 import { docs, repo } from '../data/links';
 const parts = [
-  ['Shapes and images', 'Smooth edges in every size. A circle costs the same as a box.', 'g.circle(200.0, 200.0, 40.0)', `${docs}/drawing.md`],
-  ['Text', 'Sharp in every zoom. A font is included.', 'g.text("Score ${score}", 20.0, 20.0)', `${docs}/drawing.md#text`],
-  ['Menus', 'Buttons, sliders, lists and bags, for keys, mouse, gamepad and fingers. The player can choose the keys.', 'if g.button("Quit") { g.quit() }', `${docs}/menus.md`],
-  ['Animation', 'Clips from a sheet or from Aseprite, springs, and smooth movement.', 'hero.play(hero_sheet, walk)', `${docs}/animation.md`],
-  ['Maps and ways', 'Levels from the editor Tiled. Figures find their way around walls, alone or by the thousand.', 'let m = g.load_map("art/village.tmx")?', `${docs}/maps.md`],
-  ['Light and dark', 'Lamps, and walls that throw soft shadows.', 'let night = g.make_night(b2d.hex(0x141A33))?', `${docs}/night.md`],
-  ['Shaders', 'Blend modes, canvases, and a few lines of GLSL for each pixel.', 'g.blend(.Add)', `${docs}/drawing.md#shaders`],
-  ['Physics', 'Bodies, joints, sensors, rays and groups. Box2D is inside.', 'w.add_box(300.0, 100.0, 40.0, 40.0, b2d.Solid { bounce: 0.3 })', `${docs}/physics.md`],
-  ['Sound', 'WAV, Ogg Vorbis, MP3, or numbers from your code. Songs fade into each other.', 'g.play_music_with("art/fight.ogg", b2d.Song { fade: 1.5 })?', `${docs}/sound.md`],
-  ['Keys, mouse, gamepads, fingers', 'Up to four gamepads, and they can shake. On a touch screen, b2d draws a stick and buttons.', 'let (sx, sy) = g.stick(0, .Left)', `${docs}/input.md`],
-  ['Particles', 'Fire, smoke, rain and sparks, from one description.', 'g.particles(fire)', `${docs}/tools.md#particles`],
-  ['Saved games', 'One line writes a file. If the computer stops in the middle, the old file is still there.', 'g.save("best.txt", "${score}")?', `${docs}/tools.md#saved-files`],
-  ['Films of your game', 'Save every frame, always at 60 in a second. The films on this page come from here.', 'B2D_FILM=600:film.y4m ./catch', `${docs}/tools.md#pictures-and-films`],
-  ['One file to share', 'The program, images, sounds and fonts in one file. A player starts it, and that is all.', 'B2D_PACK=art:catch.b2d ./catch', `${docs}/sharing.md`],
-  ['Android apps', 'One command makes an app of your game, without a change to its code. It is 4 MB.', 'python3 tools/android.py catch.main -o catch.apk', `${docs}/android.md`],
-  ['A skill for AI agents', 'It teaches an agent the engine, and how to test a game without a window.', 'skills/b2d/SKILL.md', `${repo}/blob/master/skills/b2d/SKILL.md`],
+  ['Shapes, curves and images', 'Smooth edges in every size, gradients, dashed lines, Bézier curves, masks, and concave polygons.', 'g.bezier(10.0, 100.0, 120.0, 20.0, 240.0, 100.0)', `${docs}/drawing.md`],
+  ['Styled & rich text', 'Sharp in every zoom with drop shadows, outlines, inline multi-color spans, and font fallback chains.', 'g.text_styled("Crit 999!", 20.0, 20.0, b2d.TextStyle { outline: 2.0 })', `${docs}/drawing.md#text`],
+  ['Menus & widgets', 'Buttons, sliders, dropdowns, color pickers, tooltips, modal dialogs, rich logs, text areas and bags — for keys, mouse, gamepad and touch.', 'if g.dropdown("Quality", ["Low", "Med", "High"], mut q) { ... }', `${docs}/menus.md`],
+  ['Animation & IK', 'Sprite sheets, Aseprite, springs, 2-bone & look-at IK, root motion, and 2D locomotion blend spaces.', 'stance.aim_bone(model, head, target, b2d.v3(0.0, 0.0, 1.0), 0.8)', `${docs}/animation.md`],
+  ['Maps, grids & 3D NavMesh', 'Tiled levels, flow fields, jump-point search, and 3D NavMesh with dynamic runtime obstacles.', 'let obs = nav.add_box_obstacle(door_box)', `${docs}/maps.md`],
+  ['Light, shadows & 2D post', 'Lamps with soft shadows, blend modes, MSAA/HDR canvases, custom GLSL shaders, and built-in 2D bloom/CRT post-processing.', 'g.draw_post(canvas, 0.0, 0.0, w, h, b2d.Post2D { bloom: 0.4, vignette: 0.25 })', `${docs}/night.md`],
+  ['Physics, ragdolls & cloth', '2D Box2D + Mover2 platformer controller, 3D Box3D + walkers + cars, 3D ragdolls, Verlet ropes & cloth, and visual debug drawers.', 'let hero = w.add_mover(0.0, 100.0, 28.0, 48.0, b2d.Mover2Setup {})', `${docs}/physics.md`],
+  ['Sound, DSP & voice', 'WAV, Ogg, MP3, mixing buses, real-time reverb, echo/delay, soft limiter, Doppler + 3D occlusion, and Mic capture with IMA-ADPCM.', 'g.audio_reverb(.Some(b2d.Room { long: 1.8, echo: 0.35 }))', `${docs}/sound.md`],
+  ['Keys, mouse, gamepads, sensors', 'Up to four gamepads with rumble, touch controls, drag-and-drop files, multi-monitor, file dialogs, and mobile accel/gyro sensors.', 'let (sx, sy) = g.stick(0, .Left)', `${docs}/input.md`],
+  ['Particles', 'Fire, smoke, rain and sparks in 2D and 3D, from one description.', 'g.particles(fire)', `${docs}/tools.md#particles`],
+  ['Saves, replays & HTTP', 'Atomic saves, hot-reload file timestamps, deterministic RLE input replays, and non-blocking HTTP/HTTPS requests.', 'let req = b2d.http_get("https://api.example.com/scores")', `${docs}/tools.md#saved-files`],
+  ['Films & profiler', 'Record every frame at locked 60 fps, or drop in a live frame-time profiler HUD.', 'B2D_FILM=600:film.y4m ./catch', `${docs}/tools.md#pictures-and-films`],
+  ['Browser (WebAssembly)', 'One command compiles any b2d game to WebAssembly + WebGL2 + WebAudio with encrypted WebSocket multiplayer.', 'python3 tools/web.py catch.main -o dist/', `${docs}/web.md`],
+  ['One file to share', 'The program, images, sounds and fonts in one file for Linux (x86_64 & ARM64), Android APKs, and Windows portability.', 'B2D_PACK=art:catch.b2d ./catch', `${docs}/sharing.md`],
+  ['Android apps', 'One command makes a signed APK without changing your game code.', 'python3 tools/android.py catch.main -o catch.apk', `${docs}/android.md`],
+  ['A skill for AI agents', 'Teaches an agent every b2d API and how to build and verify games automatically.', 'skills/b2d/SKILL.md', `${repo}/blob/master/skills/b2d/SKILL.md`],
 ];
 ---
 <section id="inside" class="chamfer relative z-30 bg-sun pt-28 pb-36 text-ink md:pt-40 md:pb-56">

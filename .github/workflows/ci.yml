@@ -39,7 +39,7 @@ jobs:
 
       - name: Cache SDL3
         id: cache-sdl
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/sdl3-install
           key: sdl3-v3-${{ runner.os }}-${{ env.SDL_VERSION }}
@@ -70,7 +70,7 @@ jobs:
 
       - name: Cache Blood toolchain
         id: cache-blood
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.blood
           key: blood-v2-${{ runner.os }}-${{ env.BLOOD_VERSION }}
@@ -97,3 +97,6 @@ jobs:
 
       - name: Check documentation links and code snippets
         run: python3 tools/check_docs.py
+
+      - name: Verify WebAssembly (wasm32) web build
+        run: python3 tools/web.py hello3d.main --dev -o /tmp/b2d-web-smoke && test -s /tmp/b2d-web-smoke/game.wasm

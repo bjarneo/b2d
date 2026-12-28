@@ -31,9 +31,10 @@ Then open `http://127.0.0.1:8080/` in your browser. Pass `--dev` for faster iter
 |---|---|
 | 2D & 3D rendering | WebGL2 (automatic GLSL ES 3.10 to 3.00 translation: PBR, shadows, skyboxes, water, decals, effects, stencil masks) |
 | Physics (2D & 3D) | Full Box2D and Box3D compiled to WebAssembly (single-threaded) |
-| Sound & music | WebAudio (`AudioContext`, WAV/Ogg/MP3 decoding, loops, live low-pass filter) |
-| Text & fonts | Browser `FontFace` + Canvas2D rasterizer (built-in Vera + custom `.ttf`/`.otf`) |
-| Input | Keyboard, mouse, pointer lock, wheel, touch screens (`TouchPad`), and Gamepad API |
+| Sound & music | WebAudio (`AudioContext`, WAV/Ogg/MP3 decoding, loops, live low-pass filter, `ConvolverNode` reverb, `DelayNode` echo, soft limiter, and `getUserMedia` `Mic` capture) |
+| Text & fonts | Browser `FontFace` + Canvas2D rasterizer (built-in Vera + custom `.ttf`/`.otf` + fallback fonts + styled & rich text) |
+| Input & OS | Keyboard, mouse, pointer lock, wheel, touch screens (`TouchPad`), Gamepad API, drag-and-drop files, locale, and `DeviceMotionEvent` accel/gyro sensors |
+| Multiplayer & HTTP | End-to-end encrypted (`X25519` + `ChaCha20-Poly1305`) multiplayer over WebSocket via `tools/relay.py --ws-port`, interoperating with native Linux/Android players, plus non-blocking `Http` via browser `fetch()` |
 | Saved files | Persisted in `localStorage` (`save`, `load`, `save_bytes`, `load_bytes`, `list_saves`, `delete_save`) |
 | Game loop | Uses WebAssembly JSPI (`WebAssembly.Suspending`) to yield cleanly to `requestAnimationFrame` with no COOP/COEP headers required |
 
@@ -41,4 +42,4 @@ Then open `http://127.0.0.1:8080/` in your browser. Pass `--dev` for faster iter
 
 - A browser with **WebGL2** and **WebAssembly JSPI** (Chrome/Edge/Chromium 137+, Firefox 139+, Safari 18.4+).
 - Serve the output folder over HTTP(S) (browsers block `fetch()` of `.wasm` from `file://` URLs). Any static host works (GitHub Pages, Netlify, Cloudflare Pages, itch.io).
-- Direct UDP sockets (`b2d.Net`) are not available in browsers.
+- For browser multiplayer (including browser-to-native play), start `python3 tools/relay.py --host :: --port 28709 --ws-port 28710` and point `Lan { relay: "ws://host:28710" }` (or `wss://...` on HTTPS pages) at it.

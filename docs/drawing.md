@@ -320,3 +320,9 @@ vec4 raw_pixel(vec4 image, vec4 brush, vec2 uv) {
 
 - `image` is the pixel of the image, and `brush` is the colour from your game.
 - Red, green and blue are multiplied by alpha in these colours, in `raw_look(uv)` and in the result.
+
+## Curves, gradients, styled text & 2D post-processing
+
+- **Curves & gradients:** `g.dashed_line(x1, y1, x2, y2, dash, gap)`, `g.bezier(x0, y0, cx, cy, x1, y1)`, `g.cubic_bezier(...)`, `g.rect_gradient(x, y, w, h, tl, tr, br, bl)`, and `g.circle_gradient(x, y, r, inner, outer)`.
+- **Styled & rich text:** `g.text_styled` / `g.text_in_styled` accept `b2d.TextStyle` (drop shadow & outline); `g.rich_text` / `g.rich_text_in` draw inline multi-colored `[b2d.Span]`; `g.add_fallback_font` chains CJK/symbol/emoji fallback faces automatically.
+- **2D post-processing:** Draw your scene to a `Canvas` and present it with `g.draw_post(canvas, 0.0, 0.0, w, h, b2d.Post2D { bloom: 0.4, vignette: 0.25, saturation: 1.1, contrast: 1.05, chromatic: 0.6, scanlines: 0.2 })`.

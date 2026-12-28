@@ -129,3 +129,5 @@ A world of 512 by 64 by 512 blocks with hills and trees:
 | 1000 figures ask for the next place | 0.044 ms |
 
 `blood run bench.path.main --release` measures it. These are the middle values of 200 ways. When every open cell of a `Paths` grid has cost `1`, b2d automatically uses Jump Point Search over 64-bit wall bitboards, making open rooms and corridors much faster than weighted terrain. For a goal that is very far away, first go to a place between.
+
+For 3D sloped levels and heightfields, `b2d.NavMesh` (`from_shape`, `from_heights`) also supports dynamic runtime obstacles (`nav.add_obstacle(center, radius)`, `nav.add_box_obstacle(box)`, `nav.remove_obstacle(id)`, `nav.clear_obstacles()`) and wireframe visualization (`nav.debug_draw(mut g, 0.05)`).

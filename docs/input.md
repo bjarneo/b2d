@@ -155,3 +155,10 @@ g.text(name, 20.0, 20.0)
 ```
 
 Call `type_text(true)` one time, when the text field opens. Call `type_text(false)` when it closes.
+
+## OS integration & device sensors
+
+- **Drag-and-drop files:** `g.dropped_files()` returns file paths dropped onto the window during the current frame (on WebAssembly, dropped files are automatically loaded into memory so `read_file` works immediately).
+- **Multi-monitor & locale:** `g.displays()` lists connected monitors (`Display { id, x, y, width, height, hz, scale }`), `g.set_display(id)` centers the window on a display, and `g.locale()` returns the player's OS language tag (e.g. `"en-US"`).
+- **Native file dialogs:** `g.pick_file(name, ext)` and `g.pick_save(name, ext)` open OS file dialogs (returning `.None` when cancelled or headless).
+- **Mobile/handheld sensors:** `g.accel()` (m/s²) and `g.gyro()` (rad/s) read live accelerometer and gyroscope sensors via SDL3 or browser `DeviceMotionEvent`.

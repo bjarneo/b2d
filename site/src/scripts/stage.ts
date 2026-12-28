@@ -133,6 +133,9 @@ function show(i: number, way = 1, quick = false) {
   $('[data-name]').toggleAttribute('data-long', g.name.length > 8);
   $('[data-line]').textContent = g.line;
   $('[data-keys]').textContent = g.keys;
+  const web = $<HTMLAnchorElement>('[data-web]');
+  web.hidden = !g.web;
+  if (g.web) web.href = g.web;
   $<HTMLAnchorElement>('[data-linux]').href = g.linux;
   $<HTMLAnchorElement>('[data-android]').href = g.android;
   // A game of the repository also has a command and its code.

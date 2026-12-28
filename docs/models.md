@@ -148,3 +148,10 @@ let hill = b2d.Shape3.ball(4.0, 80)
 hill.tidy()
 let mesh = g.make_mesh(hill, b2d.Look {})
 ```
+
+## IK, root motion & 2D blend spaces
+
+- **2-bone IK & look-at IK:** `stance.reach(model, hand, target, pole)` solves 2-bone IK; `stance.aim_bone(model, head, target, forward, weight)` smoothly aims any bone toward a target.
+- **Root motion:** `model.root_delta(clip, root_bone, prev_time, cur_time)` extracts `(V3, Turn)` displacement deltas across looping clip boundaries.
+- **2D locomotion blend spaces:** `stance.blend_2d(model, [(idle, 0.0, 0.0), (walk, 0.0, 1.0), (strafe, 1.0, 0.0)], move_x, move_y, time, 1.0)` blends directional locomotion clips smoothly.
+- **Skeleton introspection:** `model.bone_count()`, `model.bone_parent(bone)`, `model.bone_name(bone)`, and `stance.bone_turn(model, bone)`.

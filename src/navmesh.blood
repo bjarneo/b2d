@@ -731,6 +731,7 @@ pub fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> boo
         return true
     }
     let nt = m.tris.len()
+    let has_obs = m.obs_ids.len() > 0
     let rev: Vec<u32> = []
     let reached = false
     if nt <= 32768 {
@@ -750,15 +751,17 @@ pub fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> boo
             state[ci] = st | 0x80
             let tr = m.tris[ci]
             let cur_g = g_cost[ci]
-            let vs = [m.verts[tr.a.to_u64()], m.verts[tr.b.to_u64()], m.verts[tr.c.to_u64()]]
-            let es = (st & 3).to_u64()
-            let from_p = if es >= 3 { p0 } else { vs[es].add(vs[if es == 2 { 0 } else { es + 1 }]).mul(0.5) }
+            let va = m.verts[tr.a.to_u64()]
+            let vb = m.verts[tr.b.to_u64()]
+            let vc = m.verts[tr.c.to_u64()]
+            let es = st & 3
+            let from_p = if es == 0 { va.add(vb).mul(0.5) } else if es == 1 { vb.add(vc).mul(0.5) } else if es == 2 { vc.add(va).mul(0.5) } else { p0 }
             for s in 0..3u64 {
                 let nb = tr.adj[s]
                 if nb == NAV_NONE { continue }
                 let nbi = nb.to_u64()
-                if m.blocked[nbi] != 0 || state[nbi] & 0x80 != 0 { continue }
-                let em = vs[s].add(vs[if s == 2 { 0 } else { s + 1 }]).mul(0.5)
+                if state[nbi] & 0x80 != 0 || (has_obs && m.blocked[nbi] != 0) { continue }
+                let em = if s == 0 { va.add(vb).mul(0.5) } else if s == 1 { vb.add(vc).mul(0.5) } else { vc.add(va).mul(0.5) }
                 let ng = cur_g + from_p.far(em)
                 if ng < g_cost[nbi] {
                     g_cost[nbi] = ng
@@ -965,20 +968,24 @@ pub fn NavMesh.add_obstacle(mut m: NavMesh, center: V3, radius: f32) -> u32 {
                 let dx = q.x - center.x
                 let dz = q.z - center.z
                 if dx * dx + dz * dz <= r2 && std.f32.abs(q.y - center.y) <= std.f32.max(radius, 2.0) {
-                    let dup = false
-                    for h in hit { if h == ti { dup = true; break } }
-                    if !dup {
-                        hit.push(ti)
-                        m.blocked[ti.to_u64()] += 1
-                    }
+                    hit.push(ti)
                 }
             }
+        }
+    }
+    hit.sort()
+    let uniq: Vec<u32> = Vec.with_capacity(hit.len())
+    for k in 0..hit.len() {
+        if k == 0 || hit[k] != hit[k - 1] {
+            let ti = hit[k]
+            uniq.push(ti)
+            m.blocked[ti.to_u64()] += 1
         }
     }
     let id = m.next_obs
     m.next_obs += 1
     m.obs_ids.push(id)
-    m.obs_tris.push(move hit)
+    m.obs_tris.push(move uniq)
     id
 }
 
@@ -1009,20 +1016,24 @@ pub fn NavMesh.add_box_obstacle(mut m: NavMesh, box: Box3) -> u32 {
                 let tz0 = std.f32.min(va.z, std.f32.min(vb.z, vc.z))
                 let tz1 = std.f32.max(va.z, std.f32.max(vb.z, vc.z))
                 if tx1 >= lo.x && tx0 <= hi.x && ty1 >= lo.y && ty0 <= hi.y && tz1 >= lo.z && tz0 <= hi.z {
-                    let dup = false
-                    for h in hit { if h == ti { dup = true; break } }
-                    if !dup {
-                        hit.push(ti)
-                        m.blocked[ti.to_u64()] += 1
-                    }
+                    hit.push(ti)
                 }
             }
+        }
+    }
+    hit.sort()
+    let uniq: Vec<u32> = Vec.with_capacity(hit.len())
+    for k in 0..hit.len() {
+        if k == 0 || hit[k] != hit[k - 1] {
+            let ti = hit[k]
+            uniq.push(ti)
+            m.blocked[ti.to_u64()] += 1
         }
     }
     let id = m.next_obs
     m.next_obs += 1
     m.obs_ids.push(id)
-    m.obs_tris.push(move hit)
+    m.obs_tris.push(move uniq)
     id
 }
 

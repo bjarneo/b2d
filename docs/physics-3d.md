@@ -223,6 +223,12 @@ The same calls give exactly the same numbers in each run, and with each number o
 
 Use `tick` in place of `step` when the count of steps must be exact.
 
+## Ragdolls, ropes, cloth & debug draw
+
+- **3D Ragdolls (`b2d.Ragdoll`)**: `b2d.Ragdoll.from_model(mut w, model, stance, place, b2d.RagdollSetup {})` binds a skeleton's bones to capsule rigid bodies connected by ball joints. Call `rag.kick(mut w, impulse)` and blend physics back into animation with `rag.apply(w, model, place, mut stance, weight)`.
+- **Ropes & Cloth (`b2d.Rope`, `b2d.Cloth`)**: Verlet position-based soft bodies for chains, cables, capes, banners, and flags. Advance with `step(dt, gravity, wind, floor_y, iters)`, collide against spheres with `push_sphere`, and generate 3D meshes with `shape(color)`.
+- **Debug visualizer**: `w.debug_draw(mut g, 0.02)` draws wireframe 3D collider shapes inside `begin_3d`/`end_3d`.
+
 ## How quick it is
 
 In milliseconds for one step of 1/60 second, on a Ryzen 5 2600X from 2018:

@@ -27,6 +27,7 @@ export interface Game {
   keys: string;
   ink: string;
   /** The files to play it. */
+  web?: string;
   linux: string;
   arm?: string;
   android: string;
@@ -38,6 +39,7 @@ export interface Game {
 const inside: Game[] = list.map((g) => ({
   ...g,
   tile: g.name,
+  web: `${base}/play/${g.id}/`,
   run: `blood run ${g.id}.main --release`,
   code: `${repo}/${g.id}/src/main.blood`,
   linux: `${files}/${g.id}-x86_64.b2d`,

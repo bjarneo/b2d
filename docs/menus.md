@@ -138,3 +138,4 @@ g.patch(wood, 20.0, 20.0, 300.0, 90.0)
 - The place and the label together tell two parts apart. A label can change at any time.
 - `begin_menu` draws over the game, so call it last. It ends a `clip` and a `shader`.
 - When activating a `field` or `text_area` with a gamepad, b2d opens a built-in on-screen keyboard (D-pad/stick to move, A to type, X backspace, Y space, LB shift, RB symbols, Start done, B cancel). On a phone the system shows its own.
+- Additional widgets available inside any menu: `g.dropdown(label, options, mut chosen)` (collapsible list), `g.color_picker(label, mut color)` (swatch + expandable RGBA sliders), `g.tooltip(text)` (hover/focus tooltip for the immediately preceding widget), `g.confirm(title, message, ok, cancel)` (modal confirmation dialog returning `1`/`-1`/`0`), and `g.rich_log(lines, height)` (scrollable multi-colored combat/chat log).

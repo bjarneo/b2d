@@ -307,5 +307,5 @@ B2D_NET=here blood run bench.net.main --release
 
 - Every connection encrypts and authenticates all packets with ephemeral X25519 key exchange + ChaCha20-Poly1305 AEAD (`Lan.encrypt = true` by default). Set `encrypt: false` only if you specifically need unencrypted SipHash-sealed LAN packets.
 - Both IPv4 and IPv6 work over a single dual-stack UDP socket, and `join_at` resolves DNS hostnames.
-- Internet rooms (`host_room` / `join_room`) require a rendezvous/relay server such as `tools/relay.py` (self-hosted or shared).
+- Internet rooms (`host_room` / `host_public_room` / `query_rooms` / `public_rooms` / `join_room`) use `tools/relay.py`, which supports dual-stack IPv6+IPv4 UDP, per-IP rate limiting (`--rate-pps`, `--rate-kbps`), public room listing, and a built-in RFC 6455 WebSocket bridge (`--ws-port 28710`) so WebAssembly browser players and native Linux/Android players join the same end-to-end encrypted rooms seamlessly.
 - 64 players are the most per game.

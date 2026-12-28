@@ -57,6 +57,27 @@ export async function startB2D(canvas, wasmUrl = 'game.wasm', assetsUrl = 'asset
   let gl = null;
   let currentProgram = 0;
   let currentVao = 0;
+  let currentFbo = 0;
+  let activeTexUnit = 0;
+  const boundBufByTarget = new Map();
+  const wantedTex2D = new Int32Array(32);
+  const actualTex2D = new Int32Array(32);
+  const fboColorTex = new Map();
+  function syncFeedbackTextures() {
+    if (!gl) return;
+    const att = currentFbo ? (fboColorTex.get(currentFbo) || 0) : 0;
+    let touched = false;
+    for (let u = 0; u < 32; u++) {
+      const want = (att && u !== 16 && wantedTex2D[u] === att) ? 0 : wantedTex2D[u];
+      if (actualTex2D[u] !== want) {
+        gl.activeTexture(0x84C0 + u);
+        gl.bindTexture(0x0DE1, want ? getObj(want) : null);
+        actualTex2D[u] = want;
+        touched = true;
+      }
+    }
+    if (touched) gl.activeTexture(0x84C0 + Math.max(0, activeTexUnit));
+  }
   let boundArrayBuffer = 0;
   const glStringCache = new Map();
   const objs = [null];
@@ -662,8 +683,8 @@ int findLSB(uint v) {
       if (!job || !job.done) return 0;
       i32()[stPtr >>> 2] = job.status;
       const errBytes = new TextEncoder().encode(job.err);
-      new BigUint64Array(wasmMem.buffer)[blPtr >>> 3] = BigInt(job.body.length);
-      new BigUint64Array(wasmMem.buffer)[elPtr >>> 3] = BigInt(errBytes.length);
+      new BigUint64Array(memory.buffer)[blPtr >>> 3] = BigInt(job.body.length);
+      new BigUint64Array(memory.buffer)[elPtr >>> 3] = BigInt(errBytes.length);
       return 1;
     },
     b2d_http_take: (id, bPtr, bCap, ePtr, eCap) => {
@@ -1044,7 +1065,8 @@ int findLSB(uint v) {
 
     glGenBuffers: (n, outPtr) => { for (let i = 0; i < n; i++) u32()[(outPtr >>> 2) + i] = allocObj(gl.createBuffer()); },
     glDeleteBuffers: (n, ptr) => { for (let i = 0; i < n; i++) { const id = u32()[(ptr >>> 2) + i]; gl.deleteBuffer(getObj(id)); freeObj(id); } },
-    glBindBuffer: (t, id) => { if (t === 0x8892) boundArrayBuffer = id; gl.bindBuffer(t, getObj(id)); },
+    glBindBuffer: (t, id) => { if (t === 0x8892) boundArrayBuffer = id; boundBufByTarget.set(t, id); gl.bindBuffer(t, getObj(id)); },
+    js_bound_buf: (t) => boundBufByTarget.get(t) || 0,
     glBindBufferBase: (t, idx, id) => gl.bindBufferBase(t, idx, getObj(id)),
     glBindBufferRange: (t, idx, id, off, sz) => gl.bindBufferRange(t, idx, getObj(id), Number(off), Number(sz)),
     glBufferData: (t, sz, dataPtr, usage) => {
@@ -1115,9 +1137,28 @@ int findLSB(uint v) {
     glDeleteSync: (s) => { const id = Number(s); gl.deleteSync(getObj(id)); freeObj(id); },
 
     glGenTextures: (n, outPtr) => { for (let i = 0; i < n; i++) u32()[(outPtr >>> 2) + i] = allocObj(gl.createTexture()); },
-    glDeleteTextures: (n, ptr) => { for (let i = 0; i < n; i++) { const id = u32()[(ptr >>> 2) + i]; gl.deleteTexture(getObj(id)); freeObj(id); } },
-    glActiveTexture: (u) => gl.activeTexture(u),
-    glBindTexture: (t, id) => gl.bindTexture(t, getObj(id)),
+    glDeleteTextures: (n, ptr) => {
+      for (let i = 0; i < n; i++) {
+        const id = u32()[(ptr >>> 2) + i];
+        for (let u = 0; u < 32; u++) {
+          if (wantedTex2D[u] === id) wantedTex2D[u] = 0;
+          if (actualTex2D[u] === id) actualTex2D[u] = 0;
+        }
+        gl.deleteTexture(getObj(id)); freeObj(id);
+      }
+    },
+    glActiveTexture: (u) => { activeTexUnit = u - 0x84C0; gl.activeTexture(u); },
+    glBindTexture: (t, id) => {
+      if (t === 0x0DE1 && activeTexUnit >= 0 && activeTexUnit < 32) {
+        wantedTex2D[activeTexUnit] = id;
+        const att = currentFbo ? (fboColorTex.get(currentFbo) || 0) : 0;
+        const bindId = (att && id === att && activeTexUnit < 16) ? 0 : id;
+        actualTex2D[activeTexUnit] = bindId;
+        gl.bindTexture(t, bindId ? getObj(bindId) : null);
+        return;
+      }
+      gl.bindTexture(t, getObj(id));
+    },
     glTexStorage2D: (t, lv, form, w, h) => gl.texStorage2D(t, lv, form, w, h),
     glTexStorage3D: (t, lv, form, w, h, d) => gl.texStorage3D(t, lv, form, w, h, d),
     glTexSubImage2D: (t, lv, x, y, w, h, fmt, type, ptr) => {
@@ -1139,9 +1180,29 @@ int findLSB(uint v) {
     glGenerateMipmap: (t) => gl.generateMipmap(t),
 
     glGenFramebuffers: (n, outPtr) => { for (let i = 0; i < n; i++) u32()[(outPtr >>> 2) + i] = allocObj(gl.createFramebuffer()); },
-    glDeleteFramebuffers: (n, ptr) => { for (let i = 0; i < n; i++) { const id = u32()[(ptr >>> 2) + i]; gl.deleteFramebuffer(getObj(id)); freeObj(id); } },
-    glBindFramebuffer: (t, id) => gl.bindFramebuffer(t, getObj(id)),
-    glFramebufferTexture2D: (t, a, tt, id, lv) => gl.framebufferTexture2D(t, a, tt, getObj(id), lv),
+    glDeleteFramebuffers: (n, ptr) => {
+      for (let i = 0; i < n; i++) {
+        const id = u32()[(ptr >>> 2) + i];
+        fboColorTex.delete(id);
+        if (currentFbo === id) currentFbo = 0;
+        gl.deleteFramebuffer(getObj(id)); freeObj(id);
+      }
+    },
+    glBindFramebuffer: (t, id) => {
+      if (t === 0x8D40 || t === 0x8CA9) {
+        currentFbo = id;
+        syncFeedbackTextures();
+      }
+      gl.bindFramebuffer(t, getObj(id));
+    },
+    glFramebufferTexture2D: (t, a, tt, id, lv) => {
+      if ((t === 0x8D40 || t === 0x8CA9) && a === 0x8CE0 && currentFbo) {
+        if (id) fboColorTex.set(currentFbo, id);
+        else fboColorTex.delete(currentFbo);
+        syncFeedbackTextures();
+      }
+      gl.framebufferTexture2D(t, a, tt, getObj(id), lv);
+    },
     glFramebufferTextureLayer: (t, a, id, lv, lay) => gl.framebufferTextureLayer(t, a, getObj(id), lv, lay),
     glCheckFramebufferStatus: (t) => gl.checkFramebufferStatus(t),
     glGetFramebufferAttachmentParameteriv: (t, a, p, outPtr) => {
@@ -1262,14 +1323,17 @@ int findLSB(uint v) {
   };
 
   // --- Instantiate & launch game.wasm ---
+  if (typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function') {
+    throw new Error('This browser does not support WebAssembly JSPI yet. Use Chrome 137+, Edge 137+, Firefox 139+, or download the single-file native game.');
+  }
   const wasmBytes = await (await fetch(wasmUrl)).arrayBuffer();
   const { instance } = await WebAssembly.instantiate(wasmBytes, { env });
   exports = instance.exports;
   memory = exports.memory;
   if (typeof exports.__wasm_call_ctors === 'function') exports.__wasm_call_ctors();
+  const hud = document.getElementById('b2d-loading');
+  if (hud) hud.remove();
 
-  const runMain = (typeof WebAssembly.promising === 'function')
-    ? WebAssembly.promising(exports.main)
-    : () => Promise.resolve(exports.main());
+  const runMain = WebAssembly.promising(exports.main);
   await runMain();
 }
