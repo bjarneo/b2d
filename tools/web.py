@@ -46,7 +46,8 @@ def web_runtime():
         f'-I{WEB_DIR / "include"}',
     ]
     run(*flags, '-c', WEB_DIR / 'libc.c', '-o', out / 'libc.o')
-    run('llvm-ar', 'rcs', out / 'libweblibc.a', out / 'libc.o')
+    ar = shutil.which('llvm-ar') or shutil.which('ar') or stop('no `llvm-ar` or `ar` found in PATH')
+    run(ar, 'rcs', out / 'libweblibc.a', out / 'libc.o')
     run(*flags, '-c', WEB_DIR / 'shim.c', '-o', out / 'shim.o')
     empty_c = out / 'empty.c'
     empty_c.write_text('/* replaced by native/web/shim.c */\n')

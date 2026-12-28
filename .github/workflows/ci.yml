@@ -30,7 +30,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang lld cmake ninja-build pkg-config ffmpeg \
+            clang lld llvm cmake ninja-build pkg-config ffmpeg \
             libfreetype-dev libvorbis-dev libmpg123-dev \
             libgl-dev libopengl-dev libegl-dev libgles2-mesa-dev libgl1-mesa-dri \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
