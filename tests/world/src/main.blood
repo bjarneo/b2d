@@ -56,6 +56,59 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
             assert if k == 4 { dy < 10.0 } else { dy > 30.0 }
             w.remove(b)
         }
+
+        // Parity with 3D physics: capsules, compound parts, parted/touching, tick, kick_at, blast, glide_to,
+        // ray_with/rays/sweep/near, batch places, and link handles with Hinge/Slide/Wheel + motor/bend/strain/unjoin.
+        let cap = w.add_capsule(-300.0, 200.0, 15.0, 40.0, b2d.Solid {})
+        let comp = w.add_parts(-400.0, 200.0, [.Box { width: 60.0, height: 14.0 }, .Circle { y: 16.0, r: 10.0 }], b2d.Solid {})
+        let zone = w.add_circle(-300.0, 260.0, 30.0, b2d.Solid { motion: .Fixed, sensor: true })
+        let (entered, exited, saw_touch) = (false, false, false)
+        for _ in 0..160u32 {
+            w.tick()
+            for t in w.touches() { if t.a == zone && t.b == cap { entered = true } }
+            for t in w.parted() { if t.a == zone && t.b == cap { exited = true } }
+            for tb in w.touching(zone) { if tb == cap { saw_touch = true } }
+        }
+        assert entered && exited && saw_touch
+        // Batch places preserves sx/sy while updating x/y/angle.
+        let batch_b = [cap, comp]
+        let batch_p = [b2d.Place { sx: 2.0, sy: 3.0 }, b2d.Place { sx: 4.0, sy: 5.0 }]
+        w.places(batch_b, mut batch_p)
+        assert near(batch_p[0].x, w.x(cap), 0.01) && batch_p[0].sx == 2.0 && batch_p[1].sy == 5.0
+        // Filtered ray, sweep, near, blast, kick_at, glide_to.
+        assert w.ray_with(-500.0, w.y(cap), -200.0, w.y(cap), b2d.Seek2 { skip: comp }) is .Some(r) && r.body == cap
+        assert w.sweep(-200.0, w.y(cap), -400.0, w.y(cap), 10.0, b2d.Seek2 {}) is .Some(r) && r.body == cap
+        let found = w.near(w.x(cap), w.y(cap), 60.0, b2d.Seek2 {})
+        assert found.len() >= 1
+        w.blast(w.x(cap) + 20.0, w.y(cap), 120.0, 200.0, b2d.Seek2 {})
+        w.tick()
+        let (bvx, _) = w.speed(cap)
+        assert bvx < -20.0
+        w.kick_at(comp, w.x(comp) + 25.0, w.y(comp), 0.0, -200.0)
+        w.tick()
+        assert std.f32.abs(w.spin(comp)) > 0.1
+        let lift = w.add_box(-600.0, 300.0, 80.0, 16.0, b2d.Solid { motion: .Driven })
+        w.glide_to(lift, -600.0, 240.0, 0.0, 0.25)
+        for _ in 0..20u32 { w.tick() }
+        assert w.y(lift) < 260.0
+        // Motorized Slide & Hinge + bend, strain, unjoin, and Wheel joint.
+        let base = w.add_box(800.0, 200.0, 20.0, 20.0, b2d.Solid { motion: .Fixed })
+        let slider = w.add_box(800.0, 200.0, 20.0, 20.0, b2d.Solid { group: 2, hits: 0 })
+        let sl = w.link(base, slider, .Slide { x: 800.0, y: 200.0, ax: 1.0, ay: 0.0, low: -50.0, high: 80.0 })
+        w.motor(sl, 200.0, 500000.0)
+        for _ in 0..40u32 { w.tick() }
+        assert w.bend(sl) > 30.0 && w.strain(sl) >= 0.0
+        w.unjoin(sl)
+        let door = w.add_box(850.0, 200.0, 60.0, 10.0, b2d.Solid { group: 2, hits: 0 })
+        let hg = w.link(base, door, .Hinge { x: 800.0, y: 200.0, low: -1.0, high: 1.0 })
+        w.motor(hg, 3.0, 500000.0)
+        for _ in 0..30u32 { w.tick() }
+        assert w.bend(hg) > 0.3
+        let wh = w.add_circle(800.0, 240.0, 16.0, b2d.Solid { group: 2, hits: 0 })
+        let wl = w.link(base, wh, .Wheel { x: 800.0, y: 240.0, ax: 0.0, ay: 1.0, hertz: 5.0, damp: 0.7 })
+        w.motor(wl, 5.0, 500000.0)
+        for _ in 0..20u32 { w.tick() }
+        assert std.f32.abs(w.spin(wh)) > 0.5
         std.sys.Stdio.write_out("physics ok\n")?
 
         for cores in [1i32, 2, 4] {

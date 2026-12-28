@@ -1750,8 +1750,31 @@ struct Touch {
     speed: f32
 }
 
-/// What a ray hit first: the place, and the direction away from the surface.
+/// What a ray or sweep hit first: the place, and the direction away from the surface.
 struct Seen { body: Body, x: f32, y: f32, nx: f32, ny: f32 }
+
+/// One shape inside a compound body (`add_parts`).
+enum Part2 {
+    /// A box offset from the body's origin.
+    Box { x: f32 = 0.0, y: f32 = 0.0, width: f32, height: f32, angle: f32 = 0.0, round: f32 = 0.0 }
+    /// A circle offset from the body's origin.
+    Circle { x: f32 = 0.0, y: f32 = 0.0, r: f32 }
+    /// A capsule offset from the body's origin (`length` is distance between its two ends).
+    Capsule { x: f32 = 0.0, y: f32 = 0.0, radius: f32, length: f32, angle: f32 = 0.0 }
+}
+
+/// Which bodies a query (`ray_with`, `rays`, `sweep`, `near`, `blast`) counts.
+struct Seek2 {
+    /// One bit for each group (0..31) that counts.
+    hits: u32 = 0xFFFFFFFF
+    /// One body to ignore, such as the shooter itself.
+    skip: Body = Body { id: 0, at: 0xFFFFFFFF }
+    /// Whether sensors count.
+    sensors: bool = false
+}
+
+/// A handle to a joint from `World.link`. Use it with `unjoin`, `motor`, `bend` and `strain`.
+struct Link2 { .. }
 linear struct World { .. }
 
 /// Make a world with this gravity. 900 downwards feels right for a game where a hero is 64 units high.
@@ -1769,6 +1792,12 @@ fn World.add_box(mut w: World, x: f32, y: f32, width: f32, height: f32, s: Solid
 /// Add a ball.
 fn World.add_circle(mut w: World, x: f32, y: f32, r: f32, s: Solid) -> Body
 
+/// Add a capsule centered at `(x, y)` with end-to-end center distance `length` and rounded ends of `radius`.
+fn World.add_capsule(mut w: World, x: f32, y: f32, radius: f32, length: f32, s: Solid) -> Body
+
+/// Add one compound body built from several shapes (`Part2`).
+fn World.add_parts(mut w: World, x: f32, y: f32, parts: [Part2], s: Solid) -> Body
+
 /// Add a shape without dents. The points, 3 to 8, are x and y in turn, seen from the body's own point.
 fn World.add_polygon(mut w: World, x: f32, y: f32, points: [f32], s: Solid) -> Body
 
@@ -1781,14 +1810,26 @@ fn World.has(w: World, b: Body) -> bool
 /// Take a body out of the world, with everything that holds it.
 fn World.remove(mut w: World, b: Body)
 
-/// Let time pass: give it `game.dt()`. Then ask what happened with `touches`.
+/// Let time pass by one exact 1/60 s step, without accumulating frame remainder.
+fn World.tick(mut w: World)
+
+/// Let time pass: give it `game.dt()`. Then ask what happened with `touches` and `parted`.
 fn World.step(mut w: World, dt: f32)
 
-/// Who began to touch whom in the last `step`.
+/// Who began to touch whom in the last `step` or `tick`.
 fn World.touches(w: World) -> Vec<Touch>
+
+/// Who stopped touching whom (or left a sensor) in the last `step` or `tick`.
+fn World.parted(w: World) -> Vec<Touch>
+
+/// All bodies currently touching `b` or overlapping sensor `b`.
+fn World.touching(w: World, b: Body) -> Vec<Body>
 
 /// Where to draw a body, which is between two steps. Give it to `game.place`.
 fn World.place(w: World, b: Body) -> Place
+
+/// Fill `out` with the interpolated `x`, `y` and `angle` of each body in `bodies`, keeping `sx` and `sy`.
+fn World.places(w: World, bodies: [Body], mut out: [Place])
 
 /// Where the middle of a body is, from left to right.
 fn World.x(w: World, b: Body) -> f32
@@ -1801,6 +1842,9 @@ fn World.angle(w: World, b: Body) -> f32
 
 /// Put a body somewhere else at once.
 fn World.move_to(mut w: World, b: Body, x: f32, y: f32, angle: f32)
+
+/// Move a `.Driven` body smoothly to `(x, y, angle)` in `seconds`, carrying bodies resting on it.
+fn World.glide_to(mut w: World, b: Body, x: f32, y: f32, angle: f32, seconds: f32)
 
 /// The speed of a body in units a second.
 fn World.speed(w: World, b: Body) -> (f32, f32)
@@ -1817,6 +1861,12 @@ fn World.set_spin(mut w: World, b: Body, spin: f32)
 /// Hit a body: its speed changes at once by this much. Heavy and light bodies change the same.
 fn World.kick(mut w: World, b: Body, x: f32, y: f32)
 
+/// Hit a body at a world point `(x, y)` with velocity impulse `(ix, iy)`, so off-center hits also spin it.
+fn World.kick_at(mut w: World, b: Body, x: f32, y: f32, ix: f32, iy: f32)
+
+/// An explosion centered at `(x, y)`: every matching body inside `radius` flies outward with strength up to `power`.
+fn World.blast(mut w: World, x: f32, y: f32, radius: f32, power: f32, seek: Seek2)
+
 /// Push a body for this step: call it in every frame, as wind and rockets do. The numbers are
 /// what gravity is measured in, so `0, -900` lifts what a gravity of `0, 900` pulls.
 fn World.push(mut w: World, b: Body, x: f32, y: f32)
@@ -1826,6 +1876,18 @@ fn World.set_gravity(mut w: World, x: f32, y: f32)
 
 /// What a line from one point to another meets first.
 fn World.ray(w: World, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<Seen>
+
+/// Filtered raycast using `Seek2` (collision groups, skipped body, sensors).
+fn World.ray_with(w: World, x0: f32, y0: f32, x1: f32, y1: f32, seek: Seek2) -> Option<Seen>
+
+/// Cast many rays at once with `Seek2`.
+fn World.rays(w: World, from: [(f32, f32)], to: [(f32, f32)], seek: Seek2) -> Vec<Option<Seen>>
+
+/// Cast a circle of `radius` from `(x0, y0)` to `(x1, y1)` and return the first hit.
+fn World.sweep(w: World, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32, seek: Seek2) -> Option<Seen>
+
+/// All bodies overlapping a circle of `radius` around `(x, y)`.
+fn World.near(w: World, x: f32, y: f32, radius: f32, seek: Seek2) -> Vec<Body>
 
 /// The body at a point, such as under the mouse.
 fn World.find(w: World, x: f32, y: f32) -> Option<Body>
@@ -1842,10 +1904,31 @@ enum Joint {
     Rod
     /// The same, but it gives: swings in a second.
     Spring { hertz: f32 }
+    /// Like `Pin`, with angle limits in radians (`low < high`). Supports `motor` and `bend`.
+    Hinge { x: f32, y: f32, low: f32 = 0.0, high: f32 = 0.0 }
+    /// Slides along world direction `(ax, ay)` through `(x, y)` with optional limits (`low < high`). Supports `motor` and `bend`.
+    Slide { x: f32, y: f32, ax: f32 = 1.0, ay: f32 = 0.0, low: f32 = 0.0, high: f32 = 0.0 }
+    /// A suspended wheel at `(x, y)` sliding along `(ax, ay)` with spring `hertz` and damping `damp`. Supports `motor`.
+    Wheel { x: f32, y: f32, ax: f32 = 0.0, ay: f32 = 1.0, hertz: f32 = 4.0, damp: f32 = 0.7 }
 }
 
-/// Join two bodies. The joint goes when one of them is removed.
+/// Join two bodies and return a handle (`Link2`) for `unjoin`, `motor`, `bend` and `strain`.
+fn World.link(mut w: World, a: Body, b: Body, how: Joint) -> Link2
+
+/// Join two bodies. The joint goes when one of them is removed. Use `link` if you need a handle to control or remove it.
 fn World.join(mut w: World, a: Body, b: Body, how: Joint)
+
+/// Remove a joint created with `link`.
+fn World.unjoin(mut w: World, l: Link2)
+
+/// Drive a `Pin`, `Hinge`, `Slide` or `Wheel` joint at target `speed` with max torque/force `power` (`0.0` turns the motor off).
+fn World.motor(mut w: World, l: Link2, speed: f32, power: f32)
+
+/// Current angle in radians (for `Pin`/`Hinge`) or translation (for `Slide`) of a joint.
+fn World.bend(w: World, l: Link2) -> f32
+
+/// Current constraint force magnitude pulling on a joint (useful for breakable joints).
+fn World.strain(w: World, l: Link2) -> f32
 ```
 
 ## Particles

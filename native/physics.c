@@ -51,10 +51,25 @@ void b2d_box(unsigned long b, float w, float h, float round, const Solid *s) {
 	b2Polygon p = round > 0 ? b2MakeRoundedBox(w / 2 - round, h / 2 - round, round) : b2MakeBox(w / 2, h / 2);
 	b2CreatePolygonShape(b2LoadBodyId(b), &d, &p);
 }
+void b2d_box_at(unsigned long b, float cx, float cy, float w, float h, float angle, float round, const Solid *s) {
+	b2ShapeDef d = shape(s);
+	b2Rot rot = b2MakeRot(angle);
+	b2Polygon p = round > 0 ? b2MakeOffsetRoundedBox(w / 2 - round, h / 2 - round, (b2Vec2){ cx, cy }, rot, round)
+		: b2MakeOffsetBox(w / 2, h / 2, (b2Vec2){ cx, cy }, rot);
+	b2CreatePolygonShape(b2LoadBodyId(b), &d, &p);
+}
 void b2d_circle(unsigned long b, float x, float y, float r, const Solid *s) {
 	b2ShapeDef d = shape(s);
 	b2Circle c = { { x, y }, r };
 	b2CreateCircleShape(b2LoadBodyId(b), &d, &c);
+}
+void b2d_capsule_at(unsigned long b, float cx, float cy, float radius, float length, float angle, const Solid *s) {
+	b2ShapeDef d = shape(s);
+	float half = length > 0 ? length * 0.5f : 0.0f;
+	b2Rot rot = b2MakeRot(angle);
+	b2Vec2 off = { rot.c * 0.0f - rot.s * half, rot.s * 0.0f + rot.c * half };
+	b2Capsule cap = { { cx - off.x, cy - off.y }, { cx + off.x, cy + off.y }, radius };
+	b2CreateCapsuleShape(b2LoadBodyId(b), &d, &cap);
 }
 int b2d_polygon(unsigned long b, const float *xy, unsigned long n, const Solid *s) {
 	b2ShapeDef d = shape(s);
@@ -117,7 +132,64 @@ int b2d_touches(unsigned w, Touch *to, unsigned long cap) {
 	return (int)n;
 }
 
+/* What stopped touching in that step (contacts and sensors). */
+int b2d_parted(unsigned w, Touch *to, unsigned long cap) {
+	b2ContactEvents c = b2World_GetContactEvents(world_of(w));
+	b2SensorEvents s = b2World_GetSensorEvents(world_of(w));
+	unsigned long n = 0;
+	for (int i = 0; i < c.endCount && n < cap; i++) {
+		b2ContactEndTouchEvent *e = c.endEvents + i;
+		if (!b2Shape_IsValid(e->shapeIdA) || !b2Shape_IsValid(e->shapeIdB)) continue;
+		to[n++] = (Touch){ index_of(b2Shape_GetBody(e->shapeIdA)), index_of(b2Shape_GetBody(e->shapeIdB)), 0, 0, 0 };
+	}
+	for (int i = 0; i < s.endCount && n < cap; i++) {
+		b2SensorEndTouchEvent *e = s.endEvents + i;
+		if (!b2Shape_IsValid(e->sensorShapeId) || !b2Shape_IsValid(e->visitorShapeId)) continue;
+		to[n++] = (Touch){ index_of(b2Shape_GetBody(e->sensorShapeId)), index_of(b2Shape_GetBody(e->visitorShapeId)), 0, 0, 0 };
+	}
+	return (int)n;
+}
+
+/* All bodies currently touching `b` (or overlapping sensor `b`), deduplicated. */
+int b2d_touching(unsigned long b, unsigned *to, unsigned long cap) {
+	b2BodyId body = b2LoadBodyId(b);
+	unsigned self = index_of(body);
+	unsigned long n = 0;
+	b2ContactData contacts[128];
+	int nc = b2Body_GetContactData(body, contacts, 128);
+	for (int i = 0; i < nc && n < cap; i++) {
+		unsigned a = index_of(b2Shape_GetBody(contacts[i].shapeIdA));
+		unsigned o = a == self ? index_of(b2Shape_GetBody(contacts[i].shapeIdB)) : a;
+		int dup = 0;
+		for (unsigned long k = 0; k < n; k++) if (to[k] == o) { dup = 1; break; }
+		if (!dup) to[n++] = o;
+	}
+	b2ShapeId shapes[32];
+	int ns = b2Body_GetShapes(body, shapes, 32);
+	for (int i = 0; i < ns && n < cap; i++) {
+		if (!b2Shape_IsSensor(shapes[i])) continue;
+		b2ShapeId visitors[128];
+		int nv = b2Shape_GetSensorData(shapes[i], visitors, 128);
+		for (int j = 0; j < nv && n < cap; j++) {
+			if (!b2Shape_IsValid(visitors[j])) continue;
+			unsigned o = index_of(b2Shape_GetBody(visitors[j]));
+			int dup = 0;
+			for (unsigned long k = 0; k < n; k++) if (to[k] == o) { dup = 1; break; }
+			if (!dup) to[n++] = o;
+		}
+	}
+	return (int)n;
+}
+
 void b2d_place(unsigned long b, float x, float y, float angle) { b2Body_SetTransform(b2LoadBodyId(b), (b2Pos){ x, y }, b2MakeRot(angle)); b2Body_SetAwake(b2LoadBodyId(b), true); }
+void b2d_glide_to(unsigned long b, float x, float y, float angle, float seconds) {
+	b2Body_SetTargetTransform(b2LoadBodyId(b), (b2WorldTransform){ { x, y }, b2MakeRot(angle) }, seconds > 1e-4f ? seconds : 1.0f / 60.0f, true);
+}
+void b2d_kick_at(unsigned long b, float x, float y, float ix, float iy) {
+	b2BodyId id = b2LoadBodyId(b);
+	float m = b2Body_GetMass(id);
+	b2Body_ApplyLinearImpulse(id, (b2Vec2){ ix * m, iy * m }, (b2Pos){ x, y }, true);
+}
 void b2d_speed(unsigned long b, float *x, float *y, float *spin) {
 	b2Vec2 v = b2Body_GetLinearVelocity(b2LoadBodyId(b));
 	*x = v.x;
@@ -129,11 +201,64 @@ void b2d_set_spin(unsigned long b, float s) { b2Body_SetAngularVelocity(b2LoadBo
 void b2d_push(unsigned long b, float x, float y) { b2Body_ApplyForceToCenter(b2LoadBodyId(b), (b2Vec2){ x, y }, true); }
 float b2d_mass(unsigned long b) { return b2Body_GetMass(b2LoadBodyId(b)); }
 
+static b2QueryFilter query_of(unsigned hits) {
+	b2QueryFilter q = b2DefaultQueryFilter();
+	q.maskBits = hits == 0xFFFFFFFFu ? ~0ull : hits;
+	return q;
+}
+typedef struct { unsigned skip; int sensors; int hit; float best; Seen out; } RayCtx;
+static float ray_cb(b2ShapeId s, b2Pos point, b2Vec2 normal, float fraction, void *ctx) {
+	RayCtx *r = ctx;
+	unsigned at;
+	if (!r->sensors && b2Shape_IsSensor(s)) return -1.0f;
+	at = index_of(b2Shape_GetBody(s));
+	if (at == r->skip) return -1.0f;
+	if (fraction < r->best) {
+		r->best = fraction;
+		r->hit = 1;
+		r->out = (Seen){ at, point.x, point.y, normal.x, normal.y };
+	}
+	return fraction;
+}
 int b2d_ray(unsigned w, float x0, float y0, float x1, float y1, Seen *to) {
 	b2RayResult r = b2World_CastRayClosest(world_of(w), (b2Pos){ x0, y0 }, (b2Vec2){ x1 - x0, y1 - y0 }, b2DefaultQueryFilter());
 	if (!r.hit) return 0;
 	*to = (Seen){ index_of(b2Shape_GetBody(r.shapeId)), r.point.x, r.point.y, r.normal.x, r.normal.y };
 	return 1;
+}
+int b2d_ray_with(unsigned w, float x0, float y0, float x1, float y1, unsigned hits, unsigned skip, int sensors, Seen *to) {
+	RayCtx r = { skip, sensors, 0, 2.0f, { 0 } };
+	b2World_CastRay(world_of(w), (b2Pos){ x0, y0 }, (b2Vec2){ x1 - x0, y1 - y0 }, query_of(hits), ray_cb, &r);
+	if (!r.hit) return 0;
+	*to = r.out;
+	return 1;
+}
+int b2d_sweep(unsigned w, float x0, float y0, float x1, float y1, float radius, unsigned hits, unsigned skip, int sensors, Seen *to) {
+	RayCtx r = { skip, sensors, 0, 2.0f, { 0 } };
+	b2Vec2 zero = { 0.0f, 0.0f };
+	b2ShapeProxy proxy = b2MakeProxy(&zero, 1, radius > 0.0f ? radius : 0.01f);
+	b2World_CastShape(world_of(w), (b2Pos){ x0, y0 }, &proxy, (b2Vec2){ x1 - x0, y1 - y0 }, query_of(hits), ray_cb, &r);
+	if (!r.hit) return 0;
+	*to = r.out;
+	return 1;
+}
+typedef struct { unsigned skip; int sensors; unsigned *to; unsigned long n, cap; } NearCtx;
+static bool near_cb(b2ShapeId s, void *ctx) {
+	NearCtx *c = ctx;
+	unsigned at;
+	if (!c->sensors && b2Shape_IsSensor(s)) return true;
+	at = index_of(b2Shape_GetBody(s));
+	if (at == c->skip) return true;
+	for (unsigned long i = 0; i < c->n; i++) if (c->to[i] == at) return true;
+	if (c->n < c->cap) c->to[c->n++] = at;
+	return c->n < c->cap;
+}
+int b2d_near(unsigned w, float x, float y, float radius, unsigned hits, unsigned skip, int sensors, unsigned *to, unsigned long cap) {
+	NearCtx c = { skip, sensors, to, 0, cap };
+	b2Vec2 zero = { 0.0f, 0.0f };
+	b2ShapeProxy proxy = b2MakeProxy(&zero, 1, radius > 0.0f ? radius : 0.01f);
+	b2World_OverlapShape(world_of(w), (b2Pos){ x, y }, &proxy, query_of(hits), near_cb, &c);
+	return (int)c.n;
 }
 typedef struct { b2Pos p; unsigned at; } Find;
 static bool find(b2ShapeId s, void *to) {
@@ -148,19 +273,38 @@ unsigned b2d_find(unsigned w, float x, float y) {
 	return f.at;
 }
 
-/* Joints: 0 a pin at a point, 1 a weld at a point, 2 a rope, 3 a rod, 4 a spring between the middles. */
-void b2d_join(unsigned w, unsigned long a, unsigned long b, unsigned kind, float x, float y, float hertz) {
+/* Joints: 0 pin, 1 weld, 2 rope, 3 rod, 4 spring, 5 hinge (limits), 6 slide (prismatic), 7 wheel. */
+unsigned long b2d_join(unsigned w, unsigned long a, unsigned long b, unsigned kind, float x, float y, float ax, float ay, float p0, float p1) {
 	b2BodyId one = b2LoadBodyId(a), two = b2LoadBodyId(b);
-	b2Transform fa = { b2Body_GetLocalPoint(one, (b2Pos){ x, y }), b2InvMulRot(b2Body_GetRotation(one), b2Rot_identity) };
-	b2Transform fb = { b2Body_GetLocalPoint(two, (b2Pos){ x, y }), b2InvMulRot(b2Body_GetRotation(two), b2Rot_identity) };
-	if (kind == 0) {
+	b2Rot world_axis = b2Rot_identity;
+	if (kind == 6 || kind == 7) {
+		float len = b2Length((b2Vec2){ ax, ay });
+		if (len > 1e-6f) world_axis = (b2Rot){ ax / len, ay / len };
+	}
+	b2Transform fa = { b2Body_GetLocalPoint(one, (b2Pos){ x, y }), b2InvMulRot(b2Body_GetRotation(one), world_axis) };
+	b2Transform fb = { b2Body_GetLocalPoint(two, (b2Pos){ x, y }), b2InvMulRot(b2Body_GetRotation(two), world_axis) };
+	b2JointId j = b2_nullJointId;
+	if (kind == 0 || kind == 5) {
 		b2RevoluteJointDef d = b2DefaultRevoluteJointDef();
 		d.base.bodyIdA = one, d.base.bodyIdB = two, d.base.localFrameA = fa, d.base.localFrameB = fb;
-		b2CreateRevoluteJoint(world_of(w), &d);
+		if (kind == 5 && p0 < p1) { d.enableLimit = true; d.lowerAngle = p0; d.upperAngle = p1; }
+		j = b2CreateRevoluteJoint(world_of(w), &d);
 	} else if (kind == 1) {
 		b2WeldJointDef d = b2DefaultWeldJointDef();
 		d.base.bodyIdA = one, d.base.bodyIdB = two, d.base.localFrameA = fa, d.base.localFrameB = fb;
-		b2CreateWeldJoint(world_of(w), &d);
+		j = b2CreateWeldJoint(world_of(w), &d);
+	} else if (kind == 6) {
+		b2PrismaticJointDef d = b2DefaultPrismaticJointDef();
+		d.base.bodyIdA = one, d.base.bodyIdB = two, d.base.localFrameA = fa, d.base.localFrameB = fb;
+		if (p0 < p1) { d.enableLimit = true; d.lowerTranslation = p0; d.upperTranslation = p1; }
+		j = b2CreatePrismaticJoint(world_of(w), &d);
+	} else if (kind == 7) {
+		b2WheelJointDef d = b2DefaultWheelJointDef();
+		d.base.bodyIdA = one, d.base.bodyIdB = two, d.base.localFrameA = fa, d.base.localFrameB = fb;
+		d.enableSpring = p0 > 0.0f;
+		d.hertz = p0 > 0.0f ? p0 : 4.0f;
+		d.dampingRatio = p1 > 0.0f ? p1 : 0.7f;
+		j = b2CreateWheelJoint(world_of(w), &d);
 	} else {
 		b2DistanceJointDef d = b2DefaultDistanceJointDef();
 		b2Pos p = b2Body_GetPosition(one), q = b2Body_GetPosition(two);
@@ -168,7 +312,45 @@ void b2d_join(unsigned w, unsigned long a, unsigned long b, unsigned kind, float
 		d.base.bodyIdA = one, d.base.bodyIdB = two, d.base.collideConnected = true;
 		d.length = b2Length((b2Vec2){ dx, dy });
 		if (kind == 2) d.enableLimit = true, d.minLength = 0, d.maxLength = d.length, d.enableSpring = true, d.hertz = 0;
-		if (kind == 4) d.enableSpring = true, d.hertz = hertz, d.dampingRatio = 0.3f;
-		b2CreateDistanceJoint(world_of(w), &d);
+		if (kind == 4) d.enableSpring = true, d.hertz = p0, d.dampingRatio = 0.3f;
+		j = b2CreateDistanceJoint(world_of(w), &d);
 	}
+	return b2StoreJointId(j);
+}
+void b2d_unjoin(unsigned long id) {
+	b2JointId j = b2LoadJointId(id);
+	if (b2Joint_IsValid(j)) b2DestroyJoint(j);
+}
+void b2d_motor(unsigned long id, float speed, float power) {
+	b2JointId j = b2LoadJointId(id);
+	if (!b2Joint_IsValid(j)) return;
+	b2JointType k = b2Joint_GetType(j);
+	bool on = power > 0.0f;
+	if (k == b2_revoluteJoint) {
+		b2RevoluteJoint_EnableMotor(j, on);
+		b2RevoluteJoint_SetTargetMotorSpeed(j, speed);
+		b2RevoluteJoint_SetMaxMotorTorque(j, power);
+	} else if (k == b2_prismaticJoint) {
+		b2PrismaticJoint_EnableMotor(j, on);
+		b2PrismaticJoint_SetTargetMotorSpeed(j, speed);
+		b2PrismaticJoint_SetMaxMotorForce(j, power);
+	} else if (k == b2_wheelJoint) {
+		b2WheelJoint_EnableMotor(j, on);
+		b2WheelJoint_SetTargetMotorSpeed(j, speed);
+		b2WheelJoint_SetMaxMotorTorque(j, power);
+	}
+}
+float b2d_bend(unsigned long id) {
+	b2JointId j = b2LoadJointId(id);
+	if (!b2Joint_IsValid(j)) return 0.0f;
+	b2JointType k = b2Joint_GetType(j);
+	if (k == b2_revoluteJoint) return b2RevoluteJoint_GetCurrentAngle(j);
+	if (k == b2_prismaticJoint) return b2PrismaticJoint_GetCurrentTranslation(j);
+	return 0.0f;
+}
+float b2d_strain(unsigned long id) {
+	b2JointId j = b2LoadJointId(id);
+	if (!b2Joint_IsValid(j)) return 0.0f;
+	b2Vec2 f = b2Joint_GetConstraintForce(j);
+	return b2Length(f);
 }
