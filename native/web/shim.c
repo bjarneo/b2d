@@ -333,6 +333,22 @@ void b2d_pan_filter(short *restrict to, const short *restrict from, uint64_t n, 
 	}
 }
 
+void b2d_pan_one(short *restrict to, const short *restrict from, uint64_t n, float left, float right, float alpha) {
+	float a = 0.0f, b = 0.0f;
+	if (alpha < 0.002f) alpha = 0.002f;
+	int clear = alpha >= 0.999f;
+	for (uint64_t i = 0; i < n; i++) {
+		float s = (float)from[i];
+		if (!clear) { a += (s - a) * alpha; b += (a - b) * alpha; s = b; }
+		float l = s * left, r = s * right;
+		to[2 * i] = (short)(l < -32768.0f ? -32768.0f : l > 32767.0f ? 32767.0f : l);
+		to[2 * i + 1] = (short)(r < -32768.0f ? -32768.0f : r > 32767.0f ? 32767.0f : r);
+	}
+}
+/* The browser has its own measurements of a head, so there is nothing to test here. */
+void b2d_ear_test(const short *data, uint64_t n, float x, float y, float z, short *to) { (void)data; (void)n; (void)x; (void)y; (void)z; (void)to; }
+void b2d_touchpad(int always) { (void)always; }
+
 /* --- Headless/recording/script stubs on web --- */
 uint64_t b2d_shot(char *to, size_t cap, unsigned *frame) { (void)to; (void)cap; *frame = 0; return 0; }
 void b2d_size(int *w, int *h) { (void)w; (void)h; }

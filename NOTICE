@@ -1,4 +1,4 @@
-b2d contains two libraries and one font that other people made.
+b2d contains two libraries, one font and one set of measurements that other people made.
 
 Box2D 3.2.0, vendor/box2d
 -------------------------
@@ -101,3 +101,12 @@ and Bitstream Inc., shall not be used in advertising or otherwise to promote
 the sale, use or other dealings in this Font Software without prior written 
 authorization from the Gnome Foundation or Bitstream Inc., respectively. For 
 further information, contact: fonts at gnome dot org.
+
+HRTF measurements of a KEMAR dummy-head microphone, native/head.h
+-----------------------------------------------------------------
+https://sound.media.mit.edu/resources/KEMAR.html. The file has the diffuse-field equalized
+data for fewer directions, made with tools/head.py.
+
+Copyright 1994 by the MIT Media Laboratory. Bill Gardner and Keith Martin, MIT Media Lab.
+It is provided free with no restrictions on use, provided the authors are cited when the
+data is used in any research or commercial application.

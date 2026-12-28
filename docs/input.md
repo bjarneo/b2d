@@ -34,6 +34,7 @@ if g.mouse_pressed(.Left) { g.play(jump) }
 
 - `g.show_mouse(false)` hides the arrow.
 - `g.capture_mouse(true)` keeps the mouse in the window. Use it for games that only need the movement.
+- `g.touchpad_always(true)` lets a touchpad work while keys are held. Many desktops switch it off while somebody types, but a player always holds keys. b2d can change this on Hyprland, and only while the window of the game is in front. Other desktops keep their own rule.
 - `g.clipboard()` and `g.set_clipboard("text")` read and write the system clipboard.
 
 ## Gamepads

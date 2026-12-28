@@ -110,6 +110,8 @@ pub linear struct Game {
     priv clipped: bool
     priv masking: u32
     priv focused: bool
+    /// The touchpad works while keys are held.
+    priv pad_always: bool
     /// The size of the window in pixels, and of the picture in the game's own units.
     priv pw: i32
     priv ph: i32
@@ -195,7 +197,7 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let seed = if even { 1 } else { Sdl.ticks() ^ context }
     let g = Game {
         s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], clouds: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), glass: Glass.new(), set: move set
-        window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, resolve_fbo: 0, clipped: false, masking: 0, focused: true, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
+        window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, resolve_fbo: 0, clipped: false, masking: 0, pad_always: false, focused: true, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
         work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), post2d: .None, frames: 0, shot: move shot, shot_frame, film, film_w, film_h, tells, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
     g.glass.phone = Shim.phone()
@@ -332,6 +334,7 @@ fn build_program(vertex: str, pixel: str) -> u32 needs { Host } fails { Error } 
 pub fn Game.close(move g: Game) needs { Host } {
     // Before the rest goes, because another thread still reads the sounds.
     g.audio.close()
+    Shim.touchpad(0)
     let Game { context, window, type, .. } = move g
     Shim.film_end()
     for f in type.faces { if f.at != 0 { Shim.face_done(f.at) } }
@@ -538,6 +541,9 @@ pub fn Game.set_fullscreen(mut g: Game, on: bool) needs { Host } { if !g.glass.p
 pub fn Game.is_fullscreen(g: Game) -> bool needs { Host } { if g.glass.phone { true } else { Shim.is_fullscreen(g.window) } }
 /// Whether the window currently has keyboard focus.
 @inline pub fn Game.has_focus(g: Game) -> bool { g.focused }
+/// Let the touchpad work while keys are held. Desktops switch it off while somebody types, but a player always holds keys.
+/// This works on Hyprland. The rule of the desktop comes back when the window is not in front any more, and at the end.
+pub fn Game.touchpad_always(mut g: Game, on: bool) needs { Host } { g.pad_always = on; Shim.touchpad(if on && g.focused { 1 } else { 0 }) }
 /// Turn vertical sync on or off while the game runs.
 pub fn Game.set_vsync(mut g: Game, on: bool) needs { Host } { let _ = Sdl.vsync(if on { 1 } else { 0 }) }
 /// Resize the window on desktop. Does nothing on a phone.

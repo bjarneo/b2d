@@ -197,3 +197,56 @@ uint64_t b2d_file_mtime(const char *path, size_t n) {
 	}
 	return 0;
 }
+
+/* A touchpad that works while keys are held. Desktops switch it off while somebody types, and a player always holds keys.
+ * Hyprland can change this for the time of a game. Other desktops keep their own rule. */
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/un.h>
+#include <unistd.h>
+static int hypr_ask(const char *say, char *back, size_t cap) {
+	const char *run = getenv("XDG_RUNTIME_DIR"), *who = getenv("HYPRLAND_INSTANCE_SIGNATURE");
+	struct sockaddr_un at = { .sun_family = AF_UNIX };
+	struct timeval wait = { 0, 200000 };
+	size_t n = 0;
+	if (!run || !who || snprintf(at.sun_path, sizeof at.sun_path, "%s/hypr/%s/.socket.sock", run, who) >= (int)sizeof at.sun_path) return 0;
+	int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (s < 0) return 0;
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+	setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait);
+	if (connect(s, (struct sockaddr *)&at, sizeof at) == 0 && send(s, say, strlen(say), MSG_NOSIGNAL) == (ssize_t)strlen(say))
+		for (ssize_t r; n + 1 < cap && (r = read(s, back + n, cap - 1 - n)) > 0;) n += (size_t)r;
+	close(s);
+	back[n] = 0;
+	return n > 0;
+}
+static int pad_changed;
+static void pad_rule(int on) {
+	char say[160], back[256];
+	/* The newer way, and then the older one. */
+	snprintf(say, sizeof say, "eval hl.config({ input = { touchpad = { disable_while_typing = %s } } })", on ? "true" : "false");
+	if (hypr_ask(say, back, sizeof back) && !strncmp(back, "ok", 2)) return;
+	snprintf(say, sizeof say, "keyword input:touchpad:disable_while_typing %s", on ? "true" : "false");
+	hypr_ask(say, back, sizeof back);
+}
+static void pad_back(void) { if (pad_changed) { pad_changed = 0; pad_rule(1); } }
+void b2d_touchpad(int always) {
+	static int now, ready;
+	char back[256];
+	if (always == now) return;
+	now = always;
+	if (!always) { pad_back(); return; }
+	if (!hypr_ask("getoption input:touchpad:disable_while_typing", back, sizeof back)) return;
+	/* Only change it if the player has not done that already. */
+	if (!strstr(back, "true") && !strstr(back, "int: 1")) return;
+	if (!ready) { ready = 1; atexit(pad_back); }
+	pad_changed = 1;
+	pad_rule(0);
+}
+#else
+void b2d_touchpad(int always) { (void)always; }
+#endif

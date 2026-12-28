@@ -355,6 +355,24 @@ int findLSB(uint v) {
   let delayNode = null, delayFeedback = null, delayWet = null;
   const streams = new Map();
   let nextStreamId = 1;
+  const soundBuffer = (rate, channels, dataPtr, frames) => {
+    const ab = actx.createBuffer(channels, frames, rate), from = i16(), off = dataPtr >>> 1;
+    for (let c = 0; c < channels; c++) {
+      const ch = ab.getChannelData(c);
+      for (let i = 0; i < frames; i++) ch[i] = from[off + i * channels + c] / 32768.0;
+    }
+    return ab;
+  };
+  const headPanner = () => {
+    const p = actx.createPanner();
+    p.panningModel = 'HRTF'; p.distanceModel = 'linear'; p.rolloffFactor = 0;
+    return p;
+  };
+  // x is to the right, y is up and z is to the front. The listener of a browser looks along -z.
+  const headWay = (p, x, y, z) => {
+    if (Math.hypot(x, y, z) < 1e-4) z = 1;
+    p.positionX.value = x; p.positionY.value = y; p.positionZ.value = -z;
+  };
   function ensureAudio() {
     if (actx) return true;
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -910,18 +928,11 @@ int findLSB(uint v) {
       const s = streams.get(Number(v));
       if (s) { s.paused = !!on; s.gain.gain.value = s.paused ? 0 : s.vol; }
     },
-    b2d_loop_start: (rate, dataPtr, n, left, right) => {
+    b2d_loop_start: (rate, channels, dataPtr, n, left, right) => {
       if (!ensureAudio() || !n) return 0n;
       const id = nextStreamId++;
       const frames = Number(n);
-      const ab = actx.createBuffer(2, frames, rate);
-      const src16 = i16();
-      const off = dataPtr >>> 1;
-      const lch = ab.getChannelData(0), rch = ab.getChannelData(1);
-      for (let i = 0; i < frames; i++) {
-        lch[i] = src16[off + i * 2] / 32768.0;
-        rch[i] = src16[off + i * 2 + 1] / 32768.0;
-      }
+      const ab = soundBuffer(rate, channels, dataPtr, frames);
       const gain = actx.createGain();
       const panner = actx.createStereoPanner ? actx.createStereoPanner() : null;
       const lp = actx.createBiquadFilter();
@@ -936,7 +947,7 @@ int findLSB(uint v) {
       else lp.connect(gain);
       gain.connect(masterFilter);
       src.start();
-      streams.set(id, { rate, channels: 2, gain, panner, lp, vol, ratio: 1.0, src, endTime: 1e12, loop: true, paused: false });
+      streams.set(id, { rate, channels, gain, panner, lp, vol, ratio: 1.0, src, endTime: 1e12, loop: true, paused: false });
       return BigInt(id);
     },
     b2d_loop_side: (v, left, right) => {
@@ -956,6 +967,43 @@ int findLSB(uint v) {
       const s = streams.get(id);
       if (s) { try { s.src?.stop(); } catch (_) {} s.gain.disconnect(); streams.delete(id); }
     },
+    // Sounds with a direction: the browser has the measurements of a head too.
+    b2d_ear_to: (v, x, y, z) => {
+      const s = streams.get(Number(v));
+      if (!s || !actx) return;
+      if (!s.head) {
+        // A loop that had a side gets a direction now.
+        s.head = headPanner();
+        s.lp.disconnect(); s.panner?.disconnect(); s.panner = null;
+        s.lp.connect(s.head); s.head.connect(s.gain);
+      }
+      headWay(s.head, x, y, z);
+    },
+    b2d_ear_play: (v, rate, channels, dataPtr, n, x, y, z, alpha) => {
+      if (!ensureAudio() || !n) return 0n;
+      let id = Number(v), s = streams.get(id);
+      if (!s) {
+        id = nextStreamId++;
+        const gain = actx.createGain(), lp = actx.createBiquadFilter(), head = headPanner();
+        lp.type = 'lowpass';
+        lp.connect(head); head.connect(gain); gain.connect(masterFilter);
+        s = { gain, lp, head, panner: null, vol: 1.0, ratio: 1.0, loop: false, paused: false };
+        streams.set(id, s);
+      }
+      if (s.src) { s.src.onended = null; try { s.src.stop(); } catch (_) {} s.src.disconnect(); }
+      s.rate = rate; s.channels = channels; s.endTime = 1e12; s.over = false;
+      s.lp.frequency.value = alpha >= 0.99 ? 22000 : Math.max(200, alpha * 16000);
+      headWay(s.head, x, y, z);
+      const src = actx.createBufferSource();
+      src.buffer = soundBuffer(rate, channels, dataPtr, Number(n));
+      src.playbackRate.value = s.ratio;
+      src.connect(s.lp);
+      src.onended = () => { s.over = true; };
+      src.start();
+      s.src = src;
+      return BigInt(id);
+    },
+    b2d_ear_over: (v) => { const s = streams.get(Number(v)); return !s || s.over ? 1 : 0; },
     b2d_audio_filter: (hz) => {
       if (masterFilter) masterFilter.frequency.value = (hz > 0 && hz < 20000) ? hz : 22000;
     },

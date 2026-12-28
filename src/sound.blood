@@ -23,6 +23,8 @@ pub struct Play {
     bus: Bus = Bus.Sfx
     /// Low-pass muffle amount from 0 (clear) to 1 (heavily muffled, e.g. behind a wall or underwater).
     muffle: f32 = 0.0
+    /// The place in the world that it comes from. `heard` fills this in, and the sound then follows the head of `listen_at` while it plays.
+    place: Option<V3> = .None
 }
 
 /// A sound that plays over and over. It is small, so copy it freely.
@@ -55,6 +57,10 @@ pub struct Song {
 @derive(Copy)
 struct Turning { voice: u64, sound: u32, bus: Bus, base_vol: f32, muffle: f32 }
 
+/// A sound that plays one time from a place in the world.
+@derive(Copy)
+struct Placed { voice: u64, sound: u32, rate: i32, started: u64, bus: Bus, base_vol: f32, at: V3, over: bool }
+
 struct Samples { data: Vec<i16>, rate: i32, channels: i32 }
 
 /// A way to the speakers, which is used again when its sound has ended.
@@ -74,6 +80,7 @@ struct Audio {
     bus_hz: [f32; 6]
     bus_dirty: bool
     loops: Vec<Turning>
+    placed: Vec<Placed>
     /// The music that plays, synchronized extra stems, the music that gets quiet, and a piece on its way from a file to a voice.
     deck: Deck
     stems: Vec<StemDeck>
@@ -105,7 +112,7 @@ const VOICES: u64 = 64
 fn Audio.new() -> Audio {
     Audio {
         sounds: [], voices: [], count: 0, bus_vol: [1.0; 6], bus_mute: [false; 6], bus_hz: [0.0; 6], bus_dirty: false
-        loops: [], deck: SILENCE, stems: [], old: [], held: false, asked: [], piece: [], both: [], ear: Ear {}
+        loops: [], placed: [], deck: SILENCE, stems: [], old: [], held: false, asked: [], piece: [], both: [], ear: Ear {}
     }
 }
 
@@ -143,6 +150,7 @@ fn Audio.sync_gains(mut a: Audio) needs { Host } {
             let _ = Sdl.audio_gain(v.at, v.base_vol * a.bus_gain(v.bus))
         }
     }
+    for v in a.placed { if !v.over { let _ = Sdl.audio_gain(v.voice, v.base_vol * a.bus_gain(v.bus)) } }
     for l in a.loops {
         if l.voice != 0 {
             let _ = Sdl.audio_gain(l.voice, l.base_vol * a.bus_gain(l.bus))
@@ -160,6 +168,7 @@ fn Audio.sync_gains(mut a: Audio) needs { Host } {
 fn Audio.close(mut a: Audio) needs { Host } {
     for v in a.voices { Sdl.close_audio(v.at) }
     for l in a.loops { if l.voice != 0 { Shim.loop_end(l.voice) } }
+    for v in a.placed { Shim.loop_end(v.voice) }
     a.deck.close()
     for st in a.stems { st.deck.close() }
     for d in a.old { d.close() }
@@ -197,17 +206,7 @@ pub fn Game.load_sound(mut g: Game, path: str) -> Sound needs { Host } fails { E
 /// A sound from its numbers: `rate` a second for each channel, left and right in turn if there are two.
 pub fn Game.make_sound(mut g: Game, rate: i32, channels: u32, move data: Vec<i16>) -> Sound {
     assert channels == 1 || channels == 2
-    // Every sound gets two channels, so that every voice can play every sound.
-    let both = move data
-    if channels == 1 {
-        let one = move both
-        both = Vec.with_capacity(one.len() * 2)
-        for v in one {
-            both.push(v)
-            both.push(v)
-        }
-    }
-    g.audio.sounds.push(Samples { data: move both, rate, channels: 2 })
+    g.audio.sounds.push(Samples { data: move data, rate, channels: channels.to_i32() })
     Sound { at: g.audio.sounds.len().to_u32() - 1 }
 }
 
@@ -221,6 +220,10 @@ pub fn Game.free_sound(mut g: Game, s: Sound) needs { Host } {
             l.voice = 0
         }
     }
+    let i = 0u64
+    while i < g.audio.placed.len() {
+        if g.audio.placed[i].sound == s.at { Shim.loop_end(g.audio.placed[i].voice); g.audio.forget(i) } else { i += 1 }
+    }
     g.audio.sounds[at] = Samples { data: [], rate: 0, channels: 2 }
 }
 
@@ -232,6 +235,7 @@ pub fn Game.play_with(mut g: Game, s: Sound, how: Play) needs { Host } {
     let at = s.at.to_u64()
     if at >= g.audio.sounds.len() || g.audio.sounds[at].data.len() == 0 { return }
     let rate = g.audio.sounds[at].rate
+    if how.place is .Some(place) { if g.audio.ear.phones { g.audio.play_placed(s.at, place, how); return } }
     let v = g.audio.voice(rate, how.bus, how.volume)
     if v == 0 { return }
     let _ = Sdl.audio_gain(v, how.volume * g.audio.bus_gain(how.bus))
@@ -239,6 +243,49 @@ pub fn Game.play_with(mut g: Game, s: Sound, how: Play) needs { Host } {
     let alpha = g.audio.filter_alpha(how.bus, how.muffle, rate)
     g.audio.put(v, at, how.pan, alpha)
     let _ = Sdl.flush_audio(v)
+}
+
+/// Play a sound from a place, through the ears of a head. It gets the voice of a sound that has ended, or a new one, or the voice of the most quiet one.
+fn Audio.play_placed(mut a: Audio, sound: u32, place: V3, how: Play) needs { Host } {
+    a.count += 1
+    let s = sound.to_u64()
+    let rate = a.sounds[s].rate
+    let (use, quiet) = (a.placed.len(), 0u64)
+    for i in 0..a.placed.len() {
+        if !a.placed[i].over { a.placed[i].over = Shim.ear_over(a.placed[i].voice) != 0 }
+        if a.placed[i].over && a.placed[i].rate == rate { use = i; break }
+        if a.placed[i].base_vol < a.placed[quiet].base_vol { quiet = i }
+    }
+    if use == a.placed.len() && use >= VOICES {
+        if a.placed[quiet].base_vol > how.volume && !a.placed[quiet].over { return }
+        Shim.loop_end(a.placed[quiet].voice)
+        a.forget(quiet)
+        use = a.placed.len()
+    }
+    let old: u64 = if use < a.placed.len() { a.placed[use].voice } else { 0 }
+    if old != 0 { a.voice_as(old, how) }
+    let d = a.ear.toward(place)
+    let alpha = a.filter_alpha(how.bus, how.muffle, rate)
+    let v = Shim.ear_play(old, rate, a.sounds[s].channels, a.sounds[s].data, a.sounds[s].data.len() / a.sounds[s].channels.to_u64(), d.x, d.y, d.z, alpha)
+    if v == 0 { return }
+    if old == 0 { a.voice_as(v, how) }
+    let p = Placed { voice: v, sound, rate, started: a.count, bus: how.bus, base_vol: how.volume, at: place, over: false }
+    if use < a.placed.len() { a.placed[use] = p } else { a.placed.push(p) }
+}
+/// Take a placed sound out of the list. Its voice is closed already.
+fn Audio.forget(mut a: Audio, i: u64) { let last = a.placed.len() - 1; a.placed[i] = a.placed[last]; a.placed.truncate(last) }
+fn Audio.voice_as(a: Audio, v: u64, how: Play) needs { Host } {
+    let _ = Sdl.audio_gain(v, how.volume * a.bus_gain(how.bus))
+    let _ = Sdl.audio_ratio(v, std.f32.min(std.f32.max(how.pitch, 0.01), 100.0))
+}
+/// The head has turned or moved: tell it to the sounds that still play.
+fn Audio.turn_heads(mut a: Audio) needs { Host } {
+    if !a.ear.phones { return }
+    for v in mut a.placed {
+        if v.over { continue }
+        v.over = Shim.ear_over(v.voice) != 0
+        if !v.over { let d = a.ear.toward(v.at); Shim.ear_to(v.voice, d.x, d.y, d.z) }
+    }
 }
 
 /// How loud the left and the right side are for a direction.
@@ -249,6 +296,14 @@ fn sides(pan: f32) -> (f32, f32) {
 /// Give all of a sound to a voice.
 fn Audio.put(mut a: Audio, v: u64, at: u64, pan: f32, alpha: f32) needs { Host } {
     let bytes = (a.sounds[at].data.len() * 2).to_i32()
+    if a.sounds[at].channels == 1 {
+        let (left, right) = sides(pan)
+        let n = a.sounds[at].data.len()
+        while a.both.len() < n * 2 { a.both.push(0) }
+        Shim.pan_one(mut a.both, a.sounds[at].data, n, left, right, alpha)
+        let _ = Sdl.put_audio(v, a.both, bytes * 2)
+        return
+    }
     if pan == 0.0 && alpha >= 0.999 { let _ = Sdl.put_audio(v, a.sounds[at].data, bytes) } else {
         let (left, right) = sides(pan)
         let n = a.sounds[at].data.len()
@@ -288,7 +343,7 @@ pub fn Game.play_loop(mut g: Game, s: Sound, how: Play) -> Loop needs { Host } {
     let at = s.at.to_u64()
     let v: u64 = if at < g.audio.sounds.len() && g.audio.sounds[at].data.len() > 0 {
         let (left, right) = sides(how.pan)
-        Shim.loop_start(g.audio.sounds[at].rate, g.audio.sounds[at].data, g.audio.sounds[at].data.len() / 2, left, right)
+        Shim.loop_start(g.audio.sounds[at].rate, g.audio.sounds[at].channels, g.audio.sounds[at].data, g.audio.sounds[at].data.len() / g.audio.sounds[at].channels.to_u64(), left, right)
     } else { 0 }
     // The place of a loop that has stopped is free again.
     let n = 0u64
@@ -307,8 +362,10 @@ pub fn Game.change_loop(mut g: Game, l: Loop, how: Play) needs { Host } {
     g.audio.loops[i].bus = how.bus
     g.audio.loops[i].base_vol = how.volume
     g.audio.loops[i].muffle = how.muffle
-    let (left, right) = sides(how.pan)
-    Shim.loop_side(v, left, right)
+    if how.place is .Some(place) && g.audio.ear.phones { let d = g.audio.ear.toward(place); Shim.ear_to(v, d.x, d.y, d.z) } else {
+        let (left, right) = sides(how.pan)
+        Shim.loop_side(v, left, right)
+    }
     let sid = g.audio.loops[i].sound.to_u64()
     let rate = if sid < g.audio.sounds.len() { g.audio.sounds[sid].rate } else { 44100 }
     Shim.loop_filter(v, g.audio.filter_alpha(how.bus, how.muffle, rate))
@@ -645,7 +702,9 @@ pub fn Game.echo_sound(mut g: Game, s: Sound, room: Room) -> Sound {
     if from >= g.audio.sounds.len() || g.audio.sounds[from].data.len() == 0 { return g.make_sound(44100, 2, []) }
     let rate = g.audio.sounds[from].rate
     let hz = rate.to_f32()
-    let old = g.audio.sounds[from].data.len()
+    // A sound with one channel goes to both sides.
+    let one = g.audio.sounds[from].channels == 1
+    let old = g.audio.sounds[from].data.len() * (if one { 2 } else { 1 })
     let long = std.f32.min(std.f32.max(room.long, 0.05), 10.0)
     let n = old + (hz * long).to_u64() * 2
     let soft = std.f32.min(std.f32.max(room.soft, 0.0), 1.0) * 0.7
@@ -713,7 +772,7 @@ pub fn Game.echo_sound(mut g: Game, s: Sound, room: Room) -> Sound {
             if has_x {
                 let copy_n = least(len, src_frames - blk)
                 let base = side + blk * 2
-                for t in 0..copy_n { x_blk[t] = g.audio.sounds[from].data[base + t * 2].to_f32() }
+                for t in 0..copy_n { x_blk[t] = g.audio.sounds[from].data[if one { blk + t } else { base + t * 2 }].to_f32() }
                 for t in copy_n..len { x_blk[t] = 0.0 }
             }
             // Eight SIMD-parallel comb filters, split only where any ring wraps.

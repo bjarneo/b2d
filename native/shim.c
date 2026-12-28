@@ -9,6 +9,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_OUTLINE_H
+#include "head.h"
 
 typedef unsigned int GLenum;
 extern GLenum glCreateShader(GLenum);
@@ -608,12 +609,6 @@ static void dsp_init_delay(int rate) {
 	dsp.del_rate = rate;
 }
 
-static inline float soft_limit(float x) {
-	if (x > 0.85f) { float d = (x - 0.85f) / 0.15f; return 0.85f + 0.15f * (d / (1.0f + d)); }
-	if (x < -0.85f) { float d = (-x - 0.85f) / 0.15f; return -0.85f - 0.15f * (d / (1.0f + d)); }
-	return x;
-}
-
 static void dsp_init_reverb(int rate) {
 	static const float RINGS[8] = { 0.0253f, 0.0269f, 0.0289f, 0.0307f, 0.0322f, 0.0338f, 0.0353f, 0.0366f };
 	static const float ALLS[3] = { 0.0051f, 0.0077f, 0.0113f };
@@ -639,6 +634,27 @@ static void dsp_init_reverb(int rate) {
 	dsp.rev_rate = rate;
 }
 
+/* Many loud sounds at once: the whole mix goes down in a thousandth of a second and comes back in a quarter of a second, so nothing breaks up. */
+static float hold_level = 1.0f;
+static void hold_down(float *buf, int frames, int ch, int rate) {
+	const float top = 0.89f, back = 1.0f - SDL_expf(-1.0f / (0.25f * (float)(rate > 0 ? rate : 48000))), down = 1.0f - SDL_expf(-1.0f / (0.001f * (float)(rate > 0 ? rate : 48000)));
+	float g = hold_level;
+	for (int f = 0; f < frames; f++) {
+		float m = 0.0f, *p = buf + f * ch;
+		for (int c = 0; c < ch; c++) { float a = p[c] < 0.0f ? -p[c] : p[c]; if (a > m) m = a; }
+		float want = m > top ? top / m : 1.0f;
+		g += (want - g) * (want < g ? down : back);
+		if (g > 0.9999f && m <= top) continue;
+		for (int c = 0; c < ch; c++) {
+			float x = p[c] * g;
+			/* What comes before the level is down becomes round. */
+			if (x > top) { float d = (x - top) / (1.0f - top); x = top + (1.0f - top) * (d / (1.0f + d)); }
+			else if (x < -top) { float d = (-x - top) / (1.0f - top); x = -top - (1.0f - top) * (d / (1.0f + d)); }
+			p[c] = x;
+		}
+	}
+	hold_level = g;
+}
 static void SDLCALL b2d_postmix(void *user, const SDL_AudioSpec *spec, float *buf, int buflen) {
 	int frames, ch;
 	float lp_hz, rev_long, rev_echo, rev_soft, del_sec, del_fb, del_mix;
@@ -659,9 +675,7 @@ static void SDLCALL b2d_postmix(void *user, const SDL_AudioSpec *spec, float *bu
 	del_mix = dsp.del_mix;
 	SDL_UnlockSpinlock(&dsp_lock);
 	if (!rev_on && !del_on && (lp_hz <= 0.0f || lp_hz >= 20000.0f)) {
-		int hot = 0;
-		for (int i = 0; i < frames * ch; i++) { if (buf[i] > 0.85f || buf[i] < -0.85f) { hot = 1; break; } }
-		if (hot) for (int i = 0; i < frames * ch; i++) buf[i] = soft_limit(buf[i]);
+		hold_down(buf, frames, ch, spec->freq);
 		return;
 	}
 	if (del_on && ch >= 2 && del_sec > 0.001f && del_mix > 0.0f) {
@@ -762,7 +776,7 @@ static void SDLCALL b2d_postmix(void *user, const SDL_AudioSpec *spec, float *bu
 			}
 		}
 	}
-	for (int i = 0; i < frames * ch; i++) buf[i] = soft_limit(buf[i]);
+	hold_down(buf, frames, ch, spec->freq);
 }
 
 void b2d_audio_filter(float cutoff_hz) {
@@ -923,21 +937,109 @@ void b2d_pan_filter(short *restrict to, const short *restrict from, unsigned lon
 #endif
 }
 
+/* The same for a sound with one channel: `n` samples become `n` pairs. */
+void b2d_pan_one(short *restrict to, const short *restrict from, unsigned long n, float left, float right, float alpha) {
+	float a = 0.0f, b = 0.0f;
+	if (alpha < 0.002f) alpha = 0.002f;
+	int clear = alpha >= 0.999f;
+	for (unsigned long i = 0; i < n; i++) {
+		float s = (float)from[i];
+		if (!clear) { a += (s - a) * alpha; b += (a - b) * alpha; s = b; }
+		float l = s * left, r = s * right;
+		to[2 * i] = (short)(l < -32768.0f ? -32768.0f : l > 32767.0f ? 32767.0f : l);
+		to[2 * i + 1] = (short)(r < -32768.0f ? -32768.0f : r > 32767.0f ? 32767.0f : r);
+	}
+}
+
 /* A voice without speakers keeps its place in the sound. */
-/* A sound that plays over and over. The thread of the speakers takes what it needs, so there is no gap, and a new side is heard at once. */
-typedef struct { const short *data; unsigned long n, at; float side[2], to[2], alpha, to_alpha, lp0[2], lp1[2]; } Turn;
+/* A sound that plays over and over, or one time from a place around the head. The thread of the speakers takes what it needs, so there is no gap, and a new side is heard at once. */
+#define HEAD_BLOCK 128
+#define HEAD_WAIT 40
+#define HEAD_PAST (HEAD_TAPS + HEAD_WAIT)
+typedef struct { float tone[2][HEAD_TAPS]; int wait[2]; } Way;
+typedef struct {
+	/* `wide` tells that the sound has a left and a right side, in turn. */
+	const short *data; unsigned long n, at; int wide; float side[2], to[2], alpha, to_alpha, lp0[2], lp1[2];
+	/* `once`: it ends. `rest`: how many samples of the echo in the ears are left after its end. */
+	int once, over, rest, head, turned;
+	Way way, next;
+	float past[HEAD_PAST + HEAD_BLOCK];
+} Turn;
+/* How a sound comes to both ears from a direction: `x` to the right, `y` up, `z` to the front. Shorter than 1, it is so near that it has less of a direction. */
+static void head_way(Way *w, float x, float y, float z) {
+	float far = SDL_sqrtf(x * x + y * y + z * z), k = far < 1.0f ? far : 1.0f;
+	if (far < 0.0001f) { z = far = 1.0f; k = 0.0f; }
+	x /= far; y /= far; z /= far;
+	float lift = SDL_asinf(y < -1.0f ? -1.0f : y > 1.0f ? 1.0f : y) * 57.29578f, turn = SDL_atan2f(x, z) * 57.29578f;
+	float side = SDL_asinf(x < -1.0f ? -1.0f : x > 1.0f ? 1.0f : x);
+	/* The way around a head of 17.5 cm, in samples. */
+	float late = (side + x) * (0.0875f / 343.0f * 44100.0f) * k;
+	float e = (lift + 90.0f) * 0.1f;
+	int e0 = (int)e; if (e0 > 17) e0 = 17;
+	float ek = e - (float)e0;
+	for (int ear = 0; ear < 2; ear++) {
+		float a = (ear ? turn : -turn) * 0.1f + 36.0f;
+		int a0 = (int)a; float ak = a - (float)a0;
+		int a1 = (a0 + 1) % 36; a0 %= 36;
+		const short *p = HEAD[e0][a0], *q = HEAD[e0][a1], *r = HEAD[e0 + 1][a0], *s = HEAD[e0 + 1][a1];
+		float g = k / 8192.0f, pk = (1.0f - ek) * (1.0f - ak) * g, qk = (1.0f - ek) * ak * g, rk = ek * (1.0f - ak) * g, sk = ek * ak * g;
+		for (int i = 0; i < HEAD_TAPS; i++) w->tone[ear][i] = (float)p[i] * pk + (float)q[i] * qk + (float)r[i] * rk + (float)s[i] * sk;
+		w->tone[ear][0] += 1.0f - k;
+	}
+	w->wait[0] = late > 0.0f ? (int)(late + 0.5f) : 0;
+	w->wait[1] = late < 0.0f ? (int)(0.5f - late) : 0;
+}
+static void head_ear(float *restrict to, const float *restrict x, const float *restrict tone, int wait) {
+	for (int i = 0; i < HEAD_BLOCK; i++) to[i] = 0.0f;
+	for (int k = 0; k < HEAD_TAPS; k++) {
+		const float *restrict from = x + HEAD_PAST - wait - k; const float t = tone[k];
+		for (int i = 0; i < HEAD_BLOCK; i++) to[i] += from[i] * t;
+	}
+}
+/* The next HEAD_BLOCK pairs of a sound with a direction. */
+static void head_more(Turn *t, short *out) {
+	float *x = t->past;
+	for (int i = 0; i < HEAD_BLOCK; i++) {
+		float s = 0.0f;
+		if (!t->over) {
+			s = t->wide ? ((float)t->data[t->at * 2] + (float)t->data[t->at * 2 + 1]) * 0.5f : (float)t->data[t->at];
+			if (++t->at >= t->n) { t->at = 0; if (t->once) t->over = 1; }
+		} else if (t->rest > 0) t->rest--;
+		t->alpha += (t->to_alpha - t->alpha) * 0.01f;
+		if (t->alpha < 0.995f) {
+			t->lp0[0] += (s - t->lp0[0]) * t->alpha;
+			t->lp1[0] += (t->lp0[0] - t->lp1[0]) * t->alpha;
+			s = t->lp1[0];
+		} else t->lp0[0] = t->lp1[0] = s;
+		x[HEAD_PAST + i] = s;
+	}
+	for (int ear = 0; ear < 2; ear++) {
+		float a[HEAD_BLOCK], b[HEAD_BLOCK];
+		head_ear(a, x, t->way.tone[ear], t->way.wait[ear]);
+		if (t->turned) {
+			head_ear(b, x, t->next.tone[ear], t->next.wait[ear]);
+			for (int i = 0; i < HEAD_BLOCK; i++) a[i] += (b[i] - a[i]) * ((float)(i + 1) / HEAD_BLOCK);
+		}
+		for (int i = 0; i < HEAD_BLOCK; i++) out[i * 2 + ear] = (short)(a[i] < -32768.0f ? -32768.0f : a[i] > 32767.0f ? 32767.0f : a[i]);
+	}
+	if (t->turned) { t->way = t->next; t->turned = 0; }
+	SDL_memmove(x, x + HEAD_BLOCK, HEAD_PAST * sizeof *x);
+}
 static void SDLCALL turn_more(void *user, SDL_AudioStream *v, int more, int total) {
 	Turn *t = user;
 	short out[1024];
 	(void)total;
 	while (more > 0) {
-		for (int i = 0; i < 1024; i += 2) {
+		if (t->head) {
+			if (t->over && t->rest <= 0) return;
+			for (int i = 0; i < 1024; i += HEAD_BLOCK * 2) head_more(t, out + i);
+		} else for (int i = 0; i < 1024; i += 2) {
 			t->alpha += (t->to_alpha - t->alpha) * 0.01f;
 			int filt = t->alpha < 0.995f;
 			/* A step to the new side takes about a hundredth of a second, so it does not click. */
 			for (int k = 0; k < 2; k++) {
 				t->side[k] += (t->to[k] - t->side[k]) * 0.01f;
-				float s = (float)t->data[t->at * 2 + (unsigned)k] * t->side[k];
+				float s = (float)t->data[t->wide ? t->at * 2 + (unsigned)k : t->at] * t->side[k];
 				if (filt) {
 					t->lp0[k] += (s - t->lp0[k]) * t->alpha;
 					t->lp1[k] += (t->lp0[k] - t->lp1[k]) * t->alpha;
@@ -959,7 +1061,7 @@ void b2d_loop_side(unsigned long v, float left, float right) {
 	Turn *t = turn_of(v);
 	if (!t) return;
 	SDL_LockAudioStream((SDL_AudioStream *)v);
-	t->to[0] = left; t->to[1] = right;
+	t->to[0] = left; t->to[1] = right; t->head = 0;
 	SDL_UnlockAudioStream((SDL_AudioStream *)v);
 }
 void b2d_loop_filter(unsigned long v, float alpha) {
@@ -971,19 +1073,67 @@ void b2d_loop_filter(unsigned long v, float alpha) {
 	t->to_alpha = alpha;
 	SDL_UnlockAudioStream((SDL_AudioStream *)v);
 }
-/* `data` has `n` pairs of samples, left and right. It must stay until b2d_loop_end. */
-unsigned long b2d_loop_start(int rate, const short *data, unsigned long n, float left, float right) {
+/* `data` has `n` samples, or `n` pairs of them, left and right. It must stay until b2d_loop_end. */
+unsigned long b2d_loop_start(int rate, int channels, const short *data, unsigned long n, float left, float right) {
 	unsigned long v = n ? b2d_voice(rate, 2) : 0;
 	Turn *t;
 	if (!v) return 0;
 	t = SDL_calloc(1, sizeof *t);
 	if (!t) { SDL_DestroyAudioStream((SDL_AudioStream *)v); return 0; }
-	t->data = data; t->n = n;
+	t->data = data; t->n = n; t->wide = channels == 2;
 	t->side[0] = t->to[0] = left; t->side[1] = t->to[1] = right;
 	t->alpha = t->to_alpha = 1.0f;
 	SDL_SetPointerProperty(SDL_GetAudioStreamProperties((SDL_AudioStream *)v), "b2d.turn", t);
 	SDL_SetAudioStreamGetCallback((SDL_AudioStream *)v, turn_more, t);
 	return v;
+}
+/* The sound comes from this direction from now on. */
+void b2d_ear_to(unsigned long v, float x, float y, float z) {
+	Turn *t = turn_of(v);
+	Way w;
+	if (!t) return;
+	head_way(&w, x, y, z);
+	SDL_LockAudioStream((SDL_AudioStream *)v);
+	if (t->head) { t->next = w; t->turned = 1; } else { t->way = w; t->turned = 0; t->head = 1; SDL_memset(t->past, 0, sizeof t->past); }
+	SDL_UnlockAudioStream((SDL_AudioStream *)v);
+}
+/* Play a sound one time from a direction, with the voice `v` of a sound that has ended, or with a new one if `v` is 0. `data` must stay until b2d_ear_over or b2d_loop_end. */
+unsigned long b2d_ear_play(unsigned long v, int rate, int channels, const short *data, unsigned long n, float x, float y, float z, float alpha) {
+	Turn *t;
+	if (!n || (!v && !(v = b2d_voice(rate, 2)))) return 0;
+	t = turn_of(v);
+	int fresh = !t;
+	if (fresh && !(t = SDL_calloc(1, sizeof *t))) { SDL_DestroyAudioStream((SDL_AudioStream *)v); return 0; }
+	if (alpha < 0.002f) alpha = 0.002f;
+	SDL_LockAudioStream((SDL_AudioStream *)v);
+	SDL_memset(t, 0, sizeof *t);
+	t->data = data; t->n = n; t->wide = channels == 2; t->once = 1; t->head = 1; t->rest = HEAD_PAST;
+	t->alpha = t->to_alpha = alpha > 1.0f ? 1.0f : alpha;
+	head_way(&t->way, x, y, z);
+	SDL_UnlockAudioStream((SDL_AudioStream *)v);
+	if (fresh) {
+		SDL_SetPointerProperty(SDL_GetAudioStreamProperties((SDL_AudioStream *)v), "b2d.turn", t);
+		SDL_SetAudioStreamGetCallback((SDL_AudioStream *)v, turn_more, t);
+	}
+	return v;
+}
+/* Has a sound from b2d_ear_play come to its end, and out of the speakers? */
+int b2d_ear_over(unsigned long v) {
+	Turn *t = turn_of(v);
+	int over;
+	if (!t) return 1;
+	SDL_LockAudioStream((SDL_AudioStream *)v);
+	over = t->over && t->rest <= 0 && SDL_GetAudioStreamAvailable((SDL_AudioStream *)v) <= 0;
+	SDL_UnlockAudioStream((SDL_AudioStream *)v);
+	return over;
+}
+/* The same as the speakers would play it, for tests and tools: `n` samples, and 2 numbers in `to` for each of them. */
+void b2d_ear_test(const short *data, unsigned long n, float x, float y, float z, short *to) {
+	Turn t;
+	SDL_memset(&t, 0, sizeof t);
+	t.data = data; t.n = n; t.wide = 1; t.once = 1; t.head = 1; t.rest = HEAD_PAST; t.alpha = t.to_alpha = 1.0f;
+	head_way(&t.way, x, y, z);
+	for (unsigned long i = 0; i + HEAD_BLOCK <= n; i += HEAD_BLOCK) head_more(&t, to + i * 2);
 }
 void b2d_loop_end(unsigned long v) {
 	Turn *t = turn_of(v);

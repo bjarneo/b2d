@@ -57,6 +57,10 @@ g.place_loop(engine, car, 80.0, b2d.Play { pitch: 0.8 + speed * 0.01 })
 - Call `listen_at` in each frame, with the camera of the scene.
 - `play_at` plays a sound at a place. It gets quiet with the distance, and nobody hears it farther away than the number says.
 - `place_loop` moves a loop of `play_loop`. Call it in each frame for a car or for a waterfall.
+- Each sound with a place comes from its direction: left, right, in front, behind, above or below. The engine uses the measurements of a real head for this. When the camera turns, the sounds that already play turn too.
+- This is made for headphones. `g.headphones(false)` uses only the left and the right side, which is better for speakers. Put it into the settings of your game.
+- `g.to_ear(place)` gives you the direction as numbers: `x` is to the right, `y` is up, and `z` is to the front. Use it for a sign on the screen that shows where a sound comes from.
+- A sound with one channel (mono) needs half the memory. Use mono files for everything that has a place.
 - `heard` gives you the numbers only, for example to let a wall make a sound quiet.
 - `listen_moving`, `heard_moving`, `play_at_moving` and `place_loop_moving` add physical Doppler pitch shift from camera and source velocities (`g.doppler(factor)` scales it).
 
@@ -133,6 +137,6 @@ A computer without speakers is not an error. The game runs without sound.
 
 ## Master delay, 3D occlusion & microphone voice
 
-- **Stereo echo/delay & soft limiter:** `g.audio_delay(0.25, 0.4, 0.3)` enables real-time master stereo echo (`g.no_audio_delay()` disables it). A smooth post-mix soft limiter keeps loud mixes from harsh clipping on both native SDL3 and WebAudio (which also supports `ConvolverNode` reverb).
+- **Stereo echo/delay & soft limiter:** `g.audio_delay(0.25, 0.4, 0.3)` enables real-time master stereo echo (`g.no_audio_delay()` disables it). When many loud sounds play at the same time, a limiter makes the whole mix quieter for a moment, so it does not clip. This works on all systems, also with WebAudio (which also supports `ConvolverNode` reverb).
 - **3D wall occlusion:** `g.occlude_sound(world3, at, b2d.Seek3 {})` raycasts between listener and source; `g.play_at_occluded` automatically attenuates and muffles sounds behind walls.
 - **Microphone & IMA-ADPCM voice codec:** `b2d.Mic.open(16000)` captures live mono 16-bit PCM (`mic.read(mut buf)`, `mic.close()`). Compress 4:1 for voice chat over `b2d.Net` with `b2d.adpcm_encode` and `b2d.adpcm_decode` (`b2d.AdpcmState`).
