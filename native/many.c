@@ -249,8 +249,8 @@ void b2d_sort(const uint64_t *keys, size_t n, unsigned *order, size_t room) {
 	if (!a) return;
 	uint64_t *b = np > 2 ? a + n : 0;
 	unsigned *y = (unsigned *)(np > 2 ? b + n : a + n);
-	unsigned *dst_idx = (np & 1) ? y : order;
-	unsigned *src_idx = (np & 1) ? order : y;
+	unsigned *dst_idx = (np & 1) ? order : y;
+	unsigned *src_idx = (np & 1) ? y : order;
 	/* Pass 0: read directly from `keys`, indices are implicitly 0..n-1. */
 	{
 		int shift = shifts[0];
