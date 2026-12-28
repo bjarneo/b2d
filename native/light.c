@@ -1,5 +1,6 @@
 /* Many lamps in a scene in 3D. The picture is cut into cells, and each cell has one bit for each lamp that reaches it. */
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 /* These are the same in src/light.blood and in the shaders. */
@@ -12,8 +13,8 @@ static inline float dot(const float *a, const float *b) { return a[0] * b[0] + a
 static inline int within(float v, int most) { return v < 0 ? 0 : v > (float)most ? most : (int)v; }
 
 /* `block` gets the lamps in the form of the shader: places, lights, directions and the matrices of their shadow maps. */
-void b2d_lamps(const Lamp *l, unsigned long n, const float *maps, unsigned long matrices, const Eye *e, unsigned long block, unsigned *cells, unsigned long all) {
-	float *at = (float *)block, *light = at + MOST * 4, *way = light + MOST * 4;
+void b2d_lamps(const Lamp *l, size_t n, const float *maps, size_t matrices, const Eye *e, uint64_t block, unsigned *cells, size_t all) {
+	float *at = (float *)(uintptr_t)block, *light = at + MOST * 4, *way = light + MOST * 4;
 	float edge[DEEP + 1], inv_from[DEEP], inv_to[DEEP];
 	if (n > MOST) n = MOST;
 	if (matrices > LAYERS) matrices = LAYERS;

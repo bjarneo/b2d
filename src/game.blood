@@ -261,10 +261,10 @@ fn Stream.start(mut s: Stream) needs { Host } {
     s.make(PART_FIRST)
     Gl.new_buffers(1, mut s.groups)
     Gl.buffer_base(UNIFORM, 1, s.groups)
-    Gl.buffer_empty(UNIFORM, GROUPS * 16, 0, STREAM_DRAW)
+    Gl.buffer_empty(UNIFORM, GROUPS * 16, .None, STREAM_DRAW)
     Gl.new_buffers(1, mut s.sizes)
     Gl.buffer_base(UNIFORM, 0, s.sizes)
-    Gl.buffer_empty(UNIFORM, 256, 0, STREAM_DRAW)
+    Gl.buffer_empty(UNIFORM, 256, .None, STREAM_DRAW)
     if s.es {
         // The numbers of a quad, and those of the one after it.
         let fields: [(i32, u32); 5] = [(4, 0), (4, 16), (2, 32), (4, 40), (3, 64)]

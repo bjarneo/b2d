@@ -101,7 +101,7 @@ fn Game.specks(mut g: Game, p: Particles, kind: u32, q0: u32, q1: u32, tall: f32
         for i in k..end { let u = p.groups[i]; for v in [u.far, u.shift_x, u.shift_y, u.time] { table.push(v) } }
         g.s.submit()
         Gl.bind_buffer(UNIFORM, g.s.groups)
-        Gl.buffer_empty(UNIFORM, GROUPS * 16, 0, STREAM_DRAW)
+        Gl.buffer_empty(UNIFORM, GROUPS * 16, .None, STREAM_DRAW)
         Gl.buffer_floats(UNIFORM, 0, table.len() * 4, table)
         let until = p.groups[end - 1].end
         while from < until {
@@ -148,7 +148,7 @@ fn Game.cloud(mut g: Game, p: Particles) -> u64 needs { Host } {
         let buffer: u32 = 0
         Gl.new_buffers(1, mut buffer)
         Gl.bind_buffer(STORAGE, buffer)
-        Gl.buffer_empty(STORAGE, room * SPOT_SIZE, 0, DYNAMIC_DRAW)
+        Gl.buffer_empty(STORAGE, room * SPOT_SIZE, .None, DYNAMIC_DRAW)
         g.clouds[i] = Cloud { id: p.id, buffer, room, until: 0, used: 0 }
     }
     g.clouds[i].used = g.frames
@@ -260,7 +260,7 @@ fn Game.keep_ones(mut g: Game, move ones: Vec<One>, move parts: Vec<Segment>, sc
     let buffer: u32 = 0
     Gl.new_buffers(1, mut buffer)
     Gl.bind_buffer(kind, buffer)
-    Gl.buffer_empty(kind, ones.len() * SIZE + 80, 0, STATIC_DRAW)
+    Gl.buffer_empty(kind, ones.len() * SIZE + 80, .None, STATIC_DRAW)
     Gl.buffer_ones(kind, 0, ones.len() * SIZE, ones)
     Gl.bind_buffer(kind, g.s.buffer)
     let k = Kept { buffer, n, scale, parts: move parts, spaces: move spaces }

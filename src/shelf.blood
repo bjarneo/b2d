@@ -81,10 +81,10 @@ fn Game.shelve(mut g: Game, mut h: Held3, s: Shape3, pulls: [Pull]) needs { Host
         g.stage.shelves[to].room_points = room
         g.stage.shelves[to].room_order = room * 4
         Gl.bind_buffer(COPY, g.stage.shelves[to].points)
-        Gl.buffer_empty(COPY, room.to_u64() * (if h.bones { 36u64 } else { 28 }), 0, STATIC_DRAW)
+        Gl.buffer_empty(COPY, room.to_u64() * (if h.bones { 36u64 } else { 28 }), .None, STATIC_DRAW)
         Gl.bind_vao(g.stage.vao)
         Gl.bind_buffer(ELEMENTS, g.stage.shelves[to].order)
-        Gl.buffer_empty(ELEMENTS, room.to_u64() * 4 * (if kind == LARGE_NUMBERS { 4u64 } else { 2 }), 0, STATIC_DRAW)
+        Gl.buffer_empty(ELEMENTS, room.to_u64() * 4 * (if kind == LARGE_NUMBERS { 4u64 } else { 2 }), .None, STATIC_DRAW)
         Gl.bind_vao(g.s.vao)
         g.stage.shelves[to].free_points = [(n, room - n)]
         g.stage.shelves[to].free_order = [(m, room * 4 - m)]

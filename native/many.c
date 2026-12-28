@@ -1,6 +1,7 @@
 /* Many things in a scene in 3D: which of them the camera sees, and what the graphics card needs to draw them. Eight at a time. */
 #include <SDL3/SDL.h>
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 #ifdef __x86_64__
 #include <immintrin.h>
@@ -128,9 +129,9 @@ unsigned b2d_crowd(const View *v, unsigned which, const Place *p, unsigned long 
 	*near = low < 1e30f ? sqrtf(low) : 0;
 	return got;
 }
-void b2d_crowd_lay(unsigned long to, const Place *p, unsigned long n, const Skin *s, unsigned long many) {
+void b2d_crowd_lay(uint64_t to, const Place *p, size_t n, const Skin *s, uint64_t many) {
 	(void)n;
-	BEST(lay, (float *)to, p, lists[0], many, s, 1);
+	BEST(lay, (float *)(uintptr_t)to, p, lists[0], (unsigned long)many, s, 1);
 #ifdef __x86_64__
 	_mm_sfence();
 #endif
@@ -154,34 +155,34 @@ unsigned b2d_put3(const View *v, const Place *p, const float *box, const Skin *s
 unsigned b2d_put3_matrix(const View *v, const float *m, unsigned tint, const float *box, const Skin *s, Put *o) { return BEST(put3_matrix, v, m, tint, box, s, o); }
 
 /* Records in the order of a list. */
-void b2d_lay(unsigned long to, const float *from, unsigned long all, const unsigned *order, unsigned long n) {
+void b2d_lay(uint64_t to, const float *from, size_t all, const unsigned *order, size_t n) {
 	(void)all;
-	BEST(copy_records, (float *)to, from, order, n);
+	BEST(copy_records, (float *)(uintptr_t)to, from, order, n);
 #ifdef __x86_64__
 	_mm_sfence();
 #endif
 }
-void b2d_fill(unsigned long to, const void *from, unsigned long n) { memcpy((void *)to, from, n); }
+void b2d_fill(uint64_t to, const void *from, uint64_t n) { memcpy((void *)(uintptr_t)to, from, (size_t)n); }
 
 /* Sort numbers of 64 bits, and tell where each one was. First finds which bytes actually vary (no store-forwarding stalls on constant bytes),
    builds histograms only for active bytes in one pass, reads directly from `keys` on pass 0, and skips writing keys on the last pass. */
-void b2d_sort(const unsigned long *keys, unsigned long n, unsigned *order, unsigned long room) {
-	unsigned long same = 0, first;
+void b2d_sort(const uint64_t *keys, size_t n, unsigned *order, size_t room) {
+	uint64_t same = 0, first;
 	(void)room;
 	if (!n) return;
 	if (n <= 48) {
 		order[0] = 0;
-		for (unsigned long i = 1; i < n; i++) {
-			unsigned long kv = keys[i], k = i;
+		for (size_t i = 1; i < n; i++) {
+			uint64_t kv = keys[i]; size_t k = i;
 			for (; k > 0 && keys[order[k - 1]] > kv; k--) order[k] = order[k - 1];
 			order[k] = (unsigned)i;
 		}
 		return;
 	}
 	first = keys[0];
-	for (unsigned long i = 1; i < n; i++) same |= keys[i] ^ first;
+	for (size_t i = 1; i < n; i++) same |= keys[i] ^ first;
 	if (!same) {
-		for (unsigned long i = 0; i < n; i++) order[i] = (unsigned)i;
+		for (size_t i = 0; i < n; i++) order[i] = (unsigned)i;
 		return;
 	}
 	int passes[8], np = 0;
@@ -191,26 +192,26 @@ void b2d_sort(const unsigned long *keys, unsigned long n, unsigned *order, unsig
 	if (np == 1) {
 		int s0 = passes[0];
 		unsigned *h0 = hist[0], sum = 0;
-		for (unsigned long i = 0; i < n; i++) h0[keys[i] >> s0 & 255]++;
+		for (size_t i = 0; i < n; i++) h0[keys[i] >> s0 & 255]++;
 		for (int k = 0; k < 256; k++) { unsigned c = h0[k]; h0[k] = sum; sum += c; }
-		for (unsigned long i = 0; i < n; i++) order[h0[keys[i] >> s0 & 255]++] = (unsigned)i;
+		for (size_t i = 0; i < n; i++) order[h0[keys[i] >> s0 & 255]++] = (unsigned)i;
 		return;
 	}
 	if (np == 2) {
 		int s0 = passes[0], s1 = passes[1];
 		unsigned *h0 = hist[0], *h1 = hist[1];
-		for (unsigned long i = 0; i < n; i++) { unsigned long v = keys[i]; h0[v >> s0 & 255]++; h1[v >> s1 & 255]++; }
+		for (size_t i = 0; i < n; i++) { uint64_t v = keys[i]; h0[v >> s0 & 255]++; h1[v >> s1 & 255]++; }
 	} else if (np == 3) {
 		int s0 = passes[0], s1 = passes[1], s2 = passes[2];
 		unsigned *h0 = hist[0], *h1 = hist[1], *h2 = hist[2];
-		for (unsigned long i = 0; i < n; i++) { unsigned long v = keys[i]; h0[v >> s0 & 255]++; h1[v >> s1 & 255]++; h2[v >> s2 & 255]++; }
+		for (size_t i = 0; i < n; i++) { uint64_t v = keys[i]; h0[v >> s0 & 255]++; h1[v >> s1 & 255]++; h2[v >> s2 & 255]++; }
 	} else if (np == 4) {
 		int s0 = passes[0], s1 = passes[1], s2 = passes[2], s3 = passes[3];
 		unsigned *h0 = hist[0], *h1 = hist[1], *h2 = hist[2], *h3 = hist[3];
-		for (unsigned long i = 0; i < n; i++) { unsigned long v = keys[i]; h0[v >> s0 & 255]++; h1[v >> s1 & 255]++; h2[v >> s2 & 255]++; h3[v >> s3 & 255]++; }
+		for (size_t i = 0; i < n; i++) { uint64_t v = keys[i]; h0[v >> s0 & 255]++; h1[v >> s1 & 255]++; h2[v >> s2 & 255]++; h3[v >> s3 & 255]++; }
 	} else {
-		for (unsigned long i = 0; i < n; i++) {
-			unsigned long v = keys[i];
+		for (size_t i = 0; i < n; i++) {
+			uint64_t v = keys[i];
 			for (int pi = 0; pi < np; pi++) hist[pi][v >> passes[pi] & 255]++;
 		}
 	}
@@ -219,9 +220,9 @@ void b2d_sort(const unsigned long *keys, unsigned long n, unsigned *order, unsig
 		for (int k = 0; k < 256; k++) { unsigned c = h[k]; h[k] = sum; sum += c; }
 	}
 	/* Allocate scratch: two key arrays (if np > 2) and one index array. */
-	unsigned long *a = (unsigned long *)list(2, n * (np > 2 ? 5 : 3) + 2);
+	uint64_t *a = (uint64_t *)list(2, n * (np > 2 ? 5 : 3) + 2);
 	if (!a) return;
-	unsigned long *b = np > 2 ? a + n : 0;
+	uint64_t *b = np > 2 ? a + n : 0;
 	unsigned *y = (unsigned *)(np > 2 ? b + n : a + n);
 	unsigned *dst_idx = (np & 1) ? y : order;
 	unsigned *src_idx = (np & 1) ? order : y;
@@ -229,33 +230,33 @@ void b2d_sort(const unsigned long *keys, unsigned long n, unsigned *order, unsig
 	{
 		int shift = passes[0];
 		unsigned *h = hist[0];
-		for (unsigned long i = 0; i < n; i++) {
-			unsigned long v = keys[i];
+		for (size_t i = 0; i < n; i++) {
+			uint64_t v = keys[i];
 			unsigned to = h[v >> shift & 255]++;
 			a[to] = v;
 			dst_idx[to] = (unsigned)i;
 		}
 	}
-	unsigned long *src_k = a, *dst_k = b;
+	uint64_t *src_k = a, *dst_k = b;
 	{ unsigned *t = src_idx; src_idx = dst_idx; dst_idx = t; }
 	/* Middle passes: scatter both keys and indices. */
 	for (int pi = 1; pi < np - 1; pi++) {
 		int shift = passes[pi];
 		unsigned *h = hist[pi];
-		for (unsigned long i = 0; i < n; i++) {
-			unsigned long v = src_k[i];
+		for (size_t i = 0; i < n; i++) {
+			uint64_t v = src_k[i];
 			unsigned to = h[v >> shift & 255]++;
 			dst_k[to] = v;
 			dst_idx[to] = src_idx[i];
 		}
-		{ unsigned long *t = src_k; src_k = dst_k; dst_k = t; }
+		{ uint64_t *t = src_k; src_k = dst_k; dst_k = t; }
 		{ unsigned *t = src_idx; src_idx = dst_idx; dst_idx = t; }
 	}
 	/* Final pass: write only indices straight into `order`. */
 	{
 		int shift = passes[np - 1];
 		unsigned *h = hist[np - 1];
-		for (unsigned long i = 0; i < n; i++) order[h[src_k[i] >> shift & 255]++] = src_idx[i];
+		for (size_t i = 0; i < n; i++) order[h[src_k[i] >> shift & 255]++] = src_idx[i];
 	}
 }
 
@@ -281,9 +282,9 @@ unsigned b2d_spots3(const View *v, const float *way, const Spot3 *p, unsigned lo
 			second[q >> 8]++;
 		}
 		for (int i = 0; i < 256; i++) { unsigned c = first[i]; first[i] = s; s += c; c = second[i]; second[i] = t; t += c; }
-		unsigned long *both = (unsigned long *)list(2, (unsigned long)count * 2 + 2);
+		uint64_t *both = (uint64_t *)list(2, (unsigned long)count * 2 + 2);
 		if (!both) return count;
-		for (unsigned i = 0; i < count; i++) both[first[key[i] & 255]++] = (unsigned long)key[i] << 32 | a[i];
+		for (unsigned i = 0; i < count; i++) both[first[key[i] & 255]++] = (uint64_t)key[i] << 32 | a[i];
 		for (unsigned i = 0; i < count; i++) b[second[both[i] >> 40 & 255]++] = (unsigned)both[i];
 		/* Swap list pointers instead of copying `count * 4` bytes back into `a`. */
 		lists[0] = b; lists[1] = a;
@@ -291,11 +292,11 @@ unsigned b2d_spots3(const View *v, const float *way, const Spot3 *p, unsigned lo
 	}
 	return count;
 }
-void b2d_spots3_lay(unsigned long to, const Spot3 *p, unsigned long n, unsigned long many) {
-	Spot3 *out = (Spot3 *)to;
+void b2d_spots3_lay(uint64_t to, const Spot3 *p, size_t n, uint64_t many) {
+	Spot3 *out = (Spot3 *)(uintptr_t)to;
 	const unsigned *idx = lists[0];
 	(void)n;
-	for (unsigned long i = 0; i < many; i++) out[i] = p[idx[i]];
+	for (size_t i = 0; i < (size_t)many; i++) out[i] = p[idx[i]];
 }
 
 /* The skeletons of figures. A matrix has four columns with four numbers each. */

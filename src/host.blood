@@ -20,15 +20,15 @@ pub shareable extern service Gl {
     fn delete_buffers(n: i32, @ptr b: [u32]) = "glDeleteBuffers"
     fn bind_buffer(kind: u32, b: u32) = "glBindBuffer"
     fn buffer_base(kind: u32, at: u32, b: u32) = "glBindBufferBase"
-    fn buffer_empty(kind: u32, n: u64, data: u64, usage: u32) = "glBufferData"
+    fn buffer_empty(kind: u32, n: u64, @ptr data: Option<[u8]>, usage: u32) = "glBufferData"
     fn buffer_indices(kind: u32, n: u64, @ptr data: [u16], usage: u32) = "glBufferData"
     fn buffer_floats(kind: u32, at: u64, n: u64, @ptr data: [f32]) = "glBufferSubData"
     fn buffer_ones(kind: u32, at: u64, n: u64, @ptr data: [One]) = "glBufferSubData"
     fn new_vaos(n: i32, mut v: u32) = "glGenVertexArrays"
     fn bind_vao(v: u32) = "glBindVertexArray"
     // Only OpenGL 4.5 has these.
-    fn buffer_storage(kind: u32, n: u64, data: u64, flags: u32) = "glBufferStorage"
-    fn map_range(kind: u32, at: u64, n: u64, flags: u32) -> u64 = "glMapBufferRange"
+    fn buffer_storage(kind: u32, n: u64, @ptr data: Option<[u8]>, flags: u32) = "glBufferStorage"
+    fn map_range(kind: u32, at: u64, n: u64, flags: u32) -> u64 = "b2d_map_range"
     fn draw(mode: u32, n: i32, kind: u32, at: u64, base: i32) = "glDrawElementsBaseVertex"
     // For OpenGL ES 3.1.
     fn field_on(i: u32) = "glEnableVertexAttribArray"

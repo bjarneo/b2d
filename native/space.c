@@ -1,12 +1,13 @@
 /* What 3D needs of raw memory. */
 #include <SDL3/SDL.h>
+#include <stdint.h>
 #include <string.h>
 
 typedef unsigned int GLenum;
 extern void glBindBuffer(GLenum, unsigned);
-extern void glBufferData(GLenum, long, const void *, GLenum);
-extern void *glMapBufferRange(GLenum, long, long, unsigned);
-extern void glFlushMappedBufferRange(GLenum, long, long);
+extern void glBufferData(GLenum, int64_t, const void *, GLenum);
+extern void *glMapBufferRange(GLenum, int64_t, int64_t, unsigned);
+extern void glFlushMappedBufferRange(GLenum, int64_t, int64_t);
 extern unsigned char glUnmapBuffer(GLenum);
 
 /* A corner of a mesh as the game knows it, and as the graphics card gets it. */
@@ -51,15 +52,15 @@ void b2d_mesh_put(unsigned buffer, const Vertex *v, unsigned long n, const Pull 
 /* The triangles of a mesh, in 16 bits when that is enough. Returns the kind of the numbers for OpenGL.
    The buffer gets its memory as GL_ELEMENT_ARRAY_BUFFER, so bind a vertex array of the 3D part before. The driver of a Mali chip
    remembers the smallest and the largest number only for such a buffer. For any other one, it reads all numbers again for each draw. */
-unsigned b2d_mesh_order(unsigned buffer, const unsigned *order, unsigned long n, unsigned long points, unsigned usage) {
+unsigned b2d_mesh_order(unsigned buffer, const unsigned *order, size_t n, uint64_t points, unsigned usage) {
 	unsigned short *small;
 	glBindBuffer(0x8893, buffer);
 	if (points > 65535 || !(small = SDL_malloc(n * 2 + 2))) {
-		glBufferData(0x8893, (long)n * 4, order, usage);
+		glBufferData(0x8893, (int64_t)n * 4, order, usage);
 		return 0x1405;
 	}
-	for (unsigned long i = 0; i < n; i++) small[i] = (unsigned short)order[i];
-	glBufferData(0x8893, (long)n * 2, small, usage);
+	for (size_t i = 0; i < n; i++) small[i] = (unsigned short)order[i];
+	glBufferData(0x8893, (int64_t)n * 2, small, usage);
 	SDL_free(small);
 	return 0x1403;
 }
@@ -95,49 +96,49 @@ void b2d_check_start(void) {
 }
 
 /* Bring a mesh to its place in buffers that many meshes share: `base` is its first corner and `start` its first number. */
-extern void glBufferSubData(GLenum, long, long, const void *);
-void b2d_mesh_add(unsigned points, unsigned long room, unsigned long base, const Vertex *v, unsigned long n, const Pull *p, unsigned long pulls) {
-	unsigned long step = pulls ? 24 : 16;
+extern void glBufferSubData(GLenum, int64_t, int64_t, const void *);
+void b2d_mesh_add(unsigned points, uint64_t room, uint64_t base, const Vertex *v, size_t n, const Pull *p, size_t pulls) {
+	size_t step = pulls ? 24 : 16;
 	char *own = n ? SDL_malloc(n * (12 + step)) : 0, *rest = own + n * 12;
 	if (!own) return;
 	pack_vertices(own, rest, v, n, p, pulls);
 	glBindBuffer(0x8F37, points);
-	glBufferSubData(0x8F37, (long)(base * 12), (long)(n * 12), own);
-	glBufferSubData(0x8F37, (long)(room * 12 + base * step), (long)(n * step), rest);
+	glBufferSubData(0x8F37, (int64_t)(base * 12), (int64_t)(n * 12), own);
+	glBufferSubData(0x8F37, (int64_t)(room * 12 + base * step), (int64_t)(n * step), rest);
 	SDL_free(own);
 }
 /* The numbers of its triangles, in 16 bits or in 32. A vertex array of the 3D part must be bound, as for b2d_mesh_order. */
-void b2d_mesh_add_order(unsigned buffer, unsigned long start, const unsigned *order, unsigned long n, int large) {
+void b2d_mesh_add_order(unsigned buffer, uint64_t start, const unsigned *order, size_t n, int large) {
 	glBindBuffer(0x8893, buffer);
-	if (large) { glBufferSubData(0x8893, (long)(start * 4), (long)(n * 4), order); return; }
+	if (large) { glBufferSubData(0x8893, (int64_t)(start * 4), (int64_t)(n * 4), order); return; }
 	unsigned short *small = n ? SDL_malloc(n * 2) : 0;
 	if (!small) return;
-	for (unsigned long i = 0; i < n; i++) small[i] = (unsigned short)order[i];
-	glBufferSubData(0x8893, (long)(start * 2), (long)(n * 2), small);
+	for (size_t i = 0; i < n; i++) small[i] = (unsigned short)order[i];
+	glBufferSubData(0x8893, (int64_t)(start * 2), (int64_t)(n * 2), small);
 	SDL_free(small);
 }
 
 /* Memory that the game writes and the graphics card reads. With OpenGL 4.5 it stays in reach, and with ES it opens for each scene. */
-extern void glBufferStorage(GLenum, long, const void *, GLenum);
-unsigned long b2d_room3(unsigned buffer, unsigned long n, int stays) {
+extern void glBufferStorage(GLenum, int64_t, const void *, GLenum);
+uint64_t b2d_room3(unsigned buffer, uint64_t n, int stays) {
 	glBindBuffer(0x8F37, buffer);
 	if (stays) {
 		/* WRITE, PERSISTENT and COHERENT. */
-		glBufferStorage(0x8F37, (long)n, 0, 0xC2);
-		return (unsigned long)glMapBufferRange(0x8F37, 0, (long)n, 0xC2);
+		glBufferStorage(0x8F37, (int64_t)n, 0, 0xC2);
+		return (uint64_t)(uintptr_t)glMapBufferRange(0x8F37, 0, (int64_t)n, 0xC2);
 	}
-	glBufferData(0x8F37, (long)n, 0, 0x88E0);
+	glBufferData(0x8F37, (int64_t)n, 0, 0x88E0);
 	return 0;
 }
-unsigned long b2d_room3_open(unsigned buffer, unsigned long n) {
+uint64_t b2d_room3_open(unsigned buffer, uint64_t n) {
 	glBindBuffer(0x8F37, buffer);
 	/* WRITE, INVALIDATE_RANGE, FLUSH_EXPLICIT and UNSYNCHRONIZED: a fence says that nobody reads it any more. */
-	return (unsigned long)glMapBufferRange(0x8F37, 0, (long)n, 0x36);
+	return (uint64_t)(uintptr_t)glMapBufferRange(0x8F37, 0, (int64_t)n, 0x36);
 }
 /* Only the first `used` bytes go to the graphics card. */
-void b2d_room3_shut(unsigned buffer, unsigned long used) {
+void b2d_room3_shut(unsigned buffer, uint64_t used) {
 	glBindBuffer(0x8F37, buffer);
-	if (used) glFlushMappedBufferRange(0x8F37, 0, (long)used);
+	if (used) glFlushMappedBufferRange(0x8F37, 0, (int64_t)used);
 	glUnmapBuffer(0x8F37);
 }
 
@@ -152,12 +153,17 @@ int b2d_lists(int es) {
 	else if (SDL_GL_ExtensionSupported("GL_EXT_multi_draw_indirect") && SDL_GL_ExtensionSupported("GL_EXT_base_instance")) draw_list = (Draw_list)SDL_GL_GetProcAddress("glMultiDrawElementsIndirectEXT");
 	return draw_list != 0;
 }
-void b2d_draw_list(unsigned kind, unsigned long at, int n) { draw_list(4, kind, (const void *)at, n, 20); }
+void b2d_draw_list(unsigned kind, uint64_t at, int n) { draw_list(4, kind, (const void *)(uintptr_t)at, n, 20); }
 /* One order of a mesh that does not start at the first corner of its shelf. Only pictures that look at the camera need this. */
-void b2d_draw_one(unsigned kind, unsigned n, unsigned long at, unsigned copies, unsigned base) {
+#ifdef __wasm__
+extern void js_draw_one(unsigned kind, unsigned n, uint64_t at, unsigned copies, unsigned base);
+void b2d_draw_one(unsigned kind, unsigned n, uint64_t at, unsigned copies, unsigned base) { js_draw_one(kind, n, at, copies, base); }
+#else
+void b2d_draw_one(unsigned kind, unsigned n, uint64_t at, unsigned copies, unsigned base) {
 	typedef void (SDLCALL *One)(GLenum, int, GLenum, const void *, int, int);
 	static One one;
 	if (!one) one = (One)SDL_GL_GetProcAddress("glDrawElementsInstancedBaseVertex");
 	if (!one) one = (One)SDL_GL_GetProcAddress("glDrawElementsInstancedBaseVertexEXT");
-	if (one) one(4, (int)n, kind, (const void *)at, (int)copies, (int)base);
+	if (one) one(4, (int)n, kind, (const void *)(uintptr_t)at, (int)copies, (int)base);
 }
+#endif

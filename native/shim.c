@@ -26,7 +26,8 @@ extern void *glMapBufferRange(GLenum, long, long, unsigned);
 extern void glBufferSubData(GLenum, long, long, const void *);
 extern unsigned char glUnmapBuffer(GLenum);
 
-/* Copy to memory that the GPU reads, past the cache. Whole blocks of 64 bytes; `to` is aligned to 32. */
+void *b2d_map_range_ptr(GLenum target, long offset, long length, unsigned access) { return glMapBufferRange(target, offset, length, access); }
+unsigned long b2d_map_range(GLenum target, unsigned long offset, unsigned long length, unsigned access) { return (unsigned long)glMapBufferRange(target, (long)offset, (long)length, access); }
 #ifdef __x86_64__
 __attribute__((target("avx2"))) static void stream_wide(char *to, const char *from, unsigned long n) {
 	for (unsigned long i = 0; i < n; i += 64) {

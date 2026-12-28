@@ -1198,7 +1198,7 @@ static int holds(const Thing *t, b3Vec3 at) {
 }
 typedef struct { unsigned kind; b3Vec3 at, axis; float low, high, stiff; } Join;
 /* 0 one body, 1 a ball, 2 a hinge, 3 a slide, 4 a rope, 5 a rod, 6 a spring. */
-unsigned long b2d_solid_join(unsigned w, unsigned a, unsigned b, const Join *j) {
+uint64_t b2d_solid_join(unsigned w, unsigned a, unsigned b, const Join *j) {
 	Space *s = b2d_space(w);
 	Thing *p = thing(s, a), *q = thing(s, b);
 	b3JointId id = b3_nullJointId;
@@ -1248,11 +1248,11 @@ unsigned long b2d_solid_join(unsigned w, unsigned a, unsigned b, const Join *j) 
 	}
 	return B3_IS_NULL(id) ? 0 : b3StoreJointId(id);
 }
-static b3JointId link_of(unsigned long id, int *ok) { b3JointId j = b3LoadJointId(id); *ok = id && b3Joint_IsValid(j); return j; }
-int b2d_solid_linked(unsigned long id) { int ok; link_of(id, &ok); return ok; }
-void b2d_solid_part_joint(unsigned long id) { int ok; b3JointId j = link_of(id, &ok); if (ok) b3DestroyJoint(j, true); }
+static b3JointId link_of(uint64_t id, int *ok) { b3JointId j = b3LoadJointId(id); *ok = id && b3Joint_IsValid(j); return j; }
+int b2d_solid_linked(uint64_t id) { int ok; link_of(id, &ok); return ok; }
+void b2d_solid_part_joint(uint64_t id) { int ok; b3JointId j = link_of(id, &ok); if (ok) b3DestroyJoint(j, true); }
 /* Turn a hinge or move a slide with this speed, and at most this strength. */
-void b2d_solid_motor(unsigned long id, float speed, float strength) {
+void b2d_solid_motor(uint64_t id, float speed, float strength) {
 	int ok;
 	b3JointId j = link_of(id, &ok);
 	if (!ok || !fine(speed) || !fine(strength)) return;
@@ -1262,14 +1262,14 @@ void b2d_solid_motor(unsigned long id, float speed, float strength) {
 	b3Joint_WakeBodies(j);
 }
 /* The angle of a hinge, or how far a slide is out. */
-float b2d_solid_bend(unsigned long id) {
+float b2d_solid_bend(uint64_t id) {
 	int ok;
 	b3JointId j = link_of(id, &ok);
 	if (!ok) return 0;
 	return b3Joint_GetType(j) == b3_revoluteJoint ? b3RevoluteJoint_GetAngle(j) : b3Joint_GetType(j) == b3_prismaticJoint ? b3PrismaticJoint_GetTranslation(j) : 0;
 }
 /* How strong the joint pulls now. */
-float b2d_solid_strain(unsigned long id) {
+float b2d_solid_strain(uint64_t id) {
 	int ok;
 	b3JointId j = link_of(id, &ok);
 	return ok ? b3Length(b3Joint_GetConstraintForce(j)) : 0;

@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Build a b2d game for the web (WebAssembly + WebGL2 + WebAudio).
+
+    python3 tools/web.py hello.main --files art -o dist/
+
+Run it in the folder of the game (or the b2d workspace). Needs `blood`, `clang`, and `wasm-ld`.
+Produces `index.html`, `b2d.js`, `game.wasm`, and (when `--files` is given) `assets.pack`.
+"""
+import argparse, hashlib, http.server, os, shutil, socketserver, struct, subprocess, sys, tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WEB_DIR = ROOT / 'native' / 'web'
+CACHE = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'b2d' / 'web'
+# Platform-specific native C files replaced by `native/web/shim.c` on wasm32.
+SKIP_C = {'shim.c', 'files.c', 'android.c', 'net.c', 'play.c'}
+
+
+def stop(why):
+    sys.exit(f'web.py: {why}')
+
+
+def run(*cmd, **kw):
+    r = subprocess.run([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kw)
+    if r.returncode:
+        print(r.stdout[-6000:], file=sys.stderr)
+        stop(f'{Path(str(cmd[0])).name} failed')
+    return r.stdout
+
+
+def web_runtime():
+    """Compile `native/web/libc.c` and `native/web/shim.c` to wasm32 objects, cached by content hash."""
+    sources = [WEB_DIR / 'libc.c', WEB_DIR / 'shim.c']
+    headers = sorted((WEB_DIR / 'include').rglob('*.h'))
+    h = hashlib.sha256()
+    for f in sources + headers:
+        h.update(f.read_bytes())
+    tag = h.hexdigest()[:12]
+    out = CACHE / f'rt-{tag}'
+    if (out / 'libweblibc.a').exists() and (out / 'shim.o').exists() and (out / 'empty.c').exists():
+        return out
+    out.mkdir(parents=True, exist_ok=True)
+    flags = [
+        'clang', '--target=wasm32-unknown-unknown', '-O3', '-msimd128', '-mbulk-memory',
+        '-ffunction-sections', '-fdata-sections', '-fno-builtin', '-w',
+        f'-I{WEB_DIR / "include"}',
+    ]
+    run(*flags, '-c', WEB_DIR / 'libc.c', '-o', out / 'libc.o')
+    run('llvm-ar', 'rcs', out / 'libweblibc.a', out / 'libc.o')
+    run(*flags, '-c', WEB_DIR / 'shim.c', '-o', out / 'shim.o')
+    empty_c = out / 'empty.c'
+    empty_c.write_text('/* replaced by native/web/shim.c */\n')
+    run(*flags, '-c', empty_c, '-o', out / 'empty.o')
+    return out
+
+
+def make_wrappers(rt, tmp):
+    """Create BLOOD_CC and BLOOD_WASM_LD wrapper scripts that redirect platform C sources and link wasm32 cleanly."""
+    inc = str(WEB_DIR / 'include')
+    cc_path = tmp / 'web-cc.py'
+    ld_path = tmp / 'web-ld.py'
+    cc_path.write_text(f'''#!/usr/bin/env python3
+import os, shutil, subprocess, sys
+args = sys.argv[1:]
+if any(a in ('--version', '-v') for a in args):
+    sys.exit(subprocess.call(['clang', *args]))
+src = next((a for a in args if a.endswith(('.c', '.ll', '.s', '.S'))), '')
+if src.endswith('.c'):
+    base = os.path.basename(src)
+    clean = [a for a in args if not a.startswith(('-I/usr/include', '-DB2_SIMD_WIDTH='))]
+    if base in {sorted(SKIP_C)!r}:
+        clean = [{str(rt / "empty.c")!r} if a == src else a for a in clean]
+    cmd = ['clang', '--target=wasm32-unknown-unknown', '-DB2_SIMD_WIDTH=4', '-msimd128', '-mbulk-memory', '-fno-builtin', '-w', '-I{inc}', *clean]
+    sys.exit(subprocess.call(cmd))
+sys.exit(subprocess.call(['clang', *args]))
+''')
+    ld_path.write_text(f'''#!/usr/bin/env python3
+import subprocess, sys
+args = []
+skip = False
+for a in sys.argv[1:]:
+    if skip: skip = False; continue
+    if a.startswith(('-l', '-L')): continue
+    if a in ('--entry', '-e'): skip = True; continue
+    args.append(a)
+cmd = [
+    'wasm-ld', '--no-entry', '--allow-undefined', '--export-memory',
+    '--export=main', '--export=malloc', '--export=free', '--export=blood_alloc', '--export=blood_free', '--export=__wasm_call_ctors',
+    '-z', 'stack-size=2097152', '--gc-sections',
+    *args, {str(rt / "shim.o")!r}, {str(rt / "libweblibc.a")!r},
+]
+sys.exit(subprocess.call(cmd))
+''')
+    cc_path.chmod(0o755)
+    ld_path.chmod(0o755)
+    return cc_path, ld_path
+
+
+def pack_assets(paths, out_file):
+    entries = []
+    for p in paths:
+        if p.is_absolute() or '..' in p.parts:
+            stop(f'{p}: name asset paths relative to the project folder, such as `art`')
+        if p.is_dir():
+            for f in sorted(p.rglob('*')):
+                if f.is_file():
+                    entries.append((f.as_posix(), f.read_bytes()))
+        elif p.is_file():
+            entries.append((p.as_posix(), p.read_bytes()))
+        else:
+            stop(f'there is no {p}')
+    buf = bytearray(b'B2DW')
+    buf += struct.pack('<I', len(entries))
+    for name, data in entries:
+        nb = name.encode('utf-8')
+        buf += struct.pack('<I', len(nb)) + nb + struct.pack('<I', len(data)) + data
+    out_file.write_bytes(buf)
+
+
+def index_html(title):
+    return f'''<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>{title}</title>
+  <style>
+    html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0d0d12; }}
+    canvas {{ display: block; width: 100vw; height: 100vh; touch-action: none; }}
+  </style>
+</head>
+<body>
+  <canvas id="b2d"></canvas>
+  <script type="module">
+    import {{ startB2D }} from './b2d.js';
+    startB2D(document.getElementById('b2d'), 'game.wasm', 'assets.pack').catch((err) => {{
+      console.error('b2d web error:', err);
+      window.__B2D_ERR = String(err);
+    }});
+  </script>
+</body>
+</html>
+'''
+
+
+def main():
+    p = argparse.ArgumentParser(description='Build a b2d game for the browser (WebAssembly + WebGL2).')
+    p.add_argument('entry', help='what you give to `blood build`, such as hello.main')
+    p.add_argument('-o', dest='out', type=Path, default=Path('dist'), help='output folder (default: dist/)')
+    p.add_argument('--files', type=Path, action='append', default=[], metavar='FOLDER', help='asset folder or file to pack')
+    p.add_argument('--title', help='HTML page title')
+    p.add_argument('--dev', action='store_true', help='faster dev build instead of --opt 3 --lto full')
+    p.add_argument('--serve', action='store_true', help='start a local HTTP server after building')
+    p.add_argument('--port', type=int, default=8080, help='port for --serve (default: 8080)')
+    a = p.parse_args()
+
+    for tool in ('blood', 'clang', 'wasm-ld'):
+        if not shutil.which(tool):
+            stop(f'no `{tool}` found in PATH')
+
+    short = a.entry.split('.')[0]
+    title = a.title or short.replace('_', ' ').capitalize()
+    rt = web_runtime()
+    a.out.mkdir(parents=True, exist_ok=True)
+    wasm_out = a.out / 'game.wasm'
+
+    with tempfile.TemporaryDirectory(prefix='b2d-web-') as tmp:
+        cc, ld = make_wrappers(rt, Path(tmp))
+        env = {**os.environ, 'BLOOD_CC': str(cc), 'BLOOD_WASM_LD': str(ld)}
+        opt_flags = ['--dev'] if a.dev else ['--release']
+        cmd = ['blood', 'build', a.entry, '--target', 'wasm32-unknown', *opt_flags, '-o', str(wasm_out)]
+        if subprocess.run(cmd, env=env).returncode:
+            stop('the game did not build for wasm32')
+
+    shutil.copy(ROOT / 'tools' / 'web' / 'b2d.js', a.out / 'b2d.js')
+    (a.out / 'index.html').write_text(index_html(title))
+    if a.files:
+        pack_assets(a.files, a.out / 'assets.pack')
+    elif (a.out / 'assets.pack').exists():
+        (a.out / 'assets.pack').unlink()
+
+    print(f'{a.out}/game.wasm: {wasm_out.stat().st_size / 1e6:.2f} MB')
+    if a.serve:
+        os.chdir(a.out)
+        with socketserver.TCPServer(('127.0.0.1', a.port), http.server.SimpleHTTPRequestHandler) as srv:
+            print(f'serving http://127.0.0.1:{a.port}/')
+            try:
+                srv.serve_forever()
+            except KeyboardInterrupt:
+                pass
+
+
+if __name__ == '__main__':
+    main()

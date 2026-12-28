@@ -1,5 +1,6 @@
 /* Particles in 3D: a step for all of them, and the pictures that show them. */
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 #ifdef __x86_64__
 #include <immintrin.h>
@@ -231,7 +232,7 @@ static int grains_use_wide(void) {
 #endif
 
 /* Moves all of them, takes out those that are over, and returns how many are left. */
-unsigned long b2d_grains(Grain *g, unsigned long n, const Rules *r, float dt, Spot *to) {
+uint64_t b2d_grains(Grain *g, size_t n, const Rules *r, float dt, Spot *to) {
 #ifdef __x86_64__
 	if (grains_use_wide()) return grains_wide(g, n, r, dt, to);
 #endif

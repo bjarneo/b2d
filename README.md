@@ -108,6 +108,7 @@ New here? Read [hello](examples/hello/src/main.blood) first, then [tumble](examp
 | **[Tools](docs/tools.md)** | Particles, random numbers, noise, saved files, screenshots and films. |
 | **[One file to share](docs/sharing.md)** | `game.b2d` is the program and all its files. A player starts it, and that is all. |
 | **[Android apps](docs/android.md)** | One command makes an app of your game, without a change to its code. |
+| **[WebAssembly](docs/web.md)** | One command compiles your game to WebAssembly and WebGL2 for the browser. |
 
 ## Why it is fast
 

@@ -1,5 +1,6 @@
 /* Box2D for b2d: ids are whole numbers, and events are copied out in one go. */
 #include "box2d/box2d.h"
+#include <stdint.h>
 #include <string.h>
 
 typedef struct { unsigned kind, sensor, still, bullet; float angle, density, friction, bounce, drag, spin_drag, gravity; unsigned group, hits; } Solid;
@@ -20,7 +21,7 @@ unsigned b2d_world(float gx, float gy, int cores) {
 void b2d_world_done(unsigned w) { b2DestroyWorld(world_of(w)); }
 void b2d_gravity(unsigned w, float x, float y) { b2World_SetGravity(world_of(w), (b2Vec2){ x, y }); }
 
-unsigned long b2d_body(unsigned w, float x, float y, unsigned at, const Solid *s) {
+uint64_t b2d_body(unsigned w, float x, float y, unsigned at, const Solid *s) {
 	b2BodyDef d = b2DefaultBodyDef();
 	d.type = s->kind == 0 ? b2_dynamicBody : s->kind == 1 ? b2_staticBody : b2_kinematicBody;
 	d.position = (b2Pos){ x, y };
@@ -30,7 +31,7 @@ unsigned long b2d_body(unsigned w, float x, float y, unsigned at, const Solid *s
 	d.gravityScale = s->gravity;
 	d.motionLocks.angularZ = s->still != 0;
 	d.isBullet = s->bullet != 0;
-	d.userData = (void *)(unsigned long)at;
+	d.userData = (void *)(uintptr_t)at;
 	return b2StoreBodyId(b2CreateBody(world_of(w), &d));
 }
 static b2ShapeDef shape(const Solid *s) {
@@ -46,24 +47,24 @@ static b2ShapeDef shape(const Solid *s) {
 	d.filter.maskBits = s->hits == 0xFFFFFFFFu ? ~0ull : s->hits;
 	return d;
 }
-void b2d_box(unsigned long b, float w, float h, float round, const Solid *s) {
+void b2d_box(uint64_t b, float w, float h, float round, const Solid *s) {
 	b2ShapeDef d = shape(s);
 	b2Polygon p = round > 0 ? b2MakeRoundedBox(w / 2 - round, h / 2 - round, round) : b2MakeBox(w / 2, h / 2);
 	b2CreatePolygonShape(b2LoadBodyId(b), &d, &p);
 }
-void b2d_box_at(unsigned long b, float cx, float cy, float w, float h, float angle, float round, const Solid *s) {
+void b2d_box_at(uint64_t b, float cx, float cy, float w, float h, float angle, float round, const Solid *s) {
 	b2ShapeDef d = shape(s);
 	b2Rot rot = b2MakeRot(angle);
 	b2Polygon p = round > 0 ? b2MakeOffsetRoundedBox(w / 2 - round, h / 2 - round, (b2Vec2){ cx, cy }, rot, round)
 		: b2MakeOffsetBox(w / 2, h / 2, (b2Vec2){ cx, cy }, rot);
 	b2CreatePolygonShape(b2LoadBodyId(b), &d, &p);
 }
-void b2d_circle(unsigned long b, float x, float y, float r, const Solid *s) {
+void b2d_circle(uint64_t b, float x, float y, float r, const Solid *s) {
 	b2ShapeDef d = shape(s);
 	b2Circle c = { { x, y }, r };
 	b2CreateCircleShape(b2LoadBodyId(b), &d, &c);
 }
-void b2d_capsule_at(unsigned long b, float cx, float cy, float radius, float length, float angle, const Solid *s) {
+void b2d_capsule_at(uint64_t b, float cx, float cy, float radius, float length, float angle, const Solid *s) {
 	b2ShapeDef d = shape(s);
 	float half = length > 0 ? length * 0.5f : 0.0f;
 	b2Rot rot = b2MakeRot(angle);
@@ -71,7 +72,7 @@ void b2d_capsule_at(unsigned long b, float cx, float cy, float radius, float len
 	b2Capsule cap = { { cx - off.x, cy - off.y }, { cx + off.x, cy + off.y }, radius };
 	b2CreateCapsuleShape(b2LoadBodyId(b), &d, &cap);
 }
-int b2d_polygon(unsigned long b, const float *xy, unsigned long n, const Solid *s) {
+int b2d_polygon(uint64_t b, const float *xy, size_t n, const Solid *s) {
 	b2ShapeDef d = shape(s);
 	b2Hull hull;
 	b2Polygon p;
@@ -82,12 +83,12 @@ int b2d_polygon(unsigned long b, const float *xy, unsigned long n, const Solid *
 	b2CreatePolygonShape(b2LoadBodyId(b), &d, &p);
 	return 1;
 }
-void b2d_segment(unsigned long b, float x0, float y0, float x1, float y1, const Solid *s) {
+void b2d_segment(uint64_t b, float x0, float y0, float x1, float y1, const Solid *s) {
 	b2ShapeDef d = shape(s);
 	b2Segment g = { { x0, y0 }, { x1, y1 } };
 	b2CreateSegmentShape(b2LoadBodyId(b), &d, &g);
 }
-void b2d_body_done(unsigned long b) { b2DestroyBody(b2LoadBodyId(b)); }
+void b2d_body_done(uint64_t b) { b2DestroyBody(b2LoadBodyId(b)); }
 
 /* One step. Returns how many bodies moved, and where they are now. */
 int b2d_step(unsigned w, float dt, Move *to, unsigned long cap) {
@@ -151,17 +152,17 @@ int b2d_parted(unsigned w, Touch *to, unsigned long cap) {
 }
 
 /* All bodies currently touching `b` (or overlapping sensor `b`), deduplicated. */
-int b2d_touching(unsigned long b, unsigned *to, unsigned long cap) {
+int b2d_touching(uint64_t b, unsigned *to, size_t cap) {
 	b2BodyId body = b2LoadBodyId(b);
 	unsigned self = index_of(body);
-	unsigned long n = 0;
+	size_t n = 0;
 	b2ContactData contacts[128];
 	int nc = b2Body_GetContactData(body, contacts, 128);
 	for (int i = 0; i < nc && n < cap; i++) {
 		unsigned a = index_of(b2Shape_GetBody(contacts[i].shapeIdA));
 		unsigned o = a == self ? index_of(b2Shape_GetBody(contacts[i].shapeIdB)) : a;
 		int dup = 0;
-		for (unsigned long k = 0; k < n; k++) if (to[k] == o) { dup = 1; break; }
+		for (size_t k = 0; k < n; k++) if (to[k] == o) { dup = 1; break; }
 		if (!dup) to[n++] = o;
 	}
 	b2ShapeId shapes[32];
@@ -174,32 +175,32 @@ int b2d_touching(unsigned long b, unsigned *to, unsigned long cap) {
 			if (!b2Shape_IsValid(visitors[j])) continue;
 			unsigned o = index_of(b2Shape_GetBody(visitors[j]));
 			int dup = 0;
-			for (unsigned long k = 0; k < n; k++) if (to[k] == o) { dup = 1; break; }
+			for (size_t k = 0; k < n; k++) if (to[k] == o) { dup = 1; break; }
 			if (!dup) to[n++] = o;
 		}
 	}
 	return (int)n;
 }
 
-void b2d_place(unsigned long b, float x, float y, float angle) { b2Body_SetTransform(b2LoadBodyId(b), (b2Pos){ x, y }, b2MakeRot(angle)); b2Body_SetAwake(b2LoadBodyId(b), true); }
-void b2d_glide_to(unsigned long b, float x, float y, float angle, float seconds) {
+void b2d_place(uint64_t b, float x, float y, float angle) { b2Body_SetTransform(b2LoadBodyId(b), (b2Pos){ x, y }, b2MakeRot(angle)); b2Body_SetAwake(b2LoadBodyId(b), true); }
+void b2d_glide_to(uint64_t b, float x, float y, float angle, float seconds) {
 	b2Body_SetTargetTransform(b2LoadBodyId(b), (b2WorldTransform){ { x, y }, b2MakeRot(angle) }, seconds > 1e-4f ? seconds : 1.0f / 60.0f, true);
 }
-void b2d_kick_at(unsigned long b, float x, float y, float ix, float iy) {
+void b2d_kick_at(uint64_t b, float x, float y, float ix, float iy) {
 	b2BodyId id = b2LoadBodyId(b);
 	float m = b2Body_GetMass(id);
 	b2Body_ApplyLinearImpulse(id, (b2Vec2){ ix * m, iy * m }, (b2Pos){ x, y }, true);
 }
-void b2d_speed(unsigned long b, float *x, float *y, float *spin) {
+void b2d_speed(uint64_t b, float *x, float *y, float *spin) {
 	b2Vec2 v = b2Body_GetLinearVelocity(b2LoadBodyId(b));
 	*x = v.x;
 	*y = v.y;
 	*spin = b2Body_GetAngularVelocity(b2LoadBodyId(b));
 }
-void b2d_set_speed(unsigned long b, float x, float y) { b2Body_SetLinearVelocity(b2LoadBodyId(b), (b2Vec2){ x, y }); b2Body_SetAwake(b2LoadBodyId(b), true); }
-void b2d_set_spin(unsigned long b, float s) { b2Body_SetAngularVelocity(b2LoadBodyId(b), s); b2Body_SetAwake(b2LoadBodyId(b), true); }
-void b2d_push(unsigned long b, float x, float y) { b2Body_ApplyForceToCenter(b2LoadBodyId(b), (b2Vec2){ x, y }, true); }
-float b2d_mass(unsigned long b) { return b2Body_GetMass(b2LoadBodyId(b)); }
+void b2d_set_speed(uint64_t b, float x, float y) { b2Body_SetLinearVelocity(b2LoadBodyId(b), (b2Vec2){ x, y }); b2Body_SetAwake(b2LoadBodyId(b), true); }
+void b2d_set_spin(uint64_t b, float s) { b2Body_SetAngularVelocity(b2LoadBodyId(b), s); b2Body_SetAwake(b2LoadBodyId(b), true); }
+void b2d_push(uint64_t b, float x, float y) { b2Body_ApplyForceToCenter(b2LoadBodyId(b), (b2Vec2){ x, y }, true); }
+float b2d_mass(uint64_t b) { return b2Body_GetMass(b2LoadBodyId(b)); }
 
 static b2QueryFilter query_of(unsigned hits) {
 	b2QueryFilter q = b2DefaultQueryFilter();
@@ -274,7 +275,7 @@ unsigned b2d_find(unsigned w, float x, float y) {
 }
 
 /* Joints: 0 pin, 1 weld, 2 rope, 3 rod, 4 spring, 5 hinge (limits), 6 slide (prismatic), 7 wheel. */
-unsigned long b2d_join(unsigned w, unsigned long a, unsigned long b, unsigned kind, float x, float y, float ax, float ay, float p0, float p1) {
+uint64_t b2d_join(unsigned w, uint64_t a, uint64_t b, unsigned kind, float x, float y, float ax, float ay, float p0, float p1) {
 	b2BodyId one = b2LoadBodyId(a), two = b2LoadBodyId(b);
 	b2Rot world_axis = b2Rot_identity;
 	if (kind == 6 || kind == 7) {
@@ -317,11 +318,11 @@ unsigned long b2d_join(unsigned w, unsigned long a, unsigned long b, unsigned ki
 	}
 	return b2StoreJointId(j);
 }
-void b2d_unjoin(unsigned long id) {
+void b2d_unjoin(uint64_t id) {
 	b2JointId j = b2LoadJointId(id);
 	if (b2Joint_IsValid(j)) b2DestroyJoint(j);
 }
-void b2d_motor(unsigned long id, float speed, float power) {
+void b2d_motor(uint64_t id, float speed, float power) {
 	b2JointId j = b2LoadJointId(id);
 	if (!b2Joint_IsValid(j)) return;
 	b2JointType k = b2Joint_GetType(j);
@@ -340,7 +341,7 @@ void b2d_motor(unsigned long id, float speed, float power) {
 		b2WheelJoint_SetMaxMotorTorque(j, power);
 	}
 }
-float b2d_bend(unsigned long id) {
+float b2d_bend(uint64_t id) {
 	b2JointId j = b2LoadJointId(id);
 	if (!b2Joint_IsValid(j)) return 0.0f;
 	b2JointType k = b2Joint_GetType(j);
@@ -348,7 +349,7 @@ float b2d_bend(unsigned long id) {
 	if (k == b2_prismaticJoint) return b2PrismaticJoint_GetCurrentTranslation(j);
 	return 0.0f;
 }
-float b2d_strain(unsigned long id) {
+float b2d_strain(uint64_t id) {
 	b2JointId j = b2LoadJointId(id);
 	if (!b2Joint_IsValid(j)) return 0.0f;
 	b2Vec2 f = b2Joint_GetConstraintForce(j);

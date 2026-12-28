@@ -184,14 +184,14 @@ fn Stream.make(mut s: Stream, span: u64) needs { Host } {
     if s.es {
         // Some quads more than the ring has, because each quad also reads the one after it.
         Gl.bind_buffer(ARRAY, buf)
-        Gl.buffer_empty(ARRAY, (span * 4 + 4) * SIZE, 0, STREAM_DRAW)
+        Gl.buffer_empty(ARRAY, (span * 4 + 4) * SIZE, .None, STREAM_DRAW)
         if s.ring != 0 { Shim.room_done(s.ring) }
         s.ring = Shim.room(span * 4 * SIZE)
     } else {
         // GL_MAP_WRITE_BIT, PERSISTENT and COHERENT.
         let flags: u32 = 0xC2
         Gl.buffer_base(STORAGE, 0, buf)
-        Gl.buffer_storage(STORAGE, span * 4 * SIZE, 0, flags)
+        Gl.buffer_storage(STORAGE, span * 4 * SIZE, .None, flags)
         s.ring = Gl.map_range(STORAGE, 0, span * 4 * SIZE, flags)
     }
     for i in 0..4 {
@@ -337,7 +337,7 @@ fn Stream.tell_sizes(mut s: Stream) needs { Host } {
         let b: u32 = 0
         Gl.new_buffers(1, mut b)
         Gl.bind_buffer(UNIFORM, b)
-        Gl.buffer_empty(UNIFORM, 256, 0, STREAM_DRAW)
+        Gl.buffer_empty(UNIFORM, 256, .None, STREAM_DRAW)
         s.size_bufs.push(b)
         s.size_at = s.size_bufs.len() - 1
     }
