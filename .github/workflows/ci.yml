@@ -62,19 +62,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.blood
-          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}
+          key: blood-v2-${{ runner.os }}-${{ env.BLOOD_VERSION }}
 
       - name: Install Blood
         if: steps.cache-blood.outputs.cache-hit != 'true'
-        run: |
-          dir="$HOME/.blood/toolchains/v${BLOOD_VERSION}"
-          mkdir -p "$dir" "$HOME/.blood/bin"
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
-          tar -xzf /tmp/blood.tar.gz -C "$dir" --strip-components=1
-          ln -sfn "toolchains/v${BLOOD_VERSION}" "$HOME/.blood/default"
-          ln -sfn "../default/blood" "$HOME/.blood/bin/blood"
-          ln -sfn "../default/blood-dev" "$HOME/.blood/bin/blood-dev"
-          chmod +x "$dir/blood" "$dir/blood-dev"
+        run: curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "${BLOOD_VERSION}"
 
       - name: Add Blood to PATH
         run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
