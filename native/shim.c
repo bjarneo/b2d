@@ -201,6 +201,7 @@ unsigned long b2d_face(const unsigned char *data, unsigned long n) {
 	return (unsigned long)face;
 }
 void b2d_face_done(unsigned long at) {
+	if (!at) return;
 	FT_Face face = (FT_Face)at;
 	void *own = face->generic.data;
 	FT_Done_Face(face);
@@ -794,6 +795,16 @@ void b2d_light(unsigned full, const char *vertex, unsigned long nv, const char *
 	l->version = 1;
 	l->vertex = SDL_strndup(vertex, nv);
 	l->pixel = SDL_strndup(pixel, np);
+}
+extern void glDeleteProgram(GLenum);
+void b2d_light_done(unsigned full) {
+	for (int k = 0; k < lights.n; k++) if (lights.all[k].full == full) {
+		for (int i = 0; i < 12; i++) if (lights.all[k].id[i]) glDeleteProgram(lights.all[k].id[i]);
+		SDL_free(lights.all[k].vertex);
+		SDL_free(lights.all[k].pixel);
+		lights.all[k] = lights.all[--lights.n];
+		return;
+	}
 }
 void b2d_light_view(float x, float y, float z, float w) { lights.view[0] = x; lights.view[1] = y; lights.view[2] = z; lights.view[3] = w; }
 void b2d_light_value(unsigned full, int i, float x, float y, float z, float w) {

@@ -115,6 +115,32 @@ pub fn Game.load_font(mut g: Game, path: str, size: f32) -> Font needs { Host } 
     Font { face: g.type.faces.len().to_u32() - 1, size }
 }
 
+/// Give the memory of a loaded font back. b2d's built-in font stays. Do not use the font after that.
+pub fn Game.free_font(mut g: Game, f: Font) needs { Host } {
+    let at = f.face.to_u64()
+    if f.face == 0 || at >= g.type.faces.len() || g.type.faces[at].at == 0 { return }
+    g.s.submit()
+    Shim.face_done(g.type.faces[at].at)
+    g.type.faces[at] = Face { at: 0, ascent: 0.0, line: 0.0, kerned: false }
+    if g.font.face == f.face { g.font.face = 0 }
+    let i = g.type.strikes.len()
+    while i > 0 {
+        i -= 1
+        if g.type.strikes[i].face == f.face { let _ = try g.type.strikes.swap_remove(i) }
+    }
+    g.type.written.clear()
+    g.type.clear_places()
+    g.type.seen = [0; 1024]
+    g.type.now = 0
+}
+
+/// A live face index, falling back to b2d's own font if a freed font is referenced.
+fn Game.live_face(mut g: Game, face: u32) -> u32 needs { Host } {
+    if g.type.faces.len() == 0 { let _ = g.type.add([]) }
+    let at = face.to_u64()
+    if at < g.type.faces.len() && g.type.faces[at].at != 0 { face } else { 0 }
+}
+
 /// Take in a font file. Without any bytes it is the font that is part of b2d.
 fn Type.add(mut t: Type, bytes: [u8]) -> bool needs { Host } {
     if t.faces.len() == 0 && bytes.len() != 0 { let _ = t.add([]) }
@@ -173,8 +199,8 @@ fn Game.drop_texture(mut g: Game, id: u32) needs { Host } {
 }
 
 /// Make the font in this many pixels the one in use.
-fn Game.strike(mut g: Game, face: u32, pixels: u32) needs { Host } {
-    if g.type.faces.len() == 0 { let _ = g.type.add([]) }
+fn Game.strike(mut g: Game, face_in: u32, pixels: u32) needs { Host } {
+    let face = g.live_face(face_in)
     if g.type.size == 0 { g.make_page(1024) }
     let k = g.type.now
     if k < g.type.strikes.len() && g.type.strikes[k].face == face && g.type.strikes[k].pixels == pixels { return }
@@ -296,8 +322,8 @@ fn Game.text_key(mut g: Game, s: str, x: f32, y: f32, width: f32, way: u32) -> (
     let k = g.font.size / pixels.to_f32()
     let flat = m.b == 0.0 && m.c == 0.0 && m.a > 0.0 && m.d > 0.0 && std.f32.abs(m.a * k - 1.0) < 0.02 && std.f32.abs(m.d * k - 1.0) < 0.02
     let (px, py, sub_x) = if flat {
-        if g.type.faces.len() == 0 { let _ = g.type.add([]) }
-        let ascent = g.type.faces[g.font.face.to_u64()].ascent
+        let face = g.live_face(g.font.face)
+        let ascent = g.type.faces[face.to_u64()].ascent
         let rx = m.a * x + m.x
         let ry = std.f32.floor(m.d * (y + ascent * g.font.size) + m.y + 0.5)
         if pixels <= SMALL {
@@ -555,8 +581,8 @@ fn Game.run(mut g: Game, s: str, mut i: u64, end: u64, x: f32, y: f32) needs { H
 
 /// The height of one line of the font in use.
 pub fn Game.line_height(mut g: Game) -> f32 needs { Host } {
-    if g.type.faces.len() == 0 { let _ = g.type.add([]) }
-    g.type.faces[g.font.face.to_u64()].line * g.font.size
+    let face = g.live_face(g.font.face)
+    g.type.faces[face.to_u64()].line * g.font.size
 }
 
 @derive(Copy)
@@ -564,8 +590,9 @@ struct Fitted { end: u64, next: u64, width: f32 }
 
 /// How much of the text fits in one line, from byte `from`.
 fn Game.fit_line(mut g: Game, s: str, from: u64, width: f32) -> Fitted needs { Host } {
-    g.strike(g.font.face, g.font_pixels())
-    let face = g.type.faces[g.font.face.to_u64()]
+    let face_id = g.live_face(g.font.face)
+    g.strike(face_id, g.font_pixels())
+    let face = g.type.faces[face_id.to_u64()]
     let size = g.font.size
     let i = from
     let pen: f32 = 0.0

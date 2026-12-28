@@ -42,6 +42,22 @@ pub fn Game.make_canvas(mut g: Game, w: u32, h: u32) -> Canvas needs { Host } {
     Canvas { fbo, image: i }
 }
 
+/// Give the memory of a canvas back, including its image and any depth buffer. Do not draw on it or draw its image after that.
+pub fn Game.free_canvas(mut g: Game, c: Canvas) needs { Host } {
+    if c.fbo == 0 { return }
+    assert g.target.fbo != c.fbo
+    g.s.submit()
+    for i in 0..g.stage.depths.len() {
+        if g.stage.depths[i].fbo == c.fbo {
+            Gl.delete_depths(1, [g.stage.depths[i].id])
+            let _ = try g.stage.depths.swap_remove(i)
+            break
+        }
+    }
+    Gl.delete_fbos(1, [c.fbo])
+    g.free_image(c.image)
+}
+
 /// Draw on a canvas from now on, until `end_canvas`. The canvas has its own transform, which starts plain.
 pub fn Game.begin_canvas(mut g: Game, c: Canvas) needs { Host } {
     assert g.target.fbo == 0 && !g.s.keeping
@@ -108,6 +124,19 @@ pub fn Game.make_shader(mut g: Game, code: str) -> Shader needs { Host } fails {
     g.programs.push(id)
     if g.s.es { Shim.light(id, std.bytes.of_str(LIGHT_VERTEX), std.bytes.of_str("${LIGHT_HEAD}${PIXEL_OWN}${code}${if raw { LIGHT_RAW_END } else { LIGHT_OWN_END }}"), if g.set.filter is .Sharp { 1 } else { 0 }) }
     Shader { id }
+}
+/// Give the memory of a shader back. Do not use it after that.
+pub fn Game.free_shader(mut g: Game, s: Shader) needs { Host } {
+    if s.id == 0 || s.id == g.plain { return }
+    if g.program == s.id { g.no_shader() }
+    for i in 0..g.programs.len() {
+        if g.programs[i] == s.id {
+            let _ = try g.programs.swap_remove(i)
+            break
+        }
+    }
+    if g.s.es { Shim.light_done(s.id) }
+    Gl.delete_program(s.id)
 }
 /// Give a shader four numbers, which it reads as `value(i)`.
 pub fn Game.shader_value(mut g: Game, s: Shader, i: u32, x: f32, y: f32, z: f32, w: f32) needs { Host } {

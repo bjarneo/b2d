@@ -58,6 +58,11 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
         g.stop_loop(fire)
         let hall = g.echo_sound(wav, b2d.Room { long: 1.0 })
         g.play(hall)
+        // Freeing a sound stops any loop using it, and playing a freed sound is a safe no-op.
+        let doomed = g.play_loop(hall, b2d.Play { volume: 0.1 })
+        g.free_sound(hall)
+        g.play(hall)
+        g.stop_loop(doomed)
         assert (try g.load_sound("workspace.blood")) is .Err(_)
         std.sys.Stdio.write_out("sound ok\n")?
     }

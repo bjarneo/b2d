@@ -44,7 +44,7 @@ pub struct Song {
 
 /// A sound that repeats, and its voice.
 @derive(Copy)
-struct Turning { voice: u64 }
+struct Turning { voice: u64, sound: u32 }
 
 struct Samples { data: Vec<i16>, rate: i32, channels: i32 }
 
@@ -146,12 +146,26 @@ pub fn Game.make_sound(mut g: Game, rate: i32, channels: u32, move data: Vec<i16
     Sound { at: g.audio.sounds.len().to_u32() - 1 }
 }
 
+/// Give the memory of a sound back. Any loop that plays it stops first. Do not play it after that.
+pub fn Game.free_sound(mut g: Game, s: Sound) needs { Host } {
+    let at = s.at.to_u64()
+    if at >= g.audio.sounds.len() { return }
+    for l in mut g.audio.loops {
+        if l.voice != 0 && l.sound == s.at {
+            Shim.loop_end(l.voice)
+            l.voice = 0
+        }
+    }
+    g.audio.sounds[at] = Samples { data: [], rate: 0, channels: 2 }
+}
+
 /// Play a sound now.
 pub fn Game.play(mut g: Game, s: Sound) needs { Host } { g.play_with(s, Play {}) }
 
 /// Play a sound with another loudness, speed or direction.
 pub fn Game.play_with(mut g: Game, s: Sound, how: Play) needs { Host } {
     let at = s.at.to_u64()
+    if at >= g.audio.sounds.len() || g.audio.sounds[at].data.len() == 0 { return }
     let rate = g.audio.sounds[at].rate
     let v = g.audio.voice(rate)
     if v == 0 { return }
@@ -203,12 +217,14 @@ fn Audio.voice(mut a: Audio, rate: i32) -> u64 needs { Host } {
 /// Play a sound over and over until `stop_loop`: rain, an engine or a fire. It does not count as one of the 64 sounds.
 pub fn Game.play_loop(mut g: Game, s: Sound, how: Play) -> Loop needs { Host } {
     let at = s.at.to_u64()
-    let (left, right) = sides(how.pan)
-    let v = Shim.loop_start(g.audio.sounds[at].rate, g.audio.sounds[at].data, g.audio.sounds[at].data.len() / 2, left, right)
+    let v: u64 = if at < g.audio.sounds.len() && g.audio.sounds[at].data.len() > 0 {
+        let (left, right) = sides(how.pan)
+        Shim.loop_start(g.audio.sounds[at].rate, g.audio.sounds[at].data, g.audio.sounds[at].data.len() / 2, left, right)
+    } else { 0 }
     // The place of a loop that has stopped is free again.
     let n = 0u64
     while n < g.audio.loops.len() && g.audio.loops[n].voice != 0 { n += 1 }
-    let l = Turning { voice: v }
+    let l = Turning { voice: v, sound: s.at }
     if n == g.audio.loops.len() { g.audio.loops.push(l) } else { g.audio.loops[n] = l }
     let q = Loop { at: n.to_u32() }
     g.change_loop(q, how)
@@ -416,6 +432,7 @@ fn allpass_span(mut r: [f32], mut w: [f32]) {
 /// The same sound in a room, with its echo. This is slow work, so do it once for each sound.
 pub fn Game.echo_sound(mut g: Game, s: Sound, room: Room) -> Sound {
     let from = s.at.to_u64()
+    if from >= g.audio.sounds.len() || g.audio.sounds[from].data.len() == 0 { return g.make_sound(44100, 2, []) }
     let rate = g.audio.sounds[from].rate
     let hz = rate.to_f32()
     let old = g.audio.sounds[from].data.len()

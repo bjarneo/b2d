@@ -1050,14 +1050,7 @@ fn Game.draw_beside(mut g: Game, n: u64) needs { Host } {
 fn Game.own_canvas(mut g: Game, w: u32, h: u32) -> Canvas needs { Host } {
     if g.stage.own is .Some(c) {
         if c.image.w == w.to_f32() && c.image.h == h.to_f32() { return c }
-        for i in 0..g.stage.depths.len() { if g.stage.depths[i].fbo == c.fbo {
-            Gl.delete_depths(1, [g.stage.depths[i].id])
-            let _ = try g.stage.depths.swap_remove(i)
-            break
-        } }
-        Gl.delete_fbos(1, [c.fbo])
-        Gl.delete_textures(1, [c.image.t.id])
-        g.s.forget()
+        g.free_canvas(c)
     }
     let c = g.make_canvas(w, h)
     g.stage.own = .Some(c)

@@ -138,6 +138,7 @@ pub shareable extern service Shim {
     fn crates_frame() = "b2d_crates_frame"
     fn forget() = "b2d_forget"
     fn light(full: u32, vertex: [u8], pixel: [u8], sharp: i32) = "b2d_light"
+    fn light_done(full: u32) = "b2d_light_done"
     fn light_view(x: f32, y: f32, z: f32, w: f32) = "b2d_light_view"
     fn light_value(full: u32, i: i32, x: f32, y: f32, z: f32, w: f32) = "b2d_light_value"
     fn mesh_put(buffer: u32, points: [Vertex], pulls: [Pull], usage: u32) = "b2d_mesh_put"

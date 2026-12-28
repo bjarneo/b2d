@@ -447,6 +447,11 @@ fn light(move set: b2d.Setup, name: str) needs { b2d.Host, std.sys.Stdio } fails
         let (long, wide) = (s.at(320.0 + 54.0 + 18.0, 180.0), s.at(320.0 + 54.0, 180.0 + 14.0))
         assert long[2] + 10.0 < wide[2]
     }
+    let tr = g.make_trail(0.4, 20.0, b2d.Look { color: b2d.hex(RED) })
+    tr.add(b2d.v3(0.0, 0.0, 0.0), b2d.v3(0.0, 1.0, 0.0), 1.0)
+    tr.add(b2d.v3(1.0, 0.0, 0.0), b2d.v3(0.0, 1.0, 0.0), 1.0)
+    g.free_trail(move tr)
+    g.free_shader_3d(own)
     say("light ${name}: ok")
 }
 

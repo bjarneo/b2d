@@ -127,6 +127,24 @@ pub fn Game.shader_value_3d(mut g: Game, s: Shader3, i: u32, x: f32, y: f32, z: 
     for n in 0..4u64 { g.stage.shaders[k].values[at + n] = v[n] }
     g.stage.shaders[k].version += 1
 }
+/// Give the memory of a 3D shader and its compiled programs back. Do not draw meshes that use it after that.
+pub fn Game.free_shader_3d(mut g: Game, s: Shader3) needs { Host } {
+    let k = s.at.to_u64()
+    if k >= g.stage.shaders.len() { return }
+    let tag = k + 1
+    let i = g.stage.programs.len()
+    while i > 0 {
+        i -= 1
+        if (g.stage.programs[i].state >> OWN_AT) == tag {
+            let id = g.stage.programs[i].id
+            if id != 0 { Gl.delete_program(id) }
+            let _ = try g.stage.programs.swap_remove(i)
+        }
+    }
+    g.stage.shaders[k].bend = ""
+    g.stage.shaders[k].pixel = ""
+    g.stage.shaders[k].version += 1
+}
 
 /// Grains of snow: each pixel of this texture is a direction that throws the light back.
 fn Game.make_grain(mut g: Game) needs { Host } {

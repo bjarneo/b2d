@@ -78,6 +78,10 @@ pub fn Trail.clear(mut t: Trail) {
         t.parts[i].changed = true
     }
 }
+/// Give the graphics memory of a trail back.
+pub fn Game.free_trail(mut g: Game, move t: Trail) needs { Host } {
+    for p in t.parts { g.free_mesh(p.mesh) }
+}
 /// The part as triangles: two corners for each point.
 fn Trail.shape(t: Trail, i: u64) -> Shape3 {
     let s = Shape3 {}

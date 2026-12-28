@@ -160,7 +160,7 @@ g.font(title.sized(20.0))
 g.text("Press Enter", 20.0, 80.0)
 ```
 
-Each frame starts with the font of b2d, in size 16. `text_width`, `text_height` and `line_height` measure text in the current font.
+Each frame starts with the font of b2d, in size 16. `text_width`, `text_height` and `line_height` measure text in the current font. Call `g.free_font(title)` when a loaded font is no longer needed.
 
 Text stays sharp when you zoom. Repeated text keeps its quads from frame to frame — even when it moves or scrolls across the screen, b2d shifts the cached quads instead of shaping the text again.
 
@@ -236,7 +236,7 @@ g.end_canvas()
 g.image(map.image, 20.0, 20.0)
 ```
 
-A canvas keeps its picture until you draw on it again.
+A canvas keeps its picture until you draw on it again. Call `g.free_canvas(map)` when you no longer need it.
 
 ## Layers
 
@@ -290,7 +290,7 @@ g.no_shader()
 - `brush()` is the colour from your game at this pixel, without the image.
 - `value(0)` to `value(31)` are numbers from your game. `shader_value` sets four numbers at a time.
 
-If the shader has a mistake, `make_shader` fails with the message and the line.
+If the shader has a mistake, `make_shader` fails with the message and the line. Call `g.free_shader(gray)` to release it.
 
 ### A shader for a small graphics chip
 

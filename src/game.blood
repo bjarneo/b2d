@@ -317,7 +317,7 @@ pub fn Game.close(move g: Game) needs { Host } {
     g.audio.close()
     let Game { context, window, type, .. } = move g
     Shim.film_end()
-    for f in type.faces { Shim.face_done(f.at) }
+    for f in type.faces { if f.at != 0 { Shim.face_done(f.at) } }
     Shim.forget()
     let _ = Sdl.destroy_context(context)
     Sdl.destroy_window(window)

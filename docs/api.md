@@ -297,6 +297,48 @@ fn Game.triangle(mut g: Game, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f
 fn Game.polygon(mut g: Game, points: [f32])
 ```
 
+## Drawing: many things and layers
+
+```text
+/// One copy of a picture, for `many`. Leave out what is fine as it is.
+struct Spot {
+    /// Where its middle is.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// Clockwise, in radians.
+    angle: f32 = 0.0
+    /// Its size against the file's. A negative number mirrors it from left to right.
+    size: f32 = 1.0
+    /// Which picture of the sheet it shows.
+    cell: u32 = 0
+    /// Its colour, from `Color.bits`. White leaves the picture as it is.
+    tint: u32 = 0xFFFFFFFF
+}
+
+/// The colour in one number, for `Spot.tint`.
+fn Color.bits(c: Color) -> u32
+
+/// Draw many copies of the pictures of a sheet, where each picture is `w` by `h`. This is the quickest way for a crowd:
+/// the graphics card turns and places them. The colour in use tints them all.
+fn Game.many(mut g: Game, sheet: Image, w: f32, h: f32, spots: [Spot])
+
+/// Drawing that b2d keeps on the graphics card. It is small, so copy it freely.
+struct Layer { .. }
+
+/// Keep what is drawn from now on, until `end_layer`, instead of showing it. Use it for what does not change, such as
+/// the ground of a level. A layer has its own transform, which starts plain.
+fn Game.begin_layer(mut g: Game)
+
+/// The layer is complete. Draw it with `layer`, as often as you want.
+fn Game.end_layer(mut g: Game) -> Layer
+
+/// Give the memory of a layer back. Do not draw it after that.
+fn Game.free_layer(mut g: Game, l: Layer)
+
+/// Draw a layer. The transform moves it, and the colour in use tints it. What is not on the screen costs almost nothing.
+fn Game.layer(mut g: Game, l: Layer)
+```
+
 ## Text
 
 ```text
@@ -313,6 +355,9 @@ enum Align { Left, Center, Right }
 
 /// Load a font: TrueType or OpenType.
 fn Game.load_font(mut g: Game, path: str, size: f32) -> Font fails
+
+/// Give the memory of a loaded font back. b2d's built-in font stays. Do not use the font after that.
+fn Game.free_font(mut g: Game, f: Font)
 
 /// Use this font from now on. Every frame starts with b2d's own font.
 fn Game.font(mut g: Game, f: Font)
@@ -348,6 +393,9 @@ struct Canvas {
 /// Make a canvas of this size in pixels. It starts empty.
 fn Game.make_canvas(mut g: Game, w: u32, h: u32) -> Canvas
 
+/// Give the memory of a canvas back, including its image and any depth buffer. Do not draw on it or draw its image after that.
+fn Game.free_canvas(mut g: Game, c: Canvas)
+
 /// Draw on a canvas from now on, until `end_canvas`. The canvas has its own transform, which starts plain.
 fn Game.begin_canvas(mut g: Game, c: Canvas)
 
@@ -374,6 +422,9 @@ struct Shader { .. }
 /// It gets the pixel of the image and the colour of `Game.color` before they are mixed. In these colours and in its result, red, green
 /// and blue are multiplied by alpha already. `raw_look(uv)` reads the image in the same form.
 fn Game.make_shader(mut g: Game, code: str) -> Shader fails
+
+/// Give the memory of a shader back. Do not use it after that.
+fn Game.free_shader(mut g: Game, s: Shader)
 
 /// Give a shader four numbers, which it reads as `value(i)`.
 fn Game.shader_value(mut g: Game, s: Shader, i: u32, x: f32, y: f32, z: f32, w: f32)
@@ -1484,6 +1535,9 @@ fn Game.load_sound(mut g: Game, path: str) -> Sound fails
 
 /// A sound from its numbers: `rate` a second for each channel, left and right in turn if there are two.
 fn Game.make_sound(mut g: Game, rate: i32, channels: u32, move data: Vec<i16>) -> Sound
+
+/// Give the memory of a sound back. Any loop that plays it stops first. Do not play it after that.
+fn Game.free_sound(mut g: Game, s: Sound)
 
 /// Play a sound now.
 fn Game.play(mut g: Game, s: Sound)
@@ -2681,6 +2735,9 @@ fn Game.make_shader_3d(mut g: Game, bend: str, pixel: str) -> Shader3 fails
 
 /// Give a shader for meshes four numbers, which it reads as `value(i)`. All meshes of a scene see the last numbers before `end_3d`.
 fn Game.shader_value_3d(mut g: Game, s: Shader3, i: u32, x: f32, y: f32, z: f32, w: f32)
+
+/// Give the memory of a 3D shader and its compiled programs back. Do not draw meshes that use it after that.
+fn Game.free_shader_3d(mut g: Game, s: Shader3)
 ```
 
 ## 3D: trails
@@ -2701,6 +2758,9 @@ fn Trail.lift(mut t: Trail)
 
 /// Remove the whole track.
 fn Trail.clear(mut t: Trail)
+
+/// Give the graphics memory of a trail back.
+fn Game.free_trail(mut g: Game, move t: Trail)
 
 /// Draw a trail.
 fn Game.trail(mut g: Game, mut t: Trail)

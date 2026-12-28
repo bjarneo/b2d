@@ -44,6 +44,8 @@ fn all_kinds(filter: b2d.Filter, name: str) needs { b2d.Host, std.sys.Stdio } fa
     g.no_shader()
     g.blend(.Alpha)
     g.no_clip()
+    g.free_shader(own)
+    g.free_shader(raw)
     g.screenshot("${name}.png")?
     let p = b2d.read_pixels("${name}.png")?
     let wrong: u32 = 0
@@ -101,6 +103,8 @@ fn inside() needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
     g.color(rgb(255, 255, 255))
     g.image(canvas.image, 0.0, 0.0)
     g.screenshot("shaders-inside.png")?
+    g.free_canvas(canvas)
+    g.free_shader(own)
     let p = b2d.read_pixels("shaders-inside.png")?
     let scale = std.f32.min(p.w.to_f32() / 320.0, p.h.to_f32() / 180.0)
     let wants = [wall, wall.mix(mark, 0.5), ground, ground]

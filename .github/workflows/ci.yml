@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.22"
+  SDL_VERSION: "3.4.22"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld cmake ninja-build pkg-config ffmpeg \
+            libfreetype-dev libvorbis-dev libmpg123-dev \
+            libgl-dev libegl-dev libgles2-mesa-dev libgl1-mesa-dri \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxfixes-dev libxss-dev libwayland-dev \
+            libxkbcommon-dev libdrm-dev libgbm-dev libasound2-dev
+
+      - name: Cache SDL3
+        id: cache-sdl
+        uses: actions/cache@v4
+        with:
+          path: /usr/local
+          key: sdl3-${{ runner.os }}-${{ env.SDL_VERSION }}
+
+      - name: Build and install SDL3
+        if: steps.cache-sdl.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}.tar.gz" -o /tmp/sdl3.tar.gz
+          tar -xzf /tmp/sdl3.tar.gz -C /tmp
+          cmake -S "/tmp/SDL3-${SDL_VERSION}" -B /tmp/sdl3-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr/local \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build /tmp/sdl3-build -j"$(nproc)"
+          sudo cmake --install /tmp/sdl3-build
+          sudo ldconfig
+
+      - name: Refresh linker cache
+        run: sudo ldconfig
+
+      - name: Cache Blood toolchain
+        id: cache-blood
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}
+
+      - name: Install Blood
+        if: steps.cache-blood.outputs.cache-hit != 'true'
+        run: |
+          dir="$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+          mkdir -p "$dir" "$HOME/.blood/bin"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
+          tar -xzf /tmp/blood.tar.gz -C "$dir" --strip-components=1
+          ln -sfn "toolchains/v${BLOOD_VERSION}" "$HOME/.blood/default"
+          ln -sfn "../default/blood" "$HOME/.blood/bin/blood"
+          ln -sfn "../default/blood-dev" "$HOME/.blood/bin/blood-dev"
+          chmod +x "$dir/blood" "$dir/blood-dev"
+
+      - name: Add Blood to PATH
+        run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch Blood packages
+        run: |
+          blood --version
+          blood pkg fetch
+
+      - name: Verify API reference is up to date
+        run: |
+          python3 tools/api.py
+          git diff --exit-code docs/api.md
+
+      - name: Run unit tests
+        run: blood test b2d
+
+      - name: Run integration tests
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: sh tests/run.sh
+
+      - name: Check documentation links and code snippets
+        run: python3 tools/check_docs.py

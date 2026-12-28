@@ -23,7 +23,7 @@ let pitch = g.random(0.9, 1.1)
 g.play_with(jump, b2d.Play { pitch })
 ```
 
-64 sounds can play at the same time. After that, the oldest one stops.
+64 sounds can play at the same time. After that, the oldest one stops. Call `g.free_sound(hit)` when a level ends to release its memory.
 
 ## Loops
 
