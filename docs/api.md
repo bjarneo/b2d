@@ -405,6 +405,16 @@ fn Game.text_height(mut g: Game, s: str, width: f32) -> f32
 ## Canvases, clipping and shaders
 
 ```text
+/// Options for `make_canvas_with`: depth/stencil buffer, MSAA edge smoothing, and 16-bit floating-point HDR colour.
+struct CanvasSetup {
+    /// Attach a 24-bit depth and 8-bit stencil buffer for 3D scenes and stencil masks.
+    depth: bool = false
+    /// Multisample anti-aliasing sample count (e.g. `4`). Automatically resolved on `end_canvas`.
+    samples: i32 = 0
+    /// Use 16-bit floating-point (`RGBA16F`) colour so values above 1.0 are preserved for custom HDR post-processing.
+    hdr: bool = false
+}
+
 /// A picture that you can draw on, and then draw as an image. It is small, so copy it freely.
 struct Canvas {
     /// What was drawn on it.
@@ -414,13 +424,16 @@ struct Canvas {
 /// Make a canvas of this size in pixels. It starts empty.
 fn Game.make_canvas(mut g: Game, w: u32, h: u32) -> Canvas
 
-/// Give the memory of a canvas back, including its image and any depth buffer. Do not draw on it or draw its image after that.
+/// Make a canvas with optional depth/stencil buffer, MSAA samples, and HDR (`RGBA16F`) colour.
+fn Game.make_canvas_with(mut g: Game, w: u32, h: u32, set: CanvasSetup) -> Canvas
+
+/// Give the memory of a canvas back, including its image and any depth/MSAA buffers. Do not draw on it or draw its image after that.
 fn Game.free_canvas(mut g: Game, c: Canvas)
 
 /// Draw on a canvas from now on, until `end_canvas`. The canvas has its own transform, which starts plain.
 fn Game.begin_canvas(mut g: Game, c: Canvas)
 
-/// Draw on the window again.
+/// Draw on the window again. Resolves multisampling automatically for MSAA canvases.
 fn Game.end_canvas(mut g: Game)
 
 /// Fill everything with one colour.
@@ -2142,8 +2155,10 @@ struct Camera3 {
     target: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
     /// The way to the top of the picture. Lean it to roll the camera.
     up: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }
-    /// The angle that it sees from the bottom to the top of the picture, in radians.
+    /// The angle that it sees from the bottom to the top of the picture, in radians (used when `ortho == 0.0`).
     fov: f32 = 1.0
+    /// Orthographic view height in world units. Leave at `0.0` for a perspective camera.
+    ortho: f32 = 0.0
     /// It sees nothing that is nearer than this. Do not make it smaller than you need: far things then get wrong edges.
     near: f32 = 0.25
     /// It sees nothing that is farther than this.
@@ -2864,6 +2879,24 @@ fn Game.soft_dot(mut g: Game) -> Image
 ## 3D: sky, snow and shaders
 
 ```text
+/// A 6-face cubemap texture for a 3D skybox and PBR environment reflections. It is small, so copy it freely.
+struct Skybox { .. }
+
+/// Make a cubemap skybox from 6 square RGBA images in order: +X (right), -X (left), +Y (top), -Y (bottom), +Z (front), -Z (back).
+fn Game.make_skybox(mut g: Game, faces: [Pixels; 6]) -> Skybox
+
+/// Load a cubemap skybox from 6 image files (+X, -X, +Y, -Y, +Z, -Z).
+fn Game.load_skybox(mut g: Game, paths: [str; 6]) -> Skybox fails
+
+/// Convert a 360-degree equirectangular panorama image into a cubemap skybox of face resolution `size`.
+fn Game.make_equirect_skybox(mut g: Game, p: Pixels, size: u32) -> Skybox
+
+/// Load a 360-degree equirectangular panorama image file into a cubemap skybox of face resolution `size`.
+fn Game.load_equirect_skybox(mut g: Game, path: str, size: u32) -> Skybox fails
+
+/// Give the graphics memory of a skybox back.
+fn Game.free_skybox(mut g: Game, box: Skybox)
+
 /// A sky behind a scene. Leave out what is fine as it is.
 struct Sky {
     /// The colour above you.
@@ -2874,10 +2907,33 @@ struct Sky {
     high: f32 = 0.6
     /// How bright the sun and the light around it are. 0 is no sun.
     sun: f32 = 1.0
+    /// Optional cubemap skybox for the sky background and PBR environment reflections.
+    box: Option<Skybox> = .None
+    /// Brightness multiplier for `box` (sky background and IBL reflections).
+    strength: f32 = 1.0
 }
 
 /// Draw a sky. It is behind everything in the scene, and it costs only the pixels that nothing else covers.
 fn Game.sky(mut g: Game, s: Sky)
+
+/// A 3D projected decal (bullet hole, scorch mark, puddle, road paint) projected along its local Y axis onto any geometry inside its oriented box.
+struct Decal3 {
+    /// Center of the decal projection box in world space.
+    at: V3
+    /// Orientation of the decal box. The decal projects along local Y (`turn.apply(UP)`).
+    turn: Turn = Turn {}
+    /// Full width (X), projection depth (Y), and length (Z) of the decal box in world units.
+    size: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }
+    /// The image to project onto surfaces inside the box.
+    image: Image
+    /// Tint colour and alpha of the decal.
+    color: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// Soft fade fraction near the top and bottom of the projection box (0.01 to 0.5).
+    fade: f32 = 0.2
+}
+
+/// Draw a 3D projected box decal over scene geometry. Uses the scene depth buffer automatically.
+fn Game.decal(mut g: Game, d: Decal3)
 
 /// Snow or rain that falls everywhere around the camera. Leave out what is fine as it is.
 struct Snow {

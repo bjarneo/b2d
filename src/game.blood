@@ -106,6 +106,7 @@ pub linear struct Game {
     /// Room for pixels on their way to an image.
     priv mixed: Vec<u8>
     priv target: Target
+    priv resolve_fbo: u32
     priv clipped: bool
     priv masking: u32
     priv focused: bool
@@ -192,7 +193,7 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let seed = if even { 1 } else { Sdl.ticks() ^ context }
     let g = Game {
         s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], clouds: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), glass: Glass.new(), set: move set
-        window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, clipped: false, masking: 0, focused: true, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
+        window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, resolve_fbo: 0, clipped: false, masking: 0, focused: true, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
         work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), frames: 0, shot: move shot, shot_frame, film, film_w, film_h, tells, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
     g.glass.phone = Shim.phone()

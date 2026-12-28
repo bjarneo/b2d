@@ -455,6 +455,91 @@ fn light(move set: b2d.Setup, name: str) needs { b2d.Host, std.sys.Stdio } fails
     say("light ${name}: ok")
 }
 
+fn solid_face(c: u32) -> b2d.Pixels {
+    let col = b2d.hex(c)
+    let bytes = Vec.with_capacity(16 * 16 * 4)
+    for _ in 0..256u32 { bytes.push((col.r * 255.0 + 0.5).to_u8()); bytes.push((col.g * 255.0 + 0.5).to_u8()); bytes.push((col.b * 255.0 + 0.5).to_u8()); bytes.push(255) }
+    b2d.Pixels { w: 16, h: 16, bytes: move bytes }
+}
+
+/// Orthographic 3D camera, cubemap/equirect skybox + IBL reflections, 3D projected decals, and MSAA/HDR 3D canvases.
+fn extras() needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let g = b2d.open(b2d.Setup { title: "SpaceExtras", width: 640, height: 360, background: b2d.hex(BACK), depth: true })?
+    defer g.close()
+    while g.next() && g.time() < 0.2 {}
+
+    // 1. Orthographic camera: two boxes of size 2 at z = 0 and z = -10 have the exact same screen size.
+    let cube = g.make_mesh(b2d.Shape3.box(2.0, 2.0, 2.0), plain(RED))
+    let oc = b2d.Camera3 { eye: b2d.v3(0.0, 0.0, 20.0), target: b2d.v3(0.0, 0.0, 0.0), ortho: 10.0 }
+    let _ = g.next()
+    g.begin_3d(oc)
+    g.mesh(cube, b2d.Place3 { at: b2d.v3(-3.0, 0.0, 0.0) })
+    g.mesh(cube, b2d.Place3 { at: b2d.v3(3.0, 0.0, -10.0) })
+    g.end_3d()
+    let so = look(mut g, "ortho")?
+    // 10 units high over 360px -> 36px/unit. Each box is 72px wide around x = 320 +- 108.
+    so.check(320.0 - 108.0 + 30.0, 180.0, b2d.hex(RED), "ortho: near box edge")
+    so.check(320.0 + 108.0 + 30.0, 180.0, b2d.hex(RED), "ortho: far box same screen size")
+    let r = g.ray(oc, 320.0 + 108.0, 180.0)
+    assert std.f32.abs(r.from.x - 3.0) < 0.1 && std.f32.abs(r.way.z + 1.0) < 0.01
+    if g.to_screen(oc, b2d.v3(3.0, 0.0, -10.0)) is .Some((sx, sy, far)) {
+        assert std.f32.abs(sx - 428.0) < 2.0 && std.f32.abs(sy - 180.0) < 2.0 && std.f32.abs(far - 30.0) < 0.5
+    } else { assert false }
+
+    // 2. Cubemap skybox (red on +Z/-Z, green on +X/-X, blue on +Y/-Y) + IBL reflection on mirror metal ball.
+    let sb = g.make_skybox([solid_face(GREEN), solid_face(GREEN), solid_face(BLUE), solid_face(BLUE), solid_face(RED), solid_face(RED)])
+    let eq = g.make_equirect_skybox(solid_face(BLUE), 16)
+    let mirror = g.make_mesh(b2d.Shape3.ball(2.0, 24), b2d.Look { color: b2d.hex(0xFFFFFF), rough: 0.05, metal: 1.0 })
+    let _ = g.next()
+    g.begin_3d(b2d.Camera3 { eye: b2d.v3(0.0, 0.0, 8.0), target: b2d.v3(0.0, 0.0, 0.0) })
+    g.sun(b2d.Sun { color: b2d.hex(0x000000), sky: b2d.hex(0x000000), ground: b2d.hex(0x000000) })
+    g.sky(b2d.Sky { box: .Some(sb), sun: 0.0 })
+    g.mesh(mirror, b2d.Place3 {})
+    g.end_3d()
+    let ss = look(mut g, "skybox")?
+    // Looking toward -Z shows red skybox face; mirror ball center reflects +Z red face!
+    ss.check(40.0, 40.0, b2d.hex(RED), "skybox: background cubemap")
+    let ball_c = ss.at(320.0, 180.0)
+    assert ball_c[0] > 170.0 && ball_c[1] < 60.0
+    g.free_skybox(sb)
+    g.free_skybox(eq)
+
+    // 3. 3D projected decal on a flat floor.
+    let floor = g.make_mesh(b2d.Shape3.plane(30.0, 30.0, 2), plain(0x404040))
+    let mark_px = Vec.with_capacity(8 * 8 * 4)
+    for _ in 0..64u32 { mark_px.push(255); mark_px.push(220); mark_px.push(40); mark_px.push(255) }
+    let mark = g.make_image(8, 8, move mark_px)
+    let above = b2d.Camera3 { eye: b2d.v3(0.0, 12.0, 0.0), target: b2d.v3(0.0, 0.0, 0.0), up: b2d.v3(0.0, 0.0, -1.0), fov: 2.0 * std.f32.atan(0.5) }
+    let _ = g.next()
+    g.begin_3d(above)
+    g.mesh(floor, b2d.Place3 {})
+    g.decal(b2d.Decal3 { at: b2d.v3(0.0, 0.0, 0.0), size: b2d.v3(4.0, 2.0, 4.0), image: mark })
+    g.end_3d()
+    let sd = look(mut g, "decal")?
+    // Center of floor has yellow decal; away from decal stays grey floor.
+    let dc = sd.at(320.0, 180.0)
+    let fc = sd.at(120.0, 180.0)
+    assert dc[0] > 230.0 && dc[1] > 190.0 && dc[2] < 80.0
+    assert std.f32.abs(fc[0] - 64.0) < 10.0 && std.f32.abs(fc[1] - 64.0) < 10.0
+
+    // 4. MSAA + Depth + HDR 3D canvas.
+    let hc = g.make_canvas_with(320, 180, b2d.CanvasSetup { depth: true, samples: 4, hdr: true })
+    let _ = g.next()
+    g.begin_canvas(hc)
+    g.clear(b2d.hex(BLUE))
+    g.begin_3d(straight())
+    g.mesh(cube, b2d.Place3 {})
+    g.end_3d()
+    g.end_canvas()
+    g.color(b2d.hex(0xFFFFFF))
+    g.place(hc.image, b2d.Place { sx: 2.0, sy: 2.0 })
+    let sh = look(mut g, "msaa-hdr")?
+    sh.check(320.0, 180.0, b2d.hex(RED), "msaa-hdr canvas: center cube")
+    sh.check(20.0, 20.0, b2d.hex(BLUE), "msaa-hdr canvas: background")
+    g.free_canvas(hc)
+    say("extras: ok")
+}
+
 pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
     provide { b2d.Host } {
         window("deep", b2d.Setup { width: 640, height: 360, depth: true })?
@@ -472,6 +557,7 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
         figure()?
         light(b2d.Setup { depth: true, samples: 4 }, "deep")?
         light(b2d.Setup {}, "plain")?
+        extras()?
     }
     say("space ok")
 }

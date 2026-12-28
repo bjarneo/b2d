@@ -8,6 +8,7 @@ const HEAD3_ES: str = "#version 310 es
 precision highp float;
 precision highp int;
 precision mediump sampler2D;
+precision mediump samplerCube;
 precision mediump sampler2DShadow;
 precision highp sampler2DArrayShadow;
 precision highp usampler3D;
@@ -48,14 +49,19 @@ const WITH_WATER: u64 = 16777216
 /// The lamps come from cells, and the sun has more than one map.
 const WITH_CELLS: u64 = 33554432
 const WITH_MORE_MAPS: u64 = 67108864
+/// A cubemap skybox for the sky and PBR environment reflections.
+const WITH_SKYBOX: u64 = 134217728
+/// A screen-space projected 3D box decal.
+const WITH_DECAL: u64 = 268435456
 /// The shader of the game is in the bits from here on.
 const OWN_AT: u64 = 32
 
 /// The names of these bits in the text of the shaders.
-const NAMES3: [(u64, str); 25] = [
+const NAMES3: [(u64, str); 27] = [
     (1, "BONES"), (2, "IMAGE"), (4, "HOLES"), (8, "ADD"), (16, "CLEAR"), (32, "FINE"), (64, "GLITTER"), (128, "BACK"), (512, "FLAKES"), (65536, "SKY")
     (1024, "FOG"), (2048, "MIST"), (4096, "LAMPS"), (8192, "MAP"), (16384, "SOFT_MAP"), (32768, "ONLY_DEPTH"), (262144, "SPOTS")
     (524288, "REAL"), (1048576, "BUMPS"), (2097152, "SURFACE"), (4194304, "SHINE"), (8388608, "SOFT"), (16777216, "WATER"), (33554432, "CELLS"), (67108864, "MORE_MAPS")
+    (134217728, "SKYBOX"), (268435456, "DECAL")
 ]
 
 /// The numbers of a scene. They are the same for everything in it, so nothing has to change between two draws.
@@ -83,6 +89,7 @@ const SCENE3: str = "layout(std140, binding = 2) uniform Scene {
     highp vec4 screen;      // Where the picture starts, and 1 / its size.
     highp vec4 lens;        // From the depth buffer to a distance. Then how far the edges are from the middle, 1 unit away.
     highp vec4 cells;       // Where the cells of the lamps start, and how many of them it takes until the distance is twice as large.
+    highp mat4 from_screen; // Inverse of to_screen, for projected 3D decals.
 };
 "
 
@@ -163,6 +170,13 @@ flat out mediump vec4 look_of;
 #ifdef MIST
 out mediump float in_mist;
 #endif
+#ifdef DECAL
+flat out highp vec4 dec_x;
+flat out highp vec4 dec_y;
+flat out highp vec4 dec_z;
+flat out highp vec4 dec_part;
+flat out mediump float dec_fade;
+#endif
 #elif defined(HOLES)
 out highp vec2 uv;
 #endif
@@ -178,6 +192,24 @@ void main() {
     normal = i_look.rgb;
     look_of = i_look;
     gl_Position = vec4(v_at.x, v_at.y * right.w, 1.0, 1.0);
+}
+#elif defined(DECAL)
+void main() {
+    vec4 p = vec4(v_at, 1.0);
+    vec3 place = vec3(dot(i_x, p), dot(i_y, p), dot(i_z, p));
+    vec3 c0 = vec3(i_x.x, i_y.x, i_z.x), c1 = vec3(i_x.y, i_y.y, i_z.y), c2 = vec3(i_x.z, i_y.z, i_z.z);
+    vec3 t = vec3(i_x.w, i_y.w, i_z.w);
+    vec3 ix = c0 / max(dot(c0, c0), 1e-12);
+    vec3 iy = c1 / max(dot(c1, c1), 1e-12);
+    vec3 iz = c2 / max(dot(c2, c2), 1e-12);
+    dec_x = vec4(ix, -dot(ix, t));
+    dec_y = vec4(iy, -dot(iy, t));
+    dec_z = vec4(iz, -dot(iz, t));
+    dec_part = i_part;
+    dec_fade = i_look.x;
+    tone = i_color;
+    uv = v_uv;
+    gl_Position = to_screen * vec4(place, 1.0);
 }
 #elif defined(FLAKES)
 void main() {
@@ -357,11 +389,18 @@ mediump float b2d_glitter(highp float far, vec3 to_eye) {
 #ifdef OWN_PIXEL
 vec4 b2d_own(vec4 c);
 #endif
+#ifdef SKYBOX
+layout(binding = 28) uniform mediump samplerCube b2d_skybox;
+#endif
 #if defined(REAL) || defined(WATER)
 // The sky as a surface shows it that is so rough.
 vec3 b2d_mirror(vec3 r, float rough) {
+#ifdef SKYBOX
+    return textureLod(b2d_skybox, r, rough * sky_top.a).rgb * sky_side.a;
+#else
     float h = clamp(r.y * 1.5, 0.0, 1.0), wide = 0.08 + rough * 0.7;
     return mix(ground_light.rgb, mix(sky_side.rgb, sky_top.rgb, h * (2.0 - h)), smoothstep(-wide, wide, r.y));
+#endif
 }
 // What a surface throws back of the light from one direction.
 vec3 b2d_shine(vec3 n, vec3 v, vec3 l, float rough, vec3 base) {
@@ -389,9 +428,19 @@ layout(binding = 23) uniform mediump sampler2D b2d_surface;
 #ifdef SHINE
 layout(binding = 24) uniform mediump sampler2D b2d_shining;
 #endif
-#if defined(SOFT) || defined(WATER)
+#if defined(SOFT) || defined(WATER) || defined(DECAL)
 layout(binding = 26) uniform highp sampler2D b2d_behind;
-highp float b2d_far(vec2 on) { return lens.y / (lens.x + 1.0 - 2.0 * textureLod(b2d_behind, on, 0.0).r); }
+highp float b2d_far(vec2 on) {
+    highp float d = textureLod(b2d_behind, on, 0.0).r;
+    return lens.w < 0.0 ? lens.x + d * lens.y : lens.y / (lens.x + 1.0 - 2.0 * d);
+}
+#endif
+#ifdef DECAL
+flat in highp vec4 dec_x;
+flat in highp vec4 dec_y;
+flat in highp vec4 dec_z;
+flat in highp vec4 dec_part;
+flat in mediump float dec_fade;
 #endif
 #ifdef CELLS
 layout(std140, binding = 5) uniform Lamps { highp vec4 l_at[128]; highp vec4 l_light[128]; highp vec4 l_way[128]; highp mat4 l_map[16]; };
@@ -437,14 +486,35 @@ void b2d_near_lamps(highp float far, vec3 n, vec3 v, float rough, vec3 base, ino
 #ifdef SKY
 void main() {
     vec3 way = normalize(at);
+#ifdef SKYBOX
+    vec3 c = textureLod(b2d_skybox, way, 0.0).rgb * sky_side.a;
+#else
     // The colour goes from the horizon to the top, quickly at first.
     float h = clamp(way.y * uv.x, 0.0, 1.0);
     vec3 c = mix(tone.rgb, normal, h * (2.0 - h));
+#endif
     float s = max(dot(way, sun_way.xyz), 0.0), glow = s * s;
     glow *= glow; glow *= glow;
     float wide = glow * glow; wide *= wide;
     c += sun_light.rgb * ((glow * 0.12 + wide * 0.22 + smoothstep(0.99955, 0.9998, s)) * uv.y);
     result = vec4(c, 1.0);
+}
+#elif defined(DECAL)
+void main() {
+    vec2 on = (gl_FragCoord.xy - screen.xy) * screen.zw;
+    highp float d = textureLod(b2d_behind, on, 0.0).r;
+    if (d >= 0.99999) discard;
+    highp vec4 wp = from_screen * vec4(on * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+    highp vec3 w = wp.xyz / wp.w;
+    vec3 local = vec3(dot(dec_x, vec4(w, 1.0)), dot(dec_y, vec4(w, 1.0)), dot(dec_z, vec4(w, 1.0)));
+    if (abs(local.x) > 0.5 || abs(local.y) > 0.5 || abs(local.z) > 0.5) discard;
+    vec2 duv = dec_part.xy + (local.xz + 0.5) * (dec_part.zw - dec_part.xy);
+    mediump vec4 c = texture(b2d_image, duv) * tone;
+    float fade = max(dec_fade, 0.001);
+    float edge = clamp((0.5 - abs(local.y)) / fade, 0.0, 1.0);
+    float a = c.a * edge;
+    if (a <= 0.002) discard;
+    result = vec4(c.rgb * a, a);
 }
 #elif defined(WATER)
 WATER_MAIN

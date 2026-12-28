@@ -10,8 +10,10 @@ pub struct Camera3 {
     target: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
     /// The way to the top of the picture. Lean it to roll the camera.
     up: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }
-    /// The angle that it sees from the bottom to the top of the picture, in radians.
+    /// The angle that it sees from the bottom to the top of the picture, in radians (used when `ortho == 0.0`).
     fov: f32 = 1.0
+    /// Orthographic view height in world units. Leave at `0.0` for a perspective camera.
+    ortho: f32 = 0.0
     /// It sees nothing that is nearer than this. Do not make it smaller than you need: far things then get wrong edges.
     near: f32 = 0.25
     /// It sees nothing that is farther than this.
@@ -262,8 +264,12 @@ struct Stage {
     square: Option<Mesh>
     /// The mesh of `water`.
     flat_square: Option<Mesh>
-    /// The mesh of the sky, and those of falling snow.
+    /// The mesh of the sky, decals, and those of falling snow.
     whole: Option<Mesh>
+    decal_box: Option<Mesh>
+    skybox: u32
+    skybox_mips: f32
+    skybox_power: f32
     snows: Vec<(u32, Mesh)>
     /// How far each snow of this scene has moved, and which one is next.
     drifts: Vec<V3>
@@ -375,7 +381,7 @@ struct Stage {
 
 fn Stage.new() -> Stage {
     Stage {
-        ready: false, open: false, lists: false, stays: false, deep: false, clean: false, window: 0, own: .None, vao: 0, vao_bones: 0, vao_spots: 0, square: .None, flat_square: .None, whole: .None, snows: [], drifts: [], snow_at: 0, pixel: 0.002, dot: .None, grain: 0, grain_bound: false, slant: 1.0
+        ready: false, open: false, lists: false, stays: false, deep: false, clean: false, window: 0, own: .None, vao: 0, vao_bones: 0, vao_spots: 0, square: .None, flat_square: .None, whole: .None, decal_box: .None, skybox: 0, skybox_mips: 0.0, skybox_power: 1.0, snows: [], drifts: [], snow_at: 0, pixel: 0.002, dot: .None, grain: 0, grain_bound: false, slant: 1.0
         meshes: [], looks: [], fars: [], shelves: [], rooms: [], mine: [], want: 0, most: 0, count: 0, turn: 0, address: 0, kinds: [], table: [], programs: [], shaders: [], depths: []
         camera: Camera3 {}, to_screen: Mat4.none(), view: View3 { picture: NO_WALLS, map: [NO_WALLS; 24], eye: V3 {}, maps: 0 }, out: Put3 { r: NO_RECORD, far: 0.0, reach: 0.0 }, sun: Sun {}, fog: .None, lamps: [], beams: [], lamp_maps: [], cells: false, cells_texture: 0, cell_bits: [], casts: [], sunny: 0, sky_top: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, sky_side: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, effects: .None, post: Post3 {}, hides: false, behind: false, shadows: .None, sun_map: Layers3 {}, lamp_map: Layers3 {}, map: Map3 {}, wiped: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, wiped_at: 0xFFFFFFFFFFFFFFFF
         orders: [], records: [], pulls: [], dressed: [], limbs: [], keys: [], ranks: [], picked: [], solid: [], groups: [], plan: [], later: [], solids: 0, seen_by_eye: 0, commands: [], batches: [], numbers: [], scene_size: 0, screen: [0.0; 4], lens: [0.0; 4], list: (0, 0), bones: (0, 0)
@@ -507,9 +513,12 @@ fn Game.view_3d(g: Game) -> (i32, i32, i32, i32, f32) {
 }
 /// The matrix from the world to the picture, where `wide` and `high` are the size of the view in heights of the game's picture.
 fn Camera3.matrix(c: Camera3, wide: f32, high: f32) -> Mat4 {
-    let lens = Mat4.lens(c.fov, 1.0, c.near, c.far)
-    lens.m[0] /= wide
-    lens.m[5] /= high
+    let lens = if c.ortho > 0.0 { Mat4.flat(c.ortho * wide, c.ortho * high, c.near, c.far) } else {
+        let m = Mat4.lens(c.fov, 1.0, c.near, c.far)
+        m.m[0] /= wide
+        m.m[5] /= high
+        m
+    }
     Mat4.look(c.eye, c.target, c.up).then(lens)
 }
 
@@ -537,6 +546,9 @@ pub fn Game.begin_3d(mut g: Game, c: Camera3) needs { Host } {
     g.stage.sun = Sun {}
     g.stage.sky_top = g.stage.sun.sky
     g.stage.sky_side = g.stage.sun.sky
+    g.stage.skybox = 0
+    g.stage.skybox_mips = 0.0
+    g.stage.skybox_power = 1.0
     g.stage.fog = .None
     g.stage.lamps.clear()
     g.stage.orders.clear()
@@ -550,7 +562,11 @@ pub fn Game.begin_3d(mut g: Game, c: Camera3) needs { Host } {
 /// It works at any time, for names over figures and for arrows at the edge.
 pub fn Game.to_screen(g: Game, c: Camera3, at: V3) -> Option<(f32, f32, f32)> {
     let (x, y, w, h, tall) = g.view_3d()
-    let (p, far) = c.matrix(std.f32.max(w.to_f32(), 1.0) / tall, std.f32.max(h.to_f32(), 1.0) / tall).project(at)
+    let (p, w_clip) = c.matrix(std.f32.max(w.to_f32(), 1.0) / tall, std.f32.max(h.to_f32(), 1.0) / tall).project(at)
+    let far = if c.ortho > 0.0 {
+        let forward = c.target.sub(c.eye).unit()
+        at.sub(c.eye).dot(forward)
+    } else { w_clip }
     if far <= 0.0 { return .None }
     let base = if g.target.fbo == 0 { g.base } else { STILL }
     let px = x.to_f32() + (p.x * 0.5 + 0.5) * w.to_f32()
@@ -563,8 +579,14 @@ pub fn Game.ray(g: Game, c: Camera3, x: f32, y: f32) -> Ray {
     let base = if g.target.fbo == 0 { g.base } else { STILL }
     let u = ((x * base.a + base.x - left.to_f32()) / std.f32.max(w.to_f32(), 1.0) * 2.0 - 1.0) * w.to_f32() / tall
     let v = ((g.target.h.to_f32() - y * base.d - base.y - low.to_f32()) / std.f32.max(h.to_f32(), 1.0) * 2.0 - 1.0) * h.to_f32() / tall
+    let q = Turn.facing(c.eye.sub(c.target), c.up)
+    if c.ortho > 0.0 {
+        let half = c.ortho * 0.5
+        let from = c.eye.add(q.apply(v3(u * half, v * half, 0.0)))
+        return Ray { from, way: q.apply(v3(0.0, 0.0, -1.0)).unit() }
+    }
     let k = std.f32.tan(c.fov * 0.5)
-    Ray { from: c.eye, way: Turn.facing(c.eye.sub(c.target), c.up).apply(v3(u * k, v * k, -1.0)).unit() }
+    Ray { from: c.eye, way: q.apply(v3(u * k, v * k, -1.0)).unit() }
 }
 
 /// The sun of this scene, and the light that comes from the sky and from the ground. Set it before the first mesh.
@@ -869,8 +891,12 @@ fn Stage.tell(mut s: Stage, to: Mat4, seconds: f32) {
         for k in v { s.numbers.push(k) }
     }
     for v in s.map.to_map.m { s.numbers.push(v) }
-    let more = [s.map.numbers, s.map.scale[0], s.map.scale[1], s.map.shift[0], s.map.shift[1], colour_of(s.sky_top), colour_of(s.sky_side), s.screen, s.lens, [CELL_FIRST, CELL_STEPS, 0.0, 0.0]]
+    let sky_t = [s.sky_top.r * s.sky_top.a, s.sky_top.g * s.sky_top.a, s.sky_top.b * s.sky_top.a, s.skybox_mips]
+    let sky_s = [s.sky_side.r * s.sky_side.a, s.sky_side.g * s.sky_side.a, s.sky_side.b * s.sky_side.a, s.skybox_power]
+    let more = [s.map.numbers, s.map.scale[0], s.map.scale[1], s.map.shift[0], s.map.shift[1], sky_t, sky_s, s.screen, s.lens, [CELL_FIRST, CELL_STEPS, 0.0, 0.0]]
     for v in more { for k in v { s.numbers.push(k) } }
+    let inv = to.inverse()
+    for v in inv.m { s.numbers.push(v) }
     // The matrix of each shadow map stands on its own, because a program gets only the one that it needs.
     while s.numbers.len() % 64 != 0 { s.numbers.push(0.0) }
     s.scene_size = s.numbers.len() * 4
@@ -977,7 +1003,7 @@ pub fn Game.end_3d(mut g: Game) needs { Host } {
     }
     let (x, y, w, h, tall) = g.view_3d()
     let c = g.stage.camera
-    let k = std.f32.tan(c.fov * 0.5)
+    let k = if c.ortho > 0.0 { c.ortho * 0.5 } else { std.f32.tan(c.fov * 0.5) }
     g.stage.pixel = 2.0 * k / tall
     let with_effects = g.stage.effects.is_some() || g.stage.behind
     let to = g.stage.to_screen
@@ -987,7 +1013,7 @@ pub fn Game.end_3d(mut g: Game) needs { Host } {
     let (wide, high) = (std.f32.max(w.to_f32(), 1.0), std.f32.max(h.to_f32(), 1.0))
     let (left, low) = if with_effects { (0.0f32, 0.0f32) } else { (x.to_f32(), y.to_f32()) }
     g.stage.screen = if turned { [left, low + high, 1.0 / wide, -1.0 / high] } else { [left, low, 1.0 / wide, 1.0 / high] }
-    g.stage.lens = [(c.far + c.near) / (c.far - c.near), 2.0 * c.far * c.near / (c.far - c.near), k * wide / tall, k * high / tall]
+    g.stage.lens = if c.ortho > 0.0 { [c.near, c.far - c.near, k * wide / tall, -1.0] } else { [(c.far + c.near) / (c.far - c.near), 2.0 * c.far * c.near / (c.far - c.near), k * wide / tall, k * high / tall] }
     g.stage.tell(to, g.time.to_f32())
     let (numbers, from) = g.stage.room_for(g.stage.numbers.len() * 4, 256)
     Shim.fill_numbers(g.stage.address, g.stage.numbers, g.stage.numbers.len() * 4)
@@ -1073,6 +1099,10 @@ fn Stage.scene_kinds(s: Stage) -> u64 {
 /// The state that solid things need. After it, each draw changes only what is different.
 fn Game.start_draws(mut g: Game, turned: bool) needs { Host } {
     g.stage.grain_bound = false
+    if g.stage.skybox != 0 {
+        Gl.unit(TEXTURE_0 + 28)
+        Gl.bind_texture(0x8513, g.stage.skybox)
+    }
     Gl.disable(0x0BE2)
     Gl.enable(DEPTH_TEST)
     Gl.depth_func(0x0203)
@@ -1109,8 +1139,9 @@ fn Stage.know_nothing(mut s: Stage) {
 /// Give some orders to the graphics card with one call, if it can do that.
 fn Game.draw_batch(mut g: Game, b: Batch, scene: u64) needs { Host } {
     let kind = g.stage.kinds[b.kind.to_u64()]
-    let scene = if kind.state & (WITH_SKY | ONLY_DEPTH) != 0 { 0 } else if kind.state & WITHOUT_FOG != 0 { scene & ~(WITH_FOG | WITH_MIST) } else { scene }
+    let scene = if kind.state & (WITH_SKY | ONLY_DEPTH | WITH_DECAL) != 0 { 0 } else if kind.state & WITHOUT_FOG != 0 { scene & ~(WITH_FOG | WITH_MIST) } else { scene }
     if kind.state & (WITH_FLAKES | WITH_WATER) != 0 { scene &= ~(WITH_CELLS | WITH_FINE | WITH_LAMPS) }
+    if g.stage.skybox != 0 && kind.state & (WITH_REAL | WITH_WATER) != 0 { scene |= WITH_SKYBOX }
     let state = kind.state | (if kind.state & WITH_MAP == 0 { scene & ~(WITH_SOFT_MAP | WITH_MORE_MAPS) } else { scene })
     // Without a picture of what is behind it, nothing can fade.
     if !g.stage.behind { state &= ~WITH_SOFT }
@@ -1123,6 +1154,7 @@ fn Game.draw_batch(mut g: Game, b: Batch, scene: u64) needs { Host } {
             Gl.use_program(id)
         }
         g.stage.now_state = state
+        if change & WITH_DECAL != 0 { if state & WITH_DECAL != 0 { Gl.disable(DEPTH_TEST) } else { Gl.enable(DEPTH_TEST) } }
         if change & WITH_BACK != 0 { if state & WITH_BACK != 0 { Gl.disable(CULL) } else { Gl.enable(CULL) } }
         if change & ON_GROUND != 0 {
             if state & ON_GROUND != 0 {

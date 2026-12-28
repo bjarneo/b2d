@@ -76,6 +76,7 @@ pub shareable extern service Gl {
     fn delete_depths(n: i32, @ptr id: [u32]) = "glDeleteRenderbuffers"
     fn bind_depth(kind: u32, id: u32) = "glBindRenderbuffer"
     fn depth_size(kind: u32, form: u32, w: i32, h: i32) = "glRenderbufferStorage"
+    fn depth_samples(kind: u32, samples: i32, form: u32, w: i32, h: i32) = "glRenderbufferStorageMultisample"
     fn fbo_depth(t: u32, a: u32, kind: u32, id: u32) = "glFramebufferRenderbuffer"
     fn fbo_info(t: u32, a: u32, what: u32, mut v: i32) = "glGetFramebufferAttachmentParameteriv"
     fn forget(t: u32, n: i32, @ptr what: [u32]) = "glInvalidateFramebuffer"

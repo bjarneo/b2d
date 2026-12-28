@@ -1,6 +1,117 @@
 /// The sky, falling snow, and shaders of the game for meshes.
 namespace b2d
 
+/// A 6-face cubemap texture for a 3D skybox and PBR environment reflections. It is small, so copy it freely.
+@derive(Copy, Eq)
+pub struct Skybox { priv id: u32, priv mips: f32 }
+
+/// Make a cubemap skybox from 6 square RGBA images in order: +X (right), -X (left), +Y (top), -Y (bottom), +Z (front), -Z (back).
+pub fn Game.make_skybox(mut g: Game, faces: [Pixels; 6]) -> Skybox needs { Host } {
+    let size = faces[0].w
+    assert size > 0 && faces[0].h == size
+    for i in 0..6u64 { assert faces[i].w == size && faces[i].h == size && faces[i].bytes.len() >= size.to_u64() * size.to_u64() * 4 }
+    let levels: i32 = 1
+    let s = size
+    while s > 1 { s /= 2; levels += 1 }
+    let id: u32 = 0
+    Gl.new_textures(1, mut id)
+    Gl.unit(TEXTURE_0 + 28)
+    Gl.bind_texture(0x8513, id)
+    Gl.tex_storage(0x8513, levels, 0x8058, size.to_i32(), size.to_i32())
+    for i in 0..6u32 {
+        Gl.tex_sub(0x8515 + i, 0, 0, 0, size.to_i32(), size.to_i32(), 0x1908, 0x1401, faces[i.to_u64()].bytes)
+    }
+    Gl.tex_mips(0x8513)
+    Gl.tex_param(0x8513, 0x2801, 0x2703)
+    Gl.tex_param(0x8513, 0x2800, 0x2601)
+    Gl.tex_param(0x8513, 0x2802, 0x812F)
+    Gl.tex_param(0x8513, 0x2803, 0x812F)
+    Skybox { id, mips: (levels - 1).to_f32() }
+}
+
+/// Load a cubemap skybox from 6 image files (+X, -X, +Y, -Y, +Z, -Z).
+pub fn Game.load_skybox(mut g: Game, paths: [str; 6]) -> Skybox needs { Host } fails { Error } {
+    let f0 = read_pixels(paths[0])?
+    let f1 = read_pixels(paths[1])?
+    let f2 = read_pixels(paths[2])?
+    let f3 = read_pixels(paths[3])?
+    let f4 = read_pixels(paths[4])?
+    let f5 = read_pixels(paths[5])?
+    if f0.w == 0 || f0.w != f0.h || f1.w != f0.w || f1.h != f0.w || f2.w != f0.w || f2.h != f0.w || f3.w != f0.w || f3.h != f0.w || f4.w != f0.w || f4.h != f0.w || f5.w != f0.w || f5.h != f0.w {
+        fail .BadFile { path: paths[0].clone() }
+    }
+    g.make_skybox([move f0, move f1, move f2, move f3, move f4, move f5])
+}
+
+/// Direction vector for cubemap face `face` (0..5) at normalized `(u, v)` in `[-1, 1]`.
+fn cube_dir(face: u32, u: f32, v: f32) -> V3 {
+    match face {
+        0 => v3(1.0, -v, -u)
+        1 => v3(-1.0, -v, u)
+        2 => v3(u, 1.0, v)
+        3 => v3(u, -1.0, -v)
+        4 => v3(u, -v, 1.0)
+        _ => v3(-u, -v, -1.0)
+    }.unit()
+}
+
+/// Convert a 360-degree equirectangular panorama image into a cubemap skybox of face resolution `size`.
+pub fn Game.make_equirect_skybox(mut g: Game, p: Pixels, size: u32) -> Skybox needs { Host } {
+    assert size > 0 && p.w > 0 && p.h > 0
+    let (pw, ph) = (p.w.to_u64(), p.h.to_u64())
+    let inv = 2.0 / size.to_f32()
+    let faces_v: Vec<Pixels> = []
+    for face in 0..6u32 {
+        let out = Vec.filled<u8>(size.to_u64() * size.to_u64() * 4, 255)
+        for y in 0..size {
+            let v = (y.to_f32() + 0.5) * inv - 1.0
+            for x in 0..size {
+                let u = (x.to_f32() + 0.5) * inv - 1.0
+                let d = cube_dir(face, u, v)
+                let eu = (std.f32.atan2(d.z, d.x) / TAU + 0.5) * p.w.to_f32() - 0.5
+                let ev = (std.f32.acos(std.f32.min(std.f32.max(d.y, -1.0), 1.0)) / 3.1415927) * p.h.to_f32() - 0.5
+                let x0 = std.f32.floor(eu).to_i64()
+                let y0 = std.f32.floor(ev).to_i64()
+                let fx = eu - x0.to_f32()
+                let fy = ev - y0.to_f32()
+                let sx0 = ((x0 % pw.to_i64()) + pw.to_i64()).to_u64() % pw
+                let sx1 = (sx0 + 1) % pw
+                let sy0 = if y0 < 0 { 0u64 } else if y0.to_u64() >= ph { ph - 1 } else { y0.to_u64() }
+                let sy1 = if sy0 + 1 < ph { sy0 + 1 } else { ph - 1 }
+                let (i00, i10, i01, i11) = ((sy0 * pw + sx0) * 4, (sy0 * pw + sx1) * 4, (sy1 * pw + sx0) * 4, (sy1 * pw + sx1) * 4)
+                let dst = (y.to_u64() * size.to_u64() + x.to_u64()) * 4
+                for c in 0..4u64 {
+                    let top = p.bytes[i00 + c].to_f32() * (1.0 - fx) + p.bytes[i10 + c].to_f32() * fx
+                    let bot = p.bytes[i01 + c].to_f32() * (1.0 - fx) + p.bytes[i11 + c].to_f32() * fx
+                    out[dst + c] = (top * (1.0 - fy) + bot * fy + 0.5).to_u8()
+                }
+            }
+        }
+        faces_v.push(Pixels { w: size, h: size, bytes: move out })
+    }
+    let f5 = faces_v.pop() ?? Pixels { w: size, h: size, bytes: [] }
+    let f4 = faces_v.pop() ?? Pixels { w: size, h: size, bytes: [] }
+    let f3 = faces_v.pop() ?? Pixels { w: size, h: size, bytes: [] }
+    let f2 = faces_v.pop() ?? Pixels { w: size, h: size, bytes: [] }
+    let f1 = faces_v.pop() ?? Pixels { w: size, h: size, bytes: [] }
+    let f0 = faces_v.pop() ?? Pixels { w: size, h: size, bytes: [] }
+    g.make_skybox([move f0, move f1, move f2, move f3, move f4, move f5])
+}
+
+/// Load a 360-degree equirectangular panorama image file into a cubemap skybox of face resolution `size`.
+pub fn Game.load_equirect_skybox(mut g: Game, path: str, size: u32) -> Skybox needs { Host } fails { Error } {
+    let p = read_pixels(path)?
+    if p.w == 0 || p.h == 0 || size == 0 { fail .BadFile { path: path.clone() } }
+    g.make_equirect_skybox(p, size)
+}
+
+/// Give the graphics memory of a skybox back.
+pub fn Game.free_skybox(mut g: Game, box: Skybox) needs { Host } {
+    if box.id == 0 { return }
+    if g.stage.skybox == box.id { g.stage.skybox = 0 }
+    Gl.delete_textures(1, [box.id])
+}
+
 /// A sky behind a scene. Leave out what is fine as it is.
 @derive(Copy)
 pub struct Sky {
@@ -12,6 +123,10 @@ pub struct Sky {
     high: f32 = 0.6
     /// How bright the sun and the light around it are. 0 is no sun.
     sun: f32 = 1.0
+    /// Optional cubemap skybox for the sky background and PBR environment reflections.
+    box: Option<Skybox> = .None
+    /// Brightness multiplier for `box` (sky background and IBL reflections).
+    strength: f32 = 1.0
 }
 /// Draw a sky. It is behind everything in the scene, and it costs only the pixels that nothing else covers.
 pub fn Game.sky(mut g: Game, s: Sky) needs { Host } {
@@ -30,9 +145,63 @@ pub fn Game.sky(mut g: Game, s: Sky) needs { Host } {
     let (x, y, z) = (q.apply(V3 { x: 1.0 }).mul(k * w.to_f32() / tall), q.apply(UP).mul(k * h.to_f32() / tall), q.apply(V3 { z: -1.0 }))
     let first = g.stage.records.len().to_u32()
     g.stage.records.push(Record { xx: x.x, xy: x.y, xz: x.z, xw: 1.0 / std.f32.max(s.high, 0.01), yx: y.x, yy: y.y, yz: y.z, yw: s.sun, zx: z.x, zy: z.y, zz: z.z, zw: 0.0, skin: Skin { color: pack(s.horizon), look: pack(s.top), part0: 0, part1: 0 } })
-    g.stage.orders.push(Order { kind: g.stage.kind_of(WITH_SKY, 0, NO_MORE), mesh: mesh.at, source: 0, first, n: 1, far: 1.0e30, page: 0, map: 0 })
+    let state = WITH_SKY
+    if s.box is .Some(sb) && sb.id != 0 {
+        g.stage.skybox = sb.id
+        g.stage.skybox_mips = sb.mips
+        g.stage.skybox_power = s.strength
+        state |= WITH_SKYBOX
+    }
+    g.stage.orders.push(Order { kind: g.stage.kind_of(state, 0, NO_MORE), mesh: mesh.at, source: 0, first, n: 1, far: 1.0e30, page: 0, map: 0 })
     g.stage.sky_top = s.top
     g.stage.sky_side = s.horizon
+}
+
+/// A 3D projected decal (bullet hole, scorch mark, puddle, road paint) projected along its local Y axis onto any geometry inside its oriented box.
+@derive(Copy)
+pub struct Decal3 {
+    /// Center of the decal projection box in world space.
+    at: V3
+    /// Orientation of the decal box. The decal projects along local Y (`turn.apply(UP)`).
+    turn: Turn = Turn {}
+    /// Full width (X), projection depth (Y), and length (Z) of the decal box in world units.
+    size: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }
+    /// The image to project onto surfaces inside the box.
+    image: Image
+    /// Tint colour and alpha of the decal.
+    color: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// Soft fade fraction near the top and bottom of the projection box (0.01 to 0.5).
+    fade: f32 = 0.2
+}
+
+/// Draw a 3D projected box decal over scene geometry. Uses the scene depth buffer automatically.
+pub fn Game.decal(mut g: Game, d: Decal3) needs { Host } {
+    assert g.stage.open
+    if d.image.t.id == 0 || d.size.x <= 0.0 || d.size.y <= 0.0 || d.size.z <= 0.0 { return }
+    g.stage.behind = true
+    if g.stage.decal_box is .None {
+        // Unit cube with reversed triangle winding so front-face culling rasterizes only its back faces
+        // (working cleanly even when the camera is inside the decal box, without double-blending).
+        let b = Shape3.box(1.0, 1.0, 1.0)
+        let i: u64 = 0
+        while i + 2 < b.order.len() {
+            let tmp = b.order[i + 1]
+            b.order[i + 1] = b.order[i + 2]
+            b.order[i + 2] = tmp
+            i += 3
+        }
+        g.stage.decal_box = .Some(g.make_mesh(b, Look {}))
+    }
+    let .Some(mesh) = g.stage.decal_box else { return }
+    let p = Place3 { at: d.at, turn: d.turn, stretch: d.size }
+    let (part0, part1) = d.image.part3()
+    let skin = Skin { color: pack(d.color), look: part_of(std.f32.min(std.f32.max(d.fade, 0.01), 0.5)), part0, part1 }
+    let seen = Shim.put3(g.stage.view, p, g.stage.meshes[mesh.at.to_u64()].box, skin, mut g.stage.out)
+    if seen & IN_PICTURE == 0 { return }
+    let first = g.stage.records.len().to_u32()
+    g.stage.records.push(g.stage.out.r)
+    let state = WITH_DECAL | WITH_CLEAR | WITH_IMAGE
+    g.stage.orders.push(Order { kind: g.stage.kind_of(state, d.image.t.id, NO_MORE), mesh: mesh.at, source: 0, first, n: 1, far: g.stage.out.far, page: 0, map: 0 })
 }
 
 /// Snow or rain that falls everywhere around the camera. Leave out what is fine as it is.
