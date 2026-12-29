@@ -8,6 +8,7 @@ make_maps=$PWD/tests/maps/make.py
 rider=$PWD/examples/snow3d/data/rider.glb
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export XDG_DATA_HOME="$out/data"
+python3 tools/check_c.py
 blood test b2d
 for t in pictures crowds shaders space lights sounds world solid3 files things menus maps nights models net; do blood build $t.main --lto thin -o "$out/$t"; done
 games='hello prowl orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d wreck3d floe'

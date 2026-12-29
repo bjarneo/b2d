@@ -57,7 +57,7 @@ sh tests/run.sh
 | `native/physics.c`, `solid3.c`, `grid3.c`, `walker3.c`, `car3.c` | Physics wrappers around Box2D and Box3D: bodies, chunked block worlds, ground, walkers, and cars |
 | `native/night.c`, `net.c` | AVX2 2D shadow raycasting, and dual-stack IPv6/IPv4 batched UDP sockets (`recvmmsg`/`sendmmsg`) with SipHash seals, X25519, and AVX2/SSE2 ChaCha20 + 128-bit Poly1305 AEAD |
 | `bench/src/` | Performance benchmarks for every subsystem (14 binaries) |
-| `tools/` | `api.py`, `check_docs.py`, `speed.py`, `android.py`, `windows.py`, `web.py` + `web/b2d.js`, and `relay.py` |
+| `tools/` | `api.py`, `check_docs.py`, `speed.py`, `android.py`, `windows.py`, `check_c.py`, `web.py` + `web/b2d.js`, and `relay.py` |
 | `vendor/box3d/`, `vendor/box2d/` | Box3D 0.1 and Box2D 3.2, with the small changes listed in `NOTICE` |
 | `site/` | The [web page](https://bjarneo.github.io/b2d/). Its films are in a release, not in Git |
 
@@ -129,6 +129,7 @@ To find wrong calls of OpenGL, start a program with `B2D_CHECK=1`. The driver th
 - A drawing function must not make a new order for each call.
 - Keep pure-Blood modules free of `Host` FFI so public effect signatures stay unchanged.
 - In C, a number that Blood calls `u64` is a `uint64_t`, and a place in memory too. A `long` has only 32 bits on Windows.
+- A `bool` in Blood is a `bool` in C, and never an `int`: the other bytes of an argument can hold anything on Windows. `python3 tools/check_c.py` compares all functions.
 - A function of OpenGL that is newer than version 1.1 needs its name in `native/windows.c` too.
 - New functions start with a comment. `python3 tools/api.py` writes [the reference](api.md) from the comments.
 - `python3 tools/check_docs.py` compiles all code in the documentation and checks all links.

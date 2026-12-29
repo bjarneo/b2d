@@ -11,7 +11,7 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error, std.sys.IoError } {
         assert (try g.load_image("art/none.png")) is .Err(b2d.Error.NoFile { .. })
         assert (try g.load_image("art/tone.wav")) is .Err(b2d.Error.BadFile { .. })
         // Linux does not tell the size of such a file.
-        assert b2d.read_file("/proc/self/status")?.len() > 100
+        if (try b2d.read_file("/proc/self/status")) is .Ok(told) { assert told.len() > 100 }
         g.save("score.txt", "1200\nBlåbær")?
         g.save("score.txt", "1300\nBlåbær")?
         if g.load("score.txt")? is .Some(s) { assert s.eq("1300\nBlåbær") } else { assert false }

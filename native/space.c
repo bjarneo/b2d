@@ -39,14 +39,14 @@ void b2d_mesh_put(unsigned buffer, const Vertex *v, uint64_t n, const Pull *p, u
 	char *own = 0, *to;
 	/* GL_COPY_WRITE_BUFFER: no drawing uses this place. */
 	glBindBuffer(0x8F37, buffer);
-	glBufferData(0x8F37, (long)size, 0, usage);
+	glBufferData(0x8F37, (int64_t)size, 0, usage);
 	if (!n) return;
 	/* WRITE and INVALIDATE_BUFFER. */
-	to = glMapBufferRange(0x8F37, 0, (long)size, 0xA);
+	to = glMapBufferRange(0x8F37, 0, (int64_t)size, 0xA);
 	if (!to) to = own = SDL_malloc(size);
 	if (!to) return;
 	pack_vertices(to, to + n * 12, v, n, p, pulls);
-	if (own) { glBufferData(0x8F37, (long)size, own, usage); SDL_free(own); }
+	if (own) { glBufferData(0x8F37, (int64_t)size, own, usage); SDL_free(own); }
 	else glUnmapBuffer(0x8F37);
 }
 /* The triangles of a mesh, in 16 bits when that is enough. Returns the kind of the numbers for OpenGL.

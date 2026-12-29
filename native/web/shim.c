@@ -366,11 +366,11 @@ void b2d_act_frame(void) {}
 int b2d_act(void *e, int w, int h) { (void)e; (void)w; (void)h; return 0; }
 void b2d_no_screen(uint64_t ctx) { (void)ctx; }
 void b2d_begin(void) {}
-void b2d_turn_with(int wide) { (void)wide; }
+void b2d_turn_with(bool wide) { (void)wide; }
 int b2d_left(void) { return 0; }
 void b2d_type_at(uint64_t w, int x, int y, int ww, int hh) { (void)w; (void)x; (void)y; (void)ww; (void)hh; }
 unsigned b2d_pad_kind(unsigned id) { (void)id; return 0; }
-void b2d_net_awake(int on) { (void)on; }
+void b2d_net_awake(bool on) { (void)on; }
 
 /* --- Network primitives (WebSocket relay transport + full X25519 / ChaCha20-Poly1305 AEAD) --- */
 double b2d_net_now(void) { return js_now_ms() * 1e-3; }
