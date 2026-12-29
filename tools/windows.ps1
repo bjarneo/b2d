@@ -51,11 +51,25 @@ $env:INCLUDE = "$home2\include;$home2\include\freetype2;$($vc.FullName)\include;
 $env:LIB = "$home2\lib;$($vc.FullName)\lib\x64;$($sdk.FullName)\ucrt\x64;$($sdk.FullName)\um\x64"
 $env:Path = "$home2\bin;$env:LOCALAPPDATA\Programs\Blood\bin;$(Get-Content "$home2\ready")\bin;$env:Path"
 if (-not (Get-Command blood -ErrorAction SilentlyContinue)) { throw 'blood is not here. See docs/windows.md.' }
-& blood @args
-$code = $LASTEXITCODE
+# Blood starts its tests in a new folder and with a bare PATH, so the DLL files have to come to them.
+$helper = if ($args[0] -eq 'test') {
+    Start-Job -ArgumentList "$home2\bin" {
+        param($from)
+        while ($true) {
+            Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Force -Filter '.k2-cohort.*' -ErrorAction SilentlyContinue | Where-Object { -not (Test-Path "$($_.FullName)\zlib1.dll") } |
+                ForEach-Object { Copy-Item "$from\*.dll" $_.FullName -ErrorAction SilentlyContinue }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+try { & blood @args; $code = $LASTEXITCODE } finally { if ($helper) { Remove-Job $helper -Force } }
 $at = [array]::IndexOf($args, '-o')
 if ($code -eq 0 -and $args[0] -eq 'build' -and $at -ge 0) {
     $folder = Split-Path -Parent ([IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).Path, $args[$at + 1])))
-    Copy-Item "$home2\bin\*.dll" $folder -Force
+    # A game that runs holds its files, so only new ones are copied.
+    foreach ($f in Get-ChildItem "$home2\bin\*.dll") {
+        $old = Get-Item (Join-Path $folder $f.Name) -ErrorAction SilentlyContinue
+        if (-not $old -or $old.Length -ne $f.Length -or $old.LastWriteTime -ne $f.LastWriteTime) { Copy-Item $f.FullName $folder -Force }
+    }
 }
 exit $code

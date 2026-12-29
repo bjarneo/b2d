@@ -95,4 +95,6 @@ powershell -ExecutionPolicy Bypass -File tools\windows.ps1 run swarm.main --rele
 powershell -ExecutionPolicy Bypass -File tools\windows.ps1 build swarm.main --release -o out\swarm.exe
 ```
 
-After a `build` with `-o`, the DLL files that the program needs are next to it. After an update of MSYS2, `tools\windows.ps1 libraries` takes the new ones. To share a game, use `tools/windows.py` on Linux: its program needs only two DLL files.
+After a `build` with `-o`, the DLL files that the program needs are next to it. After an update of MSYS2, `tools\windows.ps1 libraries` takes the new ones. `tools\windows.ps1 test b2d` runs the tests of b2d. One of them opens the window of Windows to choose a file: close it, or the test fails after 30 seconds.
+
+To share a game, use `tools/windows.py` on Linux: its program needs only two DLL files.

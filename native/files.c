@@ -170,6 +170,10 @@ int b2d_pack(void) {
 		SDL_PathInfo info;
 		Entry e;
 		SDL_snprintf(path, sizeof path, "%s/%s", folder, all[i]);
+#ifdef _WIN32
+		/* A game asks for its files with / on every system. */
+		for (char *c = path; *c; c++) if (*c == '\\') *c = '/';
+#endif
 		if (!SDL_GetPathInfo(path, &info) || info.type != SDL_PATHTYPE_FILE) continue;
 		e.at = at;
 		if (!copy(to, path, &at, ~0ull)) { SDL_Log("b2d: cannot read %s", path); ok = 0; break; }
