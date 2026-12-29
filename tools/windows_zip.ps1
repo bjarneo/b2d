@@ -158,6 +158,8 @@ try {
         Move-Item "$tmp\packed.exe" $exe -Force
     }
     Copy-Item "$home3\licences" $folder -Recurse
+    # The licence of b2d, and those of the parts from other people in it.
+    Copy-Item "$PSScriptRoot\..\LICENSE" "$folder\licences\b2d.txt"; Copy-Item "$PSScriptRoot\..\NOTICE" "$folder\licences\b2d, parts from others.txt"
     foreach ($l in $Licences) { if (Test-Path $l -PathType Container) { Copy-Item "$l\*" "$folder\licences" -Recurse -Force } else { Copy-Item $l "$folder\licences" -Force } }
     New-Item -ItemType Directory -Force (Split-Path -Parent $Out) | Out-Null
     # The archiver of .NET writes the names with \ here, so tar makes it.

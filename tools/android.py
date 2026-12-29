@@ -181,6 +181,17 @@ exec '{tools.bin}/clang' "$@" -shared -Wl,-z,defs '-L{lib}/lib' -Wl,-soname,libm
     return folder / 'bin/clang'
 
 
+def our_licences(to):
+    """The licence of b2d, and those of the parts from other people in it. They are where b2d is: in this folder, above it, or with the packages of the game."""
+    here = Path.cwd()
+    up = [here, *here.parents]
+    places = up + [p.parent for q in up for p in q.glob('.blood/pkgs/*/package.blood')]
+    ours = next((p for p in places if (p / 'native/shim.c').is_file() and (p / 'NOTICE').is_file() and (p / 'LICENSE').is_file()), None)
+    if not ours: return print('the licence of b2d was not found: put the files LICENSE and NOTICE of b2d in the folder `licences` yourself')
+    shutil.copy(ours / 'LICENSE', to / 'b2d.txt')
+    shutil.copy(ours / 'NOTICE', to / 'b2d, parts from others.txt')
+
+
 def plain_icon():
     """A red ball, for a game without an icon."""
     n = 432
@@ -241,6 +252,7 @@ def pack(tools, lib, game, a, tmp):
             shutil.copy(f, files / f)
         else: stop(f'there is no {f}')
     shutil.copytree(lib / 'licences', files / 'licences', dirs_exist_ok=True)
+    our_licences(files / 'licences')
     (tmp / 'AndroidManifest.xml').write_text(manifest(a))
     run(tools.parts / 'aapt2', 'compile', '--dir', res, '-o', tmp / 'res.zip')
     run(tools.parts / 'aapt2', 'link', '-I', tools.jar, '--manifest', tmp / 'AndroidManifest.xml', '--min-sdk-version', MIN, '--target-sdk-version', TARGET, '-A', files, '-o', tmp / 'app.zip', tmp / 'res.zip',

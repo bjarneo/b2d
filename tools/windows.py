@@ -239,6 +239,17 @@ def workspace(a, env, tmp):
     return work
 
 
+def our_licences(to):
+    """The licence of b2d, and those of the parts from other people in it. They are where b2d is: in this folder, above it, or with the packages of the game."""
+    here = Path.cwd()
+    up = [here, *here.parents]
+    places = up + [p.parent for q in up for p in q.glob('.blood/pkgs/*/package.blood')]
+    ours = next((p for p in places if (p / 'native/shim.c').is_file() and (p / 'NOTICE').is_file() and (p / 'LICENSE').is_file()), None)
+    if not ours: return print('the licence of b2d was not found: put the files LICENSE and NOTICE of b2d in the folder `licences` yourself')
+    shutil.copy(ours / 'LICENSE', to / 'b2d.txt')
+    shutil.copy(ours / 'NOTICE', to / 'b2d, parts from others.txt')
+
+
 def icon_of(path):
     """The bytes of an .ico file. A PNG goes into one as it is."""
     data = Path(path).read_bytes()
@@ -316,6 +327,7 @@ def main():
         many = pack(exe, a.files) if a.files else 0
         for f in (lib / 'beside').iterdir(): shutil.copy(f, folder)
         shutil.copytree(lib / 'licences', folder / 'licences')
+        our_licences(folder / 'licences')
         for more in map(Path, a.licences):
             if more.is_dir(): shutil.copytree(more, folder / 'licences', dirs_exist_ok=True)
             else: shutil.copy(more, folder / 'licences')

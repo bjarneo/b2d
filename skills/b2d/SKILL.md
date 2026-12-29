@@ -1,11 +1,11 @@
 ---
 name: b2d
-description: Make, change, test and speed up 2D and 3D games with the b2d engine for Linux, Android and the web (WebAssembly). Use when a project depends on the package "b2d", when code calls b2d.open or b2d.Setup, or when the user asks for a b2d game, a .b2d file, an Android app or a WebAssembly build of one.
+description: Make, change, test and speed up 2D and 3D games with the b2d engine for Linux, Windows, Android and the web (WebAssembly). Use when a project depends on the package "b2d", when code calls b2d.open or b2d.Setup, or when the user asks for a b2d game, a .b2d file, an Android app or a WebAssembly build of one.
 ---
 
 # b2d
 
-b2d is a game engine for 2D and 3D, on Linux, Android and web browsers (WebAssembly + WebGL2). A game is a Blood program with one loop. The language is at https://blood-lang.org. b2d has its own API: do not use names from other engines.
+b2d is a game engine for 2D and 3D, on Linux, Windows, Android and web browsers (WebAssembly + WebGL2). A game is a Blood program with one loop. The language is at https://blood-lang.org. b2d has its own API: do not use names from other engines.
 
 ## Start a game
 
@@ -19,7 +19,7 @@ Package {
     deps: [
         Dep {
             name: "b2d"
-            source: .Git { url: "https://github.com/bjarneo/b2d.git", tag: "v0.15.0" }
+            source: .Git { url: "https://github.com/bjarneo/b2d.git", tag: "v0.16.0" }
             caps: []
             allow_ffi: true
         }

@@ -19,7 +19,7 @@ Package {
     deps: [
         Dep {
             name: "b2d"
-            source: .Git { url: "https://github.com/bjarneo/b2d.git", tag: "v0.15.0" }
+            source: .Git { url: "https://github.com/bjarneo/b2d.git", tag: "v0.16.0" }
             caps: []
             allow_ffi: true
         }

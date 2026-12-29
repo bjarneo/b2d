@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<h3 align="center">A fast game engine for 2D and 3D, on Linux, Android and the web.</h3>
+<h3 align="center">A fast game engine for 2D and 3D, on Linux, Windows, Android and the web.</h3>
 
 <p align="center">
   <a href="https://bjarneo.github.io/b2d/">Web page</a> ·
@@ -102,12 +102,12 @@ New here? Read [hello](examples/hello/src/main.blood) first, then [tumble](examp
 | **[Models](docs/models.md)** | `.glb` and `.gltf` files with bones, clips, 2-bone & look-at IK (`aim_bone`), root motion (`root_delta`), 2D locomotion blend spaces (`blend_2d`), faces, baked AO, embedded lights and cameras, and real surfaces. |
 | **[Physics](docs/physics.md)** | Boxes, circles, capsules, compound parts, motorized joints, `Mover2` platformer controller, sensors, sweeps, rays, blasts, groups, and visual debug draw. Box2D is inside. |
 | **[Physics in 3D](docs/physics-3d.md)** | Bodies, walkers, cars, 3D ragdolls (`Ragdoll`), Verlet ropes & cloth (`Rope`, `Cloth`), joints, block worlds, and visual debug draw. Box3D is inside. |
-| **[Multiplayer](docs/multiplayer.md)** | Up to 64 players over LAN or the internet across Linux, Android, and browsers (dual-stack IPv6 + DNS, X25519 + ChaCha20-Poly1305 AEAD encryption, STUN, room codes, public lobby browser, NAT hole-punching, rate-limited UDP+WebSocket relay, and seamless host handoff). |
+| **[Multiplayer](docs/multiplayer.md)** | Up to 64 players over LAN or the internet across Linux, Windows, Android, and browsers (dual-stack IPv6 + DNS, X25519 + ChaCha20-Poly1305 AEAD encryption, STUN, room codes, public lobby browser, NAT hole-punching, rate-limited UDP+WebSocket relay, and seamless host handoff). |
 | **[Sound](docs/sound.md)** | WAV, Ogg Vorbis, MP3, or numbers from your code. Mixer buses, live low-pass, room reverb, stereo echo/delay and soft limiter DSP, multi-stem adaptive music, loops, 3D Doppler + occlusion, and live `Mic` capture with IMA-ADPCM 4:1 voice compression. |
 | **[Input & OS](docs/input.md)** | Keyboard, mouse, up to four gamepads, touch controls, drag-and-drop files, multi-monitor displays, locale, native file dialogs, and accelerometer/gyroscope sensors. |
 | **[Tools](docs/tools.md)** | Particles, live `Profiler` HUD, deterministic RLE input `Replay`, non-blocking `Http`/`Https` client, hot-reload `file_mtime`, random numbers, noise, saved files, screenshots and films. |
 | **[One file to share](docs/sharing.md)** | `game.b2d` is the program and all its files. |
-| **[Windows programs](docs/windows.md)** | One command on Linux makes a program for Windows 10 and 11. This part is new. |
+| **[Windows programs](docs/windows.md)** | One command on Linux makes a program for Windows 10 and 11. This part is new: tell us what does not work. |
 | **[Android apps](docs/android.md)** | One command makes an app of your game, without a change to its code. |
 | **[WebAssembly](docs/web.md)** | One command compiles your game to WebAssembly, WebGL2, WebAudio, and encrypted WebSocket multiplayer for the browser. |
 
@@ -178,7 +178,7 @@ Now [make your own game](docs/getting-started.md). It takes one page.
 
 ## Status
 
-b2d is young, and names can still change. You make games on Linux. They run on Linux, and on Android 9 or later.
+b2d is young, and names can still change. You make games on Linux, or on [Windows](docs/windows.md). They run on Linux, on 64-bit Windows 10 and 11, in browsers, and on Android 9 or later.
 
 Found a problem, or made a game? [Open an issue](https://github.com/bjarneo/b2d/issues). To change the engine, read [Work on b2d](docs/contributing.md).
 
