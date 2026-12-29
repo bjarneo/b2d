@@ -51,6 +51,8 @@ $env:INCLUDE = "$home2\include;$home2\include\freetype2;$($vc.FullName)\include;
 $env:LIB = "$home2\lib;$($vc.FullName)\lib\x64;$($sdk.FullName)\ucrt\x64;$($sdk.FullName)\um\x64"
 $env:Path = "$home2\bin;$env:LOCALAPPDATA\Programs\Blood\bin;$(Get-Content "$home2\ready")\bin;$env:Path"
 if (-not (Get-Command blood -ErrorAction SilentlyContinue)) { throw 'blood is not here. See docs/windows.md.' }
+# For windows_zip.ps1: only tell where the things are.
+if ($args[0] -eq 'places') { $env:INCLUDE; $env:LIB; $vc.FullName; "$kit\bin\$($sdk.Name)\x64"; Get-Content "$home2\ready"; exit 0 }
 # Blood starts its tests in a new folder and with a bare PATH, so the DLL files have to come to them.
 $helper = if ($args[0] -eq 'test') {
     Start-Job -ArgumentList "$home2\bin" {
