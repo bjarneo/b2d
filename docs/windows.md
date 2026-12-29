@@ -67,3 +67,32 @@ Windows does not know who made your program. So it can show "Windows protected y
 | A laptop with two graphics chips | The game asks for the fast one |
 | `Http` with `https://` | There is no OpenSSL in Windows, so only `http://` works |
 | `g.touchpad_always` | It does nothing: Windows has its own setting for the touchpad |
+
+## Work on a Windows computer
+
+You can also build and play on Windows itself, without Linux. `tools\windows.ps1` runs `blood` with the libraries of b2d. Install these one time:
+
+1. **[Blood](https://blood-lang.org) 0.0.22.** Download its [`install.ps1`](https://blood-lang.org/install.ps1), read it, and run it with `-Version 0.0.22`.
+2. **The headers and libraries of Windows**, from the Visual Studio Build Tools:
+
+   ```powershell
+   winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.22621"
+   ```
+
+3. **[MSYS2](https://www.msys2.org)**, and in its window:
+
+   ```sh
+   pacman -S --needed mingw-w64-ucrt-x86_64-{clang,lld,sdl3,freetype,libvorbis,mpg123}
+   ```
+
+   If MSYS2 is not in `C:\msys64`, set `B2D_MSYS2` to its folder.
+
+Then play, in the folder of b2d:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\windows.ps1 pkg fetch
+powershell -ExecutionPolicy Bypass -File tools\windows.ps1 run swarm.main --release
+powershell -ExecutionPolicy Bypass -File tools\windows.ps1 build swarm.main --release -o out\swarm.exe
+```
+
+After a `build` with `-o`, the DLL files that the program needs are next to it. After an update of MSYS2, `tools\windows.ps1 libraries` takes the new ones. To share a game, use `tools/windows.py` on Linux: its program needs only two DLL files.
