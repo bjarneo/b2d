@@ -467,6 +467,13 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
         g.stage.draws = 0
         assert g.target.fbo == 0 && !g.stage.open
         let _ = Sdl.swap(g.window)
+        // The drivers of Windows keep pictures that wait for the display, and the mouse is then late by all of them.
+        // So the game waits here, before it reads the mouse and the keys: at most a tenth of a second.
+        if std.os.target() is .Windows {
+            let shown = Gl.fence(0x9117, 0)
+            let _ = Gl.wait_sync(shown, 1, 100000000)
+            Gl.delete_sync(shown)
+        }
         if g.s.es { Shim.crates_frame() }
         g.frames += 1
         g.old_clouds()
