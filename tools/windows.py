@@ -174,8 +174,7 @@ Path(sys.argv[1]).write_bytes(b''.join(d for kind, d in one if kind != (0xFFFF, 
 
 def compiler(ms, lib):
     """A compiler for `blood` that knows the libraries. The part of the C library that is not in Windows itself goes into
-    the program, so a player needs no other download. Its folder has the form of an NDK: `blood` lets a package from the
-    net read the headers in there, and no others."""
+    the program, so a player needs no other download."""
     clang = tool('clang')
     head = ' '.join(f"'{f}'" for f in flags_of(ms))
     text = f'''#!/bin/bash
@@ -209,6 +208,35 @@ exec '{clang}' "${{to[@]}}" '-Wl,/libpath:{lib}/lib' '-Wl,/libpath:{ms}/crt/lib/
         try: new.rename(folder)
         except OSError: shutil.rmtree(new)
     return folder / 'bin/clang'
+
+
+def workspace(a, env, tmp):
+    """Where to build. `blood` builds no C code of a package from the net for Windows: such code may have no assembly, and the
+    headers of Windows and of clang have some. So a game that gets b2d from the net is built in a copy, with that b2d as a
+    package of its own beside it. Other packages from the net stay as they are."""
+    about = Path('package.blood')
+    if not about.is_file(): return None
+    text = about.read_text(encoding='utf-8')
+    new = re.sub(r'(name:\s*"b2d"\s*,\s*)source:\s*\.Git\s*\{[^}]*\}\s*,?\s*', r'\1', text)
+    if new == text: return None
+    for step in ([] if Path('package.lock').is_file() else ['lock']) + ['fetch']:
+        if subprocess.run(['blood', 'pkg', step], env=env).returncode: stop('the packages of the game did not come')
+    ours = [p.parent for p in Path('.blood/pkgs').glob('*/package.blood') if re.search(r'^\s*name:\s*"b2d"', p.read_text(encoding='utf-8'), re.M)]
+    if not ours: stop('b2d is not in .blood/pkgs')
+    # The last one that came is the one in package.lock.
+    lock = Path('package.lock').read_text(encoding='utf-8') if Path('package.lock').is_file() else ''
+    engine = next((p for p in ours if p.name in lock), max(ours, key=lambda p: p.stat().st_mtime))
+    if not (engine / 'native/windows.c').is_file(): stop('this version of b2d does not know Windows. Take a newer one: change `tag` in package.blood')
+    print('b2d is built from its source, beside the game')
+    work, skip = tmp / 'work', {Path(p).resolve() for p in (a.files, a.out) if p}
+    away = lambda folder, names: [n for n in names if n in ('.git', '.blood', 'target') or (Path(folder) / n).resolve() in skip]
+    shutil.copytree('.', work / 'game', ignore=away)
+    shutil.copytree(engine, work / 'b2d', ignore=shutil.ignore_patterns('.git', '.blood', 'examples', 'tests', 'docs', 'site', 'package.lock', 'workspace.blood'))
+    for f in ('package.lock', 'workspace.blood'): (work / 'game' / f).unlink(missing_ok=True)
+    (work / 'game/package.blood').write_text(new, encoding='utf-8')
+    (work / 'workspace.blood').write_text('Workspace { members: ["b2d", "game"] }\n')
+    if subprocess.run(['blood', 'pkg', 'lock'], env=env, cwd=work).returncode: stop('the packages of the game do not fit together')
+    return work
 
 
 def icon_of(path):
@@ -281,8 +309,8 @@ def main():
         folder = tmp / a.file
         folder.mkdir()
         exe = folder / f'{a.file}.exe'
-        env = {**os.environ, 'BLOOD_CC': str(compiler(ms, lib)), 'B2D_WINDOWS_RES': str(resources(a, tmp)), 'B2D_WINDOWS_LINK': '' if a.console else '-Wl,/subsystem:windows'}
-        done = subprocess.run(['blood', 'build', a.entry, '--target', 'windows-x64', '--opt', a.opt, '-o', str(tmp / 'game.exe')], env=env)
+        env = {**os.environ, 'BLOOD_CC': str(compiler(ms, lib)), 'B2D_WINDOWS_RES': str(resources(a, tmp)), 'B2D_WINDOWS_LINK': '' if a.console else '-Wl,/subsystem:windows -Wl,/entry:mainCRTStartup'}
+        done = subprocess.run(['blood', 'build', a.entry, '--target', 'windows-x64', '--opt', a.opt, '-o', str(tmp / 'game.exe')], env=env, cwd=workspace(a, env, tmp))
         if done.returncode or not (tmp / 'game.exe').exists(): stop('the game did not build')
         shutil.copy(tmp / 'game.exe', exe)
         many = pack(exe, a.files) if a.files else 0

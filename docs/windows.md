@@ -37,6 +37,8 @@ python3 tools/windows.py catch.main --files art --name "Catch" --icon icon.png -
 - `--licences art/LICENCES.md` puts your own licences next to those of b2d.
 - `-o` can also be a folder. That is good for tests.
 
+Your game needs a version of b2d after v0.15.0: the first one with the file `native/windows.c`. Blood builds no C code of a package from the net for Windows, because the headers of Windows contain assembly. So the tool copies your game to a temporary folder, with the b2d of your `package.lock` beside it, and builds both there. Another package from the net with C code does not work on Windows.
+
 `python3 tools/windows.py --help` shows the rest.
 
 ## Try it
