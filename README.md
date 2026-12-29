@@ -106,7 +106,8 @@ New here? Read [hello](examples/hello/src/main.blood) first, then [tumble](examp
 | **[Sound](docs/sound.md)** | WAV, Ogg Vorbis, MP3, or numbers from your code. Mixer buses, live low-pass, room reverb, stereo echo/delay and soft limiter DSP, multi-stem adaptive music, loops, 3D Doppler + occlusion, and live `Mic` capture with IMA-ADPCM 4:1 voice compression. |
 | **[Input & OS](docs/input.md)** | Keyboard, mouse, up to four gamepads, touch controls, drag-and-drop files, multi-monitor displays, locale, native file dialogs, and accelerometer/gyroscope sensors. |
 | **[Tools](docs/tools.md)** | Particles, live `Profiler` HUD, deterministic RLE input `Replay`, non-blocking `Http`/`Https` client, hot-reload `file_mtime`, random numbers, noise, saved files, screenshots and films. |
-| **[One file to share](docs/sharing.md)** | `game.b2d` is the program and all its files. [Windows portability notes](docs/windows.md). |
+| **[One file to share](docs/sharing.md)** | `game.b2d` is the program and all its files. |
+| **[Windows programs](docs/windows.md)** | One command on Linux makes a program for Windows 10 and 11. This part is new. |
 | **[Android apps](docs/android.md)** | One command makes an app of your game, without a change to its code. |
 | **[WebAssembly](docs/web.md)** | One command compiles your game to WebAssembly, WebGL2, WebAudio, and encrypted WebSocket multiplayer for the browser. |
 

@@ -14,6 +14,9 @@
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
 #include <bcrypt.h>
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
 typedef SOCKET b2d_sock_t;
 #define B2D_BAD_SOCK INVALID_SOCKET
 #define b2d_sock_close(s) closesocket(s)
@@ -206,6 +209,10 @@ uint64_t b2d_net_open(unsigned port, unsigned many, unsigned *got, int *why) {
 	if (fd == B2D_BAD_SOCK) return 0;
 	u_long nb = 1;
 	ioctlsocket(fd, FIONBIO, &nb);
+	/* Without this, a player who left makes the next read fail, although packets of others wait. */
+	BOOL tell = FALSE;
+	DWORD none = 0;
+	WSAIoctl(fd, SIO_UDP_CONNRESET, &tell, sizeof tell, NULL, 0, &none, NULL, NULL);
 	setsockopt(fd, SOL_SOCKET, SO_BROADCAST, (const char *)&yes, sizeof yes);
 	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (const char *)&room, sizeof room);
 	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, (const char *)&room, sizeof room);
@@ -259,7 +266,7 @@ uint64_t b2d_net_open(unsigned port, unsigned many, unsigned *got, int *why) {
 }
 
 /* Resolve an IPv4, IPv6 (`[::1]:28700` or `::1`), or DNS hostname (`play.example.com:28700`) address. */
-int b2d_net_resolve(unsigned long net, const char *text, unsigned long len, unsigned *out_ip, unsigned *out_port) {
+int b2d_net_resolve(uint64_t net, const char *text, uint64_t len, unsigned *out_ip, unsigned *out_port) {
 	Net *n = (Net *)net;
 	char buf[280], host[260], port_s[16] = { 0 };
 	while (len > 0 && (text[0] == ' ' || text[0] == '\t')) { text++; len--; }
@@ -323,7 +330,7 @@ int b2d_net_resolve(unsigned long net, const char *text, unsigned long len, unsi
 	return 1;
 }
 
-unsigned long b2d_net_show(unsigned long net, unsigned ip, unsigned port, char *to, unsigned long cap) {
+uint64_t b2d_net_show(uint64_t net, unsigned ip, unsigned port, char *to, uint64_t cap) {
 	Net *n = (Net *)net;
 	char tmp[96];
 	int len = 0;
@@ -336,7 +343,7 @@ unsigned long b2d_net_show(unsigned long net, unsigned ip, unsigned port, char *
 			: snprintf(tmp, sizeof tmp, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
 	}
 	if (len <= 0) return 0;
-	unsigned long out = (unsigned long)len < cap ? (unsigned long)len : cap;
+	uint64_t out = (uint64_t)len < cap ? (uint64_t)len : cap;
 	memcpy(to, tmp, out);
 	return out;
 }
@@ -413,12 +420,12 @@ static void on_time(Net *n, double now) {
 	}
 }
 
-void b2d_net_give(unsigned long net, const unsigned char *from, unsigned long size, const Slip *list, unsigned long count) {
+void b2d_net_give(uint64_t net, const unsigned char *from, uint64_t size, const Slip *list, uint64_t count) {
 	Net *n = (Net *)net;
 	double now;
 	if (!n->is_bad) { send_all(n, from, size, list, count); return; }
 	now = b2d_net_now();
-	for (unsigned long i = 0; i < count; i++) {
+	for (uint64_t i = 0; i < count; i++) {
 		const Slip *s = list + i;
 		if (s->at > size || s->len > size - s->at) continue;
 		for (int k = 0; k < 2; k++) {
@@ -450,6 +457,8 @@ uint64_t b2d_net_take(uint64_t net, unsigned char *to, size_t size, Slip *list, 
 		struct sockaddr_storage from;
 		int flen = sizeof from;
 		int got = recvfrom(n->fd, (char *)(to + (size_t)k * SLOT), SLOT, 0, (struct sockaddr *)&from, &flen);
+		/* A packet that is too long is no packet of ours, and those after it are still good. */
+		if (got < 0 && WSAGetLastError() == WSAEMSGSIZE) continue;
 		if (got <= 0) break;
 		unsigned ip = 0, port = 0;
 		if (from.ss_family == AF_INET) {

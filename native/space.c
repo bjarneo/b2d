@@ -21,10 +21,10 @@ static unsigned tenth(float v) {
 }
 
 /* Pack positions into `pos_out` (12 B each) and attributes into `attr_out` (16 or 24 B each). */
-static void pack_vertices(char *pos_out, char *attr_out, const Vertex *v, unsigned long n, const Pull *p, unsigned long pulls) {
-	unsigned long step = pulls ? 24 : 16;
-	for (unsigned long i = 0; i < n; i++) memcpy(pos_out + i * 12, v[i].at, 12);
-	for (unsigned long i = 0; i < n; i++) {
+static void pack_vertices(char *pos_out, char *attr_out, const Vertex *v, uint64_t n, const Pull *p, uint64_t pulls) {
+	uint64_t step = pulls ? 24 : 16;
+	for (uint64_t i = 0; i < n; i++) memcpy(pos_out + i * 12, v[i].at, 12);
+	for (uint64_t i = 0; i < n; i++) {
 		unsigned one[6] = { tenth(v[i].normal[0]) | tenth(v[i].normal[1]) << 10 | tenth(v[i].normal[2]) << 20, v[i].color };
 		memcpy(one + 2, v[i].uv, 8);
 		if (pulls) { one[4] = p[i].bones; one[5] = p[i].pull; }
@@ -34,8 +34,8 @@ static void pack_vertices(char *pos_out, char *attr_out, const Vertex *v, unsign
 
 /* Fill the buffer of a mesh: first all places, then the rest. The chip reads the places alone to find out what is in the picture.
    The buffer gets new memory, so the graphics card can still draw the old corners. */
-void b2d_mesh_put(unsigned buffer, const Vertex *v, unsigned long n, const Pull *p, unsigned long pulls, unsigned usage) {
-	unsigned long step = pulls ? 24 : 16, size = n * (12 + step);
+void b2d_mesh_put(unsigned buffer, const Vertex *v, uint64_t n, const Pull *p, uint64_t pulls, unsigned usage) {
+	uint64_t step = pulls ? 24 : 16, size = n * (12 + step);
 	char *own = 0, *to;
 	/* GL_COPY_WRITE_BUFFER: no drawing uses this place. */
 	glBindBuffer(0x8F37, buffer);
@@ -74,7 +74,7 @@ float b2d_slant(void) {
 }
 
 /* A message for the person who makes the game. */
-void b2d_say(const char *text, unsigned long n) { SDL_Log("b2d: %.*s", (int)n, text); }
+void b2d_say(const char *text, uint64_t n) { SDL_Log("b2d: %.*s", (int)n, text); }
 
 /* B2D_CHECK=1 lets the driver look for mistakes in the calls of b2d, and shows them. This is slow. */
 int b2d_check(void) { const char *s = SDL_getenv("B2D_CHECK"); return s && *s && *s != '0'; }

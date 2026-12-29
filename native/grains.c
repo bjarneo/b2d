@@ -19,7 +19,7 @@ static inline unsigned pack_rgba(float r, float g, float b, float a) {
 	return (unsigned)(r * 255.0f + 0.5f) | ((unsigned)(g * 255.0f + 0.5f) << 8) | ((unsigned)(b * 255.0f + 0.5f) << 16) | ((unsigned)(a * 255.0f + 0.5f) << 24);
 }
 
-static unsigned long grains_any(Grain *restrict g, unsigned long n, const Rules *r, float dt, Spot *restrict to) {
+static uint64_t grains_any(Grain *restrict g, uint64_t n, const Rules *r, float dt, Spot *restrict to) {
 	const float slow = 1.0f / (1.0f + r->drag * dt), px = r->pull[0] * dt, py = r->pull[1] * dt, pz = r->pull[2] * dt;
 	const float s0 = r->size, ds0 = (r->size_middle - r->size) * 2.0f, sm = r->size_middle, ds1 = (r->size_end - r->size_middle) * 2.0f;
 	const float cr = r->color[0], cg = r->color[1], cb = r->color[2], ca = r->color[3];
@@ -28,8 +28,8 @@ static unsigned long grains_any(Grain *restrict g, unsigned long n, const Rules 
 	const unsigned flat_color = same_color ? pack_rgba(cr, cg, cb, ca) : 0;
 	const int has_floor = r->has_floor != 0;
 	const float floor_y = r->floor, nbounce = -r->bounce;
-	unsigned long left = 0;
-	for (unsigned long i = 0; i < n; i++) {
+	uint64_t left = 0;
+	for (uint64_t i = 0; i < n; i++) {
 		Grain q = g[i];
 		q.age += q.pace * dt;
 		if (q.age >= 1.0f) continue;
@@ -80,7 +80,7 @@ static inline void transpose4x8(__m256 *a, __m256 *b, __m256 *c, __m256 *d) {
 	*d = _mm256_shuffle_ps(t1, t3, 0xEE);
 }
 
-static unsigned long grains_wide(Grain *restrict g, unsigned long n, const Rules *r, float dt, Spot *restrict to) {
+static uint64_t grains_wide(Grain *restrict g, uint64_t n, const Rules *r, float dt, Spot *restrict to) {
 	const float slow = 1.0f / (1.0f + r->drag * dt), px = r->pull[0] * dt, py = r->pull[1] * dt, pz = r->pull[2] * dt;
 	const float s0 = r->size, ds0 = (r->size_middle - r->size) * 2.0f, sm = r->size_middle, ds1 = (r->size_end - r->size_middle) * 2.0f;
 	const float cr = r->color[0], cg = r->color[1], cb = r->color[2], ca = r->color[3];
@@ -99,7 +99,7 @@ static unsigned long grains_wide(Grain *restrict g, unsigned long n, const Rules
 	const __m256 vcr = _mm256_set1_ps(cr), vcg = _mm256_set1_ps(cg), vcb = _mm256_set1_ps(cb), vca = _mm256_set1_ps(ca);
 	const __m256 vdr = _mm256_set1_ps(dr), vdg = _mm256_set1_ps(dg), vdb = _mm256_set1_ps(db), vda = _mm256_set1_ps(da);
 	const __m256 v255 = _mm256_set1_ps(255.0f);
-	unsigned long left = 0, i = 0;
+	uint64_t left = 0, i = 0;
 
 	for (; i + 8 <= n; i += 8) {
 		const float *p0 = &g[i].at[0];

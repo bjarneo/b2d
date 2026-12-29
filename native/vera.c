@@ -2062,4 +2062,5 @@ const unsigned char b2d_vera[] = {
 95,15,60,245,0,31,8,0,0,0,0,0,186,185,240,184,0,0,0,0,186,194,103,145,254,137,254,29,10,76,7,109,
 0,0,0,8,0,1,0,0,0,0,0,0,
 };
-const unsigned long b2d_vera_size = sizeof b2d_vera;
+#include <stdint.h>
+const uint64_t b2d_vera_size = sizeof b2d_vera;

@@ -1,4 +1,5 @@
 /* Which things in a scene in 3D are behind solid boxes. The boxes go into a small picture of how near they are, on the processor. */
+#include <stdint.h>
 #include <math.h>
 #include <string.h>
 #ifdef __x86_64__
@@ -278,7 +279,7 @@ static void sort_boxes(BoxOrder *a, unsigned n) {
 	}
 }
 
-void b2d_hide_boxes(const float *box, unsigned long n, const float *eye) {
+void b2d_hide_boxes(const float *box, uint64_t n, const float *eye) {
 	static BoxOrder order[1024];
 	int use_wide = 0;
 #ifdef __x86_64__

@@ -156,7 +156,11 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     if packed != 0 { Shim.stop(packed - 1) }
     Shim.begin()
     // SDL_INIT_VIDEO and GAMEPAD.
-    if !Sdl.init(0x2020) { fail .NoWindow { why: sdl_error() } }
+    if !Sdl.init(0x2020) {
+        let why = sdl_error()
+        Shim.sorry(std.bytes.of_str(why))
+        fail .NoWindow { why }
+    }
     // SDL_WINDOW_OPENGL and HIGH_PIXEL_DENSITY.
     let flags: u64 = 0x2002
     if set.resizable { flags |= 0x20 }
@@ -177,7 +181,10 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
         window = w
         context = c
     }
-    if context == 0 { fail .OldDriver }
+    if context == 0 {
+        Shim.sorry(std.bytes.of_str("The driver of the graphics card has no OpenGL 4.5. A newer driver from the maker of the card can help."))
+        fail .OldDriver
+    }
     let _ = Sdl.vsync(if set.vsync { 1 } else { 0 })
     let s = Stream.new(es)
     s.start()
@@ -244,9 +251,10 @@ fn open_window(set: Setup, flags: u64, version: i32) -> (u64, u64) needs { Host 
             rough.samples = 1
             return open_window(rough, flags, version)?
         }
+        Shim.sorry(std.bytes.of_str(why))
         fail .NoWindow { why }
     }
-    let context = Sdl.create_context(window)
+    let context = Shim.context(window)
     if context != 0 {
         let major: i32 = 0
         let minor: i32 = 0

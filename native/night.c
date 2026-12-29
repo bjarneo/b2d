@@ -1,4 +1,5 @@
 /* How far each lamp of a night sees, in 1024 directions around it. */
+#include <stdint.h>
 #include <math.h>
 #include <string.h>
 #ifdef __x86_64__
@@ -95,13 +96,13 @@ static void one_wall_any(float *restrict row, const Edge *e, const Lamp *l, floa
 	}
 }
 
-static unsigned lamp_row_any(const Lamp *l, const Edge *walls, unsigned long nw, const Grid *g, const unsigned *starts, unsigned long ns, const unsigned *list, unsigned long nl, unsigned *seen, unsigned long nn, const Edge *moving, unsigned long nm, unsigned short *restrict out) {
+static unsigned lamp_row_any(const Lamp *l, const Edge *walls, uint64_t nw, const Grid *g, const unsigned *starts, uint64_t ns, const unsigned *list, uint64_t nl, unsigned *seen, uint64_t nn, const Edge *moving, uint64_t nm, unsigned short *restrict out) {
 	float srow[4 * STRIDE], row[ALL], low[ALL + WIDE * 4], high[ALL + WIDE * 4];
 	float first = 2.0f, scale = 1.0f / l->reach, deep_s2 = l->deep * scale * scale, lx = l->x, ly = l->y, reach2 = l->reach * l->reach;
 	unsigned found = 0;
 	int wide = 2;
 	for (int s = 0; s < 4; s++) memcpy(srow + s * STRIDE, init_side, sizeof init_side);
-	if (nw && g->across && ns > (unsigned long)g->across * g->down) {
+	if (nw && g->across && ns > (uint64_t)g->across * g->down) {
 		float inv_cell = 1.0f / g->cell;
 		float x0 = floorf((lx - l->reach - g->left) * inv_cell), x1 = floorf((lx + l->reach - g->left) * inv_cell);
 		float y0 = floorf((ly - l->reach - g->top) * inv_cell), y1 = floorf((ly + l->reach - g->top) * inv_cell);
@@ -121,7 +122,7 @@ static unsigned lamp_row_any(const Lamp *l, const Edge *walls, unsigned long nw,
 			}
 		}
 	}
-	for (unsigned long i = 0; i < nm; i++) if (near_it(moving + i, lx, ly, reach2)) { one_wall_any(srow, moving + i, l, scale, deep_s2); found++; }
+	for (uint64_t i = 0; i < nm; i++) if (near_it(moving + i, lx, ly, reach2)) { one_wall_any(srow, moving + i, l, scale, deep_s2); found++; }
 	if (!found) {
 		unsigned short v = (unsigned short)(1.9f * 32767.0f), vp = (unsigned short)(1.9f * 32767.0f + 1.0f);
 		unsigned long long pack = (unsigned long long)v | ((unsigned long long)v << 16) | ((unsigned long long)vp << 32) | ((unsigned long long)2 << 48);
@@ -374,7 +375,7 @@ static unsigned flush_walls_wide(float *restrict srow, const Edge *const *batch,
 	return found;
 }
 
-static unsigned lamp_row_wide(const Lamp *l, const Edge *walls, unsigned long nw, const Grid *g, const unsigned *starts, unsigned long ns, const unsigned *list, unsigned long nl, unsigned *seen, unsigned long nn, const Edge *moving, unsigned long nm, unsigned short *restrict out) {
+static unsigned lamp_row_wide(const Lamp *l, const Edge *walls, uint64_t nw, const Grid *g, const unsigned *starts, uint64_t ns, const unsigned *list, uint64_t nl, unsigned *seen, uint64_t nn, const Edge *moving, uint64_t nm, unsigned short *restrict out) {
 	float srow[4 * STRIDE] __attribute__((aligned(32)));
 	float row[ALL] __attribute__((aligned(32)));
 	float low[ALL + WIDE * 4] __attribute__((aligned(32)));
@@ -385,7 +386,7 @@ static unsigned lamp_row_wide(const Lamp *l, const Edge *walls, unsigned long nw
 	unsigned found = 0;
 	int wide = 2;
 	for (int s = 0; s < 4; s++) memcpy(srow + s * STRIDE, init_side, sizeof init_side);
-	if (nw && g->across && ns > (unsigned long)g->across * g->down) {
+	if (nw && g->across && ns > (uint64_t)g->across * g->down) {
 		float inv_cell = 1.0f / g->cell;
 		float x0 = floorf((lx - l->reach - g->left) * inv_cell), x1 = floorf((lx + l->reach - g->left) * inv_cell);
 		float y0 = floorf((ly - l->reach - g->top) * inv_cell), y1 = floorf((ly + l->reach - g->top) * inv_cell);
@@ -423,7 +424,7 @@ static unsigned lamp_row_wide(const Lamp *l, const Edge *walls, unsigned long nw
 			}
 		}
 	}
-	for (unsigned long i = 0; i < nm; i++) {
+	for (uint64_t i = 0; i < nm; i++) {
 		batch[nb++] = moving + i;
 		if (nb == 8) { found += flush_walls_wide(srow, batch, lx, ly, reach2, scale, deep_s2); nb = 0; }
 	}
@@ -510,7 +511,7 @@ static int night_wide(void) {
 
 /* The nearest wall in each direction, and the nearest and the farthest one in the directions beside it, where its soft shadow can fall.
    Returns how many walls the lamp has near it. */
-unsigned b2d_lamp_row(const Lamp *l, const Edge *walls, unsigned long nw, const Grid *g, const unsigned *starts, unsigned long ns, const unsigned *list, unsigned long nl, unsigned *seen, unsigned long nn, const Edge *moving, unsigned long nm, unsigned short *restrict out, unsigned long no) {
+unsigned b2d_lamp_row(const Lamp *l, const Edge *walls, uint64_t nw, const Grid *g, const unsigned *starts, uint64_t ns, const unsigned *list, uint64_t nl, unsigned *seen, uint64_t nn, const Edge *moving, uint64_t nm, unsigned short *restrict out, uint64_t no) {
 	if (no < ALL * 4) return 0;
 	init_tables();
 #ifdef __x86_64__

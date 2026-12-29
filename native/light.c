@@ -20,7 +20,7 @@ void b2d_lamps(const Lamp *l, size_t n, const float *maps, size_t matrices, cons
 	if (matrices > LAYERS) matrices = LAYERS;
 	memcpy(way + MOST * 4, maps, matrices * 64);
 	memset(cells, 0, all * 4);
-	if (all < (unsigned long)WIDE * HIGH * DEEP * 4) return;
+	if (all < (uint64_t)WIDE * HIGH * DEEP * 4) return;
 	/* Compute the 24 exponential slice depths with one exp2f instead of 24. */
 	float step_mul = exp2f(1.0f / e->steps);
 	float inv_tx = 1.0f / e->tan_x, inv_ty = 1.0f / e->tan_y;
@@ -33,7 +33,7 @@ void b2d_lamps(const Lamp *l, size_t n, const float *maps, size_t matrices, cons
 		inv_from[s] = 1.0f / f;
 		inv_to[s] = 1.0f / edge[s + 1];
 	}
-	for (unsigned long i = 0; i < n; i++, l++, at += 4, light += 4, way += 4) {
+	for (uint64_t i = 0; i < n; i++, l++, at += 4, light += 4, way += 4) {
 		float r = l->reach, c[3], d[3], x, y, z;
 		int spot = l->wide > 0;
 		memcpy(at, l->at, 12);

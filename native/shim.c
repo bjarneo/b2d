@@ -4,6 +4,12 @@
 #include <immintrin.h>
 #endif
 #include <string.h>
+#ifdef _WIN32
+#include <stddef.h>
+#include <sys/types.h>
+typedef ptrdiff_t ssize_t;
+extern void b2d_gl_load(void);
+#endif
 #include <mpg123.h>
 #include <vorbis/vorbisfile.h>
 #include <ft2build.h>
@@ -23,50 +29,50 @@ extern void glGetProgramiv(GLenum, GLenum, int *);
 extern void glGetProgramInfoLog(GLenum, int, int *, char *);
 extern const unsigned char *glGetString(GLenum);
 
-extern void *glMapBufferRange(GLenum, long, long, unsigned);
-extern void glBufferSubData(GLenum, long, long, const void *);
+extern void *glMapBufferRange(GLenum, int64_t, int64_t, unsigned);
+extern void glBufferSubData(GLenum, int64_t, int64_t, const void *);
 extern unsigned char glUnmapBuffer(GLenum);
 
-void *b2d_map_range_ptr(GLenum target, long offset, long length, unsigned access) { return glMapBufferRange(target, offset, length, access); }
-unsigned long b2d_map_range(GLenum target, unsigned long offset, unsigned long length, unsigned access) { return (unsigned long)glMapBufferRange(target, (long)offset, (long)length, access); }
+void *b2d_map_range_ptr(GLenum target, int64_t offset, int64_t length, unsigned access) { return glMapBufferRange(target, offset, length, access); }
+uint64_t b2d_map_range(GLenum target, uint64_t offset, uint64_t length, unsigned access) { return (uint64_t)glMapBufferRange(target, (int64_t)offset, (int64_t)length, access); }
 #ifdef __x86_64__
-__attribute__((target("avx2"))) static void stream_wide(char *to, const char *from, unsigned long n) {
-	for (unsigned long i = 0; i < n; i += 64) {
+__attribute__((target("avx2"))) static void stream_wide(char *to, const char *from, uint64_t n) {
+	for (uint64_t i = 0; i < n; i += 64) {
 		_mm256_stream_si256((__m256i *)(to + i), _mm256_loadu_si256((const __m256i *)(from + i)));
 		_mm256_stream_si256((__m256i *)(to + i + 32), _mm256_loadu_si256((const __m256i *)(from + i + 32)));
 	}
 	_mm_sfence();
 }
-void b2d_stream(char *to, const char *from, unsigned long n) {
+void b2d_stream(char *to, const char *from, uint64_t n) {
 	static int wide = -1;
 	if (wide < 0) wide = __builtin_cpu_supports("avx2") != 0;
 	if (wide) { stream_wide(to, from, n); return; }
-	for (unsigned long i = 0; i < n; i += 16) _mm_stream_si128((__m128i *)(to + i), _mm_loadu_si128((const __m128i *)(from + i)));
+	for (uint64_t i = 0; i < n; i += 16) _mm_stream_si128((__m128i *)(to + i), _mm_loadu_si128((const __m128i *)(from + i)));
 	_mm_sfence();
 }
 #else
-void b2d_stream(char *to, const char *from, unsigned long n) { memcpy(to, from, n); }
+void b2d_stream(char *to, const char *from, uint64_t n) { memcpy(to, from, n); }
 #endif
 
 /* The same for any size: the last few bytes go the usual way. */
-static void pour(char *to, const char *from, unsigned long n) {
-	unsigned long whole = n & ~63ul;
+static void pour(char *to, const char *from, uint64_t n) {
+	uint64_t whole = n & ~63ull;
 	if (whole) b2d_stream(to, from, whole);
 	memcpy(to + whole, from + whole, n - whole);
 }
 /* Records of 24 bytes for many copies of a picture, and for particles. */
-void b2d_spots(char *to, const char *from, unsigned long at, unsigned long n) { pour(to, from + at * 24, n * 24); }
+void b2d_spots(char *to, const char *from, uint64_t at, uint64_t n) { pour(to, from + at * 24, n * 24); }
 /* The same records for a buffer that stays on the graphics card. */
-void b2d_give(unsigned kind, unsigned long to, const char *from, unsigned long at, unsigned long n) { glBufferSubData(kind, (long)to * 24, (long)n * 24, from + at * 24); }
+void b2d_give(unsigned kind, uint64_t to, const char *from, uint64_t at, uint64_t n) { glBufferSubData(kind, (int64_t)to * 24, (int64_t)n * 24, from + at * 24); }
 
 /* OpenGL ES: quads wait in normal memory. b2d_send copies a part of it to the same place in the buffer that is bound.
    The GPU never reads that place at the time, because the ring in stream.blood waits for it. */
-unsigned long b2d_room(unsigned long n) { return (unsigned long)SDL_aligned_alloc(64, n); }
-void b2d_room_done(unsigned long at) { SDL_aligned_free((void *)at); }
-void b2d_copy(char *to, const char *from, unsigned long n) { memcpy(to, from, n); }
-void b2d_send(const char *room, unsigned long at, unsigned long n) {
+uint64_t b2d_room(uint64_t n) { return (uint64_t)SDL_aligned_alloc(64, n); }
+void b2d_room_done(uint64_t at) { SDL_aligned_free((void *)at); }
+void b2d_copy(char *to, const char *from, uint64_t n) { memcpy(to, from, n); }
+void b2d_send(const char *room, uint64_t at, uint64_t n) {
 	/* GL_ARRAY_BUFFER, and WRITE, INVALIDATE_RANGE and UNSYNCHRONIZED. */
-	void *to = glMapBufferRange(0x8892, (long)at, (long)n, 0x26);
+	void *to = glMapBufferRange(0x8892, (int64_t)at, (int64_t)n, 0x26);
 	if (to) { memcpy(to, room + at, n); glUnmapBuffer(0x8892); }
 }
 
@@ -80,7 +86,7 @@ int b2d_want_gl(void) {
 }
 
 /* Compile one stage. Returns 0 and a message in `log` if it fails. */
-unsigned b2d_shader(GLenum kind, const char *src, unsigned long n, char *log, unsigned long cap, int *len) {
+unsigned b2d_shader(GLenum kind, const char *src, uint64_t n, char *log, uint64_t cap, int *len) {
 	GLenum s = glCreateShader(kind);
 	int size = (int)n, ok = 0;
 	glShaderSource(s, 1, &src, &size);
@@ -93,7 +99,7 @@ unsigned b2d_shader(GLenum kind, const char *src, unsigned long n, char *log, un
 	return 0;
 }
 
-int b2d_link(GLenum p, char *log, unsigned long cap, int *len) {
+int b2d_link(GLenum p, char *log, uint64_t cap, int *len) {
 	int ok = 0;
 	glLinkProgram(p);
 	glGetProgramiv(p, 0x8B82, &ok);
@@ -103,39 +109,59 @@ int b2d_link(GLenum p, char *log, unsigned long cap, int *len) {
 }
 
 /* Text that a library keeps, copied out. Returns its length. */
-static unsigned long give(const char *s, char *to, unsigned long cap) {
-	unsigned long n = s ? strlen(s) : 0;
+static uint64_t give(const char *s, char *to, uint64_t cap) {
+	uint64_t n = s ? strlen(s) : 0;
 	if (n > cap) n = cap;
 	memcpy(to, s ? s : "", n);
 	return n;
 }
-unsigned long b2d_sdl_error(char *to, unsigned long cap) { return give(SDL_GetError(), to, cap); }
-unsigned long b2d_gl_name(GLenum what, char *to, unsigned long cap) { return give((const char *)glGetString(what), to, cap); }
+uint64_t b2d_sdl_error(char *to, uint64_t cap) { return give(SDL_GetError(), to, cap); }
+uint64_t b2d_gl_name(GLenum what, char *to, uint64_t cap) { return give((const char *)glGetString(what), to, cap); }
 
-unsigned long b2d_window(const char *title, unsigned long n, int w, int h, unsigned long flags) {
+uint64_t b2d_window(const char *title, uint64_t n, int w, int h, uint64_t flags) {
 	char name[256];
 	if (n > 255) n = 255;
 	memcpy(name, title, n);
 	name[n] = 0;
-	return (unsigned long)SDL_CreateWindow(name, w, h, flags);
+	return (uint64_t)SDL_CreateWindow(name, w, h, flags);
 }
-int b2d_retitle(unsigned long window, const char *title, unsigned long n) {
+/* The context of OpenGL. On Windows, most of the functions of OpenGL are there only after this. */
+uint64_t b2d_context(uint64_t window) {
+	uint64_t context = (uint64_t)SDL_GL_CreateContext((SDL_Window *)window);
+#ifdef _WIN32
+	if (context) b2d_gl_load();
+#endif
+	return context;
+}
+/* The game cannot start, and why. Who starts a game on Windows with a double click sees no text, so there it is a small window. */
+void b2d_sorry(const char *why, size_t n) {
+#ifdef _WIN32
+	char text[1024];
+	if (n > sizeof text - 1) n = sizeof text - 1;
+	memcpy(text, why, n);
+	text[n] = 0;
+	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "The game cannot start", text, 0);
+#else
+	(void)why; (void)n;
+#endif
+}
+int b2d_retitle(uint64_t window, const char *title, uint64_t n) {
 	char name[256];
 	if (n > 255) n = 255;
 	memcpy(name, title, n);
 	name[n] = 0;
 	return SDL_SetWindowTitle((SDL_Window *)window, name);
 }
-int b2d_is_fullscreen(unsigned long window) {
+int b2d_is_fullscreen(uint64_t window) {
 	return (SDL_GetWindowFlags((SDL_Window *)window) & SDL_WINDOW_FULLSCREEN) != 0;
 }
-void b2d_resize(unsigned long window, int w, int h) {
+void b2d_resize(uint64_t window, int w, int h) {
 	if (w > 0 && h > 0) SDL_SetWindowSize((SDL_Window *)window, w, h);
 }
-int b2d_set_icon(unsigned long window, int w, int h, const unsigned char *rgba, unsigned long n) {
+int b2d_set_icon(uint64_t window, int w, int h, const unsigned char *rgba, uint64_t n) {
 	SDL_Surface *surf;
 	int ok;
-	if (w <= 0 || h <= 0 || n < (unsigned long)w * (unsigned long)h * 4) return 0;
+	if (w <= 0 || h <= 0 || n < (uint64_t)w * (uint64_t)h * 4) return 0;
 	surf = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, (void *)rgba, w * 4);
 	if (!surf) return 0;
 	ok = SDL_SetWindowIcon((SDL_Window *)window, surf);
@@ -152,7 +178,7 @@ void b2d_set_cursor(unsigned kind) {
 	if (!cursors[kind]) cursors[kind] = SDL_CreateSystemCursor(map[kind]);
 	if (cursors[kind]) SDL_SetCursor(cursors[kind]);
 }
-int b2d_set_clipboard(const char *text, unsigned long n) {
+int b2d_set_clipboard(const char *text, uint64_t n) {
 	char *buf = SDL_malloc(n + 1);
 	int ok;
 	if (!buf) return 0;
@@ -164,8 +190,8 @@ int b2d_set_clipboard(const char *text, unsigned long n) {
 }
 
 /* The rest of a file that b2d_file in files.c opened. */
-void b2d_file_take(unsigned long file, char *to, unsigned long n) { memcpy(to, (void *)file, n); SDL_free((void *)file); }
-int b2d_file_save(const char *path, unsigned long n, const char *data, unsigned long size) {
+void b2d_file_take(uint64_t file, char *to, uint64_t n) { memcpy(to, (void *)file, n); SDL_free((void *)file); }
+int b2d_file_save(const char *path, uint64_t n, const char *data, uint64_t size) {
 	char name[4096];
 	if (n > 4095) return 0;
 	memcpy(name, path, n);
@@ -356,10 +382,10 @@ int b2d_poll(Event *to) {
 
 /* Fonts. A face keeps its own copy of the file. */
 extern const unsigned char b2d_vera[];
-extern const unsigned long b2d_vera_size;
+extern const uint64_t b2d_vera_size;
 static FT_Library type;
 
-unsigned long b2d_face(const unsigned char *data, unsigned long n) {
+uint64_t b2d_face(const unsigned char *data, uint64_t n) {
 	FT_Face face;
 	unsigned char *own;
 	if (!type && FT_Init_FreeType(&type)) return 0;
@@ -368,9 +394,9 @@ unsigned long b2d_face(const unsigned char *data, unsigned long n) {
 	memcpy(own, data, n);
 	if (FT_New_Memory_Face(type, own, (FT_Long)n, 0, &face)) { SDL_free(own); return 0; }
 	face->generic.data = own;
-	return (unsigned long)face;
+	return (uint64_t)face;
 }
-void b2d_face_done(unsigned long at) {
+void b2d_face_done(uint64_t at) {
 	if (!at) return;
 	FT_Face face = (FT_Face)at;
 	void *own = face->generic.data;
@@ -379,7 +405,7 @@ void b2d_face_done(unsigned long at) {
 }
 
 /* Measures for a size of one, so that they hold for every size. */
-void b2d_face_info(unsigned long at, float *ascent, float *line, int *kerned) {
+void b2d_face_info(uint64_t at, float *ascent, float *line, int *kerned) {
 	FT_Face f = (FT_Face)at;
 	float em = f->units_per_EM ? f->units_per_EM : 1;
 	*ascent = f->ascender / em;
@@ -391,7 +417,7 @@ typedef struct { unsigned index; int w, h, left, top; float advance; } Drawn;
 
 /* Draw a letter, `pixels` high and `sub` quarters of a pixel to the right, in 8-bit grey.
    Returns 0 if the font does not have it. */
-int b2d_letter(unsigned long at, unsigned pixels, unsigned code, unsigned sub, Drawn *to, unsigned char *out, unsigned long cap) {
+int b2d_letter(uint64_t at, unsigned pixels, unsigned code, unsigned sub, Drawn *to, unsigned char *out, uint64_t cap) {
 	FT_Face f = (FT_Face)at;
 	unsigned i = FT_Get_Char_Index(f, code);
 	FT_Bitmap *b;
@@ -402,17 +428,17 @@ int b2d_letter(unsigned long at, unsigned pixels, unsigned code, unsigned sub, D
 	if (f->glyph->format == FT_GLYPH_FORMAT_OUTLINE && sub) FT_Outline_Translate(&f->glyph->outline, sub * 16, 0);
 	if (FT_Render_Glyph(f->glyph, FT_RENDER_MODE_NORMAL)) return 0;
 	b = &f->glyph->bitmap;
-	if (b->pixel_mode != FT_PIXEL_MODE_GRAY || (unsigned long)b->width * b->rows > cap) return i != 0;
+	if (b->pixel_mode != FT_PIXEL_MODE_GRAY || (uint64_t)b->width * b->rows > cap) return i != 0;
 	to->w = (int)b->width;
 	to->h = (int)b->rows;
 	to->left = f->glyph->bitmap_left;
 	to->top = f->glyph->bitmap_top;
-	for (unsigned y = 0; y < b->rows; y++) memcpy(out + y * b->width, b->buffer + (long)y * b->pitch, b->width);
+	for (unsigned y = 0; y < b->rows; y++) memcpy(out + y * b->width, b->buffer + (int64_t)y * b->pitch, b->width);
 	return i != 0;
 }
 
 /* Kerning for a size of one. */
-float b2d_kern(unsigned long at, unsigned a, unsigned b) {
+float b2d_kern(uint64_t at, unsigned a, unsigned b) {
 	FT_Face f = (FT_Face)at;
 	FT_Vector v = { 0 };
 	FT_Get_Kerning(f, a, b, FT_KERNING_UNSCALED, &v);
@@ -448,7 +474,7 @@ static long song_tell(void *from) { return (long)((Song *)from)->at; }
 static ssize_t mp3_read(void *from, void *to, size_t n) { return (ssize_t)song_read(to, 1, n, from); }
 static off_t mp3_seek(void *from, off_t to, int whence) { return song_seek(from, to, whence) ? -1 : (off_t)((Song *)from)->at; }
 
-void b2d_song_done(unsigned long at) {
+void b2d_song_done(uint64_t at) {
 	Song *s = (Song *)at;
 	if (s->kind == VORBIS) ov_clear(&s->ogg);
 	if (s->kind == MP3 && s->mp3) mpg123_delete(s->mp3);
@@ -457,7 +483,7 @@ void b2d_song_done(unsigned long at) {
 }
 
 /* Open a song. It keeps `data`, or frees it. */
-static Song *song_of(char *data, unsigned long n) {
+static Song *song_of(char *data, uint64_t n) {
 	Song *s = SDL_calloc(1, sizeof *s);
 	s->data = data;
 	if (n > 12 && !memcmp(data, "RIFF", 4)) {
@@ -500,34 +526,34 @@ static Song *song_of(char *data, unsigned long n) {
 	if (s->channels < 1 || s->channels > 2 || s->rate < 1) goto bad;
 	return s;
 bad:
-	b2d_song_done((unsigned long)s);
+	b2d_song_done((uint64_t)s);
 	return 0;
 }
-static unsigned long song_out(Song *s, int *rate, int *channels) {
+static uint64_t song_out(Song *s, int *rate, int *channels) {
 	if (!s) return 0;
 	*rate = s->rate;
 	*channels = s->channels;
-	return (unsigned long)s;
+	return (uint64_t)s;
 }
-unsigned long b2d_song(const char *data, unsigned long n, int *rate, int *channels) {
+uint64_t b2d_song(const char *data, uint64_t n, int *rate, int *channels) {
 	char *own = SDL_malloc(n + 1);
 	memcpy(own, data, n);
 	return song_out(song_of(own, n), rate, channels);
 }
 
 /* Read and open a song in the background. */
-typedef struct { char *path; unsigned long n; SDL_Thread *thread; SDL_AtomicInt done; Song *song; } Ask;
-extern unsigned long b2d_file(const char *path, unsigned long n, unsigned long *size);
+typedef struct { char *path; uint64_t n; SDL_Thread *thread; SDL_AtomicInt done; Song *song; } Ask;
+extern uint64_t b2d_file(const char *path, uint64_t n, uint64_t *size);
 extern void b2d_file_look(void);
 static int ask_run(void *p) {
 	Ask *a = p;
-	unsigned long size = 0;
+	uint64_t size = 0;
 	char *data = (char *)b2d_file(a->path, a->n, &size);
 	if (data) a->song = song_of(data, size);
 	SDL_SetAtomicInt(&a->done, 1);
 	return 0;
 }
-unsigned long b2d_song_ask(const char *path, unsigned long n) {
+uint64_t b2d_song_ask(const char *path, uint64_t n) {
 	Ask *a = SDL_calloc(1, sizeof *a);
 	a->path = SDL_malloc(n + 1);
 	memcpy(a->path, path, n);
@@ -535,11 +561,11 @@ unsigned long b2d_song_ask(const char *path, unsigned long n) {
 	b2d_file_look();
 	a->thread = SDL_CreateThread(ask_run, "music", a);
 	if (!a->thread) ask_run(a);
-	return (unsigned long)a;
+	return (uint64_t)a;
 }
-int b2d_song_asked(unsigned long at) { return SDL_GetAtomicInt(&((Ask *)at)->done); }
+int b2d_song_asked(uint64_t at) { return SDL_GetAtomicInt(&((Ask *)at)->done); }
 /* Take the song, or 0 when the file is bad. It waits for the end of the work. */
-unsigned long b2d_song_take(unsigned long at, int *rate, int *channels) {
+uint64_t b2d_song_take(uint64_t at, int *rate, int *channels) {
 	Ask *a = (Ask *)at;
 	Song *s;
 	if (a->thread) SDL_WaitThread(a->thread, 0);
@@ -550,7 +576,7 @@ unsigned long b2d_song_take(unsigned long at, int *rate, int *channels) {
 }
 
 /* Fill `to` with up to `n` numbers. Fewer means that the song has ended. */
-unsigned long b2d_song_more(unsigned long at, short *to, unsigned long n) {
+uint64_t b2d_song_more(uint64_t at, short *to, uint64_t n) {
 	Song *s = (Song *)at;
 	char *p = (char *)to;
 	size_t want = n * 2, have = 0;
@@ -571,7 +597,7 @@ unsigned long b2d_song_more(unsigned long at, short *to, unsigned long n) {
 	return have / 2;
 }
 /* Go to a place. It counts the numbers of one channel. */
-void b2d_song_to(unsigned long at, long to) {
+void b2d_song_to(uint64_t at, int64_t to) {
 	Song *s = (Song *)at;
 	if (s->kind == VORBIS) ov_pcm_seek(&s->ogg, to);
 	else if (s->kind == MP3) mpg123_seek(s->mp3, to, SEEK_SET);
@@ -828,7 +854,7 @@ void b2d_mic_close(uint64_t h) {
 
 /* A way to the speakers for sound of this kind. SDL mixes all that are open. */
 static SDL_AudioDeviceID speakers;
-unsigned long b2d_voice(int rate, int channels) {
+uint64_t b2d_voice(int rate, int channels) {
 	SDL_AudioSpec spec = { SDL_AUDIO_S16, channels, rate };
 	SDL_AudioStream *v;
 	if (!speakers) {
@@ -839,14 +865,14 @@ unsigned long b2d_voice(int rate, int channels) {
 	}
 	v = SDL_CreateAudioStream(&spec, 0);
 	if (v && !SDL_BindAudioStream(speakers, v)) { SDL_DestroyAudioStream(v); v = 0; }
-	return (unsigned long)v;
+	return (uint64_t)v;
 }
 
 /* Copy `n` pairs of samples, with another loudness for each side. */
 #ifdef __x86_64__
-__attribute__((target("avx2"))) static void pan_wide(short *restrict to, const short *restrict from, unsigned long n, int l, int r) {
+__attribute__((target("avx2"))) static void pan_wide(short *restrict to, const short *restrict from, uint64_t n, int l, int r) {
 	const __m256i gain = _mm256_setr_epi32(l, r, l, r, l, r, l, r);
-	unsigned long i = 0;
+	uint64_t i = 0;
 	for (; i + 8 <= n; i += 8) {
 		__m256i src = _mm256_loadu_si256((const __m256i *)(from + 2 * i));
 		__m256i lo = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(src));
@@ -862,20 +888,20 @@ __attribute__((target("avx2"))) static void pan_wide(short *restrict to, const s
 	}
 }
 #endif
-void b2d_pan(short *restrict to, const short *restrict from, unsigned long n, float left, float right) {
+void b2d_pan(short *restrict to, const short *restrict from, uint64_t n, float left, float right) {
 	const int l = (int)(left * 32767.0f + 0.5f), r = (int)(right * 32767.0f + 0.5f);
 #ifdef __x86_64__
 	static int wide = -1;
 	if (wide < 0) wide = __builtin_cpu_supports("avx2") != 0;
 	if (wide && n >= 8 && l >= 0 && l <= 32767 && r >= 0 && r <= 32767) { pan_wide(to, from, n, l, r); return; }
 #endif
-	for (unsigned long i = 0; i < n; i++) {
+	for (uint64_t i = 0; i < n; i++) {
 		to[2 * i] = (short)(from[2 * i] * l >> 15);
 		to[2 * i + 1] = (short)(from[2 * i + 1] * r >> 15);
 	}
 }
 /* Pan + cascaded one-pole low-pass filter (`alpha` in (0, 1]; 1.0 = bypass). */
-void b2d_pan_filter(short *restrict to, const short *restrict from, unsigned long n, float left, float right, float alpha) {
+void b2d_pan_filter(short *restrict to, const short *restrict from, uint64_t n, float left, float right, float alpha) {
 	if (alpha >= 0.999f) { b2d_pan(to, from, n, left, right); return; }
 	if (alpha < 0.002f) alpha = 0.002f;
 	float oma = 1.0f - alpha;
@@ -884,7 +910,7 @@ void b2d_pan_filter(short *restrict to, const short *restrict from, unsigned lon
 	__m128 voma = _mm_set1_ps(oma);
 	__m128 va = _mm_set1_ps(alpha);
 	__m128 s0 = _mm_setzero_ps(), s1 = _mm_setzero_ps();
-	unsigned long i = 0;
+	uint64_t i = 0;
 	for (; i + 4 <= n; i += 4) {
 		__m128i raw = _mm_loadu_si128((const __m128i *)(from + 2 * i));
 		__m128i sign = _mm_srai_epi16(raw, 15);
@@ -925,7 +951,7 @@ void b2d_pan_filter(short *restrict to, const short *restrict from, unsigned lon
 #else
 	float l0 = 0.0f, l1 = 0.0f, r0 = 0.0f, r1 = 0.0f;
 	float la = left * alpha, ra = right * alpha;
-	for (unsigned long i = 0; i < n; i++) {
+	for (uint64_t i = 0; i < n; i++) {
 		l0 = l0 * oma + (float)from[2 * i] * la;
 		l1 = l1 * oma + l0 * alpha;
 		r0 = r0 * oma + (float)from[2 * i + 1] * ra;
@@ -938,11 +964,11 @@ void b2d_pan_filter(short *restrict to, const short *restrict from, unsigned lon
 }
 
 /* The same for a sound with one channel: `n` samples become `n` pairs. */
-void b2d_pan_one(short *restrict to, const short *restrict from, unsigned long n, float left, float right, float alpha) {
+void b2d_pan_one(short *restrict to, const short *restrict from, uint64_t n, float left, float right, float alpha) {
 	float a = 0.0f, b = 0.0f;
 	if (alpha < 0.002f) alpha = 0.002f;
 	int clear = alpha >= 0.999f;
-	for (unsigned long i = 0; i < n; i++) {
+	for (uint64_t i = 0; i < n; i++) {
 		float s = (float)from[i];
 		if (!clear) { a += (s - a) * alpha; b += (a - b) * alpha; s = b; }
 		float l = s * left, r = s * right;
@@ -959,7 +985,7 @@ void b2d_pan_one(short *restrict to, const short *restrict from, unsigned long n
 typedef struct { float tone[2][HEAD_TAPS]; int wait[2]; } Way;
 typedef struct {
 	/* `wide` tells that the sound has a left and a right side, in turn. */
-	const short *data; unsigned long n, at; int wide; float side[2], to[2], alpha, to_alpha, lp0[2], lp1[2];
+	const short *data; uint64_t n, at; int wide; float side[2], to[2], alpha, to_alpha, lp0[2], lp1[2];
 	/* `once`: it ends. `rest`: how many samples of the echo in the ears are left after its end. */
 	int once, over, rest, head, turned;
 	Way way, next;
@@ -1056,15 +1082,15 @@ static void SDLCALL turn_more(void *user, SDL_AudioStream *v, int more, int tota
 		more -= (int)sizeof out;
 	}
 }
-static Turn *turn_of(unsigned long v) { return SDL_GetPointerProperty(SDL_GetAudioStreamProperties((SDL_AudioStream *)v), "b2d.turn", 0); }
-void b2d_loop_side(unsigned long v, float left, float right) {
+static Turn *turn_of(uint64_t v) { return SDL_GetPointerProperty(SDL_GetAudioStreamProperties((SDL_AudioStream *)v), "b2d.turn", 0); }
+void b2d_loop_side(uint64_t v, float left, float right) {
 	Turn *t = turn_of(v);
 	if (!t) return;
 	SDL_LockAudioStream((SDL_AudioStream *)v);
 	t->to[0] = left; t->to[1] = right; t->head = 0;
 	SDL_UnlockAudioStream((SDL_AudioStream *)v);
 }
-void b2d_loop_filter(unsigned long v, float alpha) {
+void b2d_loop_filter(uint64_t v, float alpha) {
 	Turn *t = turn_of(v);
 	if (!t) return;
 	if (alpha < 0.002f) alpha = 0.002f;
@@ -1074,8 +1100,8 @@ void b2d_loop_filter(unsigned long v, float alpha) {
 	SDL_UnlockAudioStream((SDL_AudioStream *)v);
 }
 /* `data` has `n` samples, or `n` pairs of them, left and right. It must stay until b2d_loop_end. */
-unsigned long b2d_loop_start(int rate, int channels, const short *data, unsigned long n, float left, float right) {
-	unsigned long v = n ? b2d_voice(rate, 2) : 0;
+uint64_t b2d_loop_start(int rate, int channels, const short *data, uint64_t n, float left, float right) {
+	uint64_t v = n ? b2d_voice(rate, 2) : 0;
 	Turn *t;
 	if (!v) return 0;
 	t = SDL_calloc(1, sizeof *t);
@@ -1088,7 +1114,7 @@ unsigned long b2d_loop_start(int rate, int channels, const short *data, unsigned
 	return v;
 }
 /* The sound comes from this direction from now on. */
-void b2d_ear_to(unsigned long v, float x, float y, float z) {
+void b2d_ear_to(uint64_t v, float x, float y, float z) {
 	Turn *t = turn_of(v);
 	Way w;
 	if (!t) return;
@@ -1098,7 +1124,7 @@ void b2d_ear_to(unsigned long v, float x, float y, float z) {
 	SDL_UnlockAudioStream((SDL_AudioStream *)v);
 }
 /* Play a sound one time from a direction, with the voice `v` of a sound that has ended, or with a new one if `v` is 0. `data` must stay until b2d_ear_over or b2d_loop_end. */
-unsigned long b2d_ear_play(unsigned long v, int rate, int channels, const short *data, unsigned long n, float x, float y, float z, float alpha) {
+uint64_t b2d_ear_play(uint64_t v, int rate, int channels, const short *data, uint64_t n, float x, float y, float z, float alpha) {
 	Turn *t;
 	if (!n || (!v && !(v = b2d_voice(rate, 2)))) return 0;
 	t = turn_of(v);
@@ -1118,7 +1144,7 @@ unsigned long b2d_ear_play(unsigned long v, int rate, int channels, const short 
 	return v;
 }
 /* Has a sound from b2d_ear_play come to its end, and out of the speakers? */
-int b2d_ear_over(unsigned long v) {
+int b2d_ear_over(uint64_t v) {
 	Turn *t = turn_of(v);
 	int over;
 	if (!t) return 1;
@@ -1128,21 +1154,21 @@ int b2d_ear_over(unsigned long v) {
 	return over;
 }
 /* The same as the speakers would play it, for tests and tools: `n` samples, and 2 numbers in `to` for each of them. */
-void b2d_ear_test(const short *data, unsigned long n, float x, float y, float z, short *to) {
+void b2d_ear_test(const short *data, uint64_t n, float x, float y, float z, short *to) {
 	Turn t;
 	SDL_memset(&t, 0, sizeof t);
 	t.data = data; t.n = n; t.wide = 1; t.once = 1; t.head = 1; t.rest = HEAD_PAST; t.alpha = t.to_alpha = 1.0f;
 	head_way(&t.way, x, y, z);
-	for (unsigned long i = 0; i + HEAD_BLOCK <= n; i += HEAD_BLOCK) head_more(&t, to + i * 2);
+	for (uint64_t i = 0; i + HEAD_BLOCK <= n; i += HEAD_BLOCK) head_more(&t, to + i * 2);
 }
-void b2d_loop_end(unsigned long v) {
+void b2d_loop_end(uint64_t v) {
 	Turn *t = turn_of(v);
 	/* After this call the other thread does not use `t` any more. */
 	SDL_SetAudioStreamGetCallback((SDL_AudioStream *)v, 0, 0);
 	SDL_DestroyAudioStream((SDL_AudioStream *)v);
 	SDL_free(t);
 }
-void b2d_hold(unsigned long v, int on) {
+void b2d_hold(uint64_t v, int on) {
 	if (on) SDL_UnbindAudioStream((SDL_AudioStream *)v);
 	else SDL_BindAudioStream(speakers, (SDL_AudioStream *)v);
 }
@@ -1152,10 +1178,10 @@ int b2d_rumble(unsigned which, float low, float high, unsigned ms) {
 }
 
 /* The folder for a game's own files, which this makes. */
-unsigned long b2d_folder(const char *game, unsigned long n, char *to, unsigned long cap) {
+uint64_t b2d_folder(const char *game, uint64_t n, char *to, uint64_t cap) {
 	char name[256];
 	char *path;
-	unsigned long size;
+	uint64_t size;
 	if (n > 255) n = 255;
 	memcpy(name, game, n);
 	name[n] = 0;
@@ -1165,7 +1191,7 @@ unsigned long b2d_folder(const char *game, unsigned long n, char *to, unsigned l
 	return size;
 }
 /* Write next to the old file first, so that a crash never leaves half of one. */
-int b2d_file_swap(const char *path, unsigned long n, const char *data, unsigned long size) {
+int b2d_file_swap(const char *path, uint64_t n, const char *data, uint64_t size) {
 	char name[4096], next[4100];
 	if (n > 4095) return 0;
 	memcpy(name, path, n);
@@ -1174,7 +1200,7 @@ int b2d_file_swap(const char *path, unsigned long n, const char *data, unsigned 
 	if (!SDL_SaveFile(next, data, size)) return 0;
 	return SDL_RenamePath(next, name);
 }
-int b2d_file_remove(const char *path, unsigned long n) {
+int b2d_file_remove(const char *path, uint64_t n) {
 	char name[4096];
 	SDL_PathInfo info;
 	if (n > 4095) return 0;
@@ -1183,11 +1209,11 @@ int b2d_file_remove(const char *path, unsigned long n) {
 	if (!SDL_GetPathInfo(name, &info) || info.type != SDL_PATHTYPE_FILE) return 0;
 	return SDL_RemovePath(name);
 }
-unsigned long b2d_file_list(const char *dir, unsigned long n, char *to, unsigned long cap) {
+uint64_t b2d_file_list(const char *dir, uint64_t n, char *to, uint64_t cap) {
 	char folder[4096], full[8192];
 	char **all;
 	int count = 0;
-	unsigned long out = 0;
+	uint64_t out = 0;
 	if (n > 4095 || !cap) return 0;
 	memcpy(folder, dir, n);
 	folder[n] = 0;
@@ -1209,7 +1235,7 @@ unsigned long b2d_file_list(const char *dir, unsigned long n, char *to, unsigned
 }
 
 /* B2D_SHOT=60:picture.png asks for a picture of frame 60. Returns the length of the path. */
-unsigned long b2d_shot(char *to, unsigned long cap, unsigned *frame) {
+uint64_t b2d_shot(char *to, uint64_t cap, unsigned *frame) {
 	const char *s = SDL_getenv("B2D_SHOT");
 	const char *path = s ? strchr(s, ':') : 0;
 	if (!path || !path[1]) return 0;
@@ -1247,7 +1273,7 @@ int b2d_tells(void) {
 	const char *s = SDL_getenv("B2D_THINGS");
 	return film && s && *s && strcmp(s, "0");
 }
-void b2d_thing(const unsigned char *name, unsigned long n, float x, float y, float w, float h) {
+void b2d_thing(const unsigned char *name, uint64_t n, float x, float y, float w, float h) {
 	static const char hex[] = "0123456789ABCDEF";
 	char *to;
 	/* Each byte of the name takes up to 3, and the numbers take less than 60. */
@@ -1261,7 +1287,7 @@ void b2d_thing(const unsigned char *name, unsigned long n, float x, float y, flo
 	to = things + things_n;
 	*to++ = ' ';
 	*to++ = 'X';
-	for (unsigned long i = 0; i < n; i++) {
+	for (uint64_t i = 0; i < n; i++) {
 		unsigned char c = name[i];
 		if (c > ' ' && c < 127 && c != '%' && c != '=') {
 			*to++ = (char)c;
@@ -1275,7 +1301,7 @@ void b2d_thing(const unsigned char *name, unsigned long n, float x, float y, flo
 	things_n = (size_t)(to - things);
 }
 /* The rows come from the bottom to the top, with 4 bytes for each pixel. Returns 0 when nobody reads any more. */
-int b2d_film_add(const unsigned char *from, unsigned long size, int w, int h) {
+int b2d_film_add(const unsigned char *from, uint64_t size, int w, int h) {
 	size_t n = (size_t)w * h;
 	unsigned char *to, *y, *u, *v;
 	int ok;
@@ -1334,10 +1360,10 @@ extern unsigned char glIsEnabled(GLenum);
 extern void glUniform4iv(int, int, const int *);
 #define CRATE 1024
 #define PUTS 128
-typedef struct { unsigned id; unsigned long used; } Crate;
+typedef struct { unsigned id; uint64_t used; } Crate;
 /* The new pixels of a frame wait in one large picture. Each of them has its texture, its place there and its place in the picture. */
 static struct {
-	Crate *all; int n; unsigned long frame;
+	Crate *all; int n; uint64_t frame;
 	unsigned program, fbo, vao;
 	unsigned char *mixed; int x, y, row, wide;
 	struct { unsigned tex; int x, y, w, h, fx, fy; } puts[PUTS]; int many;
@@ -1450,10 +1476,10 @@ extern void glProgramUniform1i(GLenum, int, int);
 extern void glProgramUniform4f(GLenum, int, float, float, float, float);
 extern void glProgramUniform4fv(GLenum, int, int, const float *);
 extern void glBlendFunc(GLenum, GLenum);
-extern void glBindVertexBuffer(GLenum, GLenum, long, int);
+extern void glBindVertexBuffer(GLenum, GLenum, int64_t, int);
 typedef struct { unsigned full, id[12]; int one[12], old[12]; char *vertex, *pixel; float values[128]; int version, sharp; } Light;
 static struct { Light *all; int n; float view[4]; } lights;
-void b2d_light(unsigned full, const char *vertex, unsigned long nv, const char *pixel, unsigned long np, int sharp) {
+void b2d_light(unsigned full, const char *vertex, uint64_t nv, const char *pixel, uint64_t np, int sharp) {
 	Light *l;
 	lights.all = SDL_realloc(lights.all, sizeof(Light) * (size_t)(lights.n + 1));
 	l = &lights.all[lights.n++];
@@ -1535,11 +1561,11 @@ static float area_of(const unsigned *q) {
 	else a = f[0] * f[3] - f[1] * f[2];
 	return a < 0 ? -a : a;
 }
-static void draw_run(Light *l, unsigned full, unsigned buffer, const unsigned *q, unsigned long first, unsigned long n, int need, int multiply) {
+static void draw_run(Light *l, unsigned full, unsigned buffer, const unsigned *q, uint64_t first, uint64_t n, int need, int multiply) {
 	unsigned any = 0, all = ~0u, id = 0;
 	if (l && need < 2) {
 		int one, v;
-		for (unsigned long i = 0; i < n; i++) {
+		for (uint64_t i = 0; i < n; i++) {
 			unsigned w = q[i * 10 + 9], kind = (w >> 8) & 255;
 			if (kind == 0 || kind == 1 || kind == 8) { any |= w & 255; all &= w & 255; }
 		}
@@ -1563,7 +1589,7 @@ static void draw_run(Light *l, unsigned full, unsigned buffer, const unsigned *q
 			if (one && l->one[v] != (int)any) { glProgramUniform1i(id, 1, (int)any); l->one[v] = (int)any; }
 		}
 	}
-	glBindVertexBuffer(0, buffer, (long)first * 40, 40);
+	glBindVertexBuffer(0, buffer, (int64_t)first * 40, 40);
 	if (id) { glUseProgram(id); if (multiply) glBlendFunc(0x0306, 0); }
 	glDrawArraysInstanced(5, 0, 4, (int)n);
 	if (id) { glUseProgram(full); if (multiply) glBlendFunc(0x0306, 0x0303); }
@@ -1571,7 +1597,7 @@ static void draw_run(Light *l, unsigned full, unsigned buffer, const unsigned *q
 /* A part of a batch gets a program of its own when it covers this many pixels. Below that, one more draw call costs more than it saves. */
 #define WORTH 6000.0f
 /* Draw `n` quads of 40 bytes that are in the ring from number `first`. */
-void b2d_draw_es(unsigned full, unsigned buffer, const char *ring, unsigned long first, unsigned long n, unsigned blend) {
+void b2d_draw_es(unsigned full, unsigned buffer, const char *ring, uint64_t first, uint64_t n, unsigned blend) {
 	const unsigned *q = (const unsigned *)(ring + first * 40);
 	int multiply = blend == 0x3060303;
 	Light *l = 0;
@@ -1579,10 +1605,10 @@ void b2d_draw_es(unsigned full, unsigned buffer, const char *ring, unsigned long
 	b2d_put_all();
 	b2d_send(ring, first * 40, n * 40);
 	if (!l) { draw_run(0, full, buffer, q, first, n, 2, multiply); return; }
-	for (unsigned long at = 0; at < n;) {
+	for (uint64_t at = 0; at < n;) {
 		int need = need_of(q + at * 10, 0);
 		float size = area_of(q + at * 10);
-		unsigned long end = at + 1;
+		uint64_t end = at + 1;
 		while (end < n) {
 			int next = need_of(q + end * 10, need);
 			if (next > need) {
@@ -1590,7 +1616,7 @@ void b2d_draw_es(unsigned full, unsigned buffer, const char *ring, unsigned long
 				need = next;
 			} else if (next < need) {
 				/* Look how much of the picture the simple quads cover before the next one that needs more. */
-				unsigned long to = end;
+				uint64_t to = end;
 				float more = 0;
 				for (int k = next; to < n && more < WORTH; to++) { k = need_of(q + to * 10, k); if (k >= need) break; more += area_of(q + to * 10); }
 				if (more >= WORTH) break;

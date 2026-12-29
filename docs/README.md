@@ -28,7 +28,7 @@ Start with [Get started](getting-started.md). After that, read the pages in any 
 - [Share your game](sharing.md): one file that starts.
 - [Make an Android app](android.md): your game on a phone.
 - [Run in a browser](web.md): WebAssembly, WebGL2, and browser multiplayer.
-- [Build on Windows](windows.md): Win32 / Winsock2 portability notes.
+- [Make a Windows program](windows.md): your game on Windows 10 and 11.
 - [Solve problems](troubleshooting.md): messages and what to do.
 
 ## Look up

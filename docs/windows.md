@@ -1,34 +1,69 @@
-# Building b2d on Windows
+# Make a Windows program
 
-`b2d` is designed so its native C layer (`native/net.c`, `native/http.c`, `native/files.c`, `native/shim.c`, Box2D, Box3D) compiles cleanly with `#ifdef _WIN32` portability paths using Winsock2 (`ws2_tcpip.h`, `iphlpapi.h`), Windows CNG (`bcrypt.h`), and SDL3.
+Your game also runs on 64-bit Windows 10 and 11. You do not change the code: one command makes a Windows program of it, on your Linux computer.
 
-## Prerequisites (MSYS2 / MinGW-w64 or LLVM-MinGW)
-
-Install the native dependencies (SDL3, FreeType, libvorbisfile, libmpg123):
-
-```powershell
-# MSYS2 UCRT64 shell
-pacman -S mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-sdl3 \
-          mingw-w64-ucrt-x86_64-freetype mingw-w64-ucrt-x86_64-libvorbis \
-          mingw-w64-ucrt-x86_64-mpg123
+```sh
+python3 tools/windows.py catch.main --files art -o catch.zip
 ```
 
-## Windows Link Libraries
+The archive holds a folder with `Catch.exe`, two libraries (`SDL3.dll` and `libmpg123-0.dll`) and the licences of what is inside. A player unpacks it and starts the program. There is nothing to install.
 
-When linking on Windows (`_WIN32`), link against:
+Blood calls its Windows part experimental, and this part of b2d is new too. So try your game on a real Windows computer before you share it.
 
-- `SDL3`
-- `opengl32`
-- `freetype`
-- `vorbisfile`
-- `mpg123`
-- `ws2_32` (Winsock2 UDP/TCP networking & dual-stack IPv6)
-- `iphlpapi` (LAN interface discovery via `GetAdaptersAddresses`)
-- `bcrypt` (CSPRNG for X25519 keys & nonces via `BCryptGenRandom`)
+## Get the tools one time
 
-## Platform Notes
+You need Python 3, and these things:
 
-- **Single-file packing (`B2D_PACK`)**: Uses `GetModuleFileNameA` on Windows instead of `/proc/self/exe` so self-contained `.exe` bundles unpack assets identically to Linux `.b2d` binaries.
-- **Networking**: Dual-stack IPv6+IPv4 UDP (`IPV6_V6ONLY = 0`), DNS resolution, X25519 + ChaCha20-Poly1305 AEAD, STUN, and NAT relay work identically on Windows, Linux, Android, and WebAssembly.
-- **File dialogs & multi-monitor**: Handled directly by SDL3 (`SDL_ShowOpenFileDialog`, `SDL_ShowSaveFileDialog`, `SDL_GetDisplays`).
-- **Graphics**: Uses OpenGL 4.5 (or OpenGL ES 3.1 via ANGLE with `B2D_ES=1`).
+1. **clang, LLVM and lld.** On Arch Linux: `sudo pacman -S --needed clang llvm lld`.
+2. **The headers and libraries of Windows.** They belong to Microsoft, and they come from there, under the [licence of the Visual Studio Build Tools](https://go.microsoft.com/fwlink/?LinkId=2086102). Read it. If you accept it, add `--accept-microsoft-licence` to your first command. The tool then gets them with [xwin](https://github.com/Jake-Shadle/xwin): about 1 GB. If you have them already, tell the tool where: `--microsoft FOLDER`.
+3. **The tool of b2d.** It is one file. Put it in the folder of your game:
+
+   ```sh
+   mkdir -p tools
+   curl -L -o tools/windows.py https://github.com/bjarneo/b2d/raw/master/tools/windows.py
+   ```
+
+The first run also downloads SDL, FreeType, Vorbis and mpg123. That takes a minute. After that, a Windows program takes about as long as a normal build.
+
+## Make the program
+
+```sh
+python3 tools/windows.py catch.main --files art --name "Catch" --icon icon.png --version 1.2 -o catch.zip
+```
+
+- `catch.main` is what you give to `blood build`.
+- `--files art` puts the folder `art` in the program, as in [a `.b2d` file](sharing.md). Load files with the same names as before: `g.load_image("art/hero.png")`.
+- `--icon` is an `.ico` file, or a square PNG of at most 256 by 256 pixels. An `.ico` file can hold a picture for each size.
+- `--licences art/LICENCES.md` puts your own licences next to those of b2d.
+- `-o` can also be a folder. That is good for tests.
+
+`python3 tools/windows.py --help` shows the rest.
+
+## Try it
+
+[Wine](https://www.winehq.org) starts many Windows programs on Linux, and also a game with b2d:
+
+```sh
+python3 tools/windows.py catch.main --files art -o try && wine try/Catch.exe
+```
+
+Wine is not Windows. It uses the graphics driver of your Linux computer, so it does not tell you how a driver on Windows does.
+
+## What the player needs
+
+- 64-bit Windows 10 or 11.
+- A processor with AVX2. That is most PCs since 2013. For all 64-bit processors, build with `BLOOD_CPU=generic`.
+- A graphics driver with OpenGL 4.5. The drivers of NVIDIA, AMD and Intel have it. If a computer does not, the player sees a small window that tells why the game cannot start.
+
+Windows does not know who made your program. So it can show "Windows protected your PC" at the first start. The player clicks **More info** and then **Run anyway**. Only a program with a paid signature starts without that question.
+
+## What is different on Windows
+
+| | |
+|---|---|
+| Text that a game prints | A game has no window for text. What it prints, and why it stopped, is in `%TEMP%\Catch.log`: the name of the program, and `.log`. With `--console`, the game opens a window for text |
+| Saved files | `%APPDATA%`, in a folder with the title of the game |
+| Network | Games on Windows, Linux and Android play together. Windows asks the player one time if the game can use the network |
+| A laptop with two graphics chips | The game asks for the fast one |
+| `Http` with `https://` | There is no OpenSSL in Windows, so only `http://` works |
+| `g.touchpad_always` | It does nothing: Windows has its own setting for the touchpad |

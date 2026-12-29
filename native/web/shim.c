@@ -15,6 +15,11 @@ extern void glTexSubImage2D(GLenum, int, int, int, int, int, GLenum, GLenum, con
 extern void glGetIntegerv(GLenum, int *);
 extern const unsigned char *glGetString(GLenum);
 
+extern uint64_t SDL_GL_CreateContext(uint64_t window);
+uint64_t b2d_context(uint64_t window) { return SDL_GL_CreateContext(window); }
+
+void b2d_sorry(const char *why, size_t n) { (void)why; (void)n; }
+
 /* JS bridge imports (in tools/web/b2d.js). */
 extern uint64_t js_face(const unsigned char *data, size_t n);
 extern void js_face_done(uint64_t at);

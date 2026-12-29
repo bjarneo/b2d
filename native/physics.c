@@ -9,7 +9,7 @@ typedef struct { unsigned a, b; float x, y, speed; } Touch;
 typedef struct { unsigned at; float x, y, nx, ny; } Seen;
 
 static b2WorldId world_of(unsigned id) { return b2LoadWorldId(id); }
-static unsigned index_of(b2BodyId b) { return (unsigned)(unsigned long)b2Body_GetUserData(b); }
+static unsigned index_of(b2BodyId b) { return (unsigned)(uint64_t)b2Body_GetUserData(b); }
 
 unsigned b2d_world(float gx, float gy, int cores) {
 	b2SetLengthUnitsPerMeter(64.0f);
@@ -94,22 +94,22 @@ void b2d_segment(uint64_t b, float x0, float y0, float x1, float y1, const Solid
 void b2d_body_done(uint64_t b) { b2DestroyBody(b2LoadBodyId(b)); }
 
 /* One step. Returns how many bodies moved, and where they are now. */
-int b2d_step(unsigned w, float dt, Move *to, unsigned long cap) {
+int b2d_step(unsigned w, float dt, Move *to, uint64_t cap) {
 	b2BodyEvents e;
-	unsigned long n;
+	uint64_t n;
 	b2World_Step(world_of(w), dt, 4);
 	e = b2World_GetBodyEvents(world_of(w));
-	n = (unsigned long)e.moveCount < cap ? (unsigned long)e.moveCount : cap;
-	for (unsigned long i = 0; i < n; i++)
-		to[i] = (Move){ (unsigned)(unsigned long)e.moveEvents[i].userData, e.moveEvents[i].transform.p.x, e.moveEvents[i].transform.p.y, b2Rot_GetAngle(e.moveEvents[i].transform.q) };
+	n = (uint64_t)e.moveCount < cap ? (uint64_t)e.moveCount : cap;
+	for (uint64_t i = 0; i < n; i++)
+		to[i] = (Move){ (unsigned)(uint64_t)e.moveEvents[i].userData, e.moveEvents[i].transform.p.x, e.moveEvents[i].transform.p.y, b2Rot_GetAngle(e.moveEvents[i].transform.q) };
 	return (int)n;
 }
 
 /* What began to touch in that step. */
-int b2d_touches(unsigned w, Touch *to, unsigned long cap) {
+int b2d_touches(unsigned w, Touch *to, uint64_t cap) {
 	b2ContactEvents c = b2World_GetContactEvents(world_of(w));
 	b2SensorEvents s = b2World_GetSensorEvents(world_of(w));
-	unsigned long n = 0;
+	uint64_t n = 0;
 	for (int i = 0; i < c.beginCount && n < cap; i++) {
 		b2ContactBeginTouchEvent *e = c.beginEvents + i;
 		Touch t = { 0 };
@@ -137,10 +137,10 @@ int b2d_touches(unsigned w, Touch *to, unsigned long cap) {
 }
 
 /* What stopped touching in that step (contacts and sensors). */
-int b2d_parted(unsigned w, Touch *to, unsigned long cap) {
+int b2d_parted(unsigned w, Touch *to, uint64_t cap) {
 	b2ContactEvents c = b2World_GetContactEvents(world_of(w));
 	b2SensorEvents s = b2World_GetSensorEvents(world_of(w));
-	unsigned long n = 0;
+	uint64_t n = 0;
 	for (int i = 0; i < c.endCount && n < cap; i++) {
 		b2ContactEndTouchEvent *e = c.endEvents + i;
 		if (!b2Shape_IsValid(e->shapeIdA) || !b2Shape_IsValid(e->shapeIdB)) continue;
@@ -246,18 +246,18 @@ int b2d_sweep(unsigned w, float x0, float y0, float x1, float y1, float radius, 
 	*to = r.out;
 	return 1;
 }
-typedef struct { unsigned skip; int sensors; unsigned *to; unsigned long n, cap; } NearCtx;
+typedef struct { unsigned skip; int sensors; unsigned *to; uint64_t n, cap; } NearCtx;
 static bool near_cb(b2ShapeId s, void *ctx) {
 	NearCtx *c = ctx;
 	unsigned at;
 	if (!c->sensors && b2Shape_IsSensor(s)) return true;
 	at = index_of(b2Shape_GetBody(s));
 	if (at == c->skip) return true;
-	for (unsigned long i = 0; i < c->n; i++) if (c->to[i] == at) return true;
+	for (uint64_t i = 0; i < c->n; i++) if (c->to[i] == at) return true;
 	if (c->n < c->cap) c->to[c->n++] = at;
 	return c->n < c->cap;
 }
-int b2d_near(unsigned w, float x, float y, float radius, unsigned hits, unsigned skip, int sensors, unsigned *to, unsigned long cap) {
+int b2d_near(unsigned w, float x, float y, float radius, unsigned hits, unsigned skip, int sensors, unsigned *to, uint64_t cap) {
 	NearCtx c = { skip, sensors, to, 0, cap };
 	b2Vec2 zero = { 0.0f, 0.0f };
 	b2ShapeProxy proxy = b2MakeProxy(&zero, 1, radius > 0.0f ? radius : 0.01f);

@@ -10,7 +10,7 @@
 #include <unistd.h>
 
 /* OpenGL ES 3.1 does not have this, and b2d calls it only with OpenGL 4.5. */
-void glBufferStorage(unsigned kind, long n, const void *data, unsigned flags) { (void)kind; (void)n; (void)data; (void)flags; }
+void glBufferStorage(unsigned kind, int64_t n, const void *data, unsigned flags) { (void)kind; (void)n; (void)data; (void)flags; }
 
 /* An app has no terminal. What the game writes goes to the log of the device: `adb logcat -s b2d`. */
 static int tube[2];
@@ -47,7 +47,7 @@ __attribute__((constructor)) static void open_log(void) {
 /* The frame in which the player leaves has no screen any more, and SDL let the graphics card go. The game can still
  * make images and letters there, so it gets the card back with a screen of one pixel that nobody sees. SDL takes its
  * own screen again when the player comes back. A driver can crash without any screen, so that is no other way. */
-void b2d_no_screen(unsigned long context) {
+void b2d_no_screen(uint64_t context) {
 #ifdef __ANDROID__
 	static EGLSurface small;
 	EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
@@ -105,7 +105,7 @@ void b2d_turn_with(int wide) {
 }
 
 /* The pixels of 1/160 inch: thumbs have the same size on every screen. */
-float b2d_thumb(unsigned long window) {
+float b2d_thumb(uint64_t window) {
 	float k = SDL_GetWindowDisplayScale((SDL_Window *)window);
 	return k > 0 ? k : 1;
 }
@@ -157,7 +157,7 @@ static int edges(int e[4]) {
 }
 #endif
 /* The part of the window without a camera hole or round corners, in pixels: x, y, width and height. */
-void b2d_safe(unsigned long window, float *x, float *y, float *w, float *h) {
+void b2d_safe(uint64_t window, float *x, float *y, float *w, float *h) {
 	float k = SDL_GetWindowPixelDensity((SDL_Window *)window);
 	SDL_Rect r;
 #ifdef __ANDROID__

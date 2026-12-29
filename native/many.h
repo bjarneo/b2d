@@ -118,7 +118,7 @@ static unsigned IN(put3_matrix)(const View *v, const float *m, unsigned tint, co
 }
 
 /* Which places can be seen, as a list of their numbers: a ball around the thing against each wall. Returns how many. `near` gets the least distance. */
-static unsigned IN(sift)(const Walls *w, const float *eye, const Place *p, unsigned long from, unsigned long n, const float *box, unsigned *to, float *near) {
+static unsigned IN(sift)(const Walls *w, const float *eye, const Place *p, uint64_t from, uint64_t n, const float *box, unsigned *to, float *near) {
 	const float reach = sqrtf(box[3] * box[3] + box[4] * box[4] + box[5] * box[5]);
 	const int off = box[0] != 0 || box[1] != 0 || box[2] != 0;
 	const F8 wx0 = ALL(w->x[0]), wy0 = ALL(w->y[0]), wz0 = ALL(w->z[0]), ww0 = ALL(w->w[0]);
@@ -134,7 +134,7 @@ static unsigned IN(sift)(const Walls *w, const float *eye, const Place *p, unsig
 #ifdef WIDE
 	const __m256i ramp = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
 #endif
-	for (unsigned long i = from; i < n; i += 8) {
+	for (uint64_t i = from; i < n; i += 8) {
 		const float *at[8];
 		int full = i + 8 <= n;
 		for (int k = 0; k < 8; k++) at[k] = p[full || i + k < n ? i + k : n - 1].v;
@@ -185,7 +185,7 @@ static unsigned IN(sift)(const Walls *w, const float *eye, const Place *p, unsig
 }
 
 /* The records of the places in a list. */
-static void IN(lay)(float *to, const Place *p, const unsigned *list, unsigned long n, const Skin *skin, int stream) {
+static void IN(lay)(float *to, const Place *p, const unsigned *list, uint64_t n, const Skin *skin, int stream) {
 	const F8 one = ALL(1.0f);
 	const int has_tint = skin->color != 0xFFFFFFFFu;
 	const F8 look_v = (F8)ALLI(skin->look), p0_v = (F8)ALLI(skin->part0), p1_v = (F8)ALLI(skin->part1);
@@ -194,7 +194,7 @@ static void IN(lay)(float *to, const Place *p, const unsigned *list, unsigned lo
 	const __m256i c128 = _mm256_set1_epi16(128);
 	const __m256i skin_lo = _mm256_unpacklo_epi8(_mm256_set1_epi32((int)skin->color), zero_i);
 #endif
-	for (unsigned long i = 0; i < n; i += 8) {
+	for (uint64_t i = 0; i < n; i += 8) {
 		const float *at[8];
 		float last[8 * 16] __attribute__((aligned(32)));
 		int part = n - i < 8;
@@ -253,8 +253,8 @@ static void IN(lay)(float *to, const Place *p, const unsigned *list, unsigned lo
 }
 
 /* Stream records in the order of a list: 2 AVX2 streaming stores per 64-byte record. */
-static void IN(copy_records)(float *out, const float *from, const unsigned *order, unsigned long n) {
-	for (unsigned long i = 0; i < n; i++, out += 16) {
+static void IN(copy_records)(float *out, const float *from, const unsigned *order, uint64_t n) {
+	for (uint64_t i = 0; i < n; i++, out += 16) {
 		const float *r = from + order[i] * 16ul;
 #ifdef WIDE
 		_mm256_stream_ps(out, _mm256_loadu_ps(r));
@@ -268,7 +268,7 @@ static void IN(copy_records)(float *out, const float *from, const unsigned *orde
 }
 
 /* Which pictures that look at the camera can be seen, and how far away they are, 8 at a time. Also computes min and max distance. */
-static unsigned IN(spots)(const Walls *w, const float *eye, const float *way, const Spot3 *p, unsigned long n, float reach, unsigned *to, float *far, float *low_out, float *high_out) {
+static unsigned IN(spots)(const Walls *w, const float *eye, const float *way, const Spot3 *p, uint64_t n, float reach, unsigned *to, float *far, float *low_out, float *high_out) {
 	unsigned count = 0;
 	const F8 wx0 = ALL(w->x[0]), wy0 = ALL(w->y[0]), wz0 = ALL(w->z[0]), ww0 = ALL(w->w[0]);
 	const F8 wx1 = ALL(w->x[1]), wy1 = ALL(w->y[1]), wz1 = ALL(w->z[1]), ww1 = ALL(w->w[1]);
@@ -282,7 +282,7 @@ static unsigned IN(spots)(const Walls *w, const float *eye, const float *way, co
 #ifdef WIDE
 	F8 vmin = ALL(1e30f), vmax = ALL(-1e30f);
 #endif
-	for (unsigned long i = 0; i < n; i += 8) {
+	for (uint64_t i = 0; i < n; i += 8) {
 		int full = i + 8 <= n;
 		const float *at[8];
 		for (int k = 0; k < 8; k++) at[k] = p[full || i + k < n ? i + k : n - 1].at;

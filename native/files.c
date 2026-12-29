@@ -8,8 +8,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 static const char *b2d_self_exe(char *buf, size_t cap) {
-	DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)cap);
-	return (n > 0 && n < cap) ? buf : NULL;
+	WCHAR wide[4096];
+	DWORD n = GetModuleFileNameW(NULL, wide, 4096);
+	return n > 0 && n < 4096 && WideCharToMultiByte(CP_UTF8, 0, wide, -1, buf, (int)cap, NULL, NULL) > 0 ? buf : NULL;
 }
 #else
 #include <sys/stat.h>
@@ -51,6 +52,13 @@ static void look(void) {
 	pack.io = 0;
 }
 
+static int whole_path(const char *name) {
+#ifdef _WIN32
+	if (name[0] == '\\' || (name[0] && name[1] == ':')) return 1;
+#endif
+	return name[0] == '/';
+}
+
 static void *from_pack(const char *name, size_t *size) {
 	size_t want = strlen(name);
 	char *p = pack.list, *end = pack.list + pack.size;
@@ -79,7 +87,7 @@ static void *from_pack(const char *name, size_t *size) {
 void b2d_file_look(void) { if (!pack.looked) look(); }
 
 /* A whole file: from the pack, else where the player is, else next to the program. */
-unsigned long b2d_file(const char *path, unsigned long n, unsigned long *size) {
+uint64_t b2d_file(const char *path, uint64_t n, uint64_t *size) {
 	char name[4096], beside[8192];
 	void *data = 0;
 	size_t got = 0;
@@ -89,7 +97,7 @@ unsigned long b2d_file(const char *path, unsigned long n, unsigned long *size) {
 	if (!pack.looked) look();
 	if (pack.list) data = from_pack(name, &got);
 	if (!data) data = SDL_LoadFile(name, &got);
-	if (!data && name[0] != '/' && SDL_GetBasePath()) {
+	if (!data && !whole_path(name) && SDL_GetBasePath()) {
 		SDL_snprintf(beside, sizeof beside, "%s%s", SDL_GetBasePath(), name);
 		data = SDL_LoadFile(beside, &got);
 	}
@@ -112,7 +120,7 @@ unsigned long b2d_file(const char *path, unsigned long n, unsigned long *size) {
 		if (got) { SDL_free(data); data = all; } else SDL_free(all);
 	}
 	*size = got;
-	return (unsigned long)data;
+	return (uint64_t)data;
 }
 
 static int copy(SDL_IOStream *to, const char *path, Uint64 *at, Uint64 most) {
@@ -137,6 +145,10 @@ int b2d_pack(void) {
 	int n = 0, ok;
 	SDL_IOStream *to;
 	Tail t;
+#ifdef _WIN32
+	/* C:\folder has a colon of its own. */
+	if (out == ask + 1 && (out[1] == '\\' || out[1] == '/')) out = strchr(out + 1, ':');
+#endif
 	if (!out || !out[1]) return 0;
 	SDL_strlcpy(folder, ask, (size_t)(out - ask) + 1 < sizeof folder ? (size_t)(out - ask) + 1 : sizeof folder);
 	out++;
@@ -193,7 +205,7 @@ uint64_t b2d_file_mtime(const char *path, size_t n) {
 	name[n] = 0;
 	if (SDL_GetPathInfo(name, &info) && info.modify_time > 0)
 		return (uint64_t)(info.modify_time / 1000000000LL);
-	if (name[0] != '/' && SDL_GetBasePath()) {
+	if (!whole_path(name) && SDL_GetBasePath()) {
 		SDL_snprintf(beside, sizeof beside, "%s%s", SDL_GetBasePath(), name);
 		if (SDL_GetPathInfo(beside, &info) && info.modify_time > 0)
 			return (uint64_t)(info.modify_time / 1000000000LL);
