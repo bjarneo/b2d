@@ -19,7 +19,14 @@ pub struct Effects {
     vivid: f32 = 1.0
     /// How dark the picture gets at its edges.
     frame: f32 = 0.0
+    /// The size of the picture of the scene: 0.5 is half as wide and half as high as the window, and b2d makes it larger at the end. Menus and
+    /// texts stay sharp. It is the quickest help for a slow graphics chip.
+    size: f32 = 1.0
+    /// Make small things clearer, from 0 to 1. It helps a scene with a small `size`.
+    sharp: f32 = 0.0
 }
+/// How large the picture of the scene is, against the window.
+fn Game.scene_part(g: Game) -> f32 { if g.stage.effects is .Some(e) { std.f32.min(std.f32.max(e.size, 0.25), 1.0) } else { 1.0 } }
 /// Use effects for this scene. Call it between `begin_3d` and `end_3d`.
 /// b2d draws the scene into a picture of its own first. That costs memory, and time on a small graphics chip.
 pub fn Game.effects(mut g: Game, e: Effects) {
@@ -116,10 +123,14 @@ fn use_texture(unit: u32, texture: u32) needs { Host } {
     Gl.bind_texture(TEXTURE, texture)
 }
 
+/// A side of the picture of the scene in pixels.
+fn part_side(n: i32, part: f32) -> i32 { std.num.max((n.to_f32() * part + 0.5).to_i32(), 1) }
 /// Draw the scene with everything that it asks for. `solids` and `all` count the batches of the camera.
 fn Game.draw_with_effects(mut g: Game, solids: u64, all: u64) needs { Host } {
-    let (x, y, w, h, _) = g.view_3d()
-    if w <= 0 || h <= 0 { return }
+    let (x, y, whole_w, whole_h, _) = g.view_3d()
+    if whole_w <= 0 || whole_h <= 0 { return }
+    let part = g.scene_part()
+    let (w, h) = (part_side(whole_w, part), part_side(whole_h, part))
     g.post_size(w, h)
     let e = g.stage.effects ?? Effects { halo: 0.0, corners: 0.0, smooth: true }
     if g.stage.post.vao == 0 { Gl.new_vaos(1, mut g.stage.post.vao) }
@@ -167,12 +178,12 @@ fn Game.draw_with_effects(mut g: Game, solids: u64, all: u64) needs { Host } {
     use_texture(27, g.stage.post.scene)
     use_texture(28, if e.halo > 0.0 { g.stage.post.glow[0] } else { 0 })
     Gl.bind_fbo(0x8D40, g.target.fbo)
-    Gl.viewport(x, y, w, h)
+    Gl.viewport(x, y, whole_w, whole_h)
     Gl.use_program(g.stage.post.last)
     Gl.uniform4s(g.stage.post.last, 0, 3, [
         1.0 / w.to_f32(), 1.0 / h.to_f32(), if e.smooth { 1.0 } else { 0.0 }, e.halo * 0.5
         e.bright, e.contrast, e.vivid, e.frame
-        if on_canvas { -1.0 } else { 1.0 }, 0.0, 0.0, 0.0
+        if on_canvas { -1.0 } else { 1.0 }, e.sharp, 0.0, 0.0
     ])
     Gl.draw_many(4, 0, 3, 1)
     let blend = g.s.blend
@@ -202,8 +213,8 @@ fn Game.dark_corners(mut g: Game, e: Effects, w: i32, h: i32) needs { Host } {
     let c = g.stage.camera
     let f = g.stage.fog ?? Fog { start: 1.0e9, end: 2.0e9 }
     let lens = [(c.far + c.near) / (c.far - c.near), 2.0 * c.far * c.near / (c.far - c.near)]
-    let (_, _, _, _, tall) = g.view_3d()
-    let k = std.f32.tan(c.fov * 0.5) / tall
+    let (_, _, whole_w, _, tall) = g.view_3d()
+    let k = std.f32.tan(c.fov * 0.5) / (tall * w.to_f32() / whole_w.to_f32())
     // The shadows end where the distance has no more steps.
     let numbers = [lens[0], lens[1], k * w.to_f32(), k * h.to_f32(), e.corners_reach, e.corners, 1.0 / hw.to_f32(), 1.0 / hh.to_f32(), f.start, 1.0 / std.f32.max(f.end - f.start, 0.001), f.most, 0.0, 1.0 / w.to_f32(), 1.0 / h.to_f32(), 0.0, 0.0]
     Gl.disable(0x0BE2)
@@ -413,6 +424,12 @@ void main() {
             float l = light(b.rgb);
             c = l < low || l > high ? a : b;
         }
+    }
+    if (k[2].y > 0.0) {
+        // What is brighter than its neighbours gets brighter, but never beyond them by much.
+        vec3 a = look(p - vec2(s.x, 0.0)).rgb, b = look(p + vec2(s.x, 0.0)).rgb, d = look(p - vec2(0.0, s.y)).rgb, e = look(p + vec2(0.0, s.y)).rgb;
+        vec3 low = min(c.rgb, min(min(a, b), min(d, e))), high = max(c.rgb, max(max(a, b), max(d, e))), room = (high - low) * 0.25;
+        c.rgb = clamp(c.rgb + (c.rgb * 4.0 - a - b - d - e) * 0.25 * k[2].y, max(low - room, 0.0), high + room);
     }
     if (k[0].w > 0.0) c.rgb += (1.0 - c.rgb * 0.6) * textureLod(b2d_more, p, 0.0).rgb * k[0].w;
     c.rgb = (c.rgb - 0.5 * c.a) * k[1].y + 0.5 * c.a;

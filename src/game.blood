@@ -387,7 +387,7 @@ fn Game.begin(mut g: Game) needs { Host } {
     g.type.next_frame()
     g.color = WHITE
     g.width = 1.0
-    g.font = Font { face: 0, size: 16.0 }
+    g.font = Font { face: g.type.main, size: 16.0 }
     g.blend(.Alpha)
 }
 

@@ -44,6 +44,13 @@ g.arc(600.0, 140.0, 30.0, 0.0, 4.0)
 
 The last number of `rect_line` is the radius of the corners. 0 gives sharp corners.
 
+`cut_rect` and `cut_rect_line` cut the corners straight. `Cut` tells which corners: `.Across` is the top left and the bottom right, `.Back` is the other two, and `.All` is all four.
+
+```blood
+g.cut_rect(20.0, 180.0, 160.0, 48.0, 12.0, .Across)
+g.cut_rect_line(200.0, 180.0, 160.0, 48.0, 12.0, .All)
+```
+
 ## Images
 
 Load images before the loop. PNG, JPEG, WebP, GIF and BMP files work.
@@ -160,7 +167,7 @@ g.font(title.sized(20.0))
 g.text("Press Enter", 20.0, 80.0)
 ```
 
-Each frame starts with the font of b2d, in size 16. `text_width`, `text_height` and `line_height` measure text in the current font. Call `g.free_font(title)` when a loaded font is no longer needed.
+Each frame starts with the font of b2d, in size 16. `g.main_font(title)` before the loop gives the whole game this font, also in menus. `text_width`, `text_height` and `line_height` measure text in the current font. Call `g.free_font(title)` when a loaded font is no longer needed.
 
 Text stays sharp when you zoom. Repeated text keeps its quads from frame to frame — even when it moves or scrolls across the screen, b2d shifts the cached quads instead of shaping the text again.
 

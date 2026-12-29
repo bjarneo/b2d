@@ -1007,8 +1007,12 @@ pub fn Game.end_3d(mut g: Game) needs { Host } {
     let (x, y, w, h, tall) = g.view_3d()
     let c = g.stage.camera
     let k = if c.ortho > 0.0 { c.ortho * 0.5 } else { std.f32.tan(c.fov * 0.5) }
-    g.stage.pixel = 2.0 * k / tall
     let with_effects = g.stage.effects.is_some() || g.stage.behind
+    // With effects, the picture of the scene can be smaller than the window.
+    let part = g.scene_part()
+    let tall = if part < 1.0 { tall * part_side(w, part).to_f32() / std.f32.max(w.to_f32(), 1.0) } else { tall }
+    let (w, h) = (part_side(w, part), part_side(h, part))
+    g.stage.pixel = 2.0 * k / tall
     let to = g.stage.to_screen
     // A canvas has its first row at the top, as images do. A scene with effects turns its picture at the end.
     let turned = !with_effects && (g.target.fbo != 0 || !g.window_is_deep())

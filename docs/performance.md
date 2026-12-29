@@ -118,6 +118,7 @@ These things keep a scene quick on a handheld:
 
 - **Leave out `effects` and `water` at first.** They look at each pixel some more times. Add them when the rest is quick enough.
 
+- **Make the scene smaller** with `Effects { size: 0.7, sharp: 0.4 }`. The graphics chip then colours half as many pixels, and texts stay sharp. Give the player this number in the settings.
 - **Give the window `depth: true`.** Without it, b2d draws the scene into a canvas and copies it to the window.
 - **Call `tidy`** on a large shape that the game makes. Models from files are tidy already.
 - **Use few looks.** All meshes with the same image and the same kind of look are one draw, if the graphics chip can take a list of orders. Colours, glow and tints can be different.

@@ -40,6 +40,8 @@ struct Type {
     faces: Vec<Face>
     /// Fallback font face indices tried in order when the active font lacks a glyph (e.g. CJK, Cyrillic, symbols).
     fallbacks: Vec<u32>
+    /// The font of a game that did not choose another one.
+    main: u32
     strikes: Vec<Strike>
     /// The last one that was used.
     now: u64
@@ -77,7 +79,7 @@ const LARGE: u32 = 256
 
 fn Type.new() -> Type {
     Type {
-        faces: [], fallbacks: [], strikes: [], now: 0, t: Texture { id: 0, w: 1.0, h: 1.0 }, x: 1, y: 1, row: 0, size: 0, turns: 0, pixels: []
+        faces: [], fallbacks: [], main: 0, strikes: [], now: 0, t: Texture { id: 0, w: 1.0, h: 1.0 }, x: 1, y: 1, row: 0, size: 0, turns: 0, pixels: []
         written: [], place_keys: Vec.filled<u64>(1024, 0), place_vals: Vec.filled<u32>(1024, 0), seen: [0; 1024], frame: 0, pairs: []
     }
 }
@@ -142,7 +144,8 @@ pub fn Game.free_font(mut g: Game, f: Font) needs { Host } {
     g.s.submit()
     Shim.face_done(g.type.faces[at].at)
     g.type.faces[at] = Face { at: 0, ascent: 0.0, line: 0.0, kerned: false }
-    if g.font.face == f.face { g.font.face = 0 }
+    if g.type.main == f.face { g.type.main = 0 }
+    if g.font.face == f.face { g.font.face = g.type.main }
     let i = g.type.strikes.len()
     while i > 0 {
         i -= 1
@@ -175,12 +178,22 @@ fn Type.add(mut t: Type, bytes: [u8]) -> bool needs { Host } {
     true
 }
 
-/// Use this font from now on. Every frame starts with b2d's own font.
+/// Use this font for the whole game: each frame starts with it, `font_size` keeps it, and menus have it if their style has no other one.
+/// Without this call, it is b2d's own font. Its size does not count here.
+pub fn Game.main_font(mut g: Game, f: Font) {
+    g.type.main = f.face
+    g.font = Font { face: f.face, size: g.font.size }
+    g.menu.looks += 1
+}
+/// Use this font from now on, until the end of the frame.
 @inline
 pub fn Game.font(mut g: Game, f: Font) { g.font = f }
-/// Use b2d's own font in this size from now on.
+/// Use the font of the game in this size from now on: b2d's own one, or that of `main_font`.
 @inline
-pub fn Game.font_size(mut g: Game, size: f32) { g.font = Font { face: 0, size } }
+pub fn Game.font_size(mut g: Game, size: f32) { g.font = Font { face: g.type.main, size } }
+
+/// The font of titles in this size: `title_font` of the menu style, or else the font of the game.
+pub fn Game.title_font(g: Game, size: f32) -> Font { g.menu.style.title_font.unwrap_or(Font { face: g.type.main, size }).sized(size) }
 
 /// Make an empty texture for letters.
 fn Game.make_page(mut g: Game, size: i32) needs { Host } {

@@ -126,7 +126,31 @@ g.menu_style(b2d.Style { button_image: .Some(wood) })
 g.patch(wood, 20.0, 20.0, 300.0, 90.0)
 ```
 
+`corners: .Cut` cuts two corners of each part straight, and gives switches and sliders sharp forms. `tab_line: true` shows the chosen page of `tabs` with a line under it, in the font of titles. Each page then starts at its main button, or at its first part.
+
+```blood
+let letters = g.load_font("art/title.ttf", 30.0)?
+g.menu_style(b2d.Style { corners: .Cut, round: 9.0, tab_line: true, title_font: .Some(letters) })
+```
+
 `motion: false` stops all movement in menus. Some players need that.
+
+## Sounds of your own
+
+`menu_sounds` has four sounds. For more, ask `g.menu_did()` after your menus. It tells what the player did in this frame, so that each thing can have its own sound.
+
+```blood
+let did = g.menu_did()
+if did.main { g.play(jump) }
+if did.on || did.off { g.play(drops) }
+if did.slide { g.play_with(drops, b2d.Play { pitch: 0.8 + did.at * 0.4 }) }
+```
+
+- `step` is a new part under the mouse or the focus, and `press` is any press. `main` is a press on a main button.
+- `on`, `off`, `change`, `slide` and `page` are for switches, choices, sliders and `tabs`. `at` is the place of the slider, from 0 to 1.
+- `back` is Escape or B, `key` is a letter in a text field, and `refused` is a press on a button that is off.
+
+`g.is_hot()` tells if the mouse or the focus is on the part before this call. Use it to explain that part in another place.
 
 ## What it costs
 

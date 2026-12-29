@@ -331,6 +331,21 @@ fn Game.round_rect(mut g: Game, x: f32, y: f32, w: f32, h: f32, radius: f32)
 /// The outline of a rectangle. A radius makes the corners round. Every outline stays inside its shape.
 fn Game.rect_line(mut g: Game, x: f32, y: f32, w: f32, h: f32, radius: f32)
 
+/// Which corners of a rectangle are cut.
+enum Cut {
+    /// The top left and the bottom right.
+    Across
+    /// The top right and the bottom left.
+    Back
+    All
+}
+
+/// A filled rectangle with corners that are cut straight. `size` is how much each cut takes from a side.
+fn Game.cut_rect(mut g: Game, x: f32, y: f32, w: f32, h: f32, size: f32, which: Cut)
+
+/// The outline of such a rectangle.
+fn Game.cut_rect_line(mut g: Game, x: f32, y: f32, w: f32, h: f32, size: f32, which: Cut)
+
 /// A filled circle.
 fn Game.circle(mut g: Game, x: f32, y: f32, r: f32)
 
@@ -445,11 +460,18 @@ fn Game.clear_fallback_fonts(mut g: Game)
 /// Give the memory of a loaded font back. b2d's built-in font stays. Do not use the font after that.
 fn Game.free_font(mut g: Game, f: Font)
 
-/// Use this font from now on. Every frame starts with b2d's own font.
+/// Use this font for the whole game: each frame starts with it, `font_size` keeps it, and menus have it if their style has no other one.
+/// Without this call, it is b2d's own font. Its size does not count here.
+fn Game.main_font(mut g: Game, f: Font)
+
+/// Use this font from now on, until the end of the frame.
 fn Game.font(mut g: Game, f: Font)
 
-/// Use b2d's own font in this size from now on.
+/// Use the font of the game in this size from now on: b2d's own one, or that of `main_font`.
 fn Game.font_size(mut g: Game, size: f32)
+
+/// The font of titles in this size: `title_font` of the menu style, or else the font of the game.
+fn Game.title_font(g: Game, size: f32) -> Font
 
 /// Draw text. The point is its top left. `\n` starts a new line.
 fn Game.text(mut g: Game, s: str, x: f32, y: f32)
@@ -878,6 +900,12 @@ fn Game.menu_style(mut g: Game, s: Style)
 /// The sounds of the menus from now on.
 fn Game.menu_sounds(mut g: Game, s: MenuSounds)
 
+/// What the player did in the menus in this frame. Call it after the menus, to play sounds of your own in place of `menu_sounds`.
+fn Game.menu_did(g: Game) -> MenuDid
+
+/// Whether the mouse is on the part before this call, or the focus of the keys. Use it to tell the player more about it somewhere else.
+fn Game.is_hot(g: Game) -> bool
+
 /// What the player used last: the mouse, keys, a gamepad or a finger.
 fn Game.hand(g: Game) -> Hand
 
@@ -1065,8 +1093,19 @@ struct Style {
     button_image: Option<Patch> = .None
     button_hot_image: Option<Patch> = .None
     cell_image: Option<Patch> = .None
+    /// The form of all corners: `round` is their size.
+    corners: Corners = Corners.Round
+    /// The chosen page of `tabs` has a line under it and no field, and the words have the font of titles.
+    tab_line: bool = false
     /// Things move softly. Without it they are there at once.
     motion: bool = true
+}
+
+/// The form of the corners of a menu.
+enum Corners {
+    Round
+    /// Two corners are cut straight, and switches and sliders have sharp forms too.
+    Cut
 }
 
 /// The sounds of all menus.
@@ -1078,6 +1117,29 @@ struct MenuSounds {
     change: Option<Sound> = .None
     back: Option<Sound> = .None
     volume: f32 = 1.0
+}
+
+/// What the player did in the menus in this frame, for a game that plays its own sounds.
+struct MenuDid {
+    /// The mouse or the focus came to another part.
+    step: bool
+    /// Any press. `main` is a press on a button with `main`, and `on` and `off` are a switch.
+    press: bool
+    main: bool
+    on: bool
+    off: bool
+    /// A choice has another word.
+    change: bool
+    /// A slider has another number, and where it is now, from 0 to 1.
+    slide: bool
+    at: f32
+    /// Another page of `tabs`.
+    page: bool
+    back: bool
+    /// The player wrote or erased a letter.
+    key: bool
+    /// A press on a button that is off.
+    refused: bool
 }
 
 /// Where a menu stands. Leave out what is fine as it is.
@@ -2630,6 +2692,11 @@ struct Effects {
     vivid: f32 = 1.0
     /// How dark the picture gets at its edges.
     frame: f32 = 0.0
+    /// The size of the picture of the scene: 0.5 is half as wide and half as high as the window, and b2d makes it larger at the end. Menus and
+    /// texts stay sharp. It is the quickest help for a slow graphics chip.
+    size: f32 = 1.0
+    /// Make small things clearer, from 0 to 1. It helps a scene with a small `size`.
+    sharp: f32 = 0.0
 }
 
 /// Use effects for this scene. Call it between `begin_3d` and `end_3d`.

@@ -217,6 +217,13 @@ float b2d_box(vec2 p, vec2 b, float r) {
     vec2 q = abs(p) - b + r;
     return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
 }
+// A box with corners that are cut straight. `which` has a bit for each of them, from the top left around.
+float b2d_cut(vec2 p, vec2 b, float r, int which) {
+    vec2 q = abs(p) - b;
+    float d = min(max(q.x, q.y), 0.0) + length(max(q, 0.0));
+    int i = p.y < 0.0 ? (p.x < 0.0 ? 1 : 2) : (p.x < 0.0 ? 8 : 4);
+    return (which & i) != 0 ? max(d, (q.x + q.y + r) * 0.70710678) : d;
+}
 float b2d_round(vec2 p, vec2 r) {
     if (r.x == r.y) return length(p) - r.x;
     float k = length(p / r), n = length(p / (r * r));
@@ -227,7 +234,10 @@ float b2d_covered() {
     if (kind == 6u) return clamp(min(edge.x, min(edge.y, edge.z)), 0.0, 1.0);
     float d, thick = form.y;
     if (kind == 2u || kind == 3u) d = b2d_round(at, middle);
-    else if (kind == 4u || kind == 5u) d = b2d_box(at, middle, min(form.x, min(middle.x, middle.y)));
+    else if (kind == 4u || kind == 5u) {
+        float r = min(form.x, min(middle.x, middle.y));
+        d = form.z > 0.0 ? b2d_cut(at, middle, r, int(form.z * 10430.378 + 0.5)) : b2d_box(at, middle, r);
+    }
     else {
         // A part of a circle: a pie, or an arc if it has a width.
         float r = middle.x, half_way = form.w * 0.5;
@@ -354,6 +364,8 @@ void main() {
         vec2 u = k + (k * 2.0 - 1.0) / l;
         t = (u - 0.5) * l;
         form = vec4(l * 0.5, vec2(f1.z & 0xffffu, f1.z >> 16) / 16.0);
+        // A shape has no texture, so this says which corners are cut.
+        slot = f1.w;
         to = p + ex * u.x + ey * u.y;
     }
 #endif
@@ -442,10 +454,17 @@ mediump float b2d_cover() {
         else { float k = length(at / m), n = length(at / (m * m)); d = n == 0.0 ? -min(m.x, m.y) : k * (k - 1.0) / n; }
     } else {
         float r = min(form.z, min(m.x, m.y));
-        vec2 q = abs(at) - m + r;
-        d = max(q.x, q.y);
-        if (d < -1.0 && kind_of == 4u) return 1.0;
-        d = min(d, 0.0) + length(max(q, 0.0)) - r;
+        if (slot != 0u) {
+            vec2 q = abs(at) - m;
+            uint i = at.y < 0.0 ? (at.x < 0.0 ? 1u : 2u) : (at.x < 0.0 ? 8u : 4u);
+            d = min(max(q.x, q.y), 0.0) + length(max(q, 0.0));
+            if ((slot & i) != 0u) d = max(d, (q.x + q.y + r) * 0.70710678);
+        } else {
+            vec2 q = abs(at) - m + r;
+            d = max(q.x, q.y);
+            if (d < -1.0 && kind_of == 4u) return 1.0;
+            d = min(d, 0.0) + length(max(q, 0.0)) - r;
+        }
     }
     mediump float c = clamp(0.5 - d, 0.0, 1.0);
     // A hole for an outline. Thin lines get fainter, not thinner than a pixel.

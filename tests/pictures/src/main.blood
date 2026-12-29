@@ -1,6 +1,8 @@
 /// Draws text in every way and keeps the picture.
 namespace pictures
 
+/// Whether a pixel of a picture that is 900 wide has light.
+fn lit(p: b2d.Pixels, x: u64, y: u64) -> bool { p.bytes[(y * 900 + x) * 4 + 1] > 128 }
 pub fn main() fails { b2d.Error } {
     provide { b2d.Host } {
         let g = b2d.open(b2d.Setup { title: "Pictures", width: 900, height: 600 })?
@@ -86,6 +88,37 @@ pub fn main() fails { b2d.Error } {
         g.no_shader()
         g.image(c.image, 260.0, 340.0)
         g.screenshot("canvas.png")?
+
+        // Corners that are cut: which ones, and how much. One is turned, and one is drawn by the short programs of OpenGL ES.
+        let _ = g.next()
+        g.color(b2d.hex(0xFFFFFF))
+        for i in 0..3u64 {
+            let which: b2d.Cut = [b2d.Cut.Across, b2d.Cut.Back, b2d.Cut.All][i]
+            let x = 20.0 + i.to_f32() * 150.0
+            g.cut_rect(x, 20.0, 120.0, 80.0, 30.0, which)
+            g.line_width(6.0)
+            g.cut_rect_line(x, 120.0, 120.0, 80.0, 30.0, which)
+        }
+        g.push()
+        g.move_by(560.0, 60.0)
+        g.turn(1.5707963)
+        g.cut_rect(-40.0, -60.0, 80.0, 120.0, 30.0, .Across)
+        g.pop()
+        g.screenshot("cuts.png")?
+        let p = b2d.read_pixels("cuts.png")?
+        for i in 0..3u64 {
+            let x = 20 + i * 150
+            let cut = [[true, false, true, false], [false, true, false, true], [true, true, true, true]][i]
+            for (k, dx, dy) in [(0u64, 8u64, 8u64), (1, 111, 8), (2, 111, 71), (3, 8, 71)] {
+                assert lit(p, x + dx, 20 + dy) == !cut[k]
+                // The line runs along the cut: its middle is 3 pixels from the edge.
+                let (mx, my) = (if dx < 60 { 17u64 } else { 102 }, if dy < 40 { 17u64 } else { 62 })
+                assert lit(p, x + mx, 120 + my) == cut[k]
+            }
+            assert lit(p, x + 60, 60) && !lit(p, x + 60, 160) && lit(p, x + 60, 122) && lit(p, x + 2, 160)
+        }
+        // A quarter of a turn takes the cut from the top left to the top right.
+        assert !lit(p, 612, 28) && lit(p, 508, 28) && !lit(p, 508, 92) && lit(p, 612, 92)
 
         // Four free corners. One image comes first, so that the pairs of quads start at an odd place.
         let _ = g.next()

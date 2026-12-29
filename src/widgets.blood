@@ -62,6 +62,16 @@ pub fn Game.menu_style(mut g: Game, s: Style) {
 }
 /// The sounds of the menus from now on.
 pub fn Game.menu_sounds(mut g: Game, s: MenuSounds) { g.menu.sounds = s }
+/// What the player did in the menus in this frame. Call it after the menus, to play sounds of your own in place of `menu_sounds`.
+pub fn Game.menu_did(g: Game) -> MenuDid {
+    let d = g.menu.did
+    MenuDid {
+        step: d & HEARD_STEP != 0, press: d & (HEARD_PRESS | HEARD_LET) == HEARD_PRESS, main: d & HEARD_MAIN != 0, on: d & HEARD_ON != 0, off: d & HEARD_OFF != 0, change: d & HEARD_CHANGE != 0 && d & (HEARD_PAGE | HEARD_SLIDE | HEARD_ON | HEARD_OFF) == 0
+        slide: d & HEARD_SLIDE != 0, at: g.menu.did_at, page: d & HEARD_PAGE != 0, back: d & HEARD_BACK != 0, key: d & HEARD_KEY != 0, refused: d & HEARD_NO != 0
+    }
+}
+/// Whether the mouse is on the part before this call, or the focus of the keys. Use it to tell the player more about it somewhere else.
+pub fn Game.is_hot(g: Game) -> bool { g.menu.last_hot }
 /// What the player used last: the mouse, keys, a gamepad or a finger.
 pub fn Game.hand(g: Game) -> Hand { g.in.hand }
 
@@ -96,6 +106,7 @@ fn Game.any_pad(g: Game, b: PadButton) -> bool {
 
 /// Take in the input of a new frame.
 fn Game.menu_turn(mut g: Game) needs { Host } {
+    g.menu.did = 0
     let sleeps = g.menu.sleeps
     if sleeps { g.menu.sleeps = !g.all_let_go() }
     if !g.menu.live && g.menu.was.len() == 0 {
@@ -152,6 +163,7 @@ fn Game.menu_turn(mut g: Game) needs { Host } {
     if heard != 0 { g.menu_heard(heard) }
 }
 fn Game.menu_heard(mut g: Game, heard: u32) needs { Host } {
+    g.menu.did |= heard
     let s = g.menu.sounds
     let one = if heard & HEARD_PRESS != 0 { s.press } else if heard & HEARD_BACK != 0 { s.back } else if heard & HEARD_CHANGE != 0 { s.change } else { s.step }
     if one is .Some(sound) { g.play_with(sound, Play { volume: s.volume }) }
@@ -218,7 +230,7 @@ fn Game.rested(mut g: Game, how: u32, label: str, z: Zone) needs { Host } { if h
 fn Game.words(mut g: Game, s: str, z: Zone, size: f32, align: Align, c: Color) needs { Host } {
     if s.len() == 0 || z.w < 1.0 { return }
     g.dye(c)
-    let face = if g.menu.style.font is .Some(f) { f.face } else { 0 }
+    let face = g.menu_face()
     g.words_in(s, z, Font { face, size }, align)
 }
 fn Game.words_in(mut g: Game, s: str, z: Zone, f: Font, align: Align) needs { Host } {
@@ -376,15 +388,15 @@ pub fn Game.begin_menu(mut g: Game, title: str, p: Panel) needs { Host } {
             g.shadow_of(z, s.shadow, g.menu.px(26.0))
             g.dye(s.card)
             let r = g.menu.px(s.round * 1.5)
-            g.round_rect(z.x, z.y, z.w, z.h, r)
+            g.corner_rect(z.x, z.y, z.w, z.h, r)
             // A thin light edge parts the card from a dark picture.
             g.width = std.f32.max(g.menu.px(1.0), 1.0)
             g.dye(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.07 })
-            g.rect_line(z.x, z.y, z.w, z.h, r)
+            g.corner_line(z.x, z.y, z.w, z.h, r)
         }
     }
     if title.len() > 0 && g.menu.solid > 0.0 {
-        let own = if s.title_font is .Some(f) { f } else if s.font is .Some(f) { f } else { Font { face: 0, size } }
+        let own = if s.title_font is .Some(f) { f } else { Font { face: g.menu_face(), size } }
         g.dye(s.ink)
         g.words_in(title, Zone { x: z.x + pad, y: z.y + pad - g.menu.px(3.0), w: z.w - pad * 2.0, h: std.f32.floor(size * 1.2) }, Font { size, ..own }, p.align)
     }
@@ -430,7 +442,7 @@ fn Game.ring(mut g: Game, p: Pile) needs { Host } {
     let e = g.menu.px(2.5)
     g.width = std.f32.max(g.menu.px(2.0), 1.0)
     g.dye(g.menu.style.accent)
-    g.rect_line(r.x + p.from_x - e, r.y + p.from_y - e, r.w + e * 2.0, r.h + e * 2.0, g.menu.px(g.menu.style.round) + e)
+    g.corner_line(r.x + p.from_x - e, r.y + p.from_y - e, r.w + e * 2.0, r.h + e * 2.0, g.menu.px(g.menu.style.round) + e)
 }
 
 /// The bar at the side of what scrolls.
@@ -455,7 +467,7 @@ fn Game.slide_bar(mut g: Game, a: u64) needs { Host } {
     g.menu.knobs.push(Knob { id, tag: 0, kind: IS_BAR, area: 0, z: Zone { x: z.x - wide, w: wide * 3.0, ..z } })
     let hot = g.menu.held == id || g.menu.hot == id
     g.dye(g.menu.style.ink.with_alpha(if hot { 0.55 } else { 0.24 }))
-    g.round_rect(z.x, z.y, z.w, z.h, wide * 0.5)
+    g.pill(z.x, z.y, z.w, z.h)
 }
 
 /// The next parts stand side by side. Each number is the weight of one part: `[1.0, 2.0]` gives the second one two thirds.
@@ -552,7 +564,7 @@ pub fn Game.label_as(mut g: Game, text: str, align: Align, c: Color) needs { Hos
         g.menu.piles[p] = keep
         z.w
     } else { g.menu.piles[p].w }
-    let face = if g.menu.style.font is .Some(f) { f.face } else { 0 }
+    let face = g.menu_face()
     let b = g.brush()
     g.font = Font { face, size: std.f32.max(g.menu.px(g.menu.style.text * 0.94), 1.0) }
     let key = hash_of(text, two(w, g.font.size) ^ face.to_u64())
@@ -590,6 +602,16 @@ fn Game.fit_image(mut g: Game, i: Image, z: Zone) needs { Host } {
     g.place(i.anchored(0.0, 0.0), Place { x: std.f32.floor(z.x + (z.w - i.w * k) * 0.5), y: std.f32.floor(z.y + (z.h - i.h * k) * 0.5), sx: k, sy: k })
 }
 
+// The forms of all parts follow the style: round, or cut.
+fn Game.corner_rect(mut g: Game, x: f32, y: f32, w: f32, h: f32, r: f32) needs { Host } { if g.menu.style.corners is .Cut { g.cut_rect(x, y, w, h, r, .Across) } else { g.round_rect(x, y, w, h, r) } }
+fn Game.corner_line(mut g: Game, x: f32, y: f32, w: f32, h: f32, r: f32) needs { Host } { if g.menu.style.corners is .Cut { g.cut_rect_line(x, y, w, h, r, .Across) } else { g.rect_line(x, y, w, h, r) } }
+/// The ground of a switch, a slider or a bar.
+fn Game.pill(mut g: Game, x: f32, y: f32, w: f32, h: f32) needs { Host } { if g.menu.style.corners is .Cut { g.cut_rect(x, y, w, h, h * 0.34, .Across) } else { g.round_rect(x, y, w, h, h * 0.5) } }
+/// What moves in it. A sharp one can be narrower than it is high.
+fn Game.handle(mut g: Game, x: f32, y: f32, r: f32, narrow: f32) needs { Host } { if g.menu.style.corners is .Cut { g.cut_rect(x - r * narrow, y - r, r * 2.0 * narrow, r * 2.0, r * 0.5, .Across) } else { g.circle(x, y, r) } }
+/// The font of menus.
+fn Game.menu_face(g: Game) -> u32 { if g.menu.style.font is .Some(f) { f.face } else { g.type.main } }
+
 /// The ground of a part. Returns where it is: it gives way a little while it is held.
 fn Game.plate(mut g: Game, p: Part, on: bool, main: bool) -> Zone needs { Host } {
     let z = p.z
@@ -610,7 +632,7 @@ fn Game.plate(mut g: Game, p: Part, on: bool, main: bool) -> Zone needs { Host }
     if white > 0.0 { c = c.mix(Color { r: 1.0, g: 1.0, b: 1.0, a: std.f32.max(c.a, 0.3) }, white) }
     if quiet { c = c.mix(Color { r: 0.0, g: 0.0, b: 0.0, a: c.a }, 0.14) }
     g.dye(c)
-    g.round_rect(z.x, z.y, z.w, z.h, g.menu.px(g.menu.style.round))
+    g.corner_rect(z.x, z.y, z.w, z.h, g.menu.px(g.menu.style.round))
     z
 }
 fn tag_of(label: str) -> u64 { hash_of(label, 3) }
@@ -640,6 +662,8 @@ pub fn Game.button_with(mut g: Game, label: str, i: Item) -> bool needs { Host }
     let z = g.menu.put(g.menu.px(if i.height > 0.0 { i.height } else { g.menu.style.row }))
     let tag = tag_of(label)
     let p = g.menu.knob(z, tag, if i.main { IS_MAIN } else { 0 }, i.off)
+    if p.hit && i.main { g.menu.did |= HEARD_MAIN }
+    if i.off && g.menu.went && z.has(g.menu.x, g.menu.y) && p.seen { g.menu.did |= HEARD_NO }
     if !p.seen { return p.hit }
     let rest = if i.picture is .Some(_) { DRAW } else {
         let note_h = if i.note.len() > 0 { hash_of(i.note, 2) } else { 0x5A5A5A5A }
@@ -692,6 +716,7 @@ pub fn Game.toggle(mut g: Game, label: str, mut on: bool) -> bool needs { Host }
     if p.hit {
         g.menu.start(own, if on { 1.0 } else { 0.0 })
         on = !on
+        g.menu.did |= if on { HEARD_ON } else { HEARD_OFF }
     }
     if p.seen {
         let rest = g.at_rest(p, label, tag, if on { 3 } else { 4 })
@@ -707,10 +732,10 @@ pub fn Game.toggle(mut g: Game, label: str, mut on: bool) -> bool needs { Host }
         let x = z.x + z.w - pad - wide
         let y = std.f32.floor(z.y + (z.h - high) * 0.5)
         g.dye(Color { r: 0.0, g: 0.0, b: 0.02, a: 0.42 }.mix(g.menu.style.accent, at))
-        g.round_rect(x, y, wide, high, high * 0.5)
+        g.pill(x, y, wide, high)
         g.dye(g.menu.style.ink.with_alpha(0.75).mix(g.menu.style.on_accent, at))
         let r = high * 0.5 - g.menu.px(4.0)
-        g.circle(x + high * 0.5 + (wide - high) * at, y + high * 0.5, r)
+        g.handle(x + high * 0.5 + (wide - high) * at, y + high * 0.5, r, 1.0)
         g.rested(rest, label, p.z)
         g.brush_back(b)
     }
@@ -749,6 +774,7 @@ pub fn Game.slider(mut g: Game, label: str, mut v: f32, r: Range) -> bool needs 
         v = r.near(v + (if r.step > 0.0 { r.step } else { std.f32.abs(all) / 20.0 }) * g.menu.side.to_f32() * (if all < 0.0 { -1.0 } else { 1.0 }))
         if v != was { g.menu_heard(HEARD_CHANGE) }
     }
+    if v != was { g.menu.did |= HEARD_SLIDE; g.menu.did_at = if all == 0.0 { 0.0 } else { (v - r.from) / all } }
     if p.seen {
         let unit_h = if r.unit.len() > 0 { hash_of(r.unit, 5) } else { 0xA5A5A5A5 }
         let rest = g.at_rest(p, label, tag, std.hash.mix64(two(v, r.from)) ^ two(r.to, r.step) ^ unit_h)
@@ -761,12 +787,12 @@ pub fn Game.slider(mut g: Game, label: str, mut v: f32, r: Range) -> bool needs 
         let high = g.menu.px(6.0)
         let y = std.f32.floor(z.y + (z.h - high) * 0.5)
         g.dye(Color { r: 0.0, g: 0.0, b: 0.02, a: 0.42 })
-        g.round_rect(x, y, long, high, high * 0.5)
+        g.pill(x, y, long, high)
         g.dye(g.menu.style.accent)
-        g.round_rect(x, y, std.f32.max(long * at, high), high, high * 0.5)
+        g.pill(x, y, std.f32.max(long * at, high), high)
         let q = g.menu.glide(p.id, if p.hot || p.focus || p.held { 1.0 } else { 0.0 }, 18.0)
         g.dye(g.menu.style.ink)
-        g.circle(x + long * at, y + high * 0.5, g.menu.px(8.0) + g.menu.k * 2.0 * q)
+        g.handle(x + long * at, y + high * 0.5, g.menu.px(8.0) + g.menu.k * 2.0 * q, 0.55)
         g.words(number_text(v, r), Zone { x: z.x + z.w - pad - number, w: number, ..z }, g.menu.px(g.menu.style.text * 0.88), .Right, g.menu.style.soft)
         g.rested(rest, label, p.z)
         g.brush_back(b)
@@ -798,6 +824,7 @@ pub fn Game.choice(mut g: Game, label: str, all: [str], mut at: u64) -> bool nee
     if p.hit {
         // At the left arrow it goes back. Everywhere else it goes on.
         at = if !g.menu.hit_by_keys && g.menu.x >= in.x - pad && g.menu.x < in.x + in.w * 0.35 { (at + n - 1) % n } else { (at + 1) % n }
+        g.menu.did |= HEARD_CHANGE
     }
     if g.menu.side != 0 && p.id == g.menu.focus {
         at = (at + (if g.menu.side > 0 { 1 } else { n - 1 })) % n
@@ -826,7 +853,7 @@ pub fn Game.tabs(mut g: Game, all: [str], mut at: u64) -> bool needs { Host } {
     g.menu_ready()
     let z = g.menu.put(g.menu.px(g.menu.style.row))
     let n = all.len()
-    let p = g.menu.knob(z, 0x7AB5, SIDEWAYS, n == 0)
+    let p = g.menu.knob(z, 0x7AB5, SIDEWAYS | IS_TABS, n == 0)
     if n == 0 { return false }
     let was = at
     if at >= n { at = n - 1 }
@@ -841,17 +868,29 @@ pub fn Game.tabs(mut g: Game, all: [str], mut at: u64) -> bool needs { Host } {
     }
     let own = p.id ^ (1 << 60)
     if at != was && was < n { g.menu.start(own, was.to_f32()) }
+    if at != was {
+        g.menu.did |= HEARD_PAGE
+        // The new page starts at its main button or at its first part, and not where the old page was.
+        if g.menu.style.tab_line && p.id != g.menu.focus { g.menu.focus = 0 }
+    }
     if p.seen {
         let b = g.brush()
-        g.dye(g.menu.style.well)
-        let r = g.menu.px(g.menu.style.round)
-        g.round_rect(z.x, z.y, z.w, z.h, r)
+        let s = g.menu.style
+        let r = g.menu.px(s.round)
         let x = g.menu.glide(own, at.to_f32(), 20.0)
-        g.dye(g.menu.style.accent)
-        g.round_rect(std.f32.floor(z.x + e + one * x + 0.5), z.y + e, std.f32.floor(one), z.h - e * 2.0, r - e * 0.5)
+        if !s.tab_line { g.dye(s.well); g.corner_rect(z.x, z.y, z.w, z.h, r) }
+        g.dye(s.accent)
+        let high = std.f32.max(g.menu.px(3.0), 1.0)
+        if s.tab_line { g.rect(std.f32.floor(z.x + e + one * (x + 0.14) + 0.5), z.y + z.h - high, std.f32.floor(one * 0.72), high) } else { g.corner_rect(std.f32.floor(z.x + e + one * x + 0.5), z.y + e, std.f32.floor(one), z.h - e * 2.0, r - e * 0.5) }
         for i in 0..n {
             let there = std.f32.max(1.0 - std.f32.abs(i.to_f32() - x), 0.0)
-            g.words(all[i], Zone { x: std.f32.floor(z.x + e + one * i.to_f32()) + e, w: std.f32.floor(one) - e * 2.0, ..z }, g.menu.px(g.menu.style.text * 0.96), .Center, g.menu.style.soft.mix(g.menu.style.on_accent, there))
+            let in = Zone { x: std.f32.floor(z.x + e + one * i.to_f32()) + e, w: std.f32.floor(one) - e * 2.0, ..z }
+            // The page under the mouse is a little brighter.
+            let under = if p.hot && g.menu.x >= in.x - e && g.menu.x < in.x + in.w + e { 0.55 } else { 0.0 }
+            if s.tab_line {
+                g.dye(s.soft.mix(s.ink, std.f32.max(there, under)))
+                g.words_in(all[i], in, s.title_font.unwrap_or(Font { face: g.menu_face(), size: 1.0 }).sized(g.menu.px(s.text * 1.12)), .Center)
+            } else { g.words(all[i], in, g.menu.px(s.text * 0.96), .Center, s.soft.mix(s.ink, under).mix(s.on_accent, there)) }
         }
         g.brush_back(b)
     }
@@ -872,13 +911,13 @@ pub fn Game.bar(mut g: Game, label: str, v: f32, c: Color) needs { Host } {
         in = Zone { x: z.x + wide, y: std.f32.floor(z.y + (z.h - high) * 0.5), w: z.w - wide, h: high }
     }
     g.dye(g.menu.style.well.with_alpha(std.f32.max(g.menu.style.well.a, 0.45)))
-    g.round_rect(in.x, in.y, in.w, in.h, in.h * 0.5)
+    g.pill(in.x, in.y, in.w, in.h)
     let v = if v > 0.0 { std.f32.min(v, 1.0) } else { 0.0 }
     if v > 0.0 {
         let e = std.f32.max(g.menu.px(2.0), 1.0)
         let high = std.f32.max(in.h - e * 2.0, 1.0)
         g.dye(c)
-        g.round_rect(in.x + e, in.y + e, std.f32.max((in.w - e * 2.0) * v, high), high, high * 0.5)
+        g.pill(in.x + e, in.y + e, std.f32.max((in.w - e * 2.0) * v, high), high)
         g.dye(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.22 })
         g.round_rect(in.x + e * 2.0, in.y + e, std.f32.max((in.w - e * 2.0) * v - e * 2.0, 1.0), high * 0.4, high * 0.2)
     }
@@ -1079,6 +1118,7 @@ fn Game.edit_text(mut g: Game, mut s: str, most: u64, multi: bool) -> bool needs
     }
     g.menu.caret = at
     g.menu.sel = sel
+    if changed { g.menu.did |= HEARD_KEY }
     g.menu.blink = if at != was || changed { 0.0 } else { g.menu.blink + g.menu.dt }
     submit_multi
 }
@@ -1131,12 +1171,12 @@ pub fn Game.field(mut g: Game, label: str, mut s: str, most: u64) -> bool needs 
         let box = if label.len() == 0 { Zone { x: z.x + e, y: z.y + e, w: z.w - e * 2.0, h: z.h - e * 2.0 } } else { Zone { x: in.x - g.menu.px(4.0), y: z.y + e, w: in.w + pad + g.menu.px(4.0) - e, h: z.h - e * 2.0 } }
         let writes = p.id == g.menu.edit
         g.dye(Color { r: 0.0, g: 0.0, b: 0.02, a: 0.38 })
-        g.round_rect(box.x, box.y, box.w, box.h, g.menu.px(g.menu.style.round * 0.6))
+        g.corner_rect(box.x, box.y, box.w, box.h, g.menu.px(g.menu.style.round * 0.6))
         let in = Zone { x: box.x + g.menu.px(10.0), w: box.w - g.menu.px(20.0), ..box }
         if !writes { g.words(s, in, g.menu.px(g.menu.style.text), .Left, g.menu.style.ink) } else {
             g.width = std.f32.max(g.menu.px(1.5), 1.0)
             g.dye(g.menu.style.accent)
-            g.rect_line(box.x, box.y, box.w, box.h, g.menu.px(g.menu.style.round * 0.6))
+            g.corner_line(box.x, box.y, box.w, box.h, g.menu.px(g.menu.style.round * 0.6))
             g.written_text(s, in)
         }
         g.brush_back(b)
@@ -1181,11 +1221,11 @@ pub fn Game.text_area(mut g: Game, label: str, mut s: str, height: f32, most: u6
         let box = Zone { x: z.x + e, y: z.y + label_h + e, w: z.w - e * 2.0, h: z.h - label_h - e * 2.0 }
         let writes = p.id == g.menu.edit
         g.dye(Color { r: 0.0, g: 0.0, b: 0.02, a: 0.38 })
-        g.round_rect(box.x, box.y, box.w, box.h, g.menu.px(g.menu.style.round * 0.6))
+        g.corner_rect(box.x, box.y, box.w, box.h, g.menu.px(g.menu.style.round * 0.6))
         if writes {
             g.width = std.f32.max(g.menu.px(1.5), 1.0)
             g.dye(g.menu.style.accent)
-            g.rect_line(box.x, box.y, box.w, box.h, g.menu.px(g.menu.style.round * 0.6))
+            g.corner_line(box.x, box.y, box.w, box.h, g.menu.px(g.menu.style.round * 0.6))
         }
         let inner = Zone { x: box.x + g.menu.px(10.0), y: box.y + g.menu.px(8.0), w: std.f32.max(box.w - g.menu.px(20.0), 1.0), h: std.f32.max(box.h - g.menu.px(16.0), 1.0) }
         g.written_multi(s, inner, writes)
@@ -1196,7 +1236,7 @@ pub fn Game.text_area(mut g: Game, label: str, mut s: str, height: f32, most: u6
 
 /// Render multi-line text with optional selection highlight, caret, and vertical scroll to keep caret visible.
 fn Game.written_multi(mut g: Game, s: str, z: Zone, writes: bool) needs { Host } {
-    let face = if g.menu.style.font is .Some(f) { f.face } else { 0 }
+    let face = g.menu_face()
     g.font = Font { face, size: std.f32.max(g.menu.px(g.menu.style.text), 1.0) }
     let lh = g.line_height()
     // Split on explicit '\n' lines and track caret row/column.
@@ -1252,7 +1292,7 @@ fn Game.written_multi(mut g: Game, s: str, z: Zone, writes: bool) needs { Host }
 
 /// The text that the player writes now, with the place where the next letter goes. A long text moves so that this place is in sight.
 fn Game.written_text(mut g: Game, s: str, z: Zone) needs { Host } {
-    let face = if g.menu.style.font is .Some(f) { f.face } else { 0 }
+    let face = g.menu_face()
     g.font = Font { face, size: std.f32.max(g.menu.px(g.menu.style.text), 1.0) }
     let caret = snap_utf8(s, g.menu.caret)
     let sel = snap_utf8(s, g.menu.sel)
@@ -1297,10 +1337,10 @@ fn Game.draw_pad_keyboard(mut g: Game) needs { Host } {
     let r = g.menu.px(g.menu.style.round)
     g.shadow_of(Zone { x: kx, y: ky, w: kw, h: kh }, g.menu.style.shadow, g.menu.px(22.0))
     g.dye(g.menu.style.card.with_alpha(0.98))
-    g.round_rect(kx, ky, kw, kh, r)
+    g.corner_rect(kx, ky, kw, kh, r)
     g.width = std.f32.max(g.menu.px(1.5), 1.0)
     g.dye(g.menu.style.accent.with_alpha(0.45))
-    g.rect_line(kx, ky, kw, kh, r)
+    g.corner_line(kx, ky, kw, kh, r)
     let cell_w = (kw - pad * 2.0 - gap * 9.0) / 10.0
     let cell_h = (kh - pad * 2.0 - gap * 3.0) / 4.0
     let kr = g.menu.px(g.menu.style.round * 0.55)
@@ -1312,7 +1352,7 @@ fn Game.draw_pad_keyboard(mut g: Game) needs { Host } {
             let rx = kx + pad + col_i.to_f32() * (cell_w + gap)
             let sel = g.menu.pad_y == row_i.to_i32() && g.menu.pad_x == col_i.to_i32()
             g.dye(if sel { g.menu.style.accent } else { g.menu.style.button })
-            g.round_rect(rx, ry, cell_w, cell_h, kr)
+            g.corner_rect(rx, ry, cell_w, cell_h, kr)
             g.words(row[col_i..col_i + 1].clone(), Zone { x: rx, y: ry, w: cell_w, h: cell_h }, ts, .Center, if sel { g.menu.style.on_accent } else { g.menu.style.ink })
         }
     }
@@ -1324,7 +1364,7 @@ fn Game.draw_pad_keyboard(mut g: Game) needs { Host } {
         let ax = kx + pad + a.to_f32() * (act_w + gap)
         let sel = g.menu.pad_y == 3 && cur_act == a.to_i32()
         g.dye(if sel { g.menu.style.accent } else if a == 4 { g.menu.style.accent.with_alpha(0.35) } else { g.menu.style.button })
-        g.round_rect(ax, ay, act_w, cell_h, kr)
+        g.corner_rect(ax, ay, act_w, cell_h, kr)
         g.words(acts[a], Zone { x: ax, y: ay, w: act_w, h: cell_h }, ts * 0.88, .Center, if sel { g.menu.style.on_accent } else { g.menu.style.ink })
     }
 }
@@ -1348,7 +1388,7 @@ pub fn Game.begin_list(mut g: Game, height: f32) needs { Host } {
     let b = g.brush()
     if g.menu.sees(z) {
         g.dye(g.menu.style.well)
-        g.round_rect(z.x, z.y, z.w, z.h, g.menu.px(g.menu.style.round))
+        g.corner_rect(z.x, z.y, z.w, z.h, g.menu.px(g.menu.style.round))
     }
     let c = g.menu.areas[a].z
     g.clip(c.x, c.y, c.w, c.h)
@@ -1427,14 +1467,14 @@ pub fn Game.cell(mut g: Game, s: Slot) -> Cell needs { Host } {
         let r = g.menu.px(g.menu.style.round * 0.7)
         if g.menu.style.cell_image is .Some(i) { g.menu_patch(i, z, 1.0) } else {
             g.dye(g.menu.style.well)
-            g.round_rect(z.x, z.y, z.w, z.h, r)
+            g.corner_rect(z.x, z.y, z.w, z.h, r)
         }
-        if s.ground.a > 0.0 { g.dye(s.ground); g.round_rect(z.x, z.y, z.w, z.h, r) }
-        if light > 0.0 { g.dye(g.menu.style.button_hot.with_alpha(g.menu.style.button_hot.a * light)); g.round_rect(z.x, z.y, z.w, z.h, r) }
+        if s.ground.a > 0.0 { g.dye(s.ground); g.corner_rect(z.x, z.y, z.w, z.h, r) }
+        if light > 0.0 { g.dye(g.menu.style.button_hot.with_alpha(g.menu.style.button_hot.a * light)); g.corner_rect(z.x, z.y, z.w, z.h, r) }
         if s.on || (g.menu.load.on && hot) {
             g.width = std.f32.max(g.menu.px(2.0), 1.0)
             g.dye(g.menu.style.accent.with_alpha(if s.on { 1.0 } else { 0.6 }))
-            g.rect_line(z.x, z.y, z.w, z.h, r)
+            g.corner_line(z.x, z.y, z.w, z.h, r)
         }
         if s.picture is .Some(i) { g.thing(i, Color { a: s.tint.a * (if taken || s.off { 0.28 } else { 1.0 }), ..s.tint }, if taken { 0 } else { s.count }, if s.bar >= 0.0 { Zone { h: z.h - g.menu.px(5.0), ..z } } else { z }) }
         if s.bar >= 0.0 {
@@ -1442,9 +1482,9 @@ pub fn Game.cell(mut g: Game, s: Slot) -> Cell needs { Host } {
             let high = std.f32.max(g.menu.px(4.0), 2.0)
             let v = std.f32.min(s.bar, 1.0)
             g.dye(Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 })
-            g.round_rect(z.x + e, z.y + z.h - e - high * 0.5, z.w - e * 2.0, high, high * 0.5)
+            g.pill(z.x + e, z.y + z.h - e - high * 0.5, z.w - e * 2.0, high)
             g.dye(Color { r: 0.93, g: 0.33, b: 0.27 }.mix(Color { r: 0.45, g: 0.85, b: 0.45 }, v))
-            g.round_rect(z.x + e, z.y + z.h - e - high * 0.5, std.f32.max((z.w - e * 2.0) * v, high), high, high * 0.5)
+            g.pill(z.x + e, z.y + z.h - e - high * 0.5, std.f32.max((z.w - e * 2.0) * v, high), high)
         }
         g.brush_back(b)
     }
@@ -1567,12 +1607,12 @@ pub fn Game.color_picker(mut g: Game, label: str, mut color: Color) -> bool need
         let sy = std.f32.floor(z.y + (z.h - sh) * 0.5)
         let r = g.menu.px(6.0)
         g.dye(Color { r: 0.25, g: 0.25, b: 0.28, a: 1.0 })
-        g.round_rect(sx, sy, sw, sh, r)
+        g.corner_rect(sx, sy, sw, sh, r)
         g.dye(color)
-        g.round_rect(sx, sy, sw, sh, r)
+        g.corner_rect(sx, sy, sw, sh, r)
         g.width = std.f32.max(g.menu.px(1.5), 1.0)
         g.dye(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.35 })
-        g.rect_line(sx, sy, sw, sh, r)
+        g.corner_line(sx, sy, sw, sh, r)
         g.brush_back(b)
     }
     let changed = false
@@ -1609,7 +1649,7 @@ pub fn Game.confirm(mut g: Game, title: str, message: str, ok_label: str, cancel
 pub fn Game.rich_log(mut g: Game, lines: [Vec<Span>], height: f32) needs { Host } {
     g.begin_list(height)
     let ts = std.f32.max(g.menu.px(g.menu.style.text * 0.9), 1.0)
-    let face = if g.menu.style.font is .Some(f) { f.face } else { 0 }
+    let face = g.menu_face()
     for k in 0..lines.len() {
         if lines[k].len() == 0 { continue }
         let b = g.brush()
@@ -1656,7 +1696,7 @@ fn Game.menu_over(mut g: Game) needs { Host } {
     } else if g.menu.tip.len() > 0 {
         let text = std.mem.replace(mut g.menu.tip, "")
         let size = g.menu.px(g.menu.style.text * 0.88)
-        g.font = Font { face: if g.menu.style.font is .Some(f) { f.face } else { 0 }, size: std.f32.max(size, 1.0) }
+        g.font = Font { face: g.menu_face(), size: std.f32.max(size, 1.0) }
         let pad = g.menu.px(11.0)
         let w = std.f32.min(std.f32.floor(g.text_width(text)) + 2.0, g.menu.px(280.0))
         let h = std.f32.floor(g.text_height(text, w) + 0.5)
@@ -1667,10 +1707,10 @@ fn Game.menu_over(mut g: Game) needs { Host } {
         y = std.f32.floor(y)
         g.shadow_of(Zone { x, y, w: w + pad * 2.0, h: h + pad * 1.4 }, g.menu.style.shadow, g.menu.px(12.0))
         g.dye(g.menu.style.card.with_alpha(0.98))
-        g.round_rect(x, y, w + pad * 2.0, h + pad * 1.4, g.menu.px(g.menu.style.round * 0.7))
+        g.corner_rect(x, y, w + pad * 2.0, h + pad * 1.4, g.menu.px(g.menu.style.round * 0.7))
         g.width = std.f32.max(g.menu.px(1.0), 1.0)
         g.dye(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.1 })
-        g.rect_line(x, y, w + pad * 2.0, h + pad * 1.4, g.menu.px(g.menu.style.round * 0.7))
+        g.corner_line(x, y, w + pad * 2.0, h + pad * 1.4, g.menu.px(g.menu.style.round * 0.7))
         g.dye(g.menu.style.ink)
         g.text_in(text, x + pad, y + std.f32.floor(pad * 0.7), w + 1.0, .Left)
     }
@@ -1689,7 +1729,7 @@ fn Game.menu_over(mut g: Game) needs { Host } {
         there = 1.0 - (1.0 - there) * (1.0 - there)
         g.menu.solid = there
         let size = std.f32.max(g.menu.px(g.menu.style.text * 0.96), 1.0)
-        g.font = Font { face: if g.menu.style.font is .Some(f) { f.face } else { 0 }, size }
+        g.font = Font { face: g.menu_face(), size }
         let h = g.menu.px(40.0)
         let dot = g.menu.px(4.0)
         let w = std.f32.min(std.f32.floor(g.text_width(n)) + h + dot * 5.0, g.menu.room.w * 0.92)
@@ -1697,7 +1737,7 @@ fn Game.menu_over(mut g: Game) needs { Host } {
         let top = std.f32.floor(y - (1.0 - there) * g.menu.px(16.0))
         g.shadow_of(Zone { x, y: top, w, h }, g.menu.style.shadow, g.menu.px(16.0))
         g.dye(g.menu.style.card.with_alpha(0.97))
-        g.round_rect(x, top, w, h, h * 0.5)
+        g.corner_rect(x, top, w, h, h * 0.5)
         g.dye(c)
         g.circle(x + h * 0.5 + dot * 0.5, top + h * 0.5, dot)
         g.words(n, Zone { x: x + h * 0.5 + dot * 4.0, y: top, w: w - h - dot * 4.0, h }, size, .Left, g.menu.style.ink)

@@ -188,6 +188,21 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { b2d.Error, std.sys.Io
                     g.text(what, x, g.height() - 50.0)
                     x += g.text_width(what) + 30.0
                 }
+            } else if page.eq("sharp") {
+                // The other form of all parts, and what a game hears that plays its own sounds.
+                g.menu_style(b2d.Style { corners: .Cut, tab_line: true, round: 9.0, accent: b2d.hex(0xFFB32E), button: b2d.hex(0x23292D), button_hot: b2d.hex(0x343D42) })
+                g.begin_menu("Sharp", b2d.Panel { width: 520.0 })
+                let _ = g.tabs(["Sound", "Picture", "Game"], mut tab)
+                let _ = g.toggle("Shake the gamepad", mut shake)
+                if g.is_hot() { g.tip("Only with a gamepad that can") }
+                let _ = g.slider("Music", mut music, b2d.Range { step: 0.1 })
+                let _ = g.choice("Quality", ["Low", "Middle", "High"], mut quality)
+                let _ = g.button_with("Not now", b2d.Item { off: true })
+                let _ = g.button_with("Go", b2d.Item { main: true })
+                g.bar("Life", 0.7, b2d.hex(0xE8505B))
+                g.end_menu()
+                let d = g.menu_did()
+                for (yes, what) in [(d.page, "page"), (d.on, "on"), (d.off, "off"), (d.slide, "slide ${(d.at * 100.0 + 0.5).to_u32()}"), (d.change, "change"), (d.refused, "refused"), (d.main, "main"), (d.back, "back")] { if yes { said = "$said, $what" } }
             } else if page.eq("game") || page.eq("pause") || page.eq("sure") {
                 // One press opens one page or closes one page, never both.
                 if page.eq("game") && g.menu_back() { page = "pause"; said = "$said, pause" }

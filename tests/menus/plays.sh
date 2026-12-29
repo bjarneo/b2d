@@ -18,6 +18,8 @@ t "bag Ada 0 2 70 90 true 2 | carried 0.6 to 0.20" "5:+touch@440,300 8:move@500,
 t "lobby Ada 0 2 70 90 true 2 | join 2" "5:@854,452 9:click" 40 lobby
 t "lobby Ada 0 2 70 90 true 2 | " "5:@854,506 9:click" 40 lobby
 t "title Ada 0 2 70 90 true 2 | continue" "10:Return" 40 title
+t "sharp Ada 1 0 80 90 true 2 | , page, off, on, slide 80, change, back" "10:E 20:Up 26:Up 32:Up 40:Return 48:Return 56:Down 62:Right 70:Down 76:Right 84:Escape" 90 sharp
+t "sharp Ada 0 2 70 90 true 2 | , refused, main" "5:@640,440 9:click 15:@640,494 19:click" 40 sharp
 t "hud Ada 0 2 70 90 true 2 | map" "5:@1180,40 9:click" 40 hud
 t "keys Ada 0 2 70 90 true 2 | Jump, F, W, Pad A, none, 2 jumps" "10:Return 20:F 30:F 40:W" 50 keys
 t "keys Ada 0 2 70 90 true 2 | Jump, Space, W, Pad A, none, 0 jumps" "10:Return 20:Escape" 40 keys

@@ -419,6 +419,29 @@ pub fn Game.round_rect(mut g: Game, x: f32, y: f32, w: f32, h: f32, radius: f32)
 /// The outline of a rectangle. A radius makes the corners round. Every outline stays inside its shape.
 @inline
 pub fn Game.rect_line(mut g: Game, x: f32, y: f32, w: f32, h: f32, radius: f32) needs { Host } { g.boxed(FRAME, x, y, w, h, radius, g.width) }
+/// Which corners of a rectangle are cut.
+@derive(Copy, Eq)
+pub enum Cut {
+    /// The top left and the bottom right.
+    Across
+    /// The top right and the bottom left.
+    Back
+    All
+}
+fn Cut.bits(c: Cut) -> u32 { match c { .Across => 5, .Back => 10, .All => 15 } }
+/// A filled rectangle with corners that are cut straight. `size` is how much each cut takes from a side.
+@inline
+pub fn Game.cut_rect(mut g: Game, x: f32, y: f32, w: f32, h: f32, size: f32, which: Cut) needs { Host } { g.cut_box(BOX, x, y, w, h, size, 0.0, which.bits()) }
+/// The outline of such a rectangle.
+@inline
+pub fn Game.cut_rect_line(mut g: Game, x: f32, y: f32, w: f32, h: f32, size: f32, which: Cut) needs { Host } { g.cut_box(FRAME, x, y, w, h, size, g.width, which.bits()) }
+fn Game.cut_box(mut g: Game, kind: u32, x: f32, y: f32, w: f32, h: f32, size: f32, thick: f32, which: u32) needs { Host } {
+    let m = g.m
+    g.s.put(One {
+        a: m.a * w, b: m.b * w, c: m.c * h, d: m.d * h, x: m.a * x + m.c * y + m.x, y: m.b * x + m.d * y + m.y
+        q0: sixteenth(size * m.scale) | (sixteenth(thick * m.scale) << 16), q1: if size > 0.0 { which } else { 0 }, color: g.color, kind: kind | g.flags
+    })
+}
 /// A filled circle.
 @inline
 pub fn Game.circle(mut g: Game, x: f32, y: f32, r: f32) needs { Host } { g.boxed(DISC, x - r, y - r, r * 2.0, r * 2.0, 0.0, 0.0) }

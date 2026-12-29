@@ -219,6 +219,33 @@ fn smoke(mut g: b2d.Game, k: Kit) needs { b2d.Host, std.sys.Stdio } fails { b2d.
     assert light[0][0] > 0.8 && light[1][0] < 0.35 && light[1][1] > light[1][0] + 0.15
     say("smoke: ok")
 }
+/// The same scene in a smaller picture: everything is at the same place, also in the water, and only the edges are softer.
+fn smaller(mut g: b2d.Game, k: Kit) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let light: [[f32; 4]; 3] = [[0.0; 4]; 3]
+    for i in 0..3u64 {
+        for _ in 0..2u32 {
+            let _ = g.next()
+            g.begin_3d(AT_SHORE)
+            g.effects(b2d.Effects { corners: 0.7, size: [1.0f32, 0.5, 0.5][i], sharp: [0.0f32, 0.0, 0.8][i] })
+            g.sky(b2d.Sky { sun: 0.0 })
+            g.mesh(k.floor, b2d.Place3 { at: b2d.v3(0.0, -1.2, 0.0) })
+            g.mesh_as(k.box, b2d.Place3 { at: b2d.v3(2.0, 1.5, -6.0), size: 3.0 }, b2d.Look { glow: 1.0 })
+            g.water(b2d.Water { waves: 0.0, foam: 0.0, clear: 0.1, color: b2d.hex(0xFFFFFF), deep: b2d.hex(0x000000) })
+            g.end_3d()
+            g.color(b2d.hex(0xFFFFFF))
+            g.rect(20.0, 20.0, 1.0, 40.0)
+        }
+        let s = shot(mut g, ["whole", "half", "half-sharp"][i])?
+        for (n, p) in [(0u64, on(g, AT_SHORE, 2.0, 1.5, -4.5)), (1, on(g, AT_SHORE, 6.0, 1.5, -6.0)), (2, on(g, AT_SHORE, 2.0, -1.5, -6.0)), (3, on(g, AT_SHORE, 6.0, -1.5, -6.0))] { light[i][n] = s.light(p.0, p.1) }
+        // What is drawn after the scene stays sharp: one white column, and nothing of it beside it.
+        let (left, line, right) = (s.color(19.5, 40.0)[1], s.color(20.5, 40.0)[1], s.color(21.5, 40.0)[1])
+        assert line > 0.99 && left < 0.8 && std.f32.abs(left - right) < 0.02
+    }
+    say("smaller: the block ${light[0][0]} ${light[1][0]} ${light[2][0]}, beside it ${light[0][1]} ${light[1][1]} ${light[2][1]}, the mirror ${light[0][2]} ${light[1][2]} ${light[2][2]}")
+    for i in 1..3u64 { for n in 0..4u64 { assert std.f32.abs(light[i][n] - light[0][n]) < 0.06 } }
+    assert light[0][0] > light[0][1] + 0.1 && light[0][2] > light[0][3] + 0.03
+    say("smaller: ok")
+}
 /// All of it together, only to look at.
 fn lake(mut g: b2d.Game, k: Kit) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
     for _ in 0..2u32 {
@@ -303,6 +330,7 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
         corners(mut g, k)?
         water(mut g, k)?
         smoke(mut g, k)?
+        smaller(mut g, k)?
         lake(mut g, k)?
         walls(mut g, k)?
         sparks(mut g, k)?
