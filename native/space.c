@@ -95,6 +95,7 @@ void b2d_check_start(void) {
 	tell(told, 0);
 }
 
+/* A `bool` of Blood is `_Bool` here and not `int`: only its one byte is sure when it comes on the stack, as on Windows. */
 /* Bring a mesh to its place in buffers that many meshes share: `base` is its first corner and `start` its first number. */
 extern void glBufferSubData(GLenum, int64_t, int64_t, const void *);
 void b2d_mesh_add(unsigned points, uint64_t room, uint64_t base, const Vertex *v, size_t n, const Pull *p, size_t pulls) {
@@ -108,7 +109,7 @@ void b2d_mesh_add(unsigned points, uint64_t room, uint64_t base, const Vertex *v
 	SDL_free(own);
 }
 /* The numbers of its triangles, in 16 bits or in 32. A vertex array of the 3D part must be bound, as for b2d_mesh_order. */
-void b2d_mesh_add_order(unsigned buffer, uint64_t start, const unsigned *order, size_t n, int large) {
+void b2d_mesh_add_order(unsigned buffer, uint64_t start, const unsigned *order, size_t n, _Bool large) {
 	glBindBuffer(0x8893, buffer);
 	if (large) { glBufferSubData(0x8893, (int64_t)(start * 4), (int64_t)(n * 4), order); return; }
 	unsigned short *small = n ? SDL_malloc(n * 2) : 0;
@@ -120,7 +121,7 @@ void b2d_mesh_add_order(unsigned buffer, uint64_t start, const unsigned *order, 
 
 /* Memory that the game writes and the graphics card reads. With OpenGL 4.5 it stays in reach, and with ES it opens for each scene. */
 extern void glBufferStorage(GLenum, int64_t, const void *, GLenum);
-uint64_t b2d_room3(unsigned buffer, uint64_t n, int stays) {
+uint64_t b2d_room3(unsigned buffer, uint64_t n, _Bool stays) {
 	glBindBuffer(0x8F37, buffer);
 	if (stays) {
 		/* WRITE, PERSISTENT and COHERENT. */
@@ -145,7 +146,7 @@ void b2d_room3_shut(unsigned buffer, uint64_t used) {
 /* Many draws with one call. OpenGL 4.5 has it, and most phones since about 2018 have it as an extension. B2D_LISTS=0 turns it off for a test. */
 typedef void (SDLCALL *Draw_list)(GLenum, GLenum, const void *, int, int);
 static Draw_list draw_list;
-int b2d_lists(int es) {
+int b2d_lists(_Bool es) {
 	const char *s = SDL_getenv("B2D_LISTS");
 	draw_list = 0;
 	if (s && *s == '0') return 0;

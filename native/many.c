@@ -289,7 +289,7 @@ void b2d_sort(const uint64_t *keys, size_t n, unsigned *order, size_t room) {
 }
 
 /* Which pictures that look at the camera it sees. With `sorted`, the far ones come first. Returns how many, and the least and the largest distance. */
-unsigned b2d_spots3(const View *v, const float *way, const Spot3 *p, uint64_t n, float reach, int sorted, float *low, float *high) {
+unsigned b2d_spots3(const View *v, const float *way, const Spot3 *p, uint64_t n, float reach, _Bool sorted, float *low, float *high) {
 	unsigned *a = list(0, n + 8), *b = list(1, n + 8), count;
 	float *far = (float *)list(3, n + 8);
 	*low = 1e30f;

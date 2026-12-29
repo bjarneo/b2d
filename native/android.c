@@ -100,7 +100,7 @@ void b2d_begin(void) {
 	SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 }
 /* The screen turns with the device, but a wide game stays wide and a high one stays high. */
-void b2d_turn_with(int wide) {
+void b2d_turn_with(_Bool wide) {
 	SDL_SetHint(SDL_HINT_ORIENTATIONS, wide ? "LandscapeLeft LandscapeRight" : "Portrait PortraitUpsideDown");
 }
 
@@ -200,7 +200,7 @@ int b2d_shake(float strength, unsigned ms) {
 
 /* Wi-Fi of a phone sleeps between packets, and it throws away what goes to all devices. While a game uses the network,
    these two locks stop that. `tools/android.py` gives a game with a network the permissions for them. */
-void b2d_net_awake(int on) {
+void b2d_net_awake(_Bool on) {
 #ifdef __ANDROID__
 	static jobject locks[2];
 	JNIEnv *j = (JNIEnv *)SDL_GetAndroidJNIEnv();
