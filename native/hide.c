@@ -279,7 +279,7 @@ static void sort_boxes(BoxOrder *a, unsigned n) {
 	}
 }
 
-void b2d_hide_boxes(const float *box, uint64_t n, const float *eye) {
+void b2d_hide_boxes(const float *box, size_t n, const float *eye) {
 	static BoxOrder order[1024];
 	int use_wide = 0;
 #ifdef __x86_64__

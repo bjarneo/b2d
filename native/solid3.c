@@ -193,7 +193,7 @@ int b2d_solid_part(unsigned w, unsigned at, const Part *q, const Solid *s) {
 	return !B3_IS_NULL(id);
 }
 /* A shape without dents around these points. Each has `step` floats, and x, y and z are the first. */
-int b2d_solid_hull(unsigned w, unsigned at, const float *xyz, uint64_t n, unsigned step, const Place *q, const b3Vec3 *scale, const Solid *s) {
+int b2d_solid_hull(unsigned w, unsigned at, const float *xyz, size_t n, unsigned step, const Place *q, const b3Vec3 *scale, const Solid *s) {
 	Thing *t = thing(b2d_space(w), at);
 	b3ShapeDef d = b2d_solid_shape(s);
 	Place p = place_of(q);
@@ -217,7 +217,7 @@ int b2d_solid_hull(unsigned w, unsigned at, const float *xyz, uint64_t n, unsign
 	return !B3_IS_NULL(id);
 }
 /* Triangles. `points` has `step` floats for each corner. */
-int b2d_solid_mesh(unsigned w, unsigned at, const float *points, uint64_t n, unsigned step, const unsigned *order, uint64_t m, const b3Vec3 *scale, const Solid *s) {
+int b2d_solid_mesh(unsigned w, unsigned at, const float *points, size_t n, unsigned step, const unsigned *order, size_t m, const b3Vec3 *scale, const Solid *s) {
 	Thing *t = thing(b2d_space(w), at);
 	b3ShapeDef d = b2d_solid_shape(s);
 	b3MeshDef def = { 0 };
@@ -501,7 +501,7 @@ int b2d_solid_block_at(unsigned w, unsigned at, int x, int y, int z) {
 	return t && t->is_blocks && abs(x) <= FAR_BLOCK && abs(y) <= FAR_BLOCK && abs(z) <= FAR_BLOCK && block_solid(t->grid, x, y, z);
 }
 /* A whole piece: 4096 bytes, and each that is not 0 is a block. The order is x, then z, then y. */
-int b2d_solid_piece(unsigned w, unsigned at, int x, int y, int z, const unsigned char *of, uint64_t n) {
+int b2d_solid_piece(unsigned w, unsigned at, int x, int y, int z, const unsigned char *of, size_t n) {
 	Space *s = b2d_space(w);
 	Thing *t = thing(s, at);
 	BlockWorld *b;
@@ -593,7 +593,7 @@ int b2d_solid_cell(unsigned w, unsigned at, const b3Vec3 *point, int *x, int *y,
 /* Ground */
 
 static float height_in(float v) { return v > NONE_BELOW && v < FAR3 ? b3MaxFloat(v, -FAR3) : -1e9f; }
-int b2d_solid_ground(unsigned w, unsigned at, const float *heights, uint64_t n, unsigned wide, unsigned deep, float cell, float x, float z, const Solid *s) {
+int b2d_solid_ground(unsigned w, unsigned at, const float *heights, size_t n, unsigned wide, unsigned deep, float cell, float x, float z, const Solid *s) {
 	Thing *t = thing(b2d_space(w), at);
 	b3ShapeDef d = b2d_solid_shape(s);
 	Ground *g;
@@ -611,7 +611,7 @@ int b2d_solid_ground(unsigned w, unsigned at, const float *heights, uint64_t n, 
 	return !B3_IS_NULL(b3CreateHeightFieldShape(t->id, &d, &g->base));
 }
 /* New heights for the points from (i, j), `n` by `m` of them. The list has all points of the ground. */
-int b2d_solid_ground_new(unsigned w, unsigned at, const float *heights, uint64_t all, int i, int j, int n, int m) {
+int b2d_solid_ground_new(unsigned w, unsigned at, const float *heights, size_t all, int i, int j, int n, int m) {
 	Space *s = b2d_space(w);
 	Thing *t = thing(s, at);
 	Ground *g;
@@ -728,7 +728,7 @@ static void heal(Space *s, Thing *t) {
 	}
 }
 /* One step of the world. The places of all bodies that moved go into the list of the game. */
-void b2d_solid_step(unsigned w, float dt, Pose *poses, uint64_t n) {
+void b2d_solid_step(unsigned w, float dt, Pose *poses, size_t n) {
 	Space *s = b2d_space(w);
 	b3BodyEvents e;
 	if (!s || !(dt > 0 && dt < 1)) return;
@@ -768,14 +768,14 @@ void b2d_solid_step(unsigned w, float dt, Pose *poses, uint64_t n) {
 	b2d_walkers_after(s, poses, (int)n);
 }
 int b2d_solid_touch_count(unsigned w) { Space *s = b2d_space(w); return s ? s->n_touches : 0; }
-int b2d_solid_touches(unsigned w, Touch *to, uint64_t room) {
+int b2d_solid_touches(unsigned w, Touch *to, size_t room) {
 	Space *s = b2d_space(w);
 	int n = s ? b3MinInt(s->n_touches, room > 0x7FFFFFFF ? 0x7FFFFFFF : (int)room) : 0;
 	if (n) memcpy(to, s->touches, (size_t)n * sizeof *to);
 	return n;
 }
 int b2d_solid_parted_count(unsigned w) { Space *s = b2d_space(w); return s ? s->n_parted : 0; }
-int b2d_solid_parted(unsigned w, Body *to, uint64_t room) {
+int b2d_solid_parted(unsigned w, Body *to, size_t room) {
 	Space *s = b2d_space(w);
 	int n = s ? b3MinInt(s->n_parted, room > 0x7FFFFFFF ? 0x7FFFFFFF : (int)room) : 0;
 	if (n) memcpy(to, s->parted, (size_t)n * sizeof *to);
@@ -783,7 +783,7 @@ int b2d_solid_parted(unsigned w, Body *to, uint64_t room) {
 }
 
 /* All bodies that this one touches now. A sensor gives all that are in it. */
-int b2d_solid_touching(unsigned w, unsigned at, Body *to, uint64_t room) {
+int b2d_solid_touching(unsigned w, unsigned at, Body *to, size_t room) {
 	Space *s = b2d_space(w);
 	Thing *t = thing(s, at);
 	b3World *world;
@@ -820,7 +820,7 @@ int b2d_solid_touching(unsigned w, unsigned at, Body *to, uint64_t room) {
 
 /* The places to draw, between two steps, for a list of bodies. The rest of each place stays as it is. */
 typedef struct { b3Vec3 at; b3Quat turn; float size; b3Vec3 stretch; unsigned tint; } Place3;
-void b2d_solid_places(const Pose *poses, uint64_t n, float k, const Body *who, uint64_t many, Place3 *to, uint64_t room) {
+void b2d_solid_places(const Pose *poses, size_t n, float k, const Body *who, size_t many, Place3 *to, size_t room) {
 	if (many > room) many = room;
 	if (k == 1.0f) {
 		for (uint64_t i = 0; i < many; i++) {
@@ -1090,7 +1090,7 @@ static void rays_some(void *to, int from, int end) {
 	Rays *r = to;
 	for (int i = from; i < end; i++) if (!b2d_ray_on(r->s, r->lines[i].from, r->lines[i].to, r->k, r->out + i)) r->out[i] = (Seen){ .body = { NOBODY, 0 }, .far = -1 };
 }
-void b2d_solid_rays(unsigned w, const Line *lines, uint64_t n, const Seek *k, Seen *out, uint64_t room) {
+void b2d_solid_rays(unsigned w, const Line *lines, size_t n, const Seek *k, Seen *out, size_t room) {
 	Space *s = b2d_space(w);
 	Rays r = { s, lines, k, out };
 	if (n > room) n = room;
@@ -1142,7 +1142,7 @@ static bool near_body(int proxy, uint64_t user, void *to) {
 	return true;
 }
 /* All bodies that touch a shape. Returns how many they are, also when there is no room for all. */
-int b2d_solid_near(unsigned w, const Part *q, const Seek *k, Body *to, uint64_t room) {
+int b2d_solid_near(unsigned w, const Part *q, const Seek *k, Body *to, size_t room) {
 	Space *s = b2d_space(w);
 	b3Vec3 v[8];
 	Nears l = { s, k, to, room, 0, { v, 0, 0 } };

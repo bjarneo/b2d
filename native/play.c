@@ -14,7 +14,7 @@ static uint64_t told(const char *s, char *to, uint64_t cap) {
 }
 
 /* The text that the player copied, in this or in another program. */
-uint64_t b2d_clipboard(char *to, uint64_t cap) {
+uint64_t b2d_clipboard(char *to, size_t cap) {
 	char *s = SDL_GetClipboardText();
 	uint64_t n = told(s, to, cap);
 	SDL_free(s);
@@ -28,7 +28,7 @@ void b2d_type_at(SDL_Window *window, int x, int y, int w, int h) {
 }
 
 /* What stands on a key on the keyboard of the player. */
-uint64_t b2d_key_name(unsigned code, char *to, uint64_t cap) { return told(SDL_GetKeyName(SDL_GetKeyFromScancode((SDL_Scancode)code, SDL_KMOD_NONE, false)), to, cap); }
+uint64_t b2d_key_name(unsigned code, char *to, size_t cap) { return told(SDL_GetKeyName(SDL_GetKeyFromScancode((SDL_Scancode)code, SDL_KMOD_NONE, false)), to, cap); }
 /* Which signs a gamepad has on its buttons: 0 letters, 1 a cross and a circle, 2 letters in other places. */
 unsigned b2d_pad_kind(unsigned id) {
 	switch (SDL_GetGamepadTypeForID(id)) {

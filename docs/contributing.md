@@ -128,7 +128,7 @@ To find wrong calls of OpenGL, start a program with `B2D_CHECK=1`. The driver th
 
 - A drawing function must not make a new order for each call.
 - Keep pure-Blood modules free of `Host` FFI so public effect signatures stay unchanged.
-- In C, a number that Blood calls `u64` is a `uint64_t`, and a place in memory too. A `long` has only 32 bits on Windows.
+- In C, a number that Blood calls `u64` is a `uint64_t`, and a place in memory too. A `long` has only 32 bits on Windows. The length of a slice is a `size_t`: it has 32 bits on the web.
 - A `bool` in Blood is a `bool` in C, and never an `int`: the other bytes of an argument can hold anything on Windows. `python3 tools/check_c.py` compares all functions.
 - A function of OpenGL that is newer than version 1.1 needs its name in `native/windows.c` too.
 - New functions start with a comment. `python3 tools/api.py` writes [the reference](api.md) from the comments.

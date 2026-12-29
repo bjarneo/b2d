@@ -110,7 +110,7 @@ static unsigned *list(int k, uint64_t n) {
 }
 
 /* How many copies one view sees: 0 is the camera, and the others are shadow maps. b2d_crowd_lay then writes their records. */
-unsigned b2d_crowd(const View *v, unsigned which, const Place *p, uint64_t n, const float *box, float *near) {
+unsigned b2d_crowd(const View *v, unsigned which, const Place *p, size_t n, const float *box, float *near) {
 	unsigned *a = list(0, n + 8), got;
 	float low = 1e30f;
 	if (!a || !n || which > v->maps) return 0;
@@ -289,7 +289,7 @@ void b2d_sort(const uint64_t *keys, size_t n, unsigned *order, size_t room) {
 }
 
 /* Which pictures that look at the camera it sees. With `sorted`, the far ones come first. Returns how many, and the least and the largest distance. */
-unsigned b2d_spots3(const View *v, const float *way, const Spot3 *p, uint64_t n, float reach, _Bool sorted, float *low, float *high) {
+unsigned b2d_spots3(const View *v, const float *way, const Spot3 *p, size_t n, float reach, _Bool sorted, float *low, float *high) {
 	unsigned *a = list(0, n + 8), *b = list(1, n + 8), count;
 	float *far = (float *)list(3, n + 8);
 	*low = 1e30f;
@@ -340,7 +340,7 @@ static inline Four all4(float k) { return (Four){k, k, k, k}; }
 static inline Four way4(const Four m[4], float x, float y, float z) { return m[0] * all4(x) + m[1] * all4(y) + m[2] * all4(z); }
 
 /* The matrices of all parts of a figure: each part stands in the part that holds it, which comes before it. */
-void b2d_limbs(const Limb *l, uint64_t n, const Joint *j, uint64_t joints, float *out, uint64_t room) {
+void b2d_limbs(const Limb *l, size_t n, const Joint *j, size_t joints, float *out, size_t room) {
 	if (joints < n) n = joints;
 	if (room < n) n = room;
 	for (uint64_t i = 0; i < n; i++, l++, out += 16) {
@@ -362,7 +362,7 @@ void b2d_limbs(const Limb *l, uint64_t n, const Joint *j, uint64_t joints, float
 	}
 }
 /* The box around the bones of a skin: is it in the picture or in the shadow map? `far` gets the distance to its middle and its reach. */
-unsigned b2d_skeleton(const View *v, const float *to, const Bone *b, uint64_t n, const float *limbs, float thick, float *far, float *reach) {
+unsigned b2d_skeleton(const View *v, const float *to, const Bone *b, size_t n, const float *limbs, float thick, float *far, float *reach) {
 	Four m[4] = {four(to), four(to + 4), four(to + 8), four(to + 12)};
 	Four low = all4(1e30f), high = all4(-1e30f);
 	float box[6], size = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]), x, y, z;
@@ -384,7 +384,7 @@ unsigned b2d_skeleton(const View *v, const float *to, const Bone *b, uint64_t n,
 	return b2d_sees(v, box);
 }
 /* What the graphics card needs of each bone: how it moved since the rest, in three rows. */
-void b2d_bones(const Bone *b, uint64_t n, const float *limbs, float *out) {
+void b2d_bones(const Bone *b, size_t n, const float *limbs, float *out) {
 	for (; n; n--, b++, out += 12) {
 		const float *l = limbs + b->joint * 16ul, *k = b->back;
 		Four m[4] = {four(l), four(l + 4), four(l + 8), four(l + 12)};

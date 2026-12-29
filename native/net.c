@@ -266,7 +266,7 @@ uint64_t b2d_net_open(unsigned port, unsigned many, unsigned *got, int *why) {
 }
 
 /* Resolve an IPv4, IPv6 (`[::1]:28700` or `::1`), or DNS hostname (`play.example.com:28700`) address. */
-int b2d_net_resolve(uint64_t net, const char *text, uint64_t len, unsigned *out_ip, unsigned *out_port) {
+int b2d_net_resolve(uint64_t net, const char *text, size_t len, unsigned *out_ip, unsigned *out_port) {
 	Net *n = (Net *)net;
 	char buf[280], host[260], port_s[16] = { 0 };
 	while (len > 0 && (text[0] == ' ' || text[0] == '\t')) { text++; len--; }
@@ -330,7 +330,7 @@ int b2d_net_resolve(uint64_t net, const char *text, uint64_t len, unsigned *out_
 	return 1;
 }
 
-uint64_t b2d_net_show(uint64_t net, unsigned ip, unsigned port, char *to, uint64_t cap) {
+uint64_t b2d_net_show(uint64_t net, unsigned ip, unsigned port, char *to, size_t cap) {
 	Net *n = (Net *)net;
 	char tmp[96];
 	int len = 0;
@@ -420,7 +420,7 @@ static void on_time(Net *n, double now) {
 	}
 }
 
-void b2d_net_give(uint64_t net, const unsigned char *from, uint64_t size, const Slip *list, uint64_t count) {
+void b2d_net_give(uint64_t net, const unsigned char *from, size_t size, const Slip *list, size_t count) {
 	Net *n = (Net *)net;
 	double now;
 	if (!n->is_bad) { send_all(n, from, size, list, count); return; }

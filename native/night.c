@@ -511,7 +511,7 @@ static int night_wide(void) {
 
 /* The nearest wall in each direction, and the nearest and the farthest one in the directions beside it, where its soft shadow can fall.
    Returns how many walls the lamp has near it. */
-unsigned b2d_lamp_row(const Lamp *l, const Edge *walls, uint64_t nw, const Grid *g, const unsigned *starts, uint64_t ns, const unsigned *list, uint64_t nl, unsigned *seen, uint64_t nn, const Edge *moving, uint64_t nm, unsigned short *restrict out, uint64_t no) {
+unsigned b2d_lamp_row(const Lamp *l, const Edge *walls, size_t nw, const Grid *g, const unsigned *starts, size_t ns, const unsigned *list, size_t nl, unsigned *seen, size_t nn, const Edge *moving, size_t nm, unsigned short *restrict out, size_t no) {
 	if (no < ALL * 4) return 0;
 	init_tables();
 #ifdef __x86_64__

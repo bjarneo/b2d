@@ -86,7 +86,7 @@ int b2d_want_gl(void) {
 }
 
 /* Compile one stage. Returns 0 and a message in `log` if it fails. */
-unsigned b2d_shader(GLenum kind, const char *src, uint64_t n, char *log, uint64_t cap, int *len) {
+unsigned b2d_shader(GLenum kind, const char *src, size_t n, char *log, size_t cap, int *len) {
 	GLenum s = glCreateShader(kind);
 	int size = (int)n, ok = 0;
 	glShaderSource(s, 1, &src, &size);
@@ -99,7 +99,7 @@ unsigned b2d_shader(GLenum kind, const char *src, uint64_t n, char *log, uint64_
 	return 0;
 }
 
-int b2d_link(GLenum p, char *log, uint64_t cap, int *len) {
+int b2d_link(GLenum p, char *log, size_t cap, int *len) {
 	int ok = 0;
 	glLinkProgram(p);
 	glGetProgramiv(p, 0x8B82, &ok);
@@ -115,10 +115,10 @@ static uint64_t give(const char *s, char *to, uint64_t cap) {
 	memcpy(to, s ? s : "", n);
 	return n;
 }
-uint64_t b2d_sdl_error(char *to, uint64_t cap) { return give(SDL_GetError(), to, cap); }
-uint64_t b2d_gl_name(GLenum what, char *to, uint64_t cap) { return give((const char *)glGetString(what), to, cap); }
+uint64_t b2d_sdl_error(char *to, size_t cap) { return give(SDL_GetError(), to, cap); }
+uint64_t b2d_gl_name(GLenum what, char *to, size_t cap) { return give((const char *)glGetString(what), to, cap); }
 
-uint64_t b2d_window(const char *title, uint64_t n, int w, int h, uint64_t flags) {
+uint64_t b2d_window(const char *title, size_t n, int w, int h, uint64_t flags) {
 	char name[256];
 	if (n > 255) n = 255;
 	memcpy(name, title, n);
@@ -145,7 +145,7 @@ void b2d_sorry(const char *why, size_t n) {
 	(void)why; (void)n;
 #endif
 }
-int b2d_retitle(uint64_t window, const char *title, uint64_t n) {
+int b2d_retitle(uint64_t window, const char *title, size_t n) {
 	char name[256];
 	if (n > 255) n = 255;
 	memcpy(name, title, n);
@@ -158,7 +158,7 @@ int b2d_is_fullscreen(uint64_t window) {
 void b2d_resize(uint64_t window, int w, int h) {
 	if (w > 0 && h > 0) SDL_SetWindowSize((SDL_Window *)window, w, h);
 }
-int b2d_set_icon(uint64_t window, int w, int h, const unsigned char *rgba, uint64_t n) {
+int b2d_set_icon(uint64_t window, int w, int h, const unsigned char *rgba, size_t n) {
 	SDL_Surface *surf;
 	int ok;
 	if (w <= 0 || h <= 0 || n < (uint64_t)w * (uint64_t)h * 4) return 0;
@@ -178,7 +178,7 @@ void b2d_set_cursor(unsigned kind) {
 	if (!cursors[kind]) cursors[kind] = SDL_CreateSystemCursor(map[kind]);
 	if (cursors[kind]) SDL_SetCursor(cursors[kind]);
 }
-int b2d_set_clipboard(const char *text, uint64_t n) {
+int b2d_set_clipboard(const char *text, size_t n) {
 	char *buf = SDL_malloc(n + 1);
 	int ok;
 	if (!buf) return 0;
@@ -190,8 +190,8 @@ int b2d_set_clipboard(const char *text, uint64_t n) {
 }
 
 /* The rest of a file that b2d_file in files.c opened. */
-void b2d_file_take(uint64_t file, char *to, uint64_t n) { memcpy(to, (void *)file, n); SDL_free((void *)file); }
-int b2d_file_save(const char *path, uint64_t n, const char *data, uint64_t size) {
+void b2d_file_take(uint64_t file, char *to, size_t n) { memcpy(to, (void *)file, n); SDL_free((void *)file); }
+int b2d_file_save(const char *path, size_t n, const char *data, size_t size) {
 	char name[4096];
 	if (n > 4095) return 0;
 	memcpy(name, path, n);
@@ -385,7 +385,7 @@ extern const unsigned char b2d_vera[];
 extern const uint64_t b2d_vera_size;
 static FT_Library type;
 
-uint64_t b2d_face(const unsigned char *data, uint64_t n) {
+uint64_t b2d_face(const unsigned char *data, size_t n) {
 	FT_Face face;
 	unsigned char *own;
 	if (!type && FT_Init_FreeType(&type)) return 0;
@@ -417,7 +417,7 @@ typedef struct { unsigned index; int w, h, left, top; float advance; } Drawn;
 
 /* Draw a letter, `pixels` high and `sub` quarters of a pixel to the right, in 8-bit grey.
    Returns 0 if the font does not have it. */
-int b2d_letter(uint64_t at, unsigned pixels, unsigned code, unsigned sub, Drawn *to, unsigned char *out, uint64_t cap) {
+int b2d_letter(uint64_t at, unsigned pixels, unsigned code, unsigned sub, Drawn *to, unsigned char *out, size_t cap) {
 	FT_Face f = (FT_Face)at;
 	unsigned i = FT_Get_Char_Index(f, code);
 	FT_Bitmap *b;
@@ -535,7 +535,7 @@ static uint64_t song_out(Song *s, int *rate, int *channels) {
 	*channels = s->channels;
 	return (uint64_t)s;
 }
-uint64_t b2d_song(const char *data, uint64_t n, int *rate, int *channels) {
+uint64_t b2d_song(const char *data, size_t n, int *rate, int *channels) {
 	char *own = SDL_malloc(n + 1);
 	memcpy(own, data, n);
 	return song_out(song_of(own, n), rate, channels);
@@ -543,7 +543,7 @@ uint64_t b2d_song(const char *data, uint64_t n, int *rate, int *channels) {
 
 /* Read and open a song in the background. */
 typedef struct { char *path; uint64_t n; SDL_Thread *thread; SDL_AtomicInt done; Song *song; } Ask;
-extern uint64_t b2d_file(const char *path, uint64_t n, uint64_t *size);
+extern uint64_t b2d_file(const char *path, size_t n, uint64_t *size);
 extern void b2d_file_look(void);
 static int ask_run(void *p) {
 	Ask *a = p;
@@ -553,7 +553,7 @@ static int ask_run(void *p) {
 	SDL_SetAtomicInt(&a->done, 1);
 	return 0;
 }
-uint64_t b2d_song_ask(const char *path, uint64_t n) {
+uint64_t b2d_song_ask(const char *path, size_t n) {
 	Ask *a = SDL_calloc(1, sizeof *a);
 	a->path = SDL_malloc(n + 1);
 	memcpy(a->path, path, n);
@@ -576,7 +576,7 @@ uint64_t b2d_song_take(uint64_t at, int *rate, int *channels) {
 }
 
 /* Fill `to` with up to `n` numbers. Fewer means that the song has ended. */
-uint64_t b2d_song_more(uint64_t at, short *to, uint64_t n) {
+uint64_t b2d_song_more(uint64_t at, short *to, size_t n) {
 	Song *s = (Song *)at;
 	char *p = (char *)to;
 	size_t want = n * 2, have = 0;
@@ -1178,7 +1178,7 @@ int b2d_rumble(unsigned which, float low, float high, unsigned ms) {
 }
 
 /* The folder for a game's own files, which this makes. */
-uint64_t b2d_folder(const char *game, uint64_t n, char *to, uint64_t cap) {
+uint64_t b2d_folder(const char *game, size_t n, char *to, size_t cap) {
 	char name[256];
 	char *path;
 	uint64_t size;
@@ -1191,7 +1191,7 @@ uint64_t b2d_folder(const char *game, uint64_t n, char *to, uint64_t cap) {
 	return size;
 }
 /* Write next to the old file first, so that a crash never leaves half of one. */
-int b2d_file_swap(const char *path, uint64_t n, const char *data, uint64_t size) {
+int b2d_file_swap(const char *path, size_t n, const char *data, size_t size) {
 	char name[4096], next[4100];
 	if (n > 4095) return 0;
 	memcpy(name, path, n);
@@ -1200,7 +1200,7 @@ int b2d_file_swap(const char *path, uint64_t n, const char *data, uint64_t size)
 	if (!SDL_SaveFile(next, data, size)) return 0;
 	return SDL_RenamePath(next, name);
 }
-int b2d_file_remove(const char *path, uint64_t n) {
+int b2d_file_remove(const char *path, size_t n) {
 	char name[4096];
 	SDL_PathInfo info;
 	if (n > 4095) return 0;
@@ -1209,7 +1209,7 @@ int b2d_file_remove(const char *path, uint64_t n) {
 	if (!SDL_GetPathInfo(name, &info) || info.type != SDL_PATHTYPE_FILE) return 0;
 	return SDL_RemovePath(name);
 }
-uint64_t b2d_file_list(const char *dir, uint64_t n, char *to, uint64_t cap) {
+uint64_t b2d_file_list(const char *dir, size_t n, char *to, size_t cap) {
 	char folder[4096], full[8192];
 	char **all;
 	int count = 0;
@@ -1235,7 +1235,7 @@ uint64_t b2d_file_list(const char *dir, uint64_t n, char *to, uint64_t cap) {
 }
 
 /* B2D_SHOT=60:picture.png asks for a picture of frame 60. Returns the length of the path. */
-uint64_t b2d_shot(char *to, uint64_t cap, unsigned *frame) {
+uint64_t b2d_shot(char *to, size_t cap, unsigned *frame) {
 	const char *s = SDL_getenv("B2D_SHOT");
 	const char *path = s ? strchr(s, ':') : 0;
 	if (!path || !path[1]) return 0;
@@ -1273,7 +1273,7 @@ int b2d_tells(void) {
 	const char *s = SDL_getenv("B2D_THINGS");
 	return film && s && *s && strcmp(s, "0");
 }
-void b2d_thing(const unsigned char *name, uint64_t n, float x, float y, float w, float h) {
+void b2d_thing(const unsigned char *name, size_t n, float x, float y, float w, float h) {
 	static const char hex[] = "0123456789ABCDEF";
 	char *to;
 	/* Each byte of the name takes up to 3, and the numbers take less than 60. */
@@ -1301,7 +1301,7 @@ void b2d_thing(const unsigned char *name, uint64_t n, float x, float y, float w,
 	things_n = (size_t)(to - things);
 }
 /* The rows come from the bottom to the top, with 4 bytes for each pixel. Returns 0 when nobody reads any more. */
-int b2d_film_add(const unsigned char *from, uint64_t size, int w, int h) {
+int b2d_film_add(const unsigned char *from, size_t size, int w, int h) {
 	size_t n = (size_t)w * h;
 	unsigned char *to, *y, *u, *v;
 	int ok;
@@ -1479,7 +1479,7 @@ extern void glBlendFunc(GLenum, GLenum);
 extern void glBindVertexBuffer(GLenum, GLenum, int64_t, int);
 typedef struct { unsigned full, id[12]; int one[12], old[12]; char *vertex, *pixel; float values[128]; int version, sharp; } Light;
 static struct { Light *all; int n; float view[4]; } lights;
-void b2d_light(unsigned full, const char *vertex, uint64_t nv, const char *pixel, uint64_t np, int sharp) {
+void b2d_light(unsigned full, const char *vertex, size_t nv, const char *pixel, size_t np, int sharp) {
 	Light *l;
 	lights.all = SDL_realloc(lights.all, sizeof(Light) * (size_t)(lights.n + 1));
 	l = &lights.all[lights.n++];

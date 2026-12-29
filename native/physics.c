@@ -94,7 +94,7 @@ void b2d_segment(uint64_t b, float x0, float y0, float x1, float y1, const Solid
 void b2d_body_done(uint64_t b) { b2DestroyBody(b2LoadBodyId(b)); }
 
 /* One step. Returns how many bodies moved, and where they are now. */
-int b2d_step(unsigned w, float dt, Move *to, uint64_t cap) {
+int b2d_step(unsigned w, float dt, Move *to, size_t cap) {
 	b2BodyEvents e;
 	uint64_t n;
 	b2World_Step(world_of(w), dt, 4);
@@ -106,7 +106,7 @@ int b2d_step(unsigned w, float dt, Move *to, uint64_t cap) {
 }
 
 /* What began to touch in that step. */
-int b2d_touches(unsigned w, Touch *to, uint64_t cap) {
+int b2d_touches(unsigned w, Touch *to, size_t cap) {
 	b2ContactEvents c = b2World_GetContactEvents(world_of(w));
 	b2SensorEvents s = b2World_GetSensorEvents(world_of(w));
 	uint64_t n = 0;
@@ -137,7 +137,7 @@ int b2d_touches(unsigned w, Touch *to, uint64_t cap) {
 }
 
 /* What stopped touching in that step (contacts and sensors). */
-int b2d_parted(unsigned w, Touch *to, uint64_t cap) {
+int b2d_parted(unsigned w, Touch *to, size_t cap) {
 	b2ContactEvents c = b2World_GetContactEvents(world_of(w));
 	b2SensorEvents s = b2World_GetSensorEvents(world_of(w));
 	uint64_t n = 0;
@@ -257,7 +257,7 @@ static bool near_cb(b2ShapeId s, void *ctx) {
 	if (c->n < c->cap) c->to[c->n++] = at;
 	return c->n < c->cap;
 }
-int b2d_near(unsigned w, float x, float y, float radius, unsigned hits, unsigned skip, int sensors, unsigned *to, uint64_t cap) {
+int b2d_near(unsigned w, float x, float y, float radius, unsigned hits, unsigned skip, int sensors, unsigned *to, size_t cap) {
 	NearCtx c = { skip, sensors, to, 0, cap };
 	b2Vec2 zero = { 0.0f, 0.0f };
 	b2ShapeProxy proxy = b2MakeProxy(&zero, 1, radius > 0.0f ? radius : 0.01f);

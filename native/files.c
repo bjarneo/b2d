@@ -87,7 +87,7 @@ static void *from_pack(const char *name, size_t *size) {
 void b2d_file_look(void) { if (!pack.looked) look(); }
 
 /* A whole file: from the pack, else where the player is, else next to the program. */
-uint64_t b2d_file(const char *path, uint64_t n, uint64_t *size) {
+uint64_t b2d_file(const char *path, size_t n, uint64_t *size) {
 	char name[4096], beside[8192];
 	void *data = 0;
 	size_t got = 0;
