@@ -29,7 +29,7 @@ B2D_PACK=art:files.b2d ./files
 # What is where, in a film: only for a program that asks. The line has no change that another tool sees.
 B2D_THINGS=1 B2D_FILM=1:things.y4m ./things
 sed -n '2p;2q' things.y4m > said
-echo 'FRAME XPlain=50,25,100,40 X50%25%20%3D%20%C3%B6=0,0,1,1 XEdge=-10,-10,20,20 XCamera=310,170,20,20 XTurned=95,100,5,20 XMirror=80,100,20,5 XCanvas=20,20,40,40' | cmp - said
+echo 'FRAME XPlain=50,25,100,40 X50%25%20%3D%20%C3%B6=0,0,1,1 XEdge=-10,-10,20,20 XCamera=310,170,20,20 XTurned=95,100,5,20 XMirror=80,100,20,5 XCanvas=20,20,40,40 XCanvas%20camera=320,180,40,40 XCanvas%20reset=20,20,40,40' | cmp - said
 B2D_FILM=1:things.y4m ./things
 test "$(sed -n '2p;2q' things.y4m)" = FRAME
 rm -r art

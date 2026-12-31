@@ -245,13 +245,13 @@ fn Game.turn(mut g: Game, angle: f32)
 /// Make everything that is drawn after this larger or smaller.
 fn Game.scale(mut g: Game, x: f32, y: f32)
 
-/// Look at a point: it goes to the middle of the picture.
+/// Look at a point: it goes to the middle of the picture, or of the canvas that you draw on.
 fn Game.camera(mut g: Game, x: f32, y: f32, zoom: f32, angle: f32)
 
-/// Back to the plain picture, for scores and menus over the world.
+/// Back to the plain picture, for scores and menus over the world. On a canvas, one unit is one pixel of the canvas again.
 fn Game.reset(mut g: Game)
 
-/// Where a point of the picture is in the world, as the transform is now.
+/// Where a point of the picture is in the world, as the transform is now. On a canvas, the point counts in its pixels.
 fn Game.to_world(g: Game, x: f32, y: f32) -> (f32, f32)
 
 /// An image, or a part of one. It is small, so copy it freely.

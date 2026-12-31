@@ -30,6 +30,11 @@ pub fn main() fails { b2d.Error } {
             g.pop()
             g.begin_canvas(picture)
             g.here("Canvas", 10.0, 10.0, 20.0, 20.0)
+            // A canvas counts in its own pixels, and not in the units of the window.
+            g.camera(50.0, 40.0, 2.0, 0.0)
+            g.here("Canvas camera", 50.0, 40.0, 10.0, 10.0)
+            g.reset()
+            g.here("Canvas reset", 10.0, 10.0, 20.0, 20.0)
             g.end_canvas()
             g.begin_canvas(square)
             g.here("Another form", 10.0, 10.0, 20.0, 20.0)

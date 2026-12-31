@@ -257,6 +257,20 @@ g.end_canvas()
 g.image(map.image, 20.0, 20.0)
 ```
 
+A canvas counts in its own pixels, also on a screen with a scale. `g.camera` puts its point in the middle of the canvas, and `g.reset` goes back to these pixels. `g.width()`, `g.height()` and `g.pixels()` always tell about the window.
+
+For a canvas that is as sharp as the window, make it `g.pixels()` times larger. Then draw on it with the same scale:
+
+```blood
+let k = g.pixels()
+let sharp = g.make_canvas((400.0 * k).to_u32(), (300.0 * k).to_u32())
+g.begin_canvas(sharp)
+g.scale(k, k)
+g.circle(200.0, 150.0, 100.0)
+g.end_canvas()
+g.place(sharp.image, b2d.Place { x: 20.0, y: 20.0, sx: 1.0 / k, sy: 1.0 / k })
+```
+
 A canvas keeps its picture until you draw on it again. Call `g.free_canvas(map)` when you no longer need it.
 
 ## Layers

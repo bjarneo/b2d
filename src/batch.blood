@@ -233,8 +233,8 @@ pub fn Game.begin_layer(mut g: Game) needs { Host } {
     g.no_shader()
     g.s.submit()
     g.push()
-    g.m = Mat { a: g.base.scale, d: g.base.scale, scale: g.base.scale, ..STILL }
     g.s.keep()
+    g.reset()
 }
 /// The layer is complete. Draw it with `layer`, as often as you want.
 pub fn Game.end_layer(mut g: Game) -> Layer needs { Host } {

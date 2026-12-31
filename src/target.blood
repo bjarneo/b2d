@@ -410,3 +410,38 @@ pub fn Game.draw_post(mut g: Game, c: Canvas, x: f32, y: f32, w: f32, h: f32, p:
     g.place(c.image, Place { x, y, sx: w / std.f32.max(c.image.w, 1.0), sy: h / std.f32.max(c.image.h, 1.0) })
     g.use_program(prev)
 }
+
+test "a canvas and a layer have their own plain transform, also in a window with a scale and bars" {
+    provide { Host } {
+        let g = try { open(Setup { width: 400, height: 300, vsync: false, fit: .Scale { width: 200.0, height: 100.0 } })? } catch { _ => return }
+        defer g.close()
+        let c = g.make_canvas(80, 40)
+        let _ = g.next()
+        // One unit of this window is two pixels, and the bars above and below the picture are 50 pixels high.
+        assert g.m.a == 2.0 && g.m.x == 0.0 && g.m.y == 50.0
+        g.camera(30.0, 20.0, 3.0, 0.0)
+        assert g.to_world(100.0, 50.0) == (30.0, 20.0)
+        g.begin_canvas(c)
+        g.reset()
+        assert g.m.a == 1.0 && g.m.d == 1.0 && g.m.x == 0.0 && g.m.y == 0.0 && g.m.scale == 1.0
+        assert g.to_world(7.0, 9.0) == (7.0, 9.0)
+        // The point goes to the middle of the canvas.
+        g.camera(30.0, 20.0, 4.0, 0.0)
+        assert g.m.a == 4.0 && g.m.x == 40.0 - 120.0 && g.m.y == 20.0 - 80.0 && g.m.scale == 4.0
+        assert g.to_world(40.0, 20.0) == (30.0, 20.0) && g.to_world(44.0, 16.0) == (31.0, 19.0)
+        g.end_canvas()
+        // The window has its camera again, and `reset` goes back to the picture between the bars.
+        assert g.to_world(100.0, 50.0) == (30.0, 20.0)
+        g.reset()
+        assert g.m.a == 2.0 && g.m.y == 50.0
+        g.begin_layer()
+        g.move_by(5.0, 5.0)
+        g.reset()
+        assert g.m.a == 2.0 && g.m.x == 0.0 && g.m.y == 0.0
+        g.rect(0.0, 0.0, 10.0, 10.0)
+        let l = g.end_layer()
+        g.layer(l)
+        g.free_layer(l)
+        g.free_canvas(c)
+    }
+}

@@ -124,21 +124,28 @@ pub fn Game.scale(mut g: Game, x: f32, y: f32) {
     g.m.scale *= std.f32.sqrt(std.f32.abs(x * y))
     if x != y || !(x > 0.0) { g.m.even = false }
 }
-/// Look at a point: it goes to the middle of the picture.
+/// The transform that everything starts with: the one of the window, or the plain one of a canvas or a layer.
+fn Game.first(g: Game) -> Mat {
+    if g.s.keeping { return Mat { a: g.base.scale, d: g.base.scale, scale: g.base.scale, ..STILL } }
+    if g.target.fbo == 0 { g.base } else { STILL }
+}
+/// Look at a point: it goes to the middle of the picture, or of the canvas that you draw on.
 pub fn Game.camera(mut g: Game, x: f32, y: f32, zoom: f32, angle: f32) {
-    g.m = g.base
-    g.move_by(g.w * 0.5, g.h * 0.5)
+    g.m = g.first()
+    let (w, h) = if g.target.fbo == 0 { (g.w, g.h) } else { (g.target.w.to_f32(), g.target.h.to_f32()) }
+    g.move_by(w * 0.5, h * 0.5)
     if angle != 0.0 { g.turn(-angle) }
     g.scale(zoom, zoom)
     g.move_by(-x, -y)
 }
-/// Back to the plain picture, for scores and menus over the world.
-pub fn Game.reset(mut g: Game) { g.m = g.base }
+/// Back to the plain picture, for scores and menus over the world. On a canvas, one unit is one pixel of the canvas again.
+pub fn Game.reset(mut g: Game) { g.m = g.first() }
 
-/// Where a point of the picture is in the world, as the transform is now.
+/// Where a point of the picture is in the world, as the transform is now. On a canvas, the point counts in its pixels.
 pub fn Game.to_world(g: Game, x: f32, y: f32) -> (f32, f32) {
-    let px = g.base.a * x + g.base.x - g.m.x
-    let py = g.base.d * y + g.base.y - g.m.y
+    let first = g.first()
+    let px = first.a * x + first.x - g.m.x
+    let py = first.d * y + first.y - g.m.y
     let k = 1.0 / (g.m.a * g.m.d - g.m.b * g.m.c)
     ((g.m.d * px - g.m.c * py) * k, (g.m.a * py - g.m.b * px) * k)
 }
