@@ -39,6 +39,7 @@ python3 tools/android.py catch.main --files art --name "Catch" --id org.example.
 - `--id` is the name of the app for Android. No two apps can have the same one. Turn your web address around: `example.org` becomes `org.example.catch`.
 - `--icon` is a square PNG of 432 by 432 pixels. Leave some room at its edge, because each phone cuts icons into its own form.
 - `--portrait` is for a game that is higher than wide.
+- `--vr` makes an app for a headset, such as a Quest. It is a second app. Read [An app for headsets](vr.md#an-app-for-headsets).
 
 `python3 tools/android.py --help` shows the rest.
 
@@ -50,7 +51,7 @@ python3 tools/android.py catch.main --files art --name "Catch" --id org.example.
 
 You can also copy the `.apk` to a phone and open it there.
 
-The emulator of Android Studio also works. Take an image with "Google APIs" and Android 11 or later, because the app is made for ARM processors.
+The emulator of Android Studio also works. Take an image with "Google APIs" and Android 11 or later, because the app is made for ARM processors. If the game stops with `OldDriver`, start the emulator with `-gpu host -feature GuestAngle`: its usual driver has only OpenGL ES 3.0.
 
 ## Play with fingers
 

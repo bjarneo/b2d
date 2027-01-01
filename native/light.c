@@ -6,8 +6,9 @@
 /* These are the same in src/light.blood and in the shaders. */
 enum { WIDE = 16, HIGH = 9, DEEP = 24, MOST = 128, LAYERS = 16 };
 typedef struct { float at[3], reach, light[3], layer, way[3], wide; } Lamp;
-/* The camera: its sides, its place, how far the edges of the picture are from the middle 1 unit away, and the steps into the depth. */
-typedef struct { float right[3], up[3], back[3], eye[3], tan_x, tan_y, first, steps; } Eye;
+/* The camera: its sides, its place, how far the edges of the picture are from its middle 1 unit away, where that middle is, and the steps into
+   the depth. The middle is not straight ahead for the eye of a headset. */
+typedef struct { float right[3], up[3], back[3], eye[3], tan_x, tan_y, mid_x, mid_y, first, steps; } Eye;
 
 static inline float dot(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 static inline int within(float v, int most) { return v < 0 ? 0 : v > (float)most ? most : (int)v; }
@@ -70,8 +71,8 @@ void b2d_lamps(const Lamp *l, size_t n, const float *maps, size_t matrices, cons
 			k = rem > 0.0f ? sqrtf(rem) : 0.0f;
 			float if_ = inv_from[s], it = inv_to[s];
 			x0 = x - k; x1 = x + k; y0 = y - k; y1 = y + k;
-			x0 *= (x0 < 0.0f ? if_ : it) * inv_tx; x1 *= (x1 > 0.0f ? if_ : it) * inv_tx;
-			y0 *= (y0 < 0.0f ? if_ : it) * inv_ty; y1 *= (y1 > 0.0f ? if_ : it) * inv_ty;
+			x0 = (x0 * (x0 < 0.0f ? if_ : it) - e->mid_x) * inv_tx; x1 = (x1 * (x1 > 0.0f ? if_ : it) - e->mid_x) * inv_tx;
+			y0 = (y0 * (y0 < 0.0f ? if_ : it) - e->mid_y) * inv_ty; y1 = (y1 * (y1 > 0.0f ? if_ : it) - e->mid_y) * inv_ty;
 			if (x0 > 1.0f || x1 < -1.0f || y0 > 1.0f || y1 < -1.0f) continue;
 			int a = within((x0 * 0.5f + 0.5f) * WIDE, WIDE - 1), b = within((x1 * 0.5f + 0.5f) * WIDE, WIDE - 1);
 			int f = within((y0 * 0.5f + 0.5f) * HIGH, HIGH - 1), g = within((y1 * 0.5f + 0.5f) * HIGH, HIGH - 1);

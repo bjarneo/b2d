@@ -31,6 +31,8 @@ struct Setup {
     depth: bool = false
     /// Smooth the edges of meshes on the window: 4 is good, and 0 is off. It works only with `depth`.
     samples: i32 = 0
+    /// Show the game in a headset when there is one. Without a headset, it runs in the window as usual.
+    vr: bool = false
 }
 
 /// How the picture fits the window.
@@ -3903,6 +3905,129 @@ fn Ragdoll.apply(r: Ragdoll, w: World3, m: Model, place: Place3, mut s: Stance, 
 
 /// Remove all ragdoll rigid bodies (and their joints) from `w`.
 fn Ragdoll.free(mut r: Ragdoll, mut w: World3)
+```
+
+## Headsets
+
+```text
+/// The room of the player in the world. Leave out what is fine as it is.
+struct VrRoom {
+    /// The point on the ground where the player stands at the start.
+    at: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Where the player looks at the start, in radians: 0 is against z, and more turns to the left.
+    yaw: f32 = 0.0
+    /// How many units of the world a metre of the player is. With 10, the player is a giant, and the world looks like a toy.
+    size: f32 = 1.0
+}
+
+/// A hand of the player in the world.
+struct VrHand {
+    /// For a thing that the hand holds and points, such as a torch. Its front, where z goes, is where the hand points.
+    place: Place3
+    /// For a thing in the closed hand, such as a sword. Its front goes from the little finger to the thumb.
+    grip: Place3
+    /// Where the hand points: a laser, a shot, a place to jump to.
+    aim: Ray
+    /// How far the finger pulls the trigger, and how much the hand is closed: 0 to 1.
+    trigger: f32
+    squeeze: f32
+    /// The stick: x goes right, and y goes up, each from -1 to 1. At rest it is 0.
+    stick: (f32, f32)
+    /// How the hand moves, in units of the world in a second, and how it turns, in radians in a second. For things that the player throws.
+    speed: V3
+    spin: V3
+    /// The headset sees the hand itself, without a controller.
+    bare: bool
+}
+
+/// The buttons of a controller. `A` is the lower one, which has the name X on the left side, and `B` is the upper one, with the name Y.
+enum VrButton { Trigger, Squeeze, A, B, Stick, Menu }
+
+/// Where the panel is: everything that the game draws in 2D, such as menus and points.
+enum VrAt {
+    /// In front of the player. When the player turns away or walks off, it comes after them.
+    Follow
+    /// In front of where the player started. It stays there, as a screen in a room does.
+    Front
+    /// Above a hand, such as the time on a wrist.
+    Hand { side: Side }
+    /// At a place in the world. Its front, where z goes, is the side that people read.
+    World { place: Place3 }
+    /// Nowhere.
+    Off
+}
+
+/// The panel for 2D in a headset. Leave out what is fine as it is.
+struct VrPanel {
+    at: VrAt = .Follow
+    /// How far away it is, in metres. Only for `Follow` and `Front`.
+    far: f32 = 2.0
+    /// How wide it is, in metres. In the world, it is in units of the world.
+    wide: f32 = 2.3
+}
+
+/// Whether a headset shows the game now. Without one, a game with `vr` in its `Setup` runs in the window as usual.
+fn Game.vr(g: Game) -> bool
+
+/// Look for a headset and show the game there. It takes a few frames until `vr` is true. Returns false when this computer has no software for headsets.
+/// A game with `vr: true` in its `Setup` does not need this, except after `stop_vr`.
+fn Game.start_vr(mut g: Game) -> bool
+
+/// Show the game in the window again, from the next frame on. On a device where the headset is the only screen, this does nothing.
+fn Game.stop_vr(mut g: Game)
+
+/// The name of the headset, for reports of problems. Without one, it is empty.
+fn Game.vr_name(g: Game) -> str
+
+/// Put the player into the world, with the feet on the ground. Call it again to move the player: in each frame for a walk or a lift.
+/// Without a room, the player sits where the camera of `begin_3d` is, and turns with it.
+fn Game.vr_room(mut g: Game, r: VrRoom)
+
+/// Let the player sit at the camera again.
+fn Game.no_vr_room(mut g: Game)
+
+/// The size of the free floor around the player in metres, from left to right and from front to back. `.None` when the headset does not know it.
+fn Game.vr_area(g: Game) -> Option<(f32, f32)>
+
+/// Where the player is now becomes the middle of the room, and where they look becomes its front.
+fn Game.vr_recenter(mut g: Game)
+
+/// Turn the player on the spot, in radians: more than 0 goes to the left. It needs a `vr_room`. Large steps, such as 0.5, make fewer people sick than a slow turn.
+fn Game.vr_turn(mut g: Game, angle: f32)
+
+/// Bring the feet of the player to this point, such as where `aim` meets the ground. They look where they looked before. It needs a `vr_room`.
+fn Game.vr_stand(mut g: Game, at: V3)
+
+/// The point on the ground below the head of the player.
+fn Game.vr_feet(g: Game) -> V3
+
+/// The head of the player in the world. Its front, where z goes, is where the player looks.
+fn Game.vr_head(g: Game) -> Place3
+
+/// A hand of the player, or `.None` while the headset does not see it.
+fn Game.vr_hand(g: Game, side: Side) -> Option<VrHand>
+
+/// Whether a button of a controller is down now.
+fn Game.vr_down(g: Game, side: Side, b: VrButton) -> bool
+
+/// Whether a button of a controller went down since the last frame.
+fn Game.vr_pressed(g: Game, side: Side, b: VrButton) -> bool
+
+/// Whether a button of a controller went up since the last frame.
+fn Game.vr_released(g: Game, side: Side, b: VrButton) -> bool
+
+/// Shake a controller for a time in seconds. `strength` goes from 0 to 1.
+fn Game.vr_rumble(mut g: Game, side: Side, strength: f32, seconds: f32)
+
+/// Say where the panel for 2D is, and how large. It counts until the next call.
+fn Game.vr_panel(mut g: Game, p: VrPanel)
+
+/// The joints of a hand in the world: the palm, the wrist, 4 of the thumb, and 5 of each finger from the root to the tip, with the little finger last.
+/// So 5, 10, 15, 20 and 25 are the tips. For a controller, b2d works them out from its trigger and its grip.
+fn Game.vr_fingers(g: Game, side: Side) -> Option<[V3; 26]>
+
+/// Draw both hands of the player in this scene, with their fingers. For a game that has no hands of its own.
+fn Game.vr_hands(mut g: Game, look: Look)
 ```
 
 ## Ropes and cloth

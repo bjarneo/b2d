@@ -265,6 +265,18 @@ pub shareable extern service Shim {
     // In `native/night.c`.
     fn lamp_row(l: LampAt, walls: [Edge], squares: Squares, starts: [u32], list: [u32], mut seen: [u32], moving: [Edge], mut row: [u16]) -> u32 = "b2d_lamp_row"
     fn act(mut e: Event, w: i32, h: i32) -> bool = "b2d_act"
+    // In `native/xr.c`.
+    fn vr_want() -> u32 = "b2d_vr_want"
+    fn vr_early() = "b2d_vr_early"
+    fn vr_start(window: u64, samples: i32, es: bool, fake: u32) -> bool = "b2d_vr_start"
+    fn vr_stop() -> bool = "b2d_vr_stop"
+    fn vr_close() = "b2d_vr_close"
+    fn vr_turn(mut v: RawVr) = "b2d_vr_turn"
+    fn vr_mirror(x: i32, y: i32, w: i32, h: i32, to_x: i32, to_y: i32, to_w: i32, to_h: i32) = "b2d_vr_mirror"
+    fn vr_ready() = "b2d_vr_ready"
+    fn vr_rumble(side: u32, strength: f32, ms: u32) = "b2d_vr_rumble"
+    fn vr_joints(side: u32, mut to: [V3]) -> bool = "b2d_vr_joints"
+    fn vr_name(mut to: [u8]) -> u64 = "b2d_vr_name"
 }
 
 /// Box2D, in `native/physics.c`.

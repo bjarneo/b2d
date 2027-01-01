@@ -5,13 +5,17 @@ cd "$(dirname "$0")/.."
 export SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy
 plays=$PWD/tests/menus/plays.sh
 make_maps=$PWD/tests/maps/make.py
+play_vr=$PWD/tests/vr/play.sh
 rider=$PWD/examples/snow3d/data/rider.glb
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export XDG_DATA_HOME="$out/data"
 python3 tools/check_c.py
 blood test b2d
-for t in pictures crowds shaders space lights sounds world solid3 files things menus maps nights models net; do blood build $t.main --lto thin -o "$out/$t"; done
-games='hello prowl orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d wreck3d floe'
+for t in pictures crowds shaders space lights sounds world solid3 files things menus maps nights models net vr; do blood build $t.main --lto thin -o "$out/$t"; done
+games='hello prowl orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d wreck3d floe cans'
+# A headset for the test of OpenXR.
+cc -shared -fPIC -O1 -Wall -Werror -Ivendor/openxr/include tests/vr/runtime.c -o "$out/headset.so" -lm
+echo '{ "file_format_version": "1.0.0", "runtime": { "library_path": "./headset.so" } }' > "$out/headset.json"
 # Nothing goes to the network: only from program to program on this computer.
 export B2D_NET=here
 several=$PWD/tests/net/several.sh
@@ -54,6 +58,15 @@ bg ./sounds
 (mkdir spaceplain && cd spaceplain && cp "$rider" . && B2D_CHECK=1 B2D_GL=es B2D_LISTS=0 ../space 2> log && B2D_CHECK=1 B2D_GL=es B2D_LISTS=0 ../lights 2>> log && ! grep 'has a mistake\|a program for' log) & pids="$pids $!"
 (mkdir models45 && cd models45 && cp "$rider" . && B2D_CHECK=1 B2D_GL=45 ../models 2> log && ! grep 'has a mistake\|a program for' log) & pids="$pids $!"
 (mkdir modelses && cd modelses && cp "$rider" . && B2D_CHECK=1 B2D_GL=es ../models 2> log && ! grep 'has a mistake\|a program for' log) & pids="$pids $!"
+# For both eyes of a headset: on the screen, and through OpenXR with images of both kinds.
+for way in '45 1' 'es 1' 'es 0'; do
+    set -- $way
+    (mkdir "vr$1$2" && cd "vr$1$2" && B2D_CHECK=1 B2D_GL=$1 B2D_LISTS=$2 "$play_vr" ../vr 2> log && ! grep 'has a mistake\|a program for' log) & pids="$pids $!"
+done
+for way in '45 srgb' 'es srgb' '45 rgba8' 'es rgba8'; do
+    set -- $way
+    (mkdir "xr$1$2" && cd "xr$1$2" && XR_RUNTIME_JSON="$out/headset.json" B2D_CHECK=1 B2D_GL=$1 B2D_TEST_FORM=$2 ../vr 2> log && test "$(grep -c 'sees E03040 ahead\|sees 30C060 above' log)" = 8 && test "$(grep -c 'shakes hand [01], 25 of 100, for 40 ms' log)" = 2 && ! grep 'has a mistake\|a program for\|does not work' log) & pids="$pids $!"
+done
 for e in $games; do B2D_SHOT=60:$e.png ./$e & pids="$pids $!"; done
 for job in $pids; do wait "$job"; done
 # These measure time, so they run alone.

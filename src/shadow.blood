@@ -104,7 +104,7 @@ fn Game.draw_maps(mut g: Game, first: u64, buffer: u32, at: u64) needs { Host } 
     if g.clipped { Gl.disable(0x0C11) }
     // Nothing is in the picture yet, so the chip can forget it and start again after the map.
     let window = g.target.fbo == 0
-    let fresh = g.s.es && g.stage.wiped_at == g.s.draws && g.stage.draws == 0 && !g.clipped
+    let fresh = g.s.es && !g.vr.on && g.stage.wiped_at == g.s.draws && g.stage.draws == 0 && !g.clipped
     if fresh { Gl.forget(0x8D40, if g.stage.clean { 2 } else { 1 }, if window { [0x1800u32, 0x1801] } else { [0x8CE0, 0x8D00] }) }
     if g.stage.shadows is .Some(how) { if g.stage.sun_map.size != how.size || g.stage.sun_map.n < suns { g.stage.sun_map.make(how.size, suns) } }
     if lamps > g.stage.lamp_map.n || (lamps > 0 && g.stage.lamp_map.size != LAMP_MAP) { g.stage.lamp_map.make(LAMP_MAP, lamps) }

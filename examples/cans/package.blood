@@ -1,0 +1,10 @@
+Package {
+    name: "cans"
+    src: "src"
+    entry: "cans.main"
+    caps: []
+    deps: [
+        Dep { name: "b2d", allow_ffi: true, caps: [] }
+        Dep { name: "kit", allow_ffi: true, caps: [] }
+    ]
+}

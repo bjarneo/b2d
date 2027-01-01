@@ -88,6 +88,7 @@ These work with every game, without a change to its code. Start the program with
 | `B2D_THINGS=1` | Writes into the film what is where. See [below](#what-is-where). |
 | `B2D_SIZE=1920x1080` | Opens the window in this size. |
 | `B2D_KEYS="30:Down 40:Return"` | Plays the game: what happens in which frame. |
+| `B2D_VR=fake` | Shows the game in a [simulated headset](vr.md#try-it-without-a-headset). |
 
 `B2D_KEYS` takes the names of keys, and these words:
 

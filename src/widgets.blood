@@ -81,7 +81,7 @@ pub fn Game.menu_unit(g: Game) -> f32 needs { Host } { g.menu_pixels() / g.base.
 fn Game.menu_pixels(g: Game) -> f32 needs { Host } {
     let a = g.base.a
     let k = std.f32.min(g.w * a / 1280.0, g.h * a / 720.0)
-    let least = if g.glass.phone { g.glass.u * 0.95 } else { std.f32.max(Sdl.density(g.window), 0.5) * 0.8 }
+    let least = if g.glass.phone { g.glass.u * 0.95 } else { std.f32.max(g.density(), 0.5) * 0.8 }
     std.f32.max(k, least) * std.f32.min(std.f32.max(g.menu.style.size, 0.3), 5.0)
 }
 
@@ -117,7 +117,7 @@ fn Game.menu_turn(mut g: Game) needs { Host } {
         return
     }
     let writes = g.menu.edit != 0
-    let density = std.f32.max(Sdl.density(g.window), 0.01)
+    let density = g.density()
     let d = Did { x: g.in.x * density, y: g.in.y * density, how: g.in.hand, dt: g.dt, thumb: g.glass.u, wheel: g.in.wheel_y, ..NOTHING_DONE }
     let b = g.in.buttons[1]
     d.down = b & 1 != 0
@@ -1138,7 +1138,7 @@ fn Game.start_edit(mut g: Game, id: u64, s: str, z: Zone, multi: bool) needs { H
     g.menu.pad_x = 0
     g.menu.pad_y = 0
     // The keyboard of a phone then does not cover the field.
-    let density = std.f32.max(Sdl.density(g.window), 0.01)
+    let density = g.density()
     Shim.type_at(g.window, (z.x / density).to_i32(), (z.y / density).to_i32(), (z.w / density).to_i32(), (z.h / density).to_i32())
     g.type_text(true)
 }

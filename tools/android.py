@@ -2,6 +2,7 @@
 """Make an Android app of a b2d game.
 
     python3 tools/android.py catch.main --files art -o catch.apk
+    python3 tools/android.py catch.main --files art --vr -o catch-vr.apk
 
 Run it in the folder of the game. It needs the Android SDK with an NDK, and Java. docs/android.md tells more."""
 import argparse, concurrent.futures, hashlib, os, re, shutil, struct, subprocess, sys, tarfile, tempfile, urllib.request, zipfile, zlib
@@ -10,6 +11,8 @@ from xml.sax.saxutils import quoteattr
 
 CACHE = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'b2d' / 'android'
 MIN, TARGET = 28, 36
+# The store for Quest takes apps for Android 14 and no later one.
+VR_MIN, VR_TARGET = 29, 34
 
 # The libraries that b2d stands on, from their makers.
 FROM = {
@@ -26,6 +29,9 @@ FROM = {
 }
 # A change here makes the libraries anew.
 EDITION = hashlib.sha256(('2' + ''.join(h for _, h in FROM.values())).encode()).hexdigest()[:12]
+# Only for a headset: the library that finds its OpenXR.
+FROM['openxr.aar'] = ('https://repo1.maven.org/maven2/org/khronos/openxr/openxr_loader_for_android/1.1.67/openxr_loader_for_android-1.1.67.aar',
+                      '0922d6c2ab25191437cc67658e853abae85d4e7e8987730b2f334e8053ba712e')
 # Only for Google Play.
 FROM['bundletool.jar'] = ('https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar',
                           'a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29')
@@ -232,6 +238,48 @@ def manifest(a):
 '''
 
 
+def headset_manifest(a):
+    """The same for a headset with Android inside. Each maker has a word of its own for an app that fills the room."""
+    env = ''.join(f'\n    <meta-data android:name={quoteattr("SDL_ENV." + e.split("=", 1)[0])} android:value={quoteattr(e.split("=", 1)[1])} />' for e in a.env)
+    wants = ['android.permission.VIBRATE', 'com.oculus.permission.HAND_TRACKING', 'org.khronos.openxr.permission.OPENXR', 'org.khronos.openxr.permission.OPENXR_SYSTEM']
+    wants += [f'android.permission.{w}' for w in ('INTERNET', 'CHANGE_WIFI_MULTICAST_STATE', 'WAKE_LOCK') if a.network]
+    permissions = '\n  '.join(f'<uses-permission android:name="{w}" />' for w in wants)
+    rooms = '\n        '.join(f'<category android:name="{c}" />' for c in ('com.oculus.intent.category.VR', 'org.khronos.openxr.intent.category.IMMERSIVE_HMD', 'com.picovr.intent.category.VR', 'com.htc.intent.category.VRAPP'))
+    return f'''<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package={quoteattr(a.id)}
+    android:versionCode="{a.number}" android:versionName={quoteattr(a.version)} android:installLocation="auto">
+  <uses-feature android:glEsVersion="0x00030001" android:required="true" />
+  <uses-feature android:name="android.hardware.vr.headtracking" android:required="true" android:version="1" />
+  <uses-feature android:name="android.software.xr.api.openxr" android:required="false" android:version="0x00010000" />
+  <uses-feature android:name="oculus.software.handtracking" android:required="false" />
+  <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+  <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+  {permissions}
+  <queries>
+    <provider android:authorities="org.khronos.openxr.runtime_broker;org.khronos.openxr.system_runtime_broker" />
+    <intent><action android:name="org.khronos.openxr.OpenXRRuntimeService" /></intent>
+    <intent><action android:name="org.khronos.openxr.OpenXRApiLayerService" /></intent>
+  </queries>
+  <application android:label={quoteattr(a.name)} android:icon="@mipmap/icon" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
+      android:appCategory="game" android:allowBackup="true" android:extractNativeLibs="false" android:hardwareAccelerated="true">{env}
+    <meta-data android:name="com.oculus.supportedDevices" android:value="quest2|questpro|quest3|quest3s|vrglasses" />
+    <meta-data android:name="com.oculus.vr.focusaware" android:value="true" />
+    <meta-data android:name="pvr.app.type" android:value="vr" />
+    <uses-native-library android:name="libopenxr.google.so" android:required="false" />
+    <property android:name="android.window.PROPERTY_XR_ACTIVITY_START_MODE" android:value="XR_ACTIVITY_START_MODE_FULL_SPACE_UNMANAGED" />
+    <activity android:name="org.libsdl.app.SDLActivity" android:exported="true" android:launchMode="singleTask" android:alwaysRetainTaskState="true"
+        android:resizeableActivity="false" android:screenOrientation="landscape" android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|layoutDirection|locale|fontScale">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+        {rooms}
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>
+'''
+
+
 def pack(tools, lib, game, a, tmp):
     """The app: the game, the libraries, the files and the icon."""
     shop = a.out.suffix == '.aab'
@@ -253,11 +301,17 @@ def pack(tools, lib, game, a, tmp):
         else: stop(f'there is no {f}')
     shutil.copytree(lib / 'licences', files / 'licences', dirs_exist_ok=True)
     our_licences(files / 'licences')
-    (tmp / 'AndroidManifest.xml').write_text(manifest(a))
+    if a.vr:
+        with zipfile.ZipFile(fetch('openxr.aar')) as z:
+            (tmp / 'openxr.so').write_bytes(z.read('jni/arm64-v8a/libopenxr_loader.so'))
+            (files / 'licences/OpenXR loader.txt').write_bytes(z.read('META-INF/LICENSE'))
+    (tmp / 'AndroidManifest.xml').write_text(headset_manifest(a) if a.vr else manifest(a))
+    least, best = (VR_MIN, VR_TARGET) if a.vr else (MIN, TARGET)
     run(tools.parts / 'aapt2', 'compile', '--dir', res, '-o', tmp / 'res.zip')
-    run(tools.parts / 'aapt2', 'link', '-I', tools.jar, '--manifest', tmp / 'AndroidManifest.xml', '--min-sdk-version', MIN, '--target-sdk-version', TARGET, '-A', files, '-o', tmp / 'app.zip', tmp / 'res.zip',
+    run(tools.parts / 'aapt2', 'link', '-I', tools.jar, '--manifest', tmp / 'AndroidManifest.xml', '--min-sdk-version', least, '--target-sdk-version', best, '-A', files, '-o', tmp / 'app.zip', tmp / 'res.zip',
         *(['--debug-mode'] if a.debug else []), *(['--proto-format'] if shop else []))
     code = [(lib / 'lib/libSDL3.so', 'lib/arm64-v8a/libSDL3.so'), (lib / 'lib/libmpg123.so', 'lib/arm64-v8a/libmpg123.so'), (game, 'lib/arm64-v8a/libmain.so')]
+    if a.vr: code.append((a.loader or tmp / 'openxr.so', 'lib/arm64-v8a/libopenxr_loader.so'))
     if shop: bundle(tools, lib, code, tmp)
     else:
         with zipfile.ZipFile(tmp / 'app.zip', 'a') as z:
@@ -310,6 +364,8 @@ def main():
     p.add_argument('--version', default='1.0', help='the version that players see')
     p.add_argument('--number', type=int, default=1, help='the version for Android: a higher number for each update')
     p.add_argument('--portrait', action='store_true', help='for a game that is higher than wide')
+    p.add_argument('--vr', action='store_true', help='an app for a headset with Android inside, such as a Quest. Make a second one without this for phones')
+    p.add_argument('--loader', type=Path, help='with --vr: another library that finds the headset, for tests')
     p.add_argument('--key', type=Path, help='a keystore of your own, for an app that you give to players')
     p.add_argument('--key-name', help='the key in it')
     p.add_argument('--debug', action='store_true', help='let `adb` look into the app')
@@ -319,10 +375,14 @@ def main():
     short = a.entry.split('.')[0]
     a.name = a.name or short.replace('_', ' ').capitalize()
     a.id = a.id or f'org.example.{short}'
-    a.out = a.out or Path(f'{short}.apk')
+    a.out = a.out or Path(f'{short}-vr.apk' if a.vr else f'{short}.apk')
     if not re.fullmatch(r'[A-Za-z]\w*(\.[A-Za-z]\w*)+', a.id): stop(f'{a.id} is not a name for an app. It needs two or more words with points between them, such as org.example.catch')
     if not re.fullmatch(r'#[0-9A-Fa-f]{6}', a.color): stop(f'{a.color} is not a colour such as #0E0D12')
     if any('=' not in e for e in a.env): stop('write --env NAME=VALUE')
+    if a.loader and not (a.vr and a.loader.is_file()): stop('--loader needs --vr and a file')
+    if a.vr and a.portrait: stop('a headset has no upright screen, so --vr and --portrait do not go together')
+    # Such an app has no window, so each game in it shows itself in the headset.
+    if a.vr and not any(e.startswith('B2D_VR=') for e in a.env): a.env.append('B2D_VR=on')
     if a.icon and (not a.icon.is_file() or a.icon.read_bytes()[:4] != b'\x89PNG'): stop(f'{a.icon} is not a PNG file')
     if a.key and not a.key.is_file(): stop(f'there is no {a.key}')
     if a.out.suffix not in ('.apk', '.aab'): stop(f'{a.out} must end with .apk or .aab')

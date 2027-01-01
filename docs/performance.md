@@ -130,6 +130,8 @@ These things keep a scene quick on a handheld:
 - **Prefer `Solid` to `Holes`.** A chip that draws in tiles cannot skip hidden pixels early when a mesh has holes.
 - **Keep `Clear` things small.** Large clouds of smoke near the camera colour the same pixels many times.
 
+A headset needs more pictures in a second than a screen, and two for each of them. [Make it fast](vr.md#make-it-fast) tells what helps there.
+
 b2d compiles a program when a scene uses a combination of looks for the first time. Draw one frame with everything before the game starts, so that this does not stop the game later.
 
 ## Other subsystems

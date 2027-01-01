@@ -466,6 +466,7 @@ int findLSB(uint v) {
   }
 
   // --- JSPI frame yield for SDL_GL_SwapWindow ---
+  let wakePage = null;
   const swapImpl = () => new Promise((resolve) => {
     frameCount++;
     if (shotFrame > 0 && frameCount === shotFrame) {
@@ -473,14 +474,182 @@ int findLSB(uint v) {
       window.__B2D_DONE = true;
       pushEv(1); // QUIT cleanly after taking the screenshot
     }
-    requestAnimationFrame(() => {
+    let awake = false;
+    wakePage = () => {
+      if (awake) return;
+      awake = true;
+      wakePage = null;
       pollGamepads();
       resolve(1);
-    });
+    };
+    requestAnimationFrame(wakePage);
   });
   const SDL_GL_SwapWindow = (typeof WebAssembly.Suspending === 'function')
     ? new WebAssembly.Suspending(swapImpl)
     : () => 1;
+
+  // --- A headset through WebXR: what `native/xr.c` does on other systems ---
+  // The game asks for the next frame in `b2d_vr_turn` and sleeps. It wakes up in the callback of the session, before the
+  // browser closes the frame, so everything that it draws until it asks again goes to the headset.
+  const xr = { wants: false, there: false, session: null, layer: null, floor: null, seat: null, fbo: 0, wake: null, last: 0, moved: 0, area: [0, 0], hands: [null, null], joints: new Float32Array(25 * 16), button: null };
+  function showVrButton() {
+    const show = xr.wants && xr.there && !xr.session && shotFrame <= 0;
+    if (show && !xr.button) {
+      xr.button = document.createElement('button');
+      xr.button.id = 'b2d-vr';
+      xr.button.type = 'button';
+      xr.button.textContent = 'Enter VR';
+      xr.button.style.cssText = 'position:fixed;right:10px;top:46px;z-index:21;padding:12px 20px;border:0;border-radius:6px;background:#f4f2ee;color:#0e0d12;font:700 15px/1 system-ui,sans-serif;cursor:pointer';
+      xr.button.addEventListener('click', () => { unlockAudio(); enterVr(); canvas.focus(); });
+      document.body.append(xr.button);
+    }
+    if (xr.button) xr.button.hidden = !show;
+  }
+  async function lookForHeadset() {
+    try { xr.there = !!(await navigator.xr?.isSessionSupported('immersive-vr')); } catch (_) { xr.there = false; }
+    showVrButton();
+  }
+  // A browser lets a page into the headset only after a click or a key of the player.
+  async function enterVr() {
+    if (xr.session || xr.starting || !gl) return;
+    xr.starting = true;
+    let session = null;
+    try {
+      session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'] });
+      await gl.makeXRCompatible?.();
+      const layer = new XRWebGLLayer(session, gl, { antialias: true, depth: true, stencil: false, alpha: false });
+      session.updateRenderState({ baseLayer: layer });
+      const ask = (kind) => session.requestReferenceSpace(kind).catch(() => null);
+      const local = await ask('local'), bounds = await ask('bounded-floor');
+      // Without a floor, a person sits with the eyes 1.6 metres above it.
+      const floor = bounds || await ask('local-floor') || local?.getOffsetReferenceSpace(new XRRigidTransform({ x: 0, y: -1.6, z: 0 }));
+      if (!floor) throw new Error('the headset does not say where it is');
+      const measure = () => {
+        const p = bounds?.boundsGeometry || [];
+        xr.area = [0, 0];
+        if (p.length > 2) for (const [i, k] of [[0, 'x'], [1, 'z']]) xr.area[i] = Math.max(...Array.from(p, (q) => q[k])) - Math.min(...Array.from(p, (q) => q[k]));
+      };
+      measure();
+      local?.addEventListener('reset', () => { xr.moved++; measure(); });
+      session.addEventListener('end', () => {
+        freeObj(xr.fbo);
+        xr.session = xr.layer = null;
+        xr.fbo = 0;
+        xr.hands = [null, null];
+        showVrButton();
+        xr.wake?.();
+      });
+      Object.assign(xr, { session, layer, floor, seat: local || floor, fbo: allocObj(layer.framebuffer), last: 0 });
+      showVrButton();
+      // The page may get no more frames of its own while the headset shows the game.
+      wakePage?.();
+    } catch (err) {
+      console.warn('b2d: no headset:', err);
+      session?.end().catch(() => {});
+      if (xr.button) { xr.button.textContent = 'No headset answers'; setTimeout(() => { xr.button.textContent = 'Enter VR'; }, 2500); }
+    }
+    xr.starting = false;
+  }
+  const putPose = (f, at, t) => {
+    const p = t.position, q = t.orientation;
+    f[at] = p.x; f[at + 1] = p.y; f[at + 2] = p.z;
+    f[at + 3] = q.x; f[at + 4] = q.y; f[at + 5] = q.z; f[at + 6] = q.w;
+  };
+  // A frame as `Now` in native/xr.c: 424 bytes.
+  function putFrame(ptr, time, frame) {
+    const at = ptr >>> 2, f = f32().subarray(at, at + 106), u = u32().subarray(at, at + 106), n = i32().subarray(at, at + 106);
+    const { session, layer, floor } = xr;
+    const sees = session.visibilityState === 'visible';
+    const head = frame.getViewerPose(floor), seat = frame.getPose(xr.seat, floor);
+    const dt = xr.last ? Math.max((time - xr.last) / 1000, 0) : 0;
+    xr.last = time;
+    u[0] = 2;
+    u[1] = 4 | (sees ? 2 : 0) | (head ? 1 : 0);
+    u[2] = xr.fbo;
+    n[3] = layer.framebufferWidth; n[4] = layer.framebufferHeight;
+    u[5] = xr.moved;
+    f[6] = dt;
+    f[7] = session.frameRate || (dt > 0 ? 1 / dt : 0);
+    f[8] = xr.area[0]; f[9] = xr.area[1];
+    if (seat) putPose(f, 10, seat.transform);
+    if (head) {
+      putPose(f, 17, head.transform);
+      for (let i = 0; i < 2; i++) {
+        const v = head.views[Math.min(i, head.views.length - 1)], e = 24 + i * 15, m = v.projectionMatrix, part = layer.getViewport(v);
+        putPose(f, e, v.transform);
+        f[e + 7] = (m[8] - 1) / m[0]; f[e + 8] = (m[8] + 1) / m[0];
+        f[e + 9] = (m[9] - 1) / m[5]; f[e + 10] = (m[9] + 1) / m[5];
+        n[e + 11] = part.x; n[e + 12] = part.y; n[e + 13] = part.width; n[e + 14] = part.height;
+      }
+    }
+    for (let i = 0; i < 2; i++) putHand(f, u, 54 + i * 26, i, frame, dt, sees);
+  }
+  function putHand(f, u, at, side, frame, dt, sees) {
+    let s = null, skin = null;
+    if (sees) for (const k of xr.session.inputSources) {
+      if (k.targetRayMode !== 'tracked-pointer' && k.targetRayMode !== 'transient-pointer') continue;
+      // A hand that looks and pinches comes only for the time of a press, and its ray is the better one.
+      if ((k.handedness === 'left' ? 0 : 1) !== side) continue;
+      if (k.hand) skin = k.hand;
+      if (!s || k.targetRayMode === 'transient-pointer') s = k;
+    }
+    const aim = s && frame.getPose(s.targetRaySpace, xr.floor), grip = (s?.gripSpace && frame.getPose(s.gripSpace, xr.floor)) || aim;
+    u[at] = u[at + 1] = 0;
+    f.fill(0, at + 16, at + 26);
+    if (!aim) { xr.hands[side] = null; return; }
+    putPose(f, at + 2, grip.transform);
+    putPose(f, at + 9, aim.transform);
+    const was = xr.hands[side], p = grip.transform.position, q = grip.transform.orientation;
+    const now = { source: s, p: [p.x, p.y, p.z], q: [q.x, q.y, q.z, q.w], v: [0, 0, 0], w: [0, 0, 0], curl: 0 };
+    if (grip.linearVelocity) now.v = [grip.linearVelocity.x, grip.linearVelocity.y, grip.linearVelocity.z];
+    if (grip.angularVelocity) now.w = [grip.angularVelocity.x, grip.angularVelocity.y, grip.angularVelocity.z];
+    if (was && dt > 0) {
+      // Not every browser says how fast a hand is. Then the last frames tell it.
+      if (!grip.linearVelocity) for (let i = 0; i < 3; i++) now.v[i] = was.v[i] * 0.5 + (now.p[i] - was.p[i]) / dt * 0.5;
+      if (!grip.angularVelocity) {
+        const [ax, ay, az, aw] = now.q, [bx, by, bz, bw] = was.q, k = (ax * bx + ay * by + az * bz + aw * bw < 0 ? -2 : 2) / dt;
+        const turned = [bw * ax - aw * bx - ay * bz + az * by, bw * ay - aw * by - az * bx + ax * bz, bw * az - aw * bz - ax * by + ay * bx];
+        for (let i = 0; i < 3; i++) now.w[i] = was.w[i] * 0.5 + turned[i] * k * 0.5;
+      }
+    }
+    xr.hands[side] = now;
+    u[at] = 1;
+    f.set(now.v, at + 16);
+    f.set(now.w, at + 19);
+    const pad = s.gamepad, on = (i) => (pad?.buttons[i]?.pressed ? 1 : 0), pull = (i) => pad?.buttons[i]?.value || 0;
+    f[at + 22] = s.targetRayMode === 'transient-pointer' ? 1 : pull(0);
+    f[at + 23] = pull(1);
+    if (pad) {
+      const k = pad.axes.length >= 4 ? 2 : 0;
+      f[at + 24] = pad.axes[k] || 0;
+      f[at + 25] = -(pad.axes[k + 1] || 0);
+      u[at + 1] = (pad.buttons.length > 4 ? on(4) : on(2)) | on(5) << 1 | on(3) << 2;
+    }
+    if (skin && frame.fillPoses(skin.values(), xr.floor, xr.joints)) {
+      u[at] |= 2;
+      // A closed hand brings the tips of the fingers to the palm.
+      const j = (i) => [xr.joints[i * 16 + 12], xr.joints[i * 16 + 13], xr.joints[i * 16 + 14]];
+      const a = j(10), b = j(11), far = (c) => Math.hypot(c[0] - (a[0] + b[0]) / 2, c[1] - (a[1] + b[1]) / 2, c[2] - (a[2] + b[2]) / 2);
+      f[at + 23] = Math.max(pull(1), Math.min(Math.max((0.1 - (far(j(14)) + far(j(19)) + far(j(24))) / 3) / 0.05, 0), 1));
+      now.bones = [[(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], ...Array.from({ length: 25 }, (_, i) => j(i))];
+    }
+  }
+  const vrTurn = (ptr) => {
+    u32().fill(0, ptr >>> 2, (ptr >>> 2) + 2);
+    u32()[ptr >>> 2] = xr.wants ? 1 : 0;
+    if (!xr.session) return undefined;
+    return new Promise((resolve) => {
+      // A late call from a visit that is over must not touch the sleep of the next one.
+      const done = () => { if (xr.wake === done) { xr.wake = null; resolve(); } };
+      xr.wake = done;
+      xr.session.requestAnimationFrame((time, frame) => {
+        if (xr.wake !== done || !xr.session) return;
+        pollGamepads();
+        putFrame(ptr, time, frame);
+        done();
+      });
+    });
+  };
 
   // --- Wasm `env` imports ---
   const env = {
@@ -835,6 +1004,8 @@ int findLSB(uint v) {
       gl = canvas.getContext('webgl2', {
         alpha: false, antialias: true, depth: true, stencil: true,
         preserveDrawingBuffer: shotFrame > 0,
+        // The right graphics card for the headset, on a computer with two.
+        xrCompatible: xr.wants && xr.there,
       });
       if (!gl) return 0n;
       gl.getExtension('EXT_color_buffer_float');
@@ -1069,6 +1240,41 @@ int findLSB(uint v) {
       try { m.node?.disconnect(); m.src?.disconnect(); m.stream?.getTracks().forEach((t) => t.stop()); } catch (_) {}
       mics.delete(id);
     },
+
+    // --- The headset ---
+    // `?vr=on` shows any game in the headset, and `?vr=off` none.
+    b2d_vr_want: () => ({ on: 1, off: 4 })[params.get('vr')] || 0,
+    b2d_vr_early: () => { xr.wants = true; },
+    b2d_vr_start: () => {
+      if (!xr.there) return 0;
+      xr.wants = true;
+      showVrButton();
+      // A game with its own button for this needs no second click.
+      if (frameCount > 0 && navigator.userActivation?.isActive) enterVr();
+      return 1;
+    },
+    b2d_vr_stop: () => {
+      xr.wants = false;
+      showVrButton();
+      xr.session?.end().catch(() => {});
+      return 1;
+    },
+    b2d_vr_close: () => { xr.wants = false; showVrButton(); xr.session?.end().catch(() => {}); },
+    b2d_vr_turn: typeof WebAssembly.Suspending === 'function' ? new WebAssembly.Suspending(vrTurn) : () => {},
+    b2d_vr_mirror: () => {},
+    b2d_vr_ready: () => {},
+    b2d_vr_rumble: (side, strength, ms) => {
+      const pad = xr.hands[side]?.source.gamepad, motor = pad?.hapticActuators?.[0];
+      if (motor?.pulse) motor.pulse(strength, ms)?.catch?.(() => {});
+      else pad?.vibrationActuator?.playEffect?.('dual-rumble', { duration: ms, strongMagnitude: strength, weakMagnitude: strength }).catch(() => {});
+    },
+    b2d_vr_joints: (side, ptr, n) => {
+      const bones = xr.hands[side]?.bones;
+      if (!bones || n < 26) return 0;
+      f32().set(bones.flat(), ptr >>> 2);
+      return 1;
+    },
+    b2d_vr_name: (ptr, cap) => BigInt(xr.there ? writeStr(ptr, cap, 'WebXR') : 0),
 
     // --- WebGL2 API bridge ---
     glEnable: (c) => gl.enable(c),
@@ -1374,6 +1580,8 @@ int findLSB(uint v) {
   if (typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function') {
     throw new Error('This browser does not support WebAssembly JSPI yet. Use Chrome 137+, Edge 137+, Firefox 139+, or download the single-file native game.');
   }
+  await lookForHeadset();
+  navigator.xr?.addEventListener?.('devicechange', lookForHeadset);
   const wasmBytes = await (await fetch(wasmUrl)).arrayBuffer();
   const { instance } = await WebAssembly.instantiate(wasmBytes, { env });
   exports = instance.exports;

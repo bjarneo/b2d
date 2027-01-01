@@ -89,9 +89,13 @@ const SCENE3: str = "layout(std140, binding = 2) uniform Scene {
     highp vec4 sky_top;     // The sky for things that reflect it.
     highp vec4 sky_side;
     highp vec4 screen;      // Where the picture starts, and 1 / its size.
-    highp vec4 lens;        // From the depth buffer to a distance. Then how far the edges are from the middle, 1 unit away.
+    highp vec4 lens;        // From the depth buffer to a distance. The last number is -1 for a camera without depth.
     highp vec4 cells;       // Where the cells of the lamps start, and how many of them it takes until the distance is twice as large.
     highp mat4 from_screen; // Inverse of to_screen, for projected 3D decals.
+    highp vec4 b2d_sight;   // How far the edges of the picture are from its middle, 1 unit away. Then where the middle is.
+    highp vec4 b2d_head;    // The place between both eyes of a headset. Without one, it is `eye`.
+    highp vec4 b2d_across;  // The sides of pictures that look at the camera. They are the same for both eyes.
+    highp vec4 b2d_upward;
 };
 "
 
@@ -187,8 +191,8 @@ layout(std140, binding = 4) uniform Cast { highp mat4 to_cast; };
 #endif
 #ifdef SKY
 void main() {
-    // One triangle over the whole picture. The rows of its record are the way to the right edge, to the top edge and to the middle.
-    at = i_x.xyz * v_at.x + i_y.xyz * v_at.y + i_z.xyz;
+    // One triangle over the whole picture, and the way from the camera to each of its corners.
+    at = right.xyz * (v_at.x * b2d_sight.x + b2d_sight.z) + top.xyz * (v_at.y * b2d_sight.y + b2d_sight.w) + cross(top.xyz, right.xyz);
     uv = vec2(i_x.w, i_y.w);
     tone = i_color;
     normal = i_look.rgb;
@@ -217,7 +221,7 @@ void main() {
 void main() {
     // The box of flakes goes with the camera, and a flake that leaves it on one side comes back on the other one.
     vec3 near = (fract(v_at + i_x.xyz) - 0.5) * i_x.w + i_y.xyz;
-    vec3 place = eye.xyz + near;
+    vec3 place = b2d_head.xyz + near;
     vec3 side = normalize(cross(i_z.xyz, near)) * i_y.w;
     place += i_z.xyz * (v_uv.y - 0.5) + side * (v_uv.x - 0.5);
     uv = v_uv;
@@ -228,15 +232,15 @@ void main() {
 #else
 void main() {
 #ifdef SPOTS
-    vec3 across = right.xyz, up = top.xyz, n = cross(across, up);
+    vec3 side = b2d_across.xyz, up = b2d_upward.xyz, n = cross(side, up);
     if (i_form.w > 0.5) {
         up = vec3(0.0, 1.0, 0.0);
-        across = normalize(cross(up, n));
-        n = cross(across, up);
+        side = normalize(cross(up, n));
+        n = cross(side, up);
     }
     float s = sin(i_turn), k = cos(i_turn);
     vec3 base = i_spot.xyz;
-    vec3 place = base + (across * k - up * s) * ((v_at.x * i_form.x - i_form.y) * i_spot.w) + (up * k + across * s) * ((v_at.y + i_form.z - 1.0) * i_spot.w);
+    vec3 place = base + (side * k - up * s) * ((v_at.x * i_form.x - i_form.y) * i_spot.w) + (up * k + side * s) * ((v_at.y + i_form.z - 1.0) * i_spot.w);
 #else
     vec4 p = vec4(v_at, 1.0);
     vec3 n = v_normal.xyz;

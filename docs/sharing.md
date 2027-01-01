@@ -2,7 +2,7 @@
 
 A `.b2d` file is your whole game in one file: the program, the images, the sounds and the fonts. A player starts it. There is nothing to unpack.
 
-For Windows, [make a Windows program](windows.md). For phones and tablets, [make an Android app](android.md).
+For Windows, [make a Windows program](windows.md). For phones and tablets, [make an Android app](android.md). For a headset with Android inside, [make an app for headsets](vr.md#an-app-for-headsets).
 
 ## Make the file
 

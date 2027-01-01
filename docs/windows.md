@@ -56,6 +56,7 @@ Wine is not Windows. It uses the graphics driver of your Linux computer, so it d
 - 64-bit Windows 10 or 11.
 - A processor with AVX2. That is most PCs since 2013. For all 64-bit processors, build with `BLOOD_CPU=generic`.
 - A graphics driver with OpenGL 4.5. The drivers of NVIDIA, AMD and Intel have it. If a computer does not, the player sees a small window that tells why the game cannot start.
+- For a game with [`vr: true`](vr.md), a headset and its software, such as SteamVR. Without it, the game starts in its window.
 
 Windows does not know who made your program. So it can show "Windows protected your PC" at the first start. The player clicks **More info** and then **Run anyway**. Only a program with a paid signature starts without that question.
 

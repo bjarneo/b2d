@@ -178,7 +178,7 @@ fn bench_3d_cpu() needs { b2d.Host, std.sys.Stdio } {
         let maps: Vec<b2d.Mat4> = []
         let q = b2d.Turn.facing(eye.sub(target), b2d.v3(0.0, 1.0, 0.0))
         let k = std.f32.tan(0.5)
-        let eye3 = b2d.Eye3 { right: q.apply(b2d.v3(1.0, 0.0, 0.0)), up: q.apply(b2d.v3(0.0, 1.0, 0.0)), back: q.apply(b2d.v3(0.0, 0.0, 1.0)), eye, tan_x: k * 16.0 / 9.0, tan_y: k, first: 0.6, steps: 2.6 }
+        let eye3 = b2d.Eye3 { right: q.apply(b2d.v3(1.0, 0.0, 0.0)), up: q.apply(b2d.v3(0.0, 1.0, 0.0)), back: q.apply(b2d.v3(0.0, 0.0, 1.0)), eye, tan_x: k * 16.0 / 9.0, tan_y: k, mid_x: 0.0, mid_y: 0.0, first: 0.6, steps: 2.6 }
         let cells = Vec.filled<u32>(13824, 0)
         let times: Vec<u64> = []
         for f in 0..65u32 {

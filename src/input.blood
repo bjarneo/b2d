@@ -75,8 +75,9 @@ fn Game.listen(mut g: Game) needs { Host } {
     g.glass.leaves = false
     let e = Event { kind: 0, code: 0, down: 0, which: 0, x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, text: [0; 32] }
     Shim.act_frame()
-    while Shim.act(mut e, g.pw, g.ph) || Shim.poll(mut e) {
+    while Shim.act(mut e, if g.vr.on { g.vr.win_w } else { g.pw }, if g.vr.on { g.vr.win_h } else { g.ph }) || Shim.poll(mut e) {
         let i = e.code.to_u64()
+        if g.vr.on && g.vr_takes(mut e) { continue }
         match e.kind {
             1 => g.open = false
             2 => {
@@ -152,7 +153,7 @@ fn Game.listen(mut g: Game) needs { Host } {
         if dn == 0 { break }
         g.in.dropped.push(said(drop_buf, dn))
     }
-    g.feel(std.f32.max(Sdl.density(g.window), 0.01))
+    g.feel(g.density())
 }
 
 /// The place of the gamepad that SDL gave this number, or 4.
@@ -198,10 +199,12 @@ pub fn Game.released(g: Game, k: Key) -> bool { g.in.keys[k.code()] & 4 != 0 }
 /// The mouse in this frame, in the game's units.
 @derive(Copy)
 pub struct Mouse { x: f32, y: f32, dx: f32, dy: f32, wheel: f32, wheel_x: f32 = 0.0 }
+/// Pixels of the picture for each unit of the mouse.
+fn Game.density(g: Game) -> f32 needs { Host } { if g.vr.on { 1.0 } else { std.f32.max(Sdl.density(g.window), 0.01) } }
 /// Where the mouse is, how far it moved, and how far its wheel turned.
 pub fn Game.mouse(g: Game) -> Mouse needs { Host } {
     // SDL counts in the units of the desktop.
-    let k = Sdl.density(g.window) / g.base.a
+    let k = g.density() / g.base.a
     Mouse {
         x: g.in.x * k - g.base.x / g.base.a, y: g.in.y * k - g.base.y / g.base.a, dx: g.in.dx * k, dy: g.in.dy * k, wheel: g.in.wheel_y, wheel_x: g.in.wheel_x
     }
@@ -281,6 +284,11 @@ pub fn Game.trigger(g: Game, p: u64, side: Side) -> f32 {
 /// Shake a gamepad for a time in seconds. With the controls of `touch_pad`, the phone itself shakes.
 pub fn Game.rumble(mut g: Game, p: u64, strength: f32, seconds: f32) needs { Host } {
     if !g.has_pad(p) { return }
+    if g.in.pads[p].id == VR_ID {
+        g.vr_rumble(.Left, strength, seconds)
+        g.vr_rumble(.Right, strength, seconds)
+        return
+    }
     if p == 0 && g.has_glass() { let _ = Shim.shake(unit(strength), (std.f32.max(seconds, 0.0) * 1000.0).to_u32()) }
     else { let _ = Shim.rumble(g.in.pads[p].id, unit(strength), unit(strength), (std.f32.max(seconds, 0.0) * 1000.0).to_u32()) }
 }

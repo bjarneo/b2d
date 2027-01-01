@@ -15,7 +15,7 @@ SIZES = {"bool": r"\b(bool|_Bool)\b", "u8": r"\b(unsigned char|uint8_t)\b", "i8"
          "u64": r"\b(uint64_t|Uint64)\b", "i64": r"\b(int64_t|Sint64)\b", "length": r"\bsize_t\b"}
 
 # The web has its own version of these.
-NOT_WEB = {"native/" + n for n in ("shim.c", "files.c", "android.c", "net.c", "http.c", "play.c")}
+NOT_WEB = {"native/" + n for n in ("shim.c", "files.c", "android.c", "net.c", "http.c", "play.c", "xr.c")}
 
 
 def split(text):

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / 'native' / 'web'
 CACHE = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'b2d' / 'web'
 # Platform-specific native C files replaced by `native/web/shim.c` on wasm32.
-SKIP_C = {'shim.c', 'files.c', 'android.c', 'net.c', 'http.c', 'play.c'}
+SKIP_C = {'shim.c', 'files.c', 'android.c', 'net.c', 'http.c', 'play.c', 'xr.c'}
 
 
 def stop(why):

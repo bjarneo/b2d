@@ -1,0 +1,400 @@
+/// Draws for both eyes of a headset that exists only on the screen, and measures the pictures. `play.sh` starts it with the hands of a player.
+/// With `runtime.c` as the headset, it checks the way through OpenXR, and with `browser.mjs` the one through WebXR.
+namespace vr
+
+fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("${text}\n") }
+
+/// The window holds one pixel for each pixel of the eyes: 640 for each. Without the headset, a camera with this angle has pixels of the same size.
+const EYE: u64 = 640
+const CAMERA: b2d.Camera3 = b2d.Camera3 { eye: b2d.V3 { x: 3.0, y: 4.0, z: 10.0 }, target: b2d.V3 { x: 3.0, y: 4.0, z: 0.0 }, fov: 1.5707964, near: 0.05, far: 120.0 }
+/// Where straight ahead is in the picture of each eye, and in the window without the headset.
+const LEFT: (u64, u64) = (352, 304)
+const RIGHT: (u64, u64) = (928, 304)
+const MIDDLE: (u64, u64) = (640, 320)
+
+struct Seen { p: b2d.Pixels }
+fn Seen.at(s: Seen, x: u64, y: u64) -> [u8; 3] {
+    let i = (y * s.p.w.to_u64() + x) * 4
+    [s.p.bytes[i], s.p.bytes[i + 1], s.p.bytes[i + 2]]
+}
+fn Seen.is(s: Seen, x: u64, y: u64, c: u32) -> bool {
+    let (is, want) = (s.at(x, y), b2d.hex(c))
+    for (a, b) in [(is[0], want.r), (is[1], want.g), (is[2], want.b)] { if std.f32.abs(a.to_f32() - b * 255.0) > 4.0 { return false } }
+    true
+}
+fn Seen.check(s: Seen, x: u64, y: u64, c: u32, what: str) needs { std.sys.Stdio } {
+    let is = s.at(x, y)
+    if !s.is(x, y, c) { let w = b2d.hex(c); say("${what}: ${is[0]} ${is[1]} ${is[2]} at ${x}, ${y} and not ${w.r * 255.0} ${w.g * 255.0} ${w.b * 255.0}") }
+    assert s.is(x, y, c)
+}
+/// The middle of what has this colour between two columns, and how much there is.
+fn Seen.find(s: Seen, from: u64, to: u64, c: u32) -> (f32, f32, u64) {
+    let (x, y, n) = (0u64, 0u64, 0u64)
+    for j in 0..s.p.h.to_u64() { for i in from..to { if s.is(i, j, c) { x += i; y += j; n += 1 } } }
+    let k = std.f32.max(n.to_f32(), 1.0)
+    (x.to_f32() / k + 0.5, y.to_f32() / k + 0.5, n)
+}
+fn shot(mut g: b2d.Game, name: str) -> Seen needs { b2d.Host } fails { b2d.Error } {
+    g.screenshot("vr-${name}.png")?
+    Seen { p: b2d.read_pixels("vr-${name}.png")? }
+}
+/// How many of a thousand pixels differ between two pictures around their middles, in the part that both show.
+fn differ(a: Seen, at: (u64, u64), b: Seen, to: (u64, u64)) -> f32 {
+    let (n, bad) = (0u64, 0u64)
+    for y in 0..600u64 { for x in 0..560u64 {
+        let (p, q) = (a.at(at.0 + x - 280, at.1 + y - 300), b.at(to.0 + x - 280, to.1 + y - 300))
+        n += 1
+        for i in 0..3u64 { if std.num.max(p[i], q[i]) - std.num.min(p[i], q[i]) > 10 { bad += 1; break } }
+    } }
+    bad.to_f32() * 1000.0 / n.to_f32()
+}
+
+const RED: u32 = 0xE03040
+const GREEN: u32 = 0x30C060
+const BLUE: u32 = 0x3060E0
+const WHITE: u32 = 0xFFFFFF
+const BACK: u32 = 0x101820
+fn plain(c: u32) -> b2d.Look { b2d.Look { color: b2d.hex(c), glow: 1.0 } }
+
+struct Kit { floor: b2d.Mesh, box: b2d.Mesh, ball: b2d.Mesh, gold: b2d.Mesh, red: b2d.Mesh, green: b2d.Mesh, blue: b2d.Mesh, dot: b2d.Image }
+fn kit(mut g: b2d.Game) -> Kit needs { b2d.Host } {
+    let dots: Vec<u8> = []
+    for y in 0..32u32 { for x in 0..32u32 {
+        let (a, b) = ((x.to_f32() - 15.5) / 16.0, (y.to_f32() - 15.5) / 16.0)
+        let k = std.f32.max(1.0 - (a * a + b * b), 0.0)
+        for v in [255.0f32, 255.0, 255.0, k * k * 255.0] { dots.push(v.to_u8()) }
+    } }
+    let dot = g.make_image(32, 32, move dots).centered()
+    Kit {
+        floor: g.make_mesh(b2d.Shape3.plane(60.0, 60.0, 1), b2d.Look { color: b2d.hex(0x9AA0A6) }), box: g.make_mesh(b2d.Shape3.box(1.0, 1.0, 1.0), b2d.Look { color: b2d.hex(0xD8D4C8) })
+        ball: g.make_mesh(b2d.Shape3.ball(1.0, 40), b2d.Look { color: b2d.hex(0xC03A30), rough: 0.25 }), gold: g.make_mesh(b2d.Shape3.ball(1.0, 40), b2d.Look { color: b2d.hex(0xFFC860), metal: 1.0, rough: 0.2 })
+        red: g.make_mesh(b2d.Shape3.box(1.0, 1.0, 1.0), plain(RED)), green: g.make_mesh(b2d.Shape3.box(1.0, 1.0, 1.0), plain(GREEN)), blue: g.make_mesh(b2d.Shape3.box(1.0, 1.0, 1.0), plain(BLUE))
+        dot
+    }
+}
+
+/// A box 3 metres away stands in another place for each eye, and 2D after the scene floats in front of both.
+fn two_eyes(mut g: b2d.Game, k: Kit, mut frame: u32) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    assert g.vr() && g.vr_name().len() > 0
+    for _ in 0..3u32 {
+        next(mut g, mut frame)
+        g.begin_3d(b2d.Camera3 { near: 0.1, ..CAMERA })
+        g.mesh(k.red, b2d.Place3 { at: b2d.v3(3.0, 4.0, 7.0), stretch: b2d.v3(0.3, 0.3, 0.001) })
+        // Only the right eye sees so far to the right, and only the left one so far to the left.
+        g.mesh(k.green, b2d.Place3 { at: b2d.v3(3.0 + 5.2, 4.0, 5.0), stretch: b2d.v3(0.3, 0.3, 0.001) })
+        g.mesh(k.green, b2d.Place3 { at: b2d.v3(3.0 - 5.2, 4.0, 5.0), stretch: b2d.v3(0.3, 0.3, 0.001) })
+        g.end_3d()
+        g.color(b2d.hex(WHITE))
+        g.rect(600.0, 480.0, 80.0, 40.0)
+    }
+    let s = shot(mut g, "eyes")?
+    s.check(100, 100, BACK, "behind the scene")
+    let ((lx, ly, ln), (rx, ry, rn)) = (s.find(0, EYE, RED), s.find(EYE, EYE * 2, RED))
+    say("eyes: the box at ${lx}, ${ly} and ${rx - 640.0}, ${ry}")
+    // 32 millimetres to the side, 3 metres away.
+    assert std.f32.abs(lx - 352.0 - 320.0 * 0.032 / 3.0) < 0.6 && std.f32.abs(rx - 928.0 + 320.0 * 0.032 / 3.0) < 0.6
+    assert std.f32.abs(ly - 304.0) < 0.6 && std.f32.abs(ry - 304.0) < 0.6 && ln > 900 && ln < 1100 && rn > 900 && rn < 1100
+    let ((a, _, an), (b, _, bn)) = (s.find(0, EYE, GREEN), s.find(EYE, EYE * 2, GREEN))
+    assert an > 300 && a < 30.0 && bn > 300 && b > 1250.0
+    // The panel is 2.3 metres wide, 2 metres away, and its middle is 10 centimetres lower than the eyes.
+    let ((lx, ly, ln), (rx, ry, rn)) = (s.find(0, EYE, WHITE), s.find(EYE, EYE * 2, WHITE))
+    let y: f32 = 304.0 + 320.0 * (0.1 + 180.0 / 640.0 * 1.15) / 2.0
+    say("eyes: 2D at ${lx}, ${ly} and ${rx - 640.0}, ${ry}, and its height should be ${y}")
+    assert std.f32.abs(lx - 352.0 - 320.0 * 0.016) < 0.8 && std.f32.abs(rx - 928.0 + 320.0 * 0.016) < 0.8 && std.f32.abs(ly - y) < 0.8 && std.f32.abs(ry - y) < 0.8 && ln > 180 && rn > 180
+    // `to_screen` says where to draw on the panel, so that the player sees it over the thing.
+    let .Some((x, y, far)) = g.to_screen(CAMERA, b2d.v3(3.4, 4.2, 7.0)) else { assert false; return }
+    let r = g.ray(CAMERA, x, y)
+    assert std.f32.abs(far - 3.0) < 0.001 && r.from.far(CAMERA.eye) < 0.001 && r.from.add(r.way.mul(b2d.v3(0.4, 0.2, 3.0).len())).far(b2d.v3(3.4, 4.2, 7.0)) < 0.002
+    say("eyes: ok")
+}
+
+/// One eye sees a thing behind the edge of a wall, and the other one does not. `blockers` must not hide it.
+fn behind_edge(mut g: b2d.Game, k: Kit, mut frame: u32) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let without = 0u64
+    for hide in [false, true] {
+        for _ in 0..2u32 {
+            next(mut g, mut frame)
+            g.begin_3d(CAMERA)
+            let wall = b2d.Box3 { middle: b2d.v3(3.0 - 1.0, 4.0, 9.0), half: b2d.v3(1.0, 1.0, 0.1) }
+            if hide { g.blockers([wall]) }
+            g.mesh(k.blue, b2d.Place3 { at: wall.middle, stretch: b2d.v3(2.0, 2.0, 0.2) })
+            g.mesh(k.red, b2d.Place3 { at: b2d.v3(2.9, 4.0, 5.0), size: 0.15 })
+            g.end_3d()
+        }
+        let s = shot(mut g, if hide { "edge-blockers" } else { "edge" })?
+        let ((_, _, a), (_, _, b)) = (s.find(0, EYE, RED), s.find(EYE, EYE * 2, RED))
+        say("edge: the left eye sees ${a} pixels of the box, and the right one ${b}")
+        assert a == 0 && b > 30 && (!hide || b == without)
+        without = b
+    }
+    say("edge: ok")
+}
+
+/// Scenes with everything that b2d has for 3D.
+fn scene(mut g: b2d.Game, k: Kit, which: u32, c: b2d.Camera3) needs { b2d.Host } {
+    g.begin_3d(c)
+    g.sun(b2d.Sun { way: b2d.v3(0.5, 0.8, 0.6) })
+    if which == 1 { g.shadows(b2d.Shadows { reach: 30.0, far: 60.0 }) }
+    if which == 2 {
+        g.sun(b2d.Sun { color: b2d.hex(0x101010), sky: b2d.hex(0x202020) })
+        for i in 0..40u32 { g.lamp(b2d.Lamp { at: b2d.v3((i % 8).to_f32() * 3.0 - 8.0, 1.2, -(i / 8).to_f32() * 3.0 + 2.0), reach: 3.0, color: b2d.hex([0xFF5050u32, 0xFFB040, 0xA0FF50, 0x50FFC0][(i % 4).to_u64()]), shadow: i == 11 }) }
+    }
+    if which == 3 { g.effects(b2d.Effects { corners: 0.8, halo: 0.0 }) }
+    if which == 4 { g.effects(b2d.Effects { halo: 0.6 }) }
+    if which != 2 { g.sky(b2d.Sky {}) }
+    if which == 1 { g.fog(b2d.Fog { start: 10.0, end: 60.0, color: b2d.hex(0xA0B0C0) }) }
+    g.mesh(k.floor, b2d.Place3 { at: b2d.v3(0.0, if which == 5 { -0.8 } else { 0.0 }, 0.0) })
+    for i in 0..5u32 { g.mesh(k.box, b2d.Place3 { at: b2d.v3(i.to_f32() * 2.5 - 2.0, 1.0, -2.0 - i.to_f32()), size: 2.0, turn: b2d.Turn.angles(i.to_f32() * 0.4, 0.0, 0.0) }) }
+    g.mesh(k.ball, b2d.Place3 { at: b2d.v3(1.0, 1.0, 3.0) })
+    g.mesh(k.gold, b2d.Place3 { at: b2d.v3(5.5, 1.0, 2.0) })
+    g.decal(b2d.Decal3 { at: b2d.v3(3.0, 0.0, 3.0), size: b2d.v3(3.0, 1.0, 3.0), image: k.dot })
+    if which == 5 { g.water(b2d.Water { waves: 0.0, foam: 0.2, color: b2d.hex(0x60A0A0) }) }
+    g.sprites(b2d.Look { image: .Some(k.dot), cover: .Clear, glow: 1.0, soft: if which >= 3 { 1.0 } else { 0.0 } }, .Camera, [b2d.Spot3 { at: b2d.v3(3.0, 3.0, 2.0), size: 2.0 }])
+    g.end_3d()
+}
+const SCENES: [str; 6] = ["plain", "shadows", "lamps", "corners", "halo", "water"]
+/// For a giant, both eyes are at the same place. So each of them sees just what a camera without a headset sees.
+fn as_without(mut g: b2d.Game, k: Kit, mut frame: u32) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    let tiny = 0.02
+    let pictures: Vec<Seen> = []
+    g.vr_room(b2d.VrRoom { at: CAMERA.eye.sub(b2d.v3(0.0, 1.6 * tiny, 0.0)), size: tiny })
+    for i in 0..6u32 {
+        for _ in 0..2u32 { next(mut g, mut frame); scene(mut g, k, i, CAMERA) }
+        pictures.push(shot(mut g, SCENES[i.to_u64()])?)
+    }
+    // Snow is in another place in each frame, so only the eyes are alike. Its flakes are near, so the giant is larger.
+    g.vr_room(b2d.VrRoom { at: CAMERA.eye, size: 0.001 })
+    for _ in 0..2u32 {
+        next(mut g, mut frame)
+        g.begin_3d(CAMERA)
+        g.snow(b2d.Snow { amount: 3000, room: 8.0, color: b2d.hex(WHITE) })
+        g.end_3d()
+    }
+    let s = shot(mut g, "snow")?
+    let (d, (_, _, n)) = (differ(s, LEFT, s, RIGHT), s.find(0, EYE, WHITE))
+    say("snow: ${n} white pixels, and ${d} of 1000 differ between the eyes")
+    assert d < 4.0 && n > 100
+    g.no_vr_room()
+    // The same scenes on the window. The player takes the headset off, and puts it on again.
+    g.stop_vr()
+    next(mut g, mut frame)
+    assert !g.vr() && std.f32.abs(g.width() - 1280.0) < 0.5
+    for i in 0..6u32 {
+        for _ in 0..2u32 { next(mut g, mut frame); scene(mut g, k, i, CAMERA) }
+        let s = shot(mut g, "${SCENES[i.to_u64()]}-window")?
+        let p = pictures[i.to_u64()]
+        let (a, b, c) = (differ(p, LEFT, p, RIGHT), differ(p, LEFT, s, MIDDLE), differ(p, RIGHT, s, MIDDLE))
+        say("${SCENES[i.to_u64()]}: of 1000 pixels, ${a} differ between the eyes, ${b} between the left eye and a window, and ${c} for the right one")
+        // Water shows what is in the picture, and at the edge of a picture that is less.
+        let most = [1.0f32, 1.0, 1.0, 3.0, 2.0, 15.0][i.to_u64()]
+        assert a < most && b < most && c < most
+    }
+    assert g.start_vr()
+    next(mut g, mut frame)
+    assert g.vr()
+    say("as without a headset: ok")
+}
+
+/// A game in 2D is a screen in front of the player.
+fn flat(mut g: b2d.Game, mut frame: u32) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    for _ in 0..3u32 {
+        next(mut g, mut frame)
+        g.color(b2d.hex(GREEN))
+        g.rect(0.0, 0.0, 640.0, 640.0)
+    }
+    let s = shot(mut g, "flat")?
+    // Around the screen, the room is dark.
+    let dark = s.at(10, 10)
+    assert dark[0] < 8 && dark[2] < 12
+    for x in [LEFT.0, RIGHT.0] {
+        s.check(x - 100, 260, GREEN, "flat: the left half")
+        s.check(x + 100, 260, BACK, "flat: the right half")
+    }
+    say("flat: ok")
+}
+
+/// The room, and where the player is in it.
+fn rooms(mut g: b2d.Game, mut frame: u32) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    g.vr_room(b2d.VrRoom { at: b2d.v3(10.0, 2.0, -4.0), yaw: std.f32.PI * 0.5 })
+    next(mut g, mut frame)
+    let h = g.vr_head()
+    // The player stands 2 metres above 0, has the eyes at 1.6 metres, and looks to the left.
+    assert h.at.far(b2d.v3(10.0, 3.6, -4.0)) < 0.001 && h.turn.apply(b2d.v3(0.0, 0.0, 1.0)).far(b2d.v3(-1.0, 0.0, 0.0)) < 0.001
+    assert g.vr_feet().far(b2d.v3(10.0, 2.0, -4.0)) < 0.001
+    g.vr_stand(b2d.v3(-3.0, 0.0, 1.0))
+    assert g.vr_feet().far(b2d.v3(-3.0, 0.0, 1.0)) < 0.001
+    g.vr_turn(-std.f32.PI * 0.5)
+    assert g.vr_feet().far(b2d.v3(-3.0, 0.0, 1.0)) < 0.001 && g.vr_head().turn.apply(b2d.v3(0.0, 0.0, 1.0)).far(b2d.v3(0.0, 0.0, -1.0)) < 0.001
+    let .Some((wide, deep)) = g.vr_area() else { assert false; return }
+    assert wide > 1.0 && deep > 1.0
+    g.no_vr_room()
+    say("rooms: ok")
+}
+
+/// `play.sh` moves the mouse and presses keys at these frames. In the headset on the screen, they are the head and the hands.
+fn hands(mut g: b2d.Game, k: Kit, mut frame: u32) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    assert frame < 100
+    // A walk takes time.
+    g.frame_rate(100.0)
+    g.vr_room(b2d.VrRoom {})
+    while frame < 104 { next(mut g, mut frame) }
+    // The mouse is at 300, 350 in the picture of the left eye. The ray of the right hand goes there.
+    let m = g.mouse()
+    let (x, y) = ((-0.032f32 - 0.325) / 2.3 * 1280.0 + 640.0, 320.0f32 + (0.2875 - 0.1) / 1.15 * 640.0)
+    say("hands: the pointer is at ${m.x}, ${m.y} and should be at ${x}, ${y}")
+    assert std.f32.abs(m.x - x) < 2.0 && std.f32.abs(m.y - y) < 2.0
+    let s = shot(mut g, "pointer")?
+    s.check(300, 350, WHITE, "the dot of the pointer")
+    let .Some(h) = g.vr_hand(.Right) else { assert false; return }
+    assert h.aim.from.far(h.place.at) < 0.001 && h.place.turn.apply(b2d.v3(0.0, 0.0, 1.0)).far(h.aim.way) < 0.001 && !h.bare && h.trigger == 0.0
+    assert !g.mouse_down(.Left) && !g.vr_down(.Right, .Trigger)
+    // The trigger is the left button of the mouse, and a trigger of a gamepad.
+    while frame < 110 { next(mut g, mut frame) }
+    assert g.mouse_pressed(.Left) && g.vr_pressed(.Right, .Trigger) && g.has_pad(0) && g.trigger(0, .Right) == 1.0
+    while frame < 120 { next(mut g, mut frame) }
+    assert !g.mouse_down(.Left) && !g.vr_down(.Right, .Trigger)
+    // With the right button of the mouse, keys are buttons of the controller, and the game does not see them as keys.
+    while frame < 130 { next(mut g, mut frame) }
+    assert g.vr_pressed(.Right, .A) && g.pad_pressed(0, .A) && !g.down(.N1)
+    // A walk to the front for half a second, and a look to the left.
+    let from = g.vr_head().at
+    while frame < 170 { next(mut g, mut frame) }
+    let to = g.vr_head()
+    say("hands: the head went from ${from.z} to ${to.at.z}")
+    assert to.at.z < from.z - 0.2 && std.f32.abs(to.at.y - 1.6) < 0.001
+    while frame < 180 { next(mut g, mut frame) }
+    let way = g.vr_head().turn.apply(b2d.v3(0.0, 0.0, 1.0))
+    say("hands: the player looks to ${way.x}, ${way.y}, ${way.z}")
+    assert way.x < -0.3 && std.f32.abs(way.y) < 0.01
+    // Where the player is now becomes the middle.
+    g.vr_recenter()
+    next(mut g, mut frame)
+    assert g.vr_feet().len() < 0.001 && g.vr_head().turn.apply(b2d.v3(0.0, 0.0, 1.0)).far(b2d.v3(0.0, 0.0, -1.0)) < 0.001
+    // Both hands, with their fingers.
+    g.begin_3d(b2d.Camera3 {})
+    g.vr_hands(plain(RED))
+    g.end_3d()
+    let s = shot(mut g, "hands")?
+    let (_, _, n) = s.find(0, EYE, RED)
+    say("hands: ${n} pixels")
+    assert n > 1500
+    let .Some(f) = g.vr_fingers(.Left) else { assert false; return }
+    for p in f { assert p.far(f[0]) < 0.2 }
+    g.vr_rumble(.Left, 0.5, 0.1)
+    say("hands: ok")
+}
+
+/// The panel in the world, on a hand and nowhere.
+fn panels(mut g: b2d.Game, k: Kit, mut frame: u32) needs { b2d.Host, std.sys.Stdio } fails { b2d.Error } {
+    g.vr_room(b2d.VrRoom {})
+    // A wall 3 metres away hides the right half of a panel that hangs 4 metres away, and its left half is free.
+    let seen: [u64; 3] = [0; 3]
+    let ways = [b2d.VrAt.World { place: b2d.Place3 { at: b2d.v3(0.0, 1.6, -4.0) } }, b2d.VrAt.Hand { side: .Left }, b2d.VrAt.Off]
+    for i in 0..3u64 {
+        g.vr_panel(b2d.VrPanel { at: ways[i], wide: if i == 1 { 0.3 } else { 2.0 } })
+        for _ in 0..3u32 {
+            next(mut g, mut frame)
+            g.begin_3d(b2d.Camera3 {})
+            if i == 0 { g.mesh(k.blue, b2d.Place3 { at: b2d.v3(1.0, 1.6, -3.0), stretch: b2d.v3(2.0, 2.0, 0.01) }) }
+            g.end_3d()
+            g.color(b2d.hex(GREEN))
+            g.rect(0.0, 0.0, 1280.0, 640.0)
+        }
+        let s = shot(mut g, ["panel-world", "panel-hand", "panel-off"][i])?
+        let (x, _, n) = s.find(0, EYE, GREEN)
+        seen[i] = n
+        // One metre of the panel is free, 80 pixels wide and high.
+        if i == 0 { assert std.f32.abs(x - 352.0 - 320.0 * (-0.5 + 0.016) / 4.0) < 2.0 }
+    }
+    say("panels: ${seen[0]}, ${seen[1]} and ${seen[2]} pixels")
+    assert seen[0] > 5700 && seen[0] < 6700 && seen[1] > 500 && seen[2] == 0
+    g.vr_panel(b2d.VrPanel {})
+    g.no_vr_room()
+    say("panels: ok")
+}
+
+/// `runtime.c` is a headset that plays a script, and gives a red box straight ahead back in its log. It goes away once, and at the end its player stops the game.
+fn strict(mut g: b2d.Game, k: Kit) needs { b2d.Host, std.sys.Stdio } {
+    g.vr_room(b2d.VrRoom {})
+    // In a browser, a click of the player starts it, and its menu button belongs to the browser.
+    let web = g.vr_name() == "WebXR"
+    assert web || g.vr_name() == "Test headset, Strict 1.2.3"
+    let (trigger, click, a, stick, menu, squeeze, off, far, gone, again, bare, moves) = (0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+    let (n, moved, back) = (0u32, false, 0u32)
+    while g.next() {
+        n += 1
+        assert n < 2000 || web
+        if !g.vr() {
+            gone += 1
+            if web && bare > 0 { break }
+            if a > 0 && (web || g.vr_name() == "") { moved = false }
+            // The headset went away with everything. This game wants it back.
+            if a > 0 && again == 0 && !g.start_vr() { assert false }
+            if a > 0 && gone > 400 && !web { assert false }
+            continue
+        }
+        g.begin_3d(CAMERA)
+        g.mesh(k.red, b2d.Place3 { at: b2d.v3(0.1, 1.5, -1.75), stretch: b2d.v3(0.4, 0.4, 0.001) })
+        g.mesh(k.green, b2d.Place3 { at: b2d.v3(0.1, 2.1, -1.75), stretch: b2d.v3(0.4, 0.4, 0.001) })
+        g.end_3d()
+        // The player chooses a new middle in the menu of the headset, half a metre to the right. So the same place in the room is now more to the left.
+        let side: f32 = if moved { -0.5 } else { 0.0 }
+        // On Android, b2d brings the headset back without a word, and its middle is the first one again.
+        if moved && back == 0 && g.vr_head().at.x > 0.0 { moved = false; back = 1; side = 0.0 }
+        if !moved && g.vr_head().at.x < -0.2 { moved = true; side = -0.5; moves += 1 }
+        assert g.vr_head().at.far(b2d.v3(0.1 + side, 1.5, 0.25)) < 0.001 && g.vr_feet().far(b2d.v3(0.1 + side, 0.0, 0.25)) < 0.001
+        let .Some((wide, deep)) = g.vr_area() else { assert false; return }
+        assert wide == 3.0 && deep == 2.0
+        // A browser hides the hands while its own menu is over the game.
+        if web && !g.has_focus() { off += 1; assert g.vr_hand(.Right).is_none(); continue }
+        let .Some(h) = g.vr_hand(.Right) else { assert false; return }
+        assert h.place.at.far(b2d.v3(0.2 + side, 1.2, -0.3)) < 0.06 && h.aim.from.far(b2d.v3(0.2 + side, 1.2, -0.35)) < 0.001 && h.aim.way.far(b2d.v3(0.0, 0.0, -1.0)) < 0.001
+        assert h.speed.far(b2d.v3(0.0, 0.0, -1.0)) < 0.001 && h.spin.far(b2d.v3(0.0, 2.0, 0.0)) < 0.001
+        if h.trigger > 0.8 { trigger += 1 }
+        if h.bare { bare += 1 }
+        if g.vr_pressed(.Right, .Trigger) && !h.bare { click += 1; g.vr_rumble(.Right, 0.5, 0.08) }
+        if g.vr_pressed(.Right, .A) && g.pad_pressed(0, .A) { a += 1; g.rumble(0, 0.25, 0.04) }
+        if g.vr_pressed(.Left, .Menu) { menu += 1 }
+        if !g.has_focus() { off += 1 }
+        if g.vr_hand(.Left) is .Some(l) {
+            let (x, y) = l.stick
+            if x > 0.35 && x <= 0.5 && y < -0.15 && y >= -0.25 { stick += 1 }
+            if l.squeeze > 0.6 && !l.bare { squeeze += 1 }
+        }
+        if g.vr_fingers(.Left) is .Some(f) { if f[4].far(b2d.v3(-0.18 + side, 1.2, -0.3)) < 0.001 { far += 1 } }
+        // The headset sees no fingers on the right side, so b2d works them out.
+        let .Some(f) = g.vr_fingers(.Right) else { assert false; return }
+        assert f[0].far(h.place.at) < 0.15
+        if bare > 0 { again = 1 }
+    }
+    let text = "strict: trigger ${trigger}, ${click} click, ${a} A, stick ${stick}, ${menu} menu, squeeze ${squeeze}, ${off} without input, fingers ${far}, bare ${bare}, ${moves} new middle"
+    say(text)
+    // A page has no output, so the script reads its title.
+    g.set_title(text)
+    assert trigger >= 10 && click == 1 && a == 1 && stick == 5 && menu == (if web { 0u32 } else { 1 }) && squeeze == 5 && off > 4 && far > (if web { 30u32 } else { 50 }) && bare > 20 && moves == 1
+    say("vr ok")
+    g.set_title("${text}, vr ok")
+}
+
+fn next(mut g: b2d.Game, mut frame: u32) needs { b2d.Host } {
+    let _ = g.next()
+    frame += 1
+}
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "VR", width: 1280, height: 640, depth: true, samples: 4, background: b2d.hex(BACK), vr: true })?
+        defer g.close()
+        let k = kit(mut g)
+        if g.vr_name().starts_with("Test headset") || g.vr_name() == "WebXR" { strict(mut g, k); return }
+        let frame = 0u32
+        next(mut g, mut frame)
+        two_eyes(mut g, k, mut frame)?
+        behind_edge(mut g, k, mut frame)?
+        as_without(mut g, k, mut frame)?
+        flat(mut g, mut frame)?
+        rooms(mut g, mut frame)?
+        panels(mut g, k, mut frame)?
+        hands(mut g, k, mut frame)?
+        say("vr ok")
+    }
+}

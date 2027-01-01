@@ -10,7 +10,9 @@ sh tests/run.sh
 
 `tests/run.sh` builds and runs every test, without a window or speakers. It also needs `ffmpeg`. Give it a folder to keep the pictures that it makes.
 
-`tests/android.sh` runs the tests for files, sound, physics and drawing on a phone or an emulator. Read [Make an Android app](android.md) first.
+`node tests/vr/browser.mjs web` tests headsets in a browser. First make the page with `python3 tools/web.py vr.main --dev -o web`. It needs Node 22 or later and Chromium. `CHROME` names another browser.
+
+`tests/android.sh` runs the tests for files, sound, physics, drawing and headsets on a phone or an emulator. Read [Make an Android app](android.md) first.
 
 ## Where things are
 
@@ -47,6 +49,7 @@ sh tests/run.sh
 | `src/tidy.blood` | Vertex welding, triangle cache ordering, and closed-mesh detection |
 | `src/model.blood` | Models on the graphics card, figures with bones, and shape keys |
 | `src/strange.blood` | Tests for the model reader, with small and damaged files |
+| `src/vr.blood`, `native/xr.c` | Headsets: the room, the head, the hands and the panel, the simulator, and OpenXR |
 | `src/net.blood` | The network: search, joining, players, O(1) peer dispatch, routing, and host handoff |
 | `src/link.blood` | One connection: safe and quick messages, zero-copy packet parsing, loss and rate control |
 | `src/message.blood`, `src/glide.blood` | Numbers and text as bytes, and smooth places from states that arrive |
@@ -57,8 +60,10 @@ sh tests/run.sh
 | `native/physics.c`, `solid3.c`, `grid3.c`, `walker3.c`, `car3.c` | Physics wrappers around Box2D and Box3D: bodies, chunked block worlds, ground, walkers, and cars |
 | `native/night.c`, `net.c` | AVX2 2D shadow raycasting, and dual-stack IPv6/IPv4 batched UDP sockets (`recvmmsg`/`sendmmsg`) with SipHash seals, X25519, and AVX2/SSE2 ChaCha20 + 128-bit Poly1305 AEAD |
 | `bench/src/` | Performance benchmarks for every subsystem (14 binaries) |
+| `tests/vr/` | Headsets: pictures in the simulator, and two strict stand-ins, `runtime.c` for OpenXR and `browser.mjs` for WebXR |
 | `tools/` | `api.py`, `check_docs.py`, `speed.py`, `android.py`, `windows.py`, `check_c.py`, `web.py` + `web/b2d.js`, and `relay.py` |
 | `vendor/box3d/`, `vendor/box2d/` | Box3D 0.1 and Box2D 3.2, with the small changes listed in `NOTICE` |
+| `vendor/openxr/` | The headers of OpenXR 1.1. The loader comes from the computer of the player, or into the app for headsets |
 | `site/` | The [web page](https://bjarneo.github.io/b2d/). Its films are in a release, not in Git |
 
 ## How drawing works
@@ -103,6 +108,14 @@ Meshes lie in shared buffers (`Shelf`), so different meshes can be in one call. 
 The first `begin_3d` makes the buffers and the programs. A 2D game never has them.
 
 To find wrong calls of OpenGL, start a program with `B2D_CHECK=1`. The driver then reports each mistake, and the game is slower.
+
+## How a headset works
+
+1. `native/xr.c` looks for an OpenXR runtime while the program runs, so the program also starts without one. In a browser, `tools/web/b2d.js` does the same with WebXR.
+2. `Game.look_vr` waits at the start of a frame until the headset wants a picture. It then gets one `RawVr`: the head, the eyes, the hands and the buttons. This struct has the same form in C, in Blood and in JavaScript.
+3. Both eyes are next to each other on one target. A scene has one `Pane` for each eye. The culling takes what both see together, the orders are sorted one time, and each pass draws them for each pane.
+4. All 2D goes to a canvas that stands in for the window. `show_eyes` puts it into the room with the depth of the scene, so that a hand in front of it covers it.
+5. `hands_to_keys` turns the controllers into gamepad 0, and the ray of a hand into the mouse. So the rest of b2d knows nothing of headsets.
 
 ## How 3D physics works
 

@@ -57,6 +57,8 @@ Buttons have the names of an Xbox controller. On other controllers, `.A` is the 
 
 You do not have to remove small wrong movements of a stick. b2d does that.
 
+In a headset, the two controllers are gamepad 0. [Virtual reality](vr.md#hands) tells how to read the hands themselves.
+
 ## Own keys
 
 Give the actions of your game names, and let the player choose the keys. Then the game asks for "jump" and not for Space.

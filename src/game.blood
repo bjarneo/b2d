@@ -24,6 +24,8 @@ pub struct Setup {
     depth: bool = false
     /// Smooth the edges of meshes on the window: 4 is good, and 0 is off. It works only with `depth`.
     samples: i32 = 0
+    /// Show the game in a headset when there is one. Without a headset, it runs in the window as usual.
+    vr: bool = false
 }
 
 /// How the picture fits the window.
@@ -143,6 +145,7 @@ pub linear struct Game {
     /// What 3D needs. It is empty until the first scene.
     priv stage: Stage
     priv menu: Menu
+    priv vr: Vr
     /// Lazy-compiled built-in 2D post-processing shader (`draw_post`).
     priv post2d: Option<Shader>
 }
@@ -155,6 +158,10 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let packed = Shim.pack()
     if packed != 0 { Shim.stop(packed - 1) }
     Shim.begin()
+    // B2D_VR: 1 shows every game in a headset, 2 and 3 in one on the screen, and 4 none. Without it, the game decides.
+    let want_vr = Shim.vr_want()
+    if want_vr == 0 && set.vr { want_vr = 1 }
+    if want_vr == 1 { Shim.vr_early() }
     // SDL_INIT_VIDEO and GAMEPAD.
     if !Sdl.init(0x2020) {
         let why = sdl_error()
@@ -204,12 +211,15 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let seed = if even { 1 } else { Sdl.ticks() ^ context }
     let g = Game {
         s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], clouds: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), glass: Glass.new(), set: move set
-        window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0 }, resolve_fbo: 0, clipped: false, masking: 0, pad_always: false, focused: true, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
-        work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), post2d: .None, frames: 0, shot: move shot, shot_frame, film, film_w, film_h, tells, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
+        window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0, main: true }, resolve_fbo: 0, clipped: false, masking: 0, pad_always: false, focused: true, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
+        work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), vr: Vr.new(), post2d: .None, frames: 0, shot: move shot, shot_frame, film, film_w, film_h, tells, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
     g.glass.phone = Shim.phone()
     g.glass.used = g.glass.phone
     g.measure()
+    g.vr.fake = want_vr == 2 || want_vr == 3
+    g.vr.both = want_vr == 3
+    if want_vr > 0 && want_vr < 4 { let _ = g.start_vr() }
     g.begin()
     if g.s.es { g.white = .Some(g.make_image(1, 1, Vec.filled<u8>(4, 255))) }
     move g
@@ -342,6 +352,7 @@ fn build_program(vertex: str, pixel: str) -> u32 needs { Host } fails { Error } 
 pub fn Game.close(move g: Game) needs { Host } {
     // Before the rest goes, because another thread still reads the sounds.
     g.audio.close()
+    if g.vr.open { Shim.vr_close() }
     Shim.touchpad(0)
     let Game { context, window, type, .. } = move g
     Shim.film_end()
@@ -355,13 +366,16 @@ pub fn Game.close(move g: Game) needs { Host } {
 /// Follow the size of the window.
 fn Game.measure(mut g: Game) needs { Host } {
     let _ = Sdl.pixels(g.window, mut g.pw, mut g.ph)
+    g.vr.win_w = g.pw
+    g.vr.win_h = g.ph
+    if g.vr.on { g.measure_panel() }
     let pw = g.pw.to_f32()
     let ph = g.ph.to_f32()
     let base = STILL
     match g.set.fit {
         .Window => {
             let k = Sdl.density(g.window)
-            base.a = if k > 0.0 { k } else { 1.0 }
+            base.a = if g.vr.on { ph / g.set.height.to_f32() } else if k > 0.0 { k } else { 1.0 }
             // The pixels of a phone are very small. There the game sees at least the size that it asked for.
             if g.glass.phone { base.a = std.f32.max(std.f32.min(pw / g.set.width.to_f32(), ph / g.set.height.to_f32()), 0.01) }
             g.w = pw / base.a
@@ -379,7 +393,13 @@ fn Game.measure(mut g: Game) needs { Host } {
     base.scale = base.a
     g.base = base
     g.glass.measure(g.window, pw)
-    g.aim(Target { fbo: 0, w: g.pw, h: g.ph })
+    if g.vr.on {
+        g.glass.x = 0.0
+        g.glass.y = 0.0
+        g.glass.w = pw
+        g.glass.h = ph
+    }
+    g.aim(g.main_target())
 }
 
 /// Start a frame: a clear picture, and drawing state as new.
@@ -388,6 +408,9 @@ fn Game.begin(mut g: Game) needs { Host } {
     g.no_clip()
     g.no_shader()
     let c = g.set.background
+    g.vr.back = c
+    // In a headset, what is behind the 2D of a game in 3D shows through the panel.
+    if g.vr.on && g.vr.had_scene { c = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } }
     Gl.clear_color(c.r * c.a, c.g * c.a, c.b * c.a, c.a)
     Gl.clear(g.stage.wipe(c, g.s.draws))
     g.m = g.base
@@ -436,22 +459,26 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
             g.draw_glass()
             g.s.submit()
         }
+        if g.vr.on { g.finish_eyes() }
         g.work = (Sdl.ticks() - g.then).to_f64() / 1000000.0
-        if g.most > 0.0 && !g.even {
+        if g.most > 0.0 && !g.even && (!g.vr.on || g.vr.fake) {
             // The display can add a short wait of its own, so this one ends a little early.
             let until = g.then + (1000000000.0 / g.most.to_f64()).to_u64() - 1000000
             let now = Sdl.ticks()
             if now < until { Sdl.wait(until - now) }
         }
         if g.shot.len() > 0 && g.frames + 1 == g.shot_frame.to_u64() {
-            let _ = try g.screenshot(g.shot.clone())
+            let _ = try g.keep_picture(g.shot.clone())
             g.open = false
         }
         if g.film > 0 {
             g.film -= 1
-            let from = Vec.zeroed_u8(g.pw.to_u64() * g.ph.to_u64() * 4)
-            Gl.read_pixels(0, 0, g.pw, g.ph, 0x1908, 0x1401, mut from)
-            if g.pw != g.film_w || g.ph != g.film_h || Shim.film_add(from, g.pw, g.ph) == 0 { g.film = 0 }
+            let (w, h) = (g.vr.win_w, g.vr.win_h)
+            let from = Vec.zeroed_u8(w.to_u64() * h.to_u64() * 4)
+            if g.vr.on { Gl.bind_fbo(0x8D40, 0) }
+            Gl.read_pixels(0, 0, w, h, 0x1908, 0x1401, mut from)
+            if g.vr.on { Gl.bind_fbo(0x8D40, g.target.fbo) }
+            if w != g.film_w || h != g.film_h || Shim.film_add(from, w, h) == 0 { g.film = 0 }
             if g.film == 0 {
                 Shim.film_end()
                 g.open = false
@@ -465,11 +492,11 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
         g.stage.was_draws = g.stage.draws
         g.stage.drawn = 0
         g.stage.draws = 0
-        assert g.target.fbo == 0 && !g.stage.open
-        let _ = Sdl.swap(g.window)
+        assert g.target.main && !g.stage.open
+        let _ = if g.vr.on && g.vr.now.marks & 4 != 0 { true } else { Sdl.swap(g.window) }
         // The drivers of Windows keep pictures that wait for the display, and the mouse is then late by all of them.
         // So the game waits here, before it reads the mouse and the keys: at most a tenth of a second.
-        if std.os.target() is .Windows {
+        if std.os.target() is .Windows && !g.vr.on {
             let shown = Gl.fence(0x9117, 0)
             let _ = Gl.wait_sync(shown, 1, 100000000)
             Gl.delete_sync(shown)
@@ -480,12 +507,15 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
     }
     g.started = true
     g.listen()
+    g.look_vr()
     let now = Sdl.ticks()
     let took = (now - g.then).to_f64() / 1000000000.0
     g.then = now
     g.took = took * 1000.0
     // After a long pause, such as a moved window, the game goes on as if it were short.
     g.dt = if g.even { 1.0 / 60.0 } else if took > 0.1 { 0.1 } else { took.to_f32() }
+    // A headset says how much time is between two of its pictures. That is steadier than a clock.
+    if g.vr.on && !g.even && g.vr.now.dt > 0.0 { g.dt = std.f32.min(g.vr.now.dt, 0.1) }
     g.audio.feed(g.dt)
     g.time += g.dt.to_f64()
     g.fps_frames += 1
@@ -518,7 +548,7 @@ pub fn Game.quit(mut g: Game) { g.open = false }
 @inline pub fn Game.pixels(g: Game) -> f32 { g.base.a }
 /// The smallest size of text that people can read on this screen: 13 pixels on a monitor. The pixels of a phone
 /// are much smaller, so there it is the same size in the hand.
-pub fn Game.readable(g: Game) -> f32 { (if g.glass.phone { 12.0 * g.glass.u } else { 13.0 }) / g.base.a }
+pub fn Game.readable(g: Game) -> f32 { (if g.vr.on { g.small_in_vr() } else if g.glass.phone { 12.0 * g.glass.u } else { 13.0 }) / g.base.a }
 
 /// What the last frame cost.
 @derive(Copy, Show)
@@ -664,7 +694,7 @@ pub fn Game.here(mut g: Game, name: str, x: f32, y: f32, w: f32, h: f32) needs {
     let top = g.m.b * x + g.m.d * y + g.m.y + std.f32.min(ay, 0.0) + std.f32.min(by, 0.0)
     let wide = std.f32.abs(ax) + std.f32.abs(bx)
     let high = std.f32.abs(ay) + std.f32.abs(by)
-    if g.target.fbo != 0 {
+    if !g.target.main {
         let kx = g.w * g.base.a / g.target.w.to_f32()
         let ky = g.h * g.base.d / g.target.h.to_f32()
         if std.f32.abs(kx - ky) > 0.03 * ky { return }
@@ -682,10 +712,23 @@ pub fn Game.here(mut g: Game, name: str, x: f32, y: f32, w: f32, h: f32) needs {
 /// The picture so far, as a PNG file.
 pub fn Game.screenshot(mut g: Game, path: str) needs { Host } fails { Error } {
     g.s.submit()
-    let w = g.pw.to_u64()
-    let h = g.ph.to_u64()
+    if g.vr.on { g.show_eyes() }
+    g.keep_picture(path)?
+}
+/// Write what the window shows to a file. In a headset without a window, it is what the left eye sees.
+fn Game.keep_picture(mut g: Game, path: str) needs { Host } fails { Error } {
+    let (x, y, wide, high) = (0i32, 0i32, g.pw, g.ph)
+    if g.vr.on {
+        let e = g.vr.now.eyes[0]
+        let window = g.vr.now.marks & 4 == 0
+        if window { wide = g.vr.win_w; high = g.vr.win_h } else { x = e.x; y = e.y; wide = e.w; high = e.h }
+        Gl.bind_fbo(0x8D40, if window { 0 } else { g.vr.now.fbo })
+    }
+    let w = wide.to_u64()
+    let h = high.to_u64()
     let from = Vec.zeroed_u8(w * h * 4)
-    Gl.read_pixels(0, 0, g.pw, g.ph, 0x1908, 0x1401, mut from)
+    Gl.read_pixels(x, y, wide, high, 0x1908, 0x1401, mut from)
+    if g.vr.on { Gl.bind_fbo(0x8D40, g.target.fbo) }
     let to = Vec.zeroed_u8(w * h * 4)
     for y in 0..h {
         for x in 0..w {
@@ -697,7 +740,7 @@ pub fn Game.screenshot(mut g: Game, path: str) needs { Host } fails { Error } {
             to[o + 3] = 255
         }
     }
-    match try image.png_encode(image.Image { w: g.pw.to_u32(), h: g.ph.to_u32(), pixels: move to }) {
+    match try image.png_encode(image.Image { w: wide.to_u32(), h: high.to_u32(), pixels: move to }) {
         .Ok(out) => write_file(path, out)?
         .Err(_) => fail .BadFile { path: path.clone() }
     }

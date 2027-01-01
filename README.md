@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<h3 align="center">A fast game engine for 2D and 3D, on Linux, Windows, Android and the web.</h3>
+<h3 align="center">A fast game engine for 2D, 3D and VR, on Linux, Windows, Android and the web.</h3>
 
 <p align="center">
   <a href="https://bjarneo.github.io/b2d/">Web page</a> ·
@@ -83,6 +83,10 @@ Each one is a single file, and they share a small [kit](examples/kit/src/kit.blo
     <td><a href="examples/snow3d/src/main.blood"><img src="docs/images/snow3d.jpg" alt="A snowboarder on a hill with trees"></a><br><b>Snow</b> · 3D: a hill, 990 trees, a figure with bones<br><code>blood run snow3d.main --release</code></td>
     <td><a href="examples/wreck3d/src/main.blood"><img src="docs/images/wreck3d.jpg" alt="A truck with a cannon, and a tower that blows up"></a><br><b>Wreck</b> · physics in 3D: a truck, towers and blasts<br><code>blood run wreck3d.main --release</code></td>
   </tr>
+  <tr>
+    <td><a href="examples/cans/src/main.blood"><img src="docs/images/cans.jpg" alt="A ball hits a pyramid of ten cans in a booth"></a><br><b>Cans</b> · throw balls with your hands in a headset, or with the mouse<br><code>blood run cans.main --release</code></td>
+    <td></td>
+  </tr>
 </table>
 
 New here? Read [hello](examples/hello/src/main.blood) first, then [tumble](examples/tumble/src/main.blood). The [guide to the examples](examples/README.md) tells what you learn from each game.
@@ -102,6 +106,7 @@ New here? Read [hello](examples/hello/src/main.blood) first, then [tumble](examp
 | **[Models](docs/models.md)** | `.glb` and `.gltf` files with bones, clips, 2-bone & look-at IK (`aim_bone`), root motion (`root_delta`), 2D locomotion blend spaces (`blend_2d`), faces, baked AO, embedded lights and cameras, and real surfaces. |
 | **[Physics](docs/physics.md)** | Boxes, circles, capsules, compound parts, motorized joints, `Mover2` platformer controller, sensors, sweeps, rays, blasts, groups, and visual debug draw. Box2D is inside. |
 | **[Physics in 3D](docs/physics-3d.md)** | Bodies, walkers, cars, 3D ragdolls (`Ragdoll`), Verlet ropes & cloth (`Rope`, `Cloth`), joints, block worlds, and visual debug draw. Box3D is inside. |
+| **[Virtual reality](docs/vr.md)** | One line shows a game in a headset: on a PC, on a Quest and others with Android inside, and in the browser. Hands with fingers, rumble, walks and jumps, menus on a panel with a laser, and a simulator for when you have no headset. This part is new: tell us what does not work. |
 | **[Multiplayer](docs/multiplayer.md)** | Up to 64 players over LAN or the internet across Linux, Windows, Android, and browsers (dual-stack IPv6 + DNS, X25519 + ChaCha20-Poly1305 AEAD encryption, STUN, room codes, public lobby browser, NAT hole-punching, rate-limited UDP+WebSocket relay, and seamless host handoff). |
 | **[Sound](docs/sound.md)** | WAV, Ogg Vorbis, MP3, or numbers from your code. Mixer buses, live low-pass, room reverb, stereo echo/delay and soft limiter DSP, multi-stem adaptive music, loops, 3D Doppler + occlusion, and live `Mic` capture with IMA-ADPCM 4:1 voice compression. |
 | **[Input & OS](docs/input.md)** | Keyboard, mouse, up to four gamepads, touch controls, drag-and-drop files, multi-monitor displays, locale, native file dialogs, and accelerometer/gyroscope sensors. |
@@ -178,7 +183,7 @@ Now [make your own game](docs/getting-started.md). It takes one page.
 
 ## Status
 
-b2d is young, and names can still change. You make games on Linux, or on [Windows](docs/windows.md). They run on Linux, on 64-bit Windows 10 and 11, in browsers, and on Android 9 or later.
+b2d is young, and names can still change. You make games on Linux, or on [Windows](docs/windows.md). They run on Linux, on 64-bit Windows 10 and 11, in browsers, on Android 9 or later, and in headsets.
 
 Found a problem, or made a game? [Open an issue](https://github.com/bjarneo/b2d/issues). To change the engine, read [Work on b2d](docs/contributing.md).
 

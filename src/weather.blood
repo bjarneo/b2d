@@ -138,13 +138,8 @@ pub fn Game.sky(mut g: Game, s: Sky) needs { Host } {
         g.stage.whole = .Some(g.make_mesh(t, Look {}))
     }
     let .Some(mesh) = g.stage.whole else { return }
-    let c = g.stage.camera
-    let q = Turn.facing(c.eye.sub(c.target), c.up)
-    let (_, _, w, h, tall) = g.view_3d()
-    let k = std.f32.tan(c.fov * 0.5)
-    let (x, y, z) = (q.apply(V3 { x: 1.0 }).mul(k * w.to_f32() / tall), q.apply(UP).mul(k * h.to_f32() / tall), q.apply(V3 { z: -1.0 }))
     let first = g.stage.records.len().to_u32()
-    g.stage.records.push(Record { xx: x.x, xy: x.y, xz: x.z, xw: 1.0 / std.f32.max(s.high, 0.01), yx: y.x, yy: y.y, yz: y.z, yw: s.sun, zx: z.x, zy: z.y, zz: z.z, zw: 0.0, skin: Skin { color: pack(s.horizon), look: pack(s.top), part0: 0, part1: 0 } })
+    g.stage.records.push(Record { xw: 1.0 / std.f32.max(s.high, 0.01), yw: s.sun, skin: Skin { color: pack(s.horizon), look: pack(s.top), part0: 0, part1: 0 }, ..NO_RECORD })
     let state = WITH_SKY
     if s.box is .Some(sb) && sb.id != 0 {
         g.stage.skybox = sb.id

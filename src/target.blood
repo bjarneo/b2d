@@ -2,7 +2,13 @@
 namespace b2d
 
 @derive(Copy)
-struct Target { fbo: u32, w: i32, h: i32 }
+struct Target {
+    fbo: u32
+    w: i32
+    h: i32
+    /// It is the window, or what stands in for it in a headset. Its first row is at the bottom, and everything else is a canvas.
+    main: bool = false
+}
 
 /// Options for `make_canvas_with`: depth/stencil buffer, MSAA edge smoothing, and 16-bit floating-point HDR colour.
 @derive(Copy)
@@ -26,12 +32,14 @@ pub struct Canvas {
     image: Image
 }
 
+/// The window, or what stands in for it.
+fn Game.main_target(g: Game) -> Target { Target { fbo: g.vr.panel, w: g.pw, h: g.ph, main: true } }
 /// Draw to this target from now on. Nothing may wait.
 fn Game.aim(mut g: Game, t: Target) needs { Host } {
     g.target = t
     Gl.bind_fbo(0x8D40, t.fbo)
     Gl.viewport(0, 0, t.w, t.h)
-    g.stage.look_at(t.fbo)
+    g.stage.look_at(t)
     g.tell_view()
 }
 
@@ -39,8 +47,8 @@ fn Game.aim(mut g: Game, t: Target) needs { Host } {
 fn Game.tell_view(mut g: Game) needs { Host } {
     let w = g.target.w.to_f32()
     let h = g.target.h.to_f32()
-    if g.s.es { if g.target.fbo == 0 { Shim.light_view(2.0 / w, -2.0 / h, -1.0, 1.0) } else { Shim.light_view(2.0 / w, 2.0 / h, -1.0, -1.0) } }
-    if g.target.fbo == 0 { Gl.uniform4f(g.program, 0, 2.0 / w, -2.0 / h, -1.0, 1.0) } else { Gl.uniform4f(g.program, 0, 2.0 / w, 2.0 / h, -1.0, -1.0) }
+    if g.s.es { if g.target.main { Shim.light_view(2.0 / w, -2.0 / h, -1.0, 1.0) } else { Shim.light_view(2.0 / w, 2.0 / h, -1.0, -1.0) } }
+    if g.target.main { Gl.uniform4f(g.program, 0, 2.0 / w, -2.0 / h, -1.0, 1.0) } else { Gl.uniform4f(g.program, 0, 2.0 / w, 2.0 / h, -1.0, -1.0) }
 }
 
 /// Make a canvas of this size in pixels. It starts empty.
@@ -149,7 +157,7 @@ pub fn Game.free_canvas(mut g: Game, c: Canvas) needs { Host } {
 
 /// Draw on a canvas from now on, until `end_canvas`. The canvas has its own transform, which starts plain.
 pub fn Game.begin_canvas(mut g: Game, c: Canvas) needs { Host } {
-    assert g.target.fbo == 0 && !g.s.keeping
+    assert g.target.main && !g.s.keeping
     g.end_mask()
     g.no_clip()
     g.s.submit()
@@ -161,7 +169,7 @@ pub fn Game.begin_canvas(mut g: Game, c: Canvas) needs { Host } {
 }
 /// Draw on the window again. Resolves multisampling automatically for MSAA canvases.
 pub fn Game.end_canvas(mut g: Game) needs { Host } {
-    assert g.target.fbo != 0
+    assert !g.target.main
     g.end_mask()
     g.no_clip()
     g.s.submit()
@@ -172,7 +180,7 @@ pub fn Game.end_canvas(mut g: Game) needs { Host } {
         Gl.blit(0, 0, w, h, 0, 0, w, h, 0x4000, 0x2600)
         g.resolve_fbo = 0
     }
-    g.aim(Target { fbo: 0, w: g.pw, h: g.ph })
+    g.aim(g.main_target())
     g.pop()
 }
 
@@ -181,6 +189,7 @@ pub fn Game.clear(mut g: Game, c: Color) needs { Host } {
     assert !g.s.keeping
     g.s.submit()
     Gl.clear_color(c.r * c.a, c.g * c.a, c.b * c.a, c.a)
+    if g.target.main { g.vr.back = c }
     Gl.clear(if g.clipped { 0x4000 } else { g.stage.wipe(c, g.s.draws) })
 }
 
@@ -197,7 +206,7 @@ pub fn Game.clip(mut g: Game, x: f32, y: f32, w: f32, h: f32) needs { Host } {
     let high = std.f32.max(y1 - y0, 0.0).to_i32()
     if !g.clipped { Gl.enable(0x0C11) }
     g.clipped = true
-    Gl.scissor(x0.to_i32(), if g.target.fbo == 0 { g.target.h - y0.to_i32() - high } else { y0.to_i32() }, wide, high)
+    Gl.scissor(x0.to_i32(), if g.target.main { g.target.h - y0.to_i32() - high } else { y0.to_i32() }, wide, high)
 }
 /// Draw everywhere again.
 pub fn Game.no_clip(mut g: Game) needs { Host } {
@@ -209,7 +218,7 @@ pub fn Game.no_clip(mut g: Game) needs { Host } {
 
 /// Ensure the current target has a depth+stencil buffer attached when drawing on a canvas.
 fn Game.ensure_stencil(mut g: Game) needs { Host } {
-    if g.target.fbo == 0 { return }
+    if g.target.main { return }
     for d in g.stage.depths { if d.fbo == g.target.fbo { return } }
     let id: u32 = 0
     Gl.new_depths(1, mut id)

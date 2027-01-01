@@ -18,9 +18,10 @@ Start with [Get started](getting-started.md). After that, read the pages in any 
 12. [3D](3d.md): scenes, ground, light, water and effects.
 13. [Models from files](models.md): figures, clips, faces, and things in a hand.
 14. [Physics in 3D](physics-3d.md): bodies, people who walk, worlds of blocks, and cars.
-15. [Multiplayer](multiplayer.md): play together on one network.
-16. [More tools](tools.md): particles, random numbers, saved files, pictures and films.
-17. [Examples](../examples/README.md): complete games, and what each one shows.
+15. [Virtual reality](vr.md): your game in a headset, with hands and a panel for menus.
+16. [Multiplayer](multiplayer.md): play together on one network.
+17. [More tools](tools.md): particles, random numbers, saved files, pictures and films.
+18. [Examples](../examples/README.md): complete games, and what each one shows.
 
 ## Finish
 

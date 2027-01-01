@@ -354,7 +354,7 @@ pub fn Game.night(mut g: Game, mut n: Night) needs { Host } {
     Gl.unit(TEXTURE_0 + 26)
     Gl.bind_texture(TEXTURE, n.canvas)
     Gl.use_program(n.cover)
-    Gl.uniform4f(n.cover, 0, if g.target.fbo == 0 { -1.0 } else { 1.0 }, 0.0, 0.0, 0.0)
+    Gl.uniform4f(n.cover, 0, if g.target.main { -1.0 } else { 1.0 }, 0.0, 0.0, 0.0)
     Gl.uniform4f(n.cover, 1, 0.0, 0.0, 0.0, 0.0)
     Gl.blend_func(0x0306, 0x0300)
     Gl.draw_many(5, 0, 4, 1)

@@ -46,6 +46,10 @@ The processor is older than the one that the game was built for. Build it for [a
 
 Use `filter: .Sharp` in `b2d.Setup` for pixel art.
 
+## The headset shows nothing
+
+Read [When it does not work](vr.md#when-it-does-not-work).
+
 ## Players do not find each other
 
 Both must be on the same network, and a guest Wi-Fi often keeps its devices apart. A firewall can stop them too. Read [When players do not find each other](multiplayer.md#when-players-do-not-find-each-other).

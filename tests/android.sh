@@ -56,5 +56,12 @@ check crowds 'crowds ok'
 check shaders 'shaders ok'
 # Only inside the phone: nothing goes to the network.
 check net 'net ok' --env B2D_NET=here
+# The app for a headset, on a device that is none: a strict stand-in takes the place of the library that finds headsets.
+clang=$(ls "${ANDROID_HOME:-$HOME/Android/Sdk}"/ndk/*/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android29-clang | tail -1)
+"$clang" -shared -fPIC -O1 -Wall -Werror -Ivendor/openxr/include tests/vr/runtime.c -o "$out/headset.so" -lm -llog -lEGL
+for form in srgb rgba8; do
+	check vr 'vr ok' --vr --loader "$out/headset.so" --env B2D_VR=on --env B2D_TEST_FORM=$form
+	if grep 'has a mistake\|does not work' "$out/vr.txt" || [ "$(grep -c 'sees E03040 ahead\|sees 30C060 above' "$out/vr.txt")" != 8 ]; then cat "$out/vr.txt"; echo "the pictures for the headset are wrong"; exit 1; fi
+done
 rm -r "$out"
 echo "all tests for Android passed"

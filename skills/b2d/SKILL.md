@@ -1,6 +1,6 @@
 ---
 name: b2d
-description: Make, change, test and speed up 2D and 3D games with the b2d engine for Linux, Windows, Android and the web (WebAssembly). Use when a project depends on the package "b2d", when code calls b2d.open or b2d.Setup, or when the user asks for a b2d game, a .b2d file, an Android app or a WebAssembly build of one.
+description: Make, change, test and speed up 2D, 3D and VR games with the b2d engine for Linux, Windows, Android and the web (WebAssembly). Use when a project depends on the package "b2d", when code calls b2d.open or b2d.Setup, or when the user asks for a b2d game, a .b2d file, an Android app, a WebAssembly build, or a game for a VR headset.
 ---
 
 # b2d
@@ -118,6 +118,30 @@ while g.next() {
 - Physics in 3D: `b2d.World3`, in metres, y up. Players are `add_walker`, not capsules. Blocks are `add_blocks`. Draw many bodies with `places` and `g.meshes`, visualize colliders with `w.debug_draw(mut g, 0.02)`, or spawn 3D ragdolls with `b2d.Ragdoll.from_model`. See [physics in 3D](../../docs/physics-3d.md).
 - Files: `.glb` and `.gltf`, see [models](../../docs/models.md).
 - All of it is in [docs/3d.md](../../docs/3d.md). [snow3d](../../examples/snow3d/src/main.blood) is a complete example.
+
+## Headsets (VR)
+
+`b2d.Setup { depth: true, samples: 4, vr: true }` shows the game in a headset when there is one, and in the window when not. Write one game for both.
+
+```blood
+g.vr_room(b2d.VrRoom {})
+while g.next() {
+    if g.vr_hand(.Right) is .Some(h) {
+        if g.vr_pressed(.Right, .Trigger) { g.vr_rumble(.Right, 0.5, 0.05) }
+        let _ = (h.grip.at, h.aim.way, h.speed)
+    }
+    g.begin_3d(b2d.Camera3 { eye: b2d.v3(0.0, 1.6, 2.0) })
+    g.vr_hands(b2d.Look {})
+    g.end_3d()
+}
+```
+
+- One unit is one metre. With `vr_room`, the player stands on the ground at `at`. Without it, they sit at the camera of `begin_3d`.
+- The eyes of the player replace the camera. Do not move or shake the camera to show something: move the player with `vr_stand` and `vr_turn`, and only when the player asks.
+- All 2D after the scene comes onto a panel. The ray of a hand is the mouse, and the controllers are gamepad 0. So menus work without a change. `g.vr_panel` puts the panel on a wall or above a hand.
+- Text needs `g.readable()` or more. Ask `g.vr()` in each frame to show the right help.
+- Test with `B2D_VR=fake` and a picture: `B2D_VR=fake B2D_SHOT=60:frame.png`. `B2D_VR=both` shows both eyes. In `B2D_KEYS`, `+second` holds the head, and then `+W`, `+Q`, `+F` move and grip.
+- For a Quest: `python3 tools/android.py mygame.main --vr -o mygame-vr.apk`. All of it is in [docs/vr.md](../../docs/vr.md), and [cans](../../examples/cans/src/main.blood) is a complete example.
 
 ## Test your work
 

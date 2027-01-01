@@ -127,12 +127,12 @@ pub fn Game.scale(mut g: Game, x: f32, y: f32) {
 /// The transform that everything starts with: the one of the window, or the plain one of a canvas or a layer.
 fn Game.first(g: Game) -> Mat {
     if g.s.keeping { return Mat { a: g.base.scale, d: g.base.scale, scale: g.base.scale, ..STILL } }
-    if g.target.fbo == 0 { g.base } else { STILL }
+    if g.target.main { g.base } else { STILL }
 }
 /// Look at a point: it goes to the middle of the picture, or of the canvas that you draw on.
 pub fn Game.camera(mut g: Game, x: f32, y: f32, zoom: f32, angle: f32) {
     g.m = g.first()
-    let (w, h) = if g.target.fbo == 0 { (g.w, g.h) } else { (g.target.w.to_f32(), g.target.h.to_f32()) }
+    let (w, h) = if g.target.main { (g.w, g.h) } else { (g.target.w.to_f32(), g.target.h.to_f32()) }
     g.move_by(w * 0.5, h * 0.5)
     if angle != 0.0 { g.turn(-angle) }
     g.scale(zoom, zoom)

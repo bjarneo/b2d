@@ -28,6 +28,9 @@ You can also play them without the compiler. The web page has [fourteen of them]
 |---|---|---|
 | [snow3d](snow3d/src/main.blood) | Left, Right, Down, Space | Ground from heights, 990 trees, a figure with a skeleton, shadows, a trail, snow in the air |
 | [wreck3d](wreck3d/src/main.blood) | Arrow keys, Space, Shift | Physics in 3D: a truck, towers of stones, blasts, dolls that walk, fall and get up again |
+| [cans](cans/src/main.blood) | Your hands in a headset, or the mouse | One game for a headset and for a screen: hands that take and throw, a sign in the world, a simulator |
+
+To see `cans` in a headset without having one, start it with `B2D_VR=fake blood run cans.main`. [Virtual reality](../docs/vr.md) tells which keys move the hands.
 
 `snow3d` reads the model `data/rider.glb`. [`art/rider.py`](snow3d/art/rider.py) makes it with Blender. Start the game from the folder of b2d, so that it finds the file.
 

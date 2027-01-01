@@ -1,0 +1,1112 @@
+/// Headsets: what both eyes see, the head and the hands of the player, and the panel with everything in 2D.
+namespace b2d
+
+// What `native/xr.c` tells in each frame. All places are in metres, in the room of the player: y is 0 on the floor, and a thing looks along -z.
+@repr(C) @derive(Copy)
+pub struct RawPose { at: V3, turn: Turn }
+/// An eye: where it is, how far its edges are from straight ahead 1 unit away, and its part of the picture in pixels from the bottom left.
+@repr(C) @derive(Copy)
+pub struct RawEye { pose: RawPose, left: f32, right: f32, down: f32, up: f32, x: i32, y: i32, w: i32, h: i32 }
+/// A hand. In `there`, bit 0 says that its place is known, and bit 1 that it holds no controller.
+@repr(C) @derive(Copy)
+pub struct RawHand { there: u32, buttons: u32, grip: RawPose, aim: RawPose, speed: V3, spin: V3, trigger: f32, squeeze: f32, stick_x: f32, stick_y: f32 }
+/// `state`: 0 no headset, 1 a headset that does not show the game now, 2 it shows the game, 3 the player ended the game there.
+/// In `marks`, bit 0 says that the eyes want a picture, bit 1 that the headset gives the game its input, and bit 2 that there is no window.
+@repr(C) @derive(Copy)
+pub struct RawVr { state: u32, marks: u32, fbo: u32, w: i32, h: i32, recentred: u32, dt: f32, hz: f32, area_x: f32, area_z: f32, seat: RawPose, head: RawPose, eyes: [RawEye; 2], hands: [RawHand; 2] }
+
+const NO_POSE: RawPose = RawPose { at: V3 { x: 0.0, y: 0.0, z: 0.0 }, turn: Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+const NO_EYE: RawEye = RawEye { pose: NO_POSE, left: -1.0, right: 1.0, down: -1.0, up: 1.0, x: 0, y: 0, w: 1, h: 1 }
+const NO_HAND: RawHand = RawHand { there: 0, buttons: 0, grip: NO_POSE, aim: NO_POSE, speed: V3 { x: 0.0, y: 0.0, z: 0.0 }, spin: V3 { x: 0.0, y: 0.0, z: 0.0 }, trigger: 0.0, squeeze: 0.0, stick_x: 0.0, stick_y: 0.0 }
+const NO_VR: RawVr = RawVr { state: 0, marks: 0, fbo: 0, w: 0, h: 0, recentred: 0, dt: 0.0, hz: 0.0, area_x: 0.0, area_z: 0.0, seat: NO_POSE, head: NO_POSE, eyes: [NO_EYE; 2], hands: [NO_HAND; 2] }
+/// The number that the controllers of a headset have as a gamepad.
+const VR_ID: u32 = 0xFFFFFFFE
+const BACKWARD: V3 = V3 { x: 0.0, y: 0.0, z: 1.0 }
+/// Half a turn: from a pose that looks along -z to a place whose front is where z goes.
+const ABOUT: Turn = Turn { x: 0.0, y: 1.0, z: 0.0, w: 0.0 }
+
+fn RawPose.ahead(p: RawPose) -> V3 { p.turn.apply(V3 { z: -1.0 }) }
+/// A point near this pose, in the room.
+fn RawPose.point(p: RawPose, v: V3) -> V3 { p.at.add(p.turn.apply(v)) }
+/// The direction that somebody faces, as an angle around y. 0 is along -z. For a look straight up or down, the top of the head tells it.
+fn heading(q: Turn) -> f32 {
+    let f = q.apply(V3 { z: -1.0 })
+    if std.f32.abs(f.y) > 0.9 {
+        let up = q.apply(UP).mul(if f.y > 0.0 { -1.0 } else { 1.0 })
+        f = up
+    }
+    std.f32.atan2(-f.x, -f.z)
+}
+
+/// The room of the player in the world. Leave out what is fine as it is.
+@derive(Copy)
+pub struct VrRoom {
+    /// The point on the ground where the player stands at the start.
+    at: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Where the player looks at the start, in radians: 0 is against z, and more turns to the left.
+    yaw: f32 = 0.0
+    /// How many units of the world a metre of the player is. With 10, the player is a giant, and the world looks like a toy.
+    size: f32 = 1.0
+}
+
+/// A hand of the player in the world.
+@derive(Copy)
+pub struct VrHand {
+    /// For a thing that the hand holds and points, such as a torch. Its front, where z goes, is where the hand points.
+    place: Place3
+    /// For a thing in the closed hand, such as a sword. Its front goes from the little finger to the thumb.
+    grip: Place3
+    /// Where the hand points: a laser, a shot, a place to jump to.
+    aim: Ray
+    /// How far the finger pulls the trigger, and how much the hand is closed: 0 to 1.
+    trigger: f32
+    squeeze: f32
+    /// The stick: x goes right, and y goes up, each from -1 to 1. At rest it is 0.
+    stick: (f32, f32)
+    /// How the hand moves, in units of the world in a second, and how it turns, in radians in a second. For things that the player throws.
+    speed: V3
+    spin: V3
+    /// The headset sees the hand itself, without a controller.
+    bare: bool
+}
+
+/// The buttons of a controller. `A` is the lower one, which has the name X on the left side, and `B` is the upper one, with the name Y.
+@derive(Copy, Eq)
+pub enum VrButton { Trigger, Squeeze, A, B, Stick, Menu }
+fn VrButton.code(b: VrButton) -> u64 { match b { .A => 0, .B => 1, .Stick => 2, .Menu => 3, .Trigger => 4, .Squeeze => 5 } }
+
+/// Where the panel is: everything that the game draws in 2D, such as menus and points.
+@derive(Copy)
+pub enum VrAt {
+    /// In front of the player. When the player turns away or walks off, it comes after them.
+    Follow
+    /// In front of where the player started. It stays there, as a screen in a room does.
+    Front
+    /// Above a hand, such as the time on a wrist.
+    Hand { side: Side }
+    /// At a place in the world. Its front, where z goes, is the side that people read.
+    World { place: Place3 }
+    /// Nowhere.
+    Off
+}
+/// The panel for 2D in a headset. Leave out what is fine as it is.
+@derive(Copy)
+pub struct VrPanel {
+    at: VrAt = .Follow
+    /// How far away it is, in metres. Only for `Follow` and `Front`.
+    far: f32 = 2.0
+    /// How wide it is, in metres. In the world, it is in units of the world.
+    wide: f32 = 2.3
+}
+
+/// From the room of the player to the world.
+@derive(Copy)
+struct Rig { shift: V3, turn: Turn, size: f32 }
+const NO_RIG: Rig = Rig { shift: V3 { x: 0.0, y: 0.0, z: 0.0 }, turn: Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, size: 1.0 }
+fn Rig.point(r: Rig, p: V3) -> V3 { r.shift.add(r.turn.apply(p).mul(r.size)) }
+fn Rig.pose(r: Rig, p: RawPose) -> RawPose { RawPose { at: r.point(p.at), turn: p.turn.then(r.turn) } }
+/// From the world back to the room.
+fn Rig.back(r: Rig, p: V3) -> V3 { r.turn.back().apply(p.sub(r.shift)).mul(1.0 / r.size) }
+
+/// Everything about a headset.
+struct Vr {
+    /// The game asked for a headset, and the headset shows the game now.
+    open: bool
+    on: bool
+    /// Stop at the end of this frame.
+    stops: bool
+    /// A headset that exists only on the screen, and whether the window shows both eyes.
+    fake: bool
+    both: bool
+    /// The device itself is a phone, as far as SDL knows. A headset has no screen for fingers.
+    flat: bool
+    now: RawVr
+    /// The canvas that stands in for the window, or 0.
+    panel: u32
+    canvas: Option<Canvas>
+    /// The size of the window in pixels.
+    win_w: i32
+    win_h: i32
+    /// The room that the game set. Without one, the player sits at the camera.
+    room: Option<VrRoom>
+    rig: Rig
+    /// Where the player said that the middle is.
+    middle: Option<RawPose>
+    recentred: u32
+    how: VrPanel
+    /// Where the panel is in the room, its height, and whether it is on its way to the player.
+    place: RawPose
+    wide: f32
+    high: f32
+    placed: bool
+    moves: bool
+    /// The eyes have a clear picture in this frame, and a scene. The frame before had one.
+    fresh: bool
+    scene: bool
+    /// The eyes have the panel of this frame already.
+    shown: bool
+    had_scene: bool
+    /// The colour behind a scene.
+    back: Color
+    /// For each button of each hand: 1 is down now, 2 went down, 4 came up.
+    keys: [[u8; 6]; 2]
+    /// The hand with the pointer, where the pointer is on the panel from 0 to 1, and where it rested.
+    hand: Side
+    /// The hands have a pointer in this frame.
+    pointing: bool
+    on_panel: bool
+    spot: (f32, f32)
+    rest: (f32, f32)
+    program: u32
+    vao: u32
+    /// The meshes of a hand.
+    bone: Option<(Mesh, Mesh)>
+    // The mouse and the keys that move the headset on the screen.
+    fake_x: f32
+    fake_y: f32
+    fake_reach: f32
+    fake_left: bool
+    fake_head: RawPose
+    fake_keys: [u8; 512]
+    fake_buttons: [bool; 8]
+}
+fn Vr.new() -> Vr {
+    Vr {
+        open: false, on: false, stops: false, fake: false, both: false, now: NO_VR, panel: 0, canvas: .None, win_w: 0, win_h: 0, room: .None, rig: NO_RIG, middle: .None, recentred: 0, how: VrPanel {}, place: NO_POSE, wide: 2.3, high: 1.3, placed: false, moves: false
+        fresh: false, scene: false, shown: false, pointing: false, flat: false, had_scene: false, back: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, keys: [[0; 6]; 2], hand: .Right, on_panel: false, spot: (0.5, 0.5), rest: (0.5, 0.5), program: 0, vao: 0, bone: .None
+        fake_x: 0.0, fake_y: 0.0, fake_reach: 0.35, fake_left: false, fake_head: RawPose { at: V3 { x: 0.0, y: 1.6, z: 0.0 }, turn: Turn {} }, fake_keys: [0; 512], fake_buttons: [false; 8]
+    }
+}
+
+// What the game asks and says.
+
+/// Whether a headset shows the game now. Without one, a game with `vr` in its `Setup` runs in the window as usual.
+@inline pub fn Game.vr(g: Game) -> bool { g.vr.on }
+/// Look for a headset and show the game there. It takes a few frames until `vr` is true. Returns false when this computer has no software for headsets.
+/// A game with `vr: true` in its `Setup` does not need this, except after `stop_vr`.
+pub fn Game.start_vr(mut g: Game) -> bool needs { Host } {
+    g.vr.stops = false
+    if g.vr.open { return true }
+    g.s.submit()
+    g.vr.open = Shim.vr_start(g.window, if g.set.samples > 0 { g.set.samples } else { 4 }, g.s.es, if !g.vr.fake { 0 } else if g.vr.both { 3 } else { 2 })
+    g.after_headset()
+    g.vr.open
+}
+/// Show the game in the window again, from the next frame on. On a device where the headset is the only screen, this does nothing.
+pub fn Game.stop_vr(mut g: Game) { g.vr.stops = true }
+/// The name of the headset, for reports of problems. Without one, it is empty.
+pub fn Game.vr_name(g: Game) -> str needs { Host } {
+    let to: [u8; 256] = [0; 256]
+    let n = Shim.vr_name(mut to)
+    said(to, n)
+}
+
+/// Put the player into the world, with the feet on the ground. Call it again to move the player: in each frame for a walk or a lift.
+/// Without a room, the player sits where the camera of `begin_3d` is, and turns with it.
+pub fn Game.vr_room(mut g: Game, r: VrRoom) {
+    assert r.size > 0.0
+    g.vr.room = .Some(r)
+    g.vr.rig = g.vr.rig_of(Camera3 {})
+}
+/// Let the player sit at the camera again.
+pub fn Game.no_vr_room(mut g: Game) { g.vr.room = .None }
+/// The size of the free floor around the player in metres, from left to right and from front to back. `.None` when the headset does not know it.
+pub fn Game.vr_area(g: Game) -> Option<(f32, f32)> { if g.vr.on && g.vr.now.area_x > 0.0 { .Some((g.vr.now.area_x, g.vr.now.area_z)) } else { .None } }
+/// Where the player is now becomes the middle of the room, and where they look becomes its front.
+pub fn Game.vr_recenter(mut g: Game) {
+    g.vr.middle = .Some(g.vr.now.head)
+    g.vr.placed = false
+    if g.vr.room.is_some() { g.vr.rig = g.vr.rig_of(Camera3 {}) }
+}
+/// Turn the player on the spot, in radians: more than 0 goes to the left. It needs a `vr_room`. Large steps, such as 0.5, make fewer people sick than a slow turn.
+pub fn Game.vr_turn(mut g: Game, angle: f32) {
+    let .Some(r) = g.vr.room else { return }
+    let (head, q) = (g.vr.rig.point(g.vr.now.head.at), Turn.around(UP, angle))
+    let to = q.apply(r.at.sub(head))
+    g.vr_room(VrRoom { at: v3(head.x + to.x, r.at.y, head.z + to.z), yaw: r.yaw + angle, size: r.size })
+}
+/// Bring the feet of the player to this point, such as where `aim` meets the ground. They look where they looked before. It needs a `vr_room`.
+pub fn Game.vr_stand(mut g: Game, at: V3) {
+    let .Some(r) = g.vr.room else { return }
+    g.vr_room(VrRoom { at: r.at.add(at.sub(g.vr_feet())), ..r })
+}
+/// The point on the ground below the head of the player.
+pub fn Game.vr_feet(g: Game) -> V3 {
+    let h = g.vr.now.head.at
+    g.vr.rig.point(v3(h.x, 0.0, h.z))
+}
+/// The head of the player in the world. Its front, where z goes, is where the player looks.
+pub fn Game.vr_head(g: Game) -> Place3 { g.vr.rig.place(g.vr.now.head) }
+fn Rig.place(r: Rig, p: RawPose) -> Place3 {
+    let q = r.pose(p)
+    Place3 { at: q.at, turn: ABOUT.then(q.turn).unit(), size: r.size }
+}
+/// A hand of the player, or `.None` while the headset does not see it.
+pub fn Game.vr_hand(g: Game, side: Side) -> Option<VrHand> {
+    let h = g.vr.now.hands[side.index()]
+    if !g.vr.on || h.there & 1 == 0 { return .None }
+    let r = g.vr.rig
+    let (grip, aim) = (r.pose(h.grip), r.pose(h.aim))
+    let (x, y) = steady(h.stick_x, h.stick_y)
+    .Some(VrHand {
+        place: r.place(RawPose { at: h.grip.at, turn: h.aim.turn }), grip: r.place(h.grip), aim: Ray { from: aim.at, way: aim.ahead().unit() }, trigger: h.trigger, squeeze: h.squeeze, stick: (x, y)
+        speed: r.turn.apply(h.speed).mul(r.size), spin: r.turn.apply(h.spin), bare: h.there & 2 != 0
+    })
+}
+fn Side.index(s: Side) -> u64 { if s is .Left { 0 } else { 1 } }
+/// Whether a button of a controller is down now.
+pub fn Game.vr_down(g: Game, side: Side, b: VrButton) -> bool { g.vr.keys[side.index()][b.code()] & 1 != 0 }
+/// Whether a button of a controller went down since the last frame.
+pub fn Game.vr_pressed(g: Game, side: Side, b: VrButton) -> bool { g.vr.keys[side.index()][b.code()] & 2 != 0 }
+/// Whether a button of a controller went up since the last frame.
+pub fn Game.vr_released(g: Game, side: Side, b: VrButton) -> bool { g.vr.keys[side.index()][b.code()] & 4 != 0 }
+/// Shake a controller for a time in seconds. `strength` goes from 0 to 1.
+pub fn Game.vr_rumble(mut g: Game, side: Side, strength: f32, seconds: f32) needs { Host } {
+    if g.vr.on { Shim.vr_rumble(side.index().to_u32(), unit(strength), (std.f32.max(seconds, 0.0) * 1000.0).to_u32()) }
+}
+/// Say where the panel for 2D is, and how large. It counts until the next call.
+pub fn Game.vr_panel(mut g: Game, p: VrPanel) {
+    assert p.wide > 0.0 && p.far > 0.0
+    // Another kind of place counts at once. A panel that stays with the player glides to its new distance.
+    if !(p.at is .Follow) || !(g.vr.how.at is .Follow) { g.vr.placed = false } else if p.far != g.vr.how.far { g.vr.moves = true }
+    g.vr.how = p
+}
+/// The joints of a hand in the world: the palm, the wrist, 4 of the thumb, and 5 of each finger from the root to the tip, with the little finger last.
+/// So 5, 10, 15, 20 and 25 are the tips. For a controller, b2d works them out from its trigger and its grip.
+pub fn Game.vr_fingers(g: Game, side: Side) -> Option<[V3; 26]> needs { Host } {
+    let h = g.vr.now.hands[side.index()]
+    if !g.vr.on || h.there & 1 == 0 { return .None }
+    let to: [V3; 26] = [V3 {}; 26]
+    if !Shim.vr_joints(side.index().to_u32(), mut to) { to = closed_hand(h, side is .Left) }
+    for p in mut to { p = g.vr.rig.point(p) }
+    .Some(to)
+}
+/// Draw both hands of the player in this scene, with their fingers. For a game that has no hands of its own.
+pub fn Game.vr_hands(mut g: Game, look: Look) needs { Host } {
+    if !g.vr.on { return }
+    if g.vr.bone is .None { g.vr.bone = .Some((g.make_mesh(Shape3.ball(1.0, 12), Look {}), g.make_mesh(Shape3.cylinder(1.0, 1.0, 1.0, 12), Look {}))) }
+    let .Some((ball, bone)) = g.vr.bone else { return }
+    let k = g.vr.rig.size
+    for side in [Side.Left, Side.Right] {
+        let .Some(p) = g.vr_fingers(side) else { continue }
+        for (a, b, r) in HAND_BONES {
+            let (from, to) = (p[a], p[b])
+            let r = r * k
+            let way = to.sub(from)
+            g.mesh_as(ball, Place3 { at: to, size: r }, look)
+            // The cylinder stands on its bottom, and goes up along y.
+            if way.len() > 0.0001 { g.mesh_as(bone, Place3 { at: from.mix(to, 0.5), turn: Turn.between(UP, way), stretch: v3(r, way.len(), r) }, look) }
+        }
+    }
+}
+/// The bones of a hand: two joints, and how thick it is between them.
+const HAND_BONES: [(u64, u64, f32); 23] = [
+    (1, 2, 0.013), (2, 3, 0.012), (3, 4, 0.010), (4, 5, 0.009), (1, 7, 0.013), (7, 8, 0.0095), (8, 9, 0.0085), (9, 10, 0.008), (1, 12, 0.013), (12, 13, 0.0095), (13, 14, 0.0085), (14, 15, 0.008)
+    (1, 17, 0.013), (17, 18, 0.009), (18, 19, 0.008), (19, 20, 0.0075), (1, 22, 0.013), (22, 23, 0.008), (23, 24, 0.007), (24, 25, 0.0065), (7, 12, 0.012), (12, 17, 0.012), (17, 22, 0.011)
+]
+/// Where the fingers are on a controller. In the grip of OpenXR, -z goes from the little finger to the thumb, and for the right hand, x goes from the palm
+/// into the hand. So the fingers start along -y, and bend to the side of the palm.
+fn closed_hand(h: RawHand, left: bool) -> [V3; 26] {
+    let to: [V3; 26] = [V3 {}; 26]
+    let side: f32 = if left { -1.0 } else { 1.0 }
+    to[0] = v3(0.012, 0.0, 0.0)
+    to[1] = v3(0.018, 0.062, 0.012)
+    for f in 0..4u64 {
+        let k = f.to_f32()
+        let at = v3(0.020, -0.030 + 0.004 * k, -0.032 + 0.021 * k)
+        to[6 + f * 5] = v3(0.020, 0.040, -0.014 + 0.012 * k)
+        to[7 + f * 5] = at
+        let bend = if f == 0 { 0.30 + 0.62 * h.trigger } else { 0.35 + 0.65 * h.squeeze }
+        let long = if f == 3 { 0.78 } else if f == 1 { 1.06 } else { 1.0 }
+        let angle: f32 = 0.0
+        for j in 0..3u64 {
+            angle += [1.15f32, 1.45, 0.85][j] * bend
+            let (s, c) = std.f32.sin_cos(angle)
+            at = at.add(v3(-s, -c, 0.0).mul([0.040f32, 0.025, 0.021][j] * long))
+            to[8 + f * 5 + j] = at
+        }
+    }
+    to[2] = v3(0.012, 0.030, -0.028)
+    to[3] = v3(0.002, 0.004, -0.046)
+    to[4] = v3(-0.010, -0.022, -0.054)
+    to[5] = v3(-0.018, -0.044, -0.052)
+    for p in mut to { p = h.grip.point(v3(p.x * side, p.y, p.z)) }
+    to
+}
+
+// The places.
+
+/// The middle of the room, as the player or the headset said it: on the floor for a room, and at the head for a seat.
+fn Vr.origin(v: Vr, floor: bool) -> (V3, f32) {
+    let p = v.middle ?? v.now.seat
+    (v3(p.at.x, if floor { 0.0 } else { p.at.y }, p.at.z), heading(p.turn))
+}
+/// From the room of the player to the world: with the room that the game set, or else with the player at this camera.
+fn Vr.rig_of(v: Vr, c: Camera3) -> Rig {
+    let (from, yaw) = v.origin(v.room.is_some())
+    let (at, to, size) = match v.room {
+        .Some(r) => (r.at, r.yaw, r.size)
+        .None => (c.eye, heading(Turn.facing(c.eye.sub(c.target), c.up)), 1.0f32)
+    }
+    let turn = Turn.around(UP, to - yaw)
+    Rig { shift: at.sub(turn.apply(from).mul(size)), turn, size }
+}
+/// A scene on the window goes to both eyes.
+fn Game.shows_in_eyes(g: Game) -> bool { g.vr.on && g.target.main }
+/// This camera as the head of the player.
+fn Game.head_camera(mut g: Game, c: Camera3) -> Camera3 {
+    if g.vr.room is .None { g.vr.rig = g.vr.rig_of(c) }
+    let p = g.vr.rig.pose(g.vr.now.head)
+    // Hands come nearer than anything that a camera looks at.
+    Camera3 { eye: p.at, target: p.at.add(p.ahead()), up: p.turn.apply(UP), fov: 1.6, ortho: 0.0, near: std.f32.min(c.near, 0.1 * g.vr.rig.size), far: c.far }
+}
+/// A lens whose middle is not straight ahead, such as that of an eye: how far its edges are 1 unit away.
+fn uneven_lens(left: f32, right: f32, down: f32, up: f32, near: f32, far: f32) -> Mat4 {
+    let (w, h) = (right - left, up - down)
+    Mat4 { m: [2.0 / w, 0.0, 0.0, 0.0, 0.0, 2.0 / h, 0.0, 0.0, (right + left) / w, (up + down) / h, (far + near) / (near - far), -1.0, 0.0, 0.0, 2.0 * far * near / (near - far), 0.0] }
+}
+/// Start a scene for both eyes: a pane for each of them, and one view around both to find out what is in the picture.
+fn Game.look_around(mut g: Game, c: Camera3) {
+    let head = g.head_camera(c)
+    g.stage.camera = head
+    let size = g.vr.rig.size
+    g.stage.pane_n = 2
+    for i in 0..2u64 {
+        let e = g.vr.now.eyes[i]
+        let p = g.vr.rig.pose(e.pose)
+        let (wide, high) = ((e.right - e.left) * 0.5, (e.up - e.down) * 0.5)
+        g.stage.panes[i] = Pane {
+            x: e.x, y: e.y, w: e.w, h: e.h, to: Mat4.look(p.at, p.at.add(p.ahead()), p.turn.apply(UP)).then(uneven_lens(e.left, e.right, e.down, e.up, head.near, head.far)), eye: p.at, right: p.turn.apply(V3 { x: 1.0 }), up: p.turn.apply(UP)
+            wide, high, mid_x: (e.right + e.left) * 0.5, mid_y: (e.up + e.down) * 0.5, pixel: high * 2.0 / std.f32.max(e.h.to_f32(), 1.0)
+        }
+    }
+    let w = g.vr.now.around()
+    g.stage.apex = head.eye.add(g.vr.rig.turn.apply(g.vr.now.head.turn.apply(v3(0.0, 0.0, w.behind * size))))
+    g.stage.to_screen = Mat4.look(g.stage.apex, g.stage.apex.add(head.target.sub(head.eye)), head.up).then(uneven_lens(-w.wide, w.wide, -w.high, w.high, head.near + w.behind * size * 0.5, head.far + (w.behind + 0.1) * size))
+    let d = V3 {}
+    for i in 0..2u64 {
+        let k = g.stage.panes[i].eye.sub(g.stage.apex)
+        d = v3(std.f32.max(d.x, std.f32.abs(k.x)), std.f32.max(d.y, std.f32.abs(k.y)), std.f32.max(d.z, std.f32.abs(k.z)))
+    }
+    g.stage.apart = d
+}
+/// One view that sees all that both eyes see: how wide and how high, 1 unit away, and how far it is behind the head.
+@derive(Copy)
+struct Around { wide: f32, high: f32, behind: f32 }
+fn RawVr.around(v: RawVr) -> Around {
+    let to = Around { wide: 0.1, high: 0.1, behind: 0.0 }
+    let back = v.head.turn.back()
+    for e in v.eyes {
+        for (x, y) in [(e.left, e.down), (e.right, e.down), (e.left, e.up), (e.right, e.up)] {
+            // The eyes of a headset can look a little to the outside.
+            let d = back.apply(e.pose.turn.apply(v3(x, y, -1.0)))
+            let k = 1.0 / std.f32.max(-d.z, 0.05)
+            to.wide = std.f32.max(to.wide, std.f32.abs(d.x * k))
+            to.high = std.f32.max(to.high, std.f32.abs(d.y * k))
+        }
+    }
+    for e in v.eyes {
+        let p = back.apply(e.pose.at.sub(v.head.at))
+        to.behind = std.f32.max(to.behind, p.z + std.f32.max(std.f32.abs(p.x) / to.wide, std.f32.abs(p.y) / to.high))
+    }
+    to
+}
+
+// The pictures for the eyes.
+
+/// The eyes get a clear picture in the colour behind the scene. What the panel had from before goes away: the scene covers it.
+/// Returns whether the headset wants a picture in this frame.
+fn Game.open_eyes(mut g: Game, scene: bool) -> bool needs { Host } {
+    let first = scene && !g.vr.scene
+    if scene { g.vr.scene = true }
+    if g.vr.now.marks & 1 == 0 || g.vr.now.fbo == 0 { return false }
+    if g.clipped { Gl.disable(0x0C11) }
+    if first {
+        Gl.bind_fbo(0x8D40, g.vr.panel)
+        Gl.clear_color(0.0, 0.0, 0.0, 0.0)
+        Gl.clear(0x4000)
+    }
+    Gl.bind_fbo(0x8D40, g.vr.now.fbo)
+    if !g.vr.fresh {
+        g.vr.fresh = true
+        // A game in 2D is a screen in a dark room.
+        let c = if scene { g.vr.back } else { Color { r: g.vr.back.r * 0.25, g: g.vr.back.g * 0.25, b: g.vr.back.b * 0.25, a: 1.0 } }
+        Gl.viewport(0, 0, g.vr.now.w, g.vr.now.h)
+        Gl.clear_color(c.r, c.g, c.b, 1.0)
+        Gl.clear(0x4100)
+    } else { Gl.clear(0x100) }
+    true
+}
+/// Draw the scene for both eyes. Each one has its own numbers, which start at `from`, and the same batches.
+fn Game.draw_eyes(mut g: Game, solids: u64, all: u64, with_effects: bool, numbers: u32, from: u64, lamps: [(u32, u64); 2]) needs { Host } {
+    let (window, deep, clipped) = (g.target, g.stage.deep, g.clipped)
+    if !g.open_eyes(true) { return }
+    g.clipped = false
+    if g.masking != 0 { Gl.disable(0x0B90) }
+    g.target = Target { fbo: g.vr.now.fbo, w: g.vr.now.w, h: g.vr.now.h, main: true }
+    g.stage.deep = true
+    for i in 0..(if all > 0 { 2u64 } else { 0 }) {
+        g.stage.pane = i
+        g.stage.clean = true
+        Gl.buffer_range(UNIFORM, 2, numbers, from + i * g.stage.scene_size, g.stage.scene_size)
+        if g.stage.cells { g.stage.use_lamps(lamps[i]) }
+        if with_effects { g.draw_with_effects(solids, all) } else { g.draw_scene(all) }
+    }
+    g.stage.pane = 0
+    g.target = window
+    g.stage.deep = deep
+    g.stage.clean = false
+    Gl.bind_fbo(0x8D40, window.fbo)
+    Gl.viewport(0, 0, window.w, window.h)
+    if g.masking != 0 { Gl.enable(0x0B90) }
+    g.clipped = clipped
+    if clipped { Gl.enable(0x0C11) }
+}
+
+/// The software of a headset uses OpenGL too. After it, b2d puts back what it needs.
+fn Game.after_headset(mut g: Game) needs { Host } {
+    Gl.bind_fbo(0x8D40, g.target.fbo)
+    Gl.viewport(0, 0, g.target.w, g.target.h)
+    Gl.use_program(g.program)
+    Gl.bind_vao(g.s.vao)
+    Gl.disable(DEPTH_TEST)
+    Gl.disable(CULL)
+    Gl.enable(0x0BE2)
+    g.s.blend_with(g.s.blend)
+}
+/// The frame is done: the headset gets it, and the window shows it too.
+fn Game.finish_eyes(mut g: Game) needs { Host } {
+    g.show_eyes()
+    Shim.vr_ready()
+    g.after_headset()
+}
+/// The panel and the pointer lie over the picture of both eyes.
+fn Game.show_eyes(mut g: Game) needs { Host } {
+    if g.vr.now.marks & 1 == 0 || g.vr.now.fbo == 0 { return }
+    g.no_clip()
+    if !g.vr.fresh { let _ = g.open_eyes(false) }
+    Gl.bind_fbo(0x8D40, g.vr.now.fbo)
+    if g.vr.program == 0 {
+        let head: str = if g.s.es { HEAD3_ES.clone() } else { HEAD3_45.clone() }
+        g.vr.program = try { build_program("${head}${PANEL_VERTEX}", "${head}${PANEL_PIXEL}")? } catch {
+            e => {
+                Shim.say(std.bytes.of_str("a program for a headset: $e"))
+                0
+            }
+        }
+        Gl.new_vaos(1, mut g.vr.vao)
+    }
+    let p = g.vr.program
+    let shown = !(g.vr.how.at is .Off) || !g.vr.scene
+    let points = shown && g.vr.points()
+    if p != 0 && (shown || points) {
+        Gl.bind_vao(g.vr.vao)
+        Gl.use_program(p)
+        Gl.enable(0x0BE2)
+        Gl.blend_func(1, 0x0303)
+        if g.vr.scene {
+            Gl.enable(DEPTH_TEST)
+            Gl.depth_func(0x0203)
+            Gl.depth_mask(false)
+        }
+        if g.vr.canvas is .Some(c) { use_texture(27, c.image.t.id) }
+        let (q, w, h) = (g.vr.place, g.vr.wide * 0.5, g.vr.high * 0.5)
+        let world = g.vr.how.at is .World
+        let c = g.vr.back
+        let dot = if points && g.vr.on_panel { 1.0 } else { 0.0f32 }
+        for i in 0..2u64 {
+            let e = g.vr.now.eyes[i]
+            Gl.viewport(e.x, e.y, e.w, e.h)
+            if shown {
+                let corners = [q.point(v3(-w, -h, 0.0)), q.point(v3(w, -h, 0.0)), q.point(v3(-w, h, 0.0)), q.point(v3(w, h, 0.0))]
+                let (x, y) = g.vr.spot
+                // Without a scene, the panel is a screen: nothing shines through it.
+                g.panel_quad(e, corners, !world, [c.r, c.g, c.b, if g.vr.scene || g.vr.shown { 0.0 } else { 1.0 }, x, 1.0 - y, g.vr.wide, g.vr.high, dot, if g.vr.holds() { 0.7 } else { 1.0 }, 0.0, 0.0])
+            }
+            if points {
+                let a = g.vr.now.hands[g.vr.hand.index()].aim
+                let far = if g.vr.on_panel { g.vr.laser_end().far(a.at) } else { 1.2 }
+                let (from, to) = (a.at.add(a.ahead().mul(0.04)), a.at.add(a.ahead().mul(far)))
+                let side = a.ahead().cross(e.pose.at.sub(from)).unit().mul(0.0035)
+                g.panel_quad(e, [from.sub(side), from.add(side), to.sub(side.mul(0.6)), to.add(side.mul(0.6))], false, [0.0, 0.0, 0.0, 2.0, if g.vr.on_panel { 0.35 } else { 0.0 }, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0])
+            }
+        }
+        if g.vr.scene {
+            Gl.disable(DEPTH_TEST)
+            Gl.depth_mask(true)
+        }
+    }
+    // What the game draws after a screenshot lies over this.
+    Gl.bind_fbo(0x8D40, g.vr.panel)
+    Gl.clear_color(0.0, 0.0, 0.0, 0.0)
+    Gl.clear(0x4000)
+    g.vr.shown = true
+    // The window shows what the left eye sees, or what both see.
+    if g.vr.now.marks & 4 == 0 {
+        let (w, h) = (g.vr.win_w, g.vr.win_h)
+        let (sx, sy, sw, sh) = g.vr.mirror()
+        if g.vr.both {
+            let high = std.num.min(w * sh / std.num.max(sw, 1), h)
+            Gl.bind_fbo(0x8D40, 0)
+            Gl.clear_color(0.0, 0.0, 0.0, 1.0)
+            Gl.clear(0x4000)
+            Shim.vr_mirror(sx, sy, sw, sh, 0, (h - high) / 2, w, high)
+        } else { Shim.vr_mirror(sx, sy, sw, sh, 0, 0, w, h) }
+    }
+    g.after_headset()
+}
+/// The part of the picture of the eyes that the window shows, in pixels.
+fn Vr.mirror(v: Vr) -> (i32, i32, i32, i32) {
+    if v.both { return (0, 0, v.now.w, v.now.h) }
+    let e = v.now.eyes[0]
+    let (w, h) = (std.num.max(v.win_w, 1), std.num.max(v.win_h, 1))
+    let high = std.num.min(e.w * h / w, e.h)
+    let wide = std.num.min(high * w / h, e.w)
+    (e.x + (e.w - wide) / 2, e.y + (e.h - high) / 2, wide, high)
+}
+/// Draw four corners of the room for one eye: the panel, or the ray of a hand. `floats` lets only the hands of the player cover it, and no wall.
+fn Game.panel_quad(mut g: Game, e: RawEye, corners: [V3; 4], floats: bool, numbers: [f32; 12]) needs { Host } {
+    let (c, size, back) = (g.stage.camera, g.vr.rig.size, e.pose.turn.back())
+    let (near, far) = if g.vr.scene { (c.near / size, c.far / size) } else { (0.05f32, 1000.0f32) }
+    let (w, h) = (e.right - e.left, e.up - e.down)
+    let k: [f32; 28] = [0.0; 28]
+    // What is nearer than an arm is in front of a panel that floats.
+    let (a, b) = ((far + near) / (far - near), 2.0 * far * near / (far - near))
+    for i in 0..4u64 {
+        let p = back.apply(corners[i].sub(e.pose.at))
+        let deep = -p.z
+        k[i * 4] = (p.x * 2.0 + p.z * (e.right + e.left)) / w
+        k[i * 4 + 1] = (p.y * 2.0 + p.z * (e.up + e.down)) / h
+        k[i * 4 + 2] = if floats { std.f32.min(a * deep - b, (a - b / 0.75) * deep) } else { a * deep - b }
+        k[i * 4 + 3] = deep
+    }
+    for i in 0..12u64 { k[16 + i] = numbers[i] }
+    Gl.uniform4s(g.vr.program, 0, 7, k)
+    Gl.draw_many(5, 0, 4, 1)
+}
+const PANEL_VERTEX: str = "
+layout(location = 0) uniform highp vec4 k[7];
+out highp vec2 on;
+void main() {
+    on = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+    gl_Position = k[gl_VertexID];
+}
+"
+const PANEL_PIXEL: str = "
+layout(location = 0) uniform highp vec4 k[7];
+layout(binding = 27) uniform highp sampler2D b2d_from;
+in highp vec2 on;
+layout(location = 0) out mediump vec4 result;
+void main() {
+    highp vec2 wide = max(fwidth(on), vec2(1e-5));
+    if (k[4].w > 1.5) {
+        // The ray of a hand: it gets weaker on its way, and its sides are soft.
+        float side = 1.0 - abs(on.x * 2.0 - 1.0);
+        result = vec4(mix(0.75, k[5].x, on.y) * smoothstep(0.0, 1.0, side));
+        return;
+    }
+    // Four looks for each pixel keep small letters clear when the panel is far away or lies askew.
+    highp vec2 x = dFdx(on), y = dFdy(on);
+    vec4 c = 0.25 * (textureLod(b2d_from, on + x * 0.125 + y * 0.375, 0.0) + textureLod(b2d_from, on - x * 0.125 - y * 0.375, 0.0) + textureLod(b2d_from, on + x * 0.375 - y * 0.125, 0.0) + textureLod(b2d_from, on - x * 0.375 + y * 0.125, 0.0));
+    c += vec4(k[4].rgb, 1.0) * (k[4].w * (1.0 - c.a));
+    highp vec2 edge = min(on, 1.0 - on) / wide;
+    c *= clamp(min(edge.x, edge.y) + 0.5, 0.0, 1.0);
+    if (k[6].x > 0.0) {
+        // The dot where the hand points: white, with a dark ring that is there on white too.
+        highp float r = length((on - k[5].xy) * k[5].zw) / (k[5].z * 0.0065 * k[6].y), soft = length(wide * k[5].zw) / (k[5].z * 0.0065);
+        c = mix(c, vec4(0.0, 0.0, 0.0, 1.0), 0.55 * (1.0 - smoothstep(1.35 - soft, 1.35 + soft, r)));
+        c = mix(c, vec4(1.0), 1.0 - smoothstep(1.0 - soft, 1.0 + soft, r));
+    }
+    result = c;
+}
+"
+
+// The panel.
+
+/// The size of the panel in pixels follows from the size of an eye, so that letters are as sharp as the headset can show them.
+fn Game.measure_panel(mut g: Game) needs { Host } {
+    let e = g.vr.now.eyes[0]
+    let wide = match g.set.fit { .Window => g.set.width.to_f32() / std.f32.max(g.set.height.to_f32(), 1.0), .Scale { width, height } => width / height }
+    let far = if g.vr.how.at is .Follow | .Front { g.vr.how.far } else { 2.0f32 }
+    let pixels = e.w.to_f32() / std.f32.max(e.right - e.left, 0.1) * (if g.vr.how.at is .Follow | .Front { g.vr.how.wide } else { 1.9f32 }) / far * 1.5
+    let w = std.f32.min(std.f32.max(pixels, 1280.0), 2560.0)
+    let h = std.f32.min(w / wide, 2048.0)
+    w = h * wide
+    let (pw, ph) = ((w + 0.5).to_i32(), (h + 0.5).to_i32())
+    if g.vr.canvas is .Some(c) && g.vr.panel != 0 && c.image.t.w == pw.to_f32() && c.image.t.h == ph.to_f32() {
+        g.pw = pw
+        g.ph = ph
+        return
+    }
+    g.drop_panel()
+    let c = g.make_canvas_with(pw.to_u32(), ph.to_u32(), CanvasSetup { depth: true })
+    edit_texture(c.image.t.id)
+    Gl.tex_param(TEXTURE, 0x2801, 0x2601)
+    Gl.tex_param(TEXTURE, 0x2800, 0x2601)
+    g.vr.canvas = .Some(c)
+    g.vr.panel = c.fbo
+    g.pw = pw
+    g.ph = ph
+}
+fn Game.drop_panel(mut g: Game) needs { Host } {
+    g.vr.panel = 0
+    let .Some(c) = g.vr.canvas else { return }
+    g.vr.canvas = .None
+    g.target = Target { fbo: 0, w: g.vr.win_w, h: g.vr.win_h, main: true }
+    g.free_canvas(c)
+}
+/// Find the place of the panel in the room for this frame.
+fn Vr.place_panel(mut v: Vr, dt: f32, shape: f32) {
+    let head = v.now.head
+    v.wide = v.how.wide
+    match v.how.at {
+        .Front => {
+            let (at, yaw) = v.origin(false)
+            let q = Turn.around(UP, yaw)
+            v.place = RawPose { at: at.add(q.apply(v3(0.0, -0.05 * v.how.far, -v.how.far))), turn: q }
+        }
+        .Hand { side } => {
+            let h = v.now.hands[side.index()]
+            // It looks at the head.
+            let at = h.grip.at.add(v3(0.0, 0.10 + v.wide * shape * 0.5, 0.0))
+            if h.there & 1 != 0 { v.place = RawPose { at, turn: Turn.facing(head.at.sub(at), UP) } } else { v.place = RawPose { at: v3(0.0, -1000.0, 0.0), turn: Turn {} } }
+        }
+        .World { place } => {
+            v.wide = v.how.wide * place.size / v.rig.size
+            v.place = RawPose { at: v.rig.back(place.at), turn: place.turn.then(v.rig.turn.back()) }
+        }
+        .Follow | .Off => {
+            let yaw = heading(head.turn)
+            let q = Turn.around(UP, yaw)
+            let want = RawPose { at: head.at.add(q.apply(v3(0.0, -0.05 * v.how.far, -v.how.far))), turn: q }
+            if !v.placed { v.place = want } else {
+                let to = v.place.at.sub(head.at)
+                let off = std.f32.abs(turn_between(std.f32.atan2(-to.x, -to.z), yaw))
+                let away = v.place.at.far(want.at)
+                // Small movements of the head leave it where it is, so that the player can look at its edges.
+                if off > 0.75 || std.f32.abs(to.len() - v.how.far) > 0.45 || std.f32.abs(want.at.y - v.place.at.y) > 0.35 { v.moves = true }
+                if v.moves {
+                    let k = 1.0 - std.f32.exp(-5.0 * dt)
+                    v.place = RawPose { at: v.place.at.mix(want.at, k), turn: v.place.turn.mix(want.turn, k) }
+                    if away < 0.05 { v.moves = false }
+                }
+            }
+        }
+    }
+    v.high = v.wide * shape
+    v.placed = true
+}
+/// Where a line of the room meets the panel: from 0 to 1 from the left and from the top, and how far away. `front` takes only the side that people read.
+fn Vr.meets(v: Vr, from: V3, way: V3, front: bool) -> Option<(f32, f32, f32)> {
+    let n = v.place.turn.apply(BACKWARD)
+    let d = way.dot(n)
+    if std.f32.abs(d) < 1.0e-5 || (front && d > 0.0) { return .None }
+    let far = v.place.at.sub(from).dot(n) / d
+    if far <= 0.0 { return .None }
+    let p = v.place.turn.back().apply(from.plus(way, far).sub(v.place.at))
+    .Some((p.x / v.wide + 0.5, 0.5 - p.y / v.high, far))
+}
+/// Where the ray of the hand ends on the panel.
+fn Vr.laser_end(v: Vr) -> V3 {
+    let (x, y) = v.spot
+    v.place.point(v3((x - 0.5) * v.wide, (0.5 - y) * v.high, 0.0))
+}
+/// Where a point of the world is on the panel, for a player who looks through it. This is `to_screen` in a headset.
+fn Game.on_panel(g: Game, c: Camera3, at: V3) -> Option<(f32, f32, f32)> {
+    let r = g.vr.rig_of(c)
+    let (head, p) = (g.vr.now.head, r.back(at))
+    let way = p.sub(head.at)
+    let far = way.dot(head.ahead())
+    if far <= 0.0 { return .None }
+    let .Some((x, y, _)) = g.vr.meets(head.at, way, true) else { return .None }
+    .Some((x * g.w, y * g.h, far * r.size))
+}
+/// The line from the head through a point of the panel. This is `ray` in a headset.
+fn Game.through_panel(g: Game, c: Camera3, x: f32, y: f32) -> Ray {
+    let r = g.vr.rig_of(c)
+    let p = g.vr.place.point(v3((x / g.w - 0.5) * g.vr.wide, (0.5 - y / g.h) * g.vr.high, 0.0))
+    let from = r.point(g.vr.now.head.at)
+    Ray { from, way: r.point(p).sub(from).unit() }
+}
+
+/// The smallest size of text that people can read on the panel: one degree high.
+fn Game.small_in_vr(g: Game) -> f32 {
+    // The player walks around a panel in the world. Half a metre is one step, so that the letters do not change all the time.
+    let far = match g.vr.how.at {
+        .Hand => 0.45
+        .World => std.f32.min(std.f32.max(std.f32.ceil(g.vr.place.at.far(g.vr.now.head.at) * 2.0) * 0.5, 0.5), 10.0)
+        _ => g.vr.how.far
+    }
+    far * 0.0175 / std.f32.max(g.vr.high, 0.01) * g.ph.to_f32()
+}
+
+// The input.
+
+/// The hands show a pointer on the panel: a game in 2D needs one all the time, and a game in 3D needs it in its menus.
+fn Vr.points(v: Vr) -> bool { v.pointing && v.now.hands[v.hand.index()].there & 1 != 0 }
+fn Vr.holds(v: Vr) -> bool { v.keys[v.hand.index()][4] & 1 != 0 }
+
+/// Start a frame of the headset: wait until it wants one, and take in where the head and the hands are.
+fn Game.look_vr(mut g: Game) needs { Host } {
+    if g.vr.stops {
+        g.vr.stops = false
+        if g.vr.open && Shim.vr_stop() {
+            g.vr.open = false
+            g.after_headset()
+            g.leave_vr()
+            g.vr.now = NO_VR
+        }
+    }
+    if !g.vr.open { return }
+    Shim.vr_turn(mut g.vr.now)
+    g.after_headset()
+    if g.vr.now.state == 0 { g.vr.open = false; if g.vr.now.marks & 4 != 0 { g.bring_back() } }
+    if g.vr.now.state == 3 { g.open = false }
+    // A device without a window shows nothing while the player is somewhere else, so the game waits.
+    while g.vr.now.state == 1 && g.vr.now.marks & 4 != 0 && g.open {
+        Sdl.wait(20000000)
+        g.listen()
+        g.then = Sdl.ticks()
+        Shim.vr_turn(mut g.vr.now)
+        if g.vr.now.state == 3 { g.open = false }
+    }
+    let on = g.vr.now.state == 2
+    if on && !g.vr.on { g.enter_vr() } else if !on && g.vr.on { g.leave_vr() }
+    if !on { return }
+    if g.vr.fake { g.fake_turn() }
+    if g.vr.now.recentred != g.vr.recentred {
+        g.vr.recentred = g.vr.now.recentred
+        g.vr.middle = .None
+        g.vr.placed = false
+    }
+    if g.vr.room.is_some() { g.vr.rig = g.vr.rig_of(Camera3 {}) }
+    g.focused = g.vr.now.marks & 2 != 0
+    g.vr.had_scene = g.vr.scene
+    g.vr.scene = false
+    g.vr.fresh = false
+    g.vr.shown = false
+    g.vr.place_panel(if g.even { 1.0 / 60.0 } else { std.f32.min(std.f32.max(g.vr.now.dt, 0.001), 0.1) }, g.ph.to_f32() / std.f32.max(g.pw.to_f32(), 1.0))
+    g.hands_to_keys()
+}
+/// The software of the headset stopped, on a device where the headset is the only screen. It can start again, so the game waits for it, but not for ever.
+fn Game.bring_back(mut g: Game) needs { Host } {
+    g.leave_vr()
+    for _ in 0..40u32 {
+        Sdl.wait(250000000)
+        g.listen()
+        if !g.open { return }
+        if g.start_vr() {
+            g.then = Sdl.ticks()
+            Shim.vr_turn(mut g.vr.now)
+            g.after_headset()
+            return
+        }
+    }
+    g.open = false
+}
+fn Game.enter_vr(mut g: Game) needs { Host } {
+    g.vr.on = true
+    g.vr.placed = false
+    g.vr.recentred = g.vr.now.recentred
+    g.vr.keys = [[0; 6]; 2]
+    // The headset says when a frame starts, so the window must not wait for its own screen.
+    let _ = Sdl.vsync(0)
+    g.vr.flat = g.glass.phone
+    g.vr.fake_x = g.vr.win_w.to_f32() * 0.5
+    g.vr.fake_y = g.vr.win_h.to_f32() * 0.5
+    g.glass.phone = false
+    g.glass.used = false
+    g.measure()
+}
+fn Game.leave_vr(mut g: Game) needs { Host } {
+    if !g.vr.on { return }
+    g.vr.on = false
+    g.vr.scene = false
+    g.vr.pointing = false
+    g.vr.keys = [[0; 6]; 2]
+    g.focused = true
+    g.glass.phone = g.vr.flat
+    for p in mut g.in.pads { if p.id == VR_ID { p = NO_PAD } }
+    if g.in.buttons[1] & 1 != 0 { g.in.buttons[1] = 4 }
+    let _ = Sdl.vsync(if g.set.vsync { 1 } else { 0 })
+    g.drop_panel()
+    g.measure()
+}
+/// The controllers are also a gamepad, and the ray of a hand is also the mouse. So menus and games that know nothing of headsets work.
+fn Game.hands_to_keys(mut g: Game) needs { Host } {
+    let active = false
+    for i in 0..2u64 {
+        let h = g.vr.now.hands[i]
+        for b in 0..6u64 {
+            let was = g.vr.keys[i][b] & 1
+            let down = match b {
+                // A trigger at the edge between up and down must not tremble.
+                4 => h.trigger > (if was != 0 { 0.35 } else { 0.6 })
+                5 => h.squeeze > (if was != 0 { 0.35 } else { 0.6 })
+                _ => h.buttons >> b.to_u32() & 1 != 0
+            }
+            g.vr.keys[i][b] = if down != (was != 0) { active = true; change(was, down) } else { was }
+        }
+    }
+    // The hand that pulls the trigger gets the pointer.
+    for side in [Side.Left, Side.Right] { if g.vr.keys[side.index()][4] & 2 != 0 && !g.vr.holds_other(side) { g.vr.hand = side } }
+    let other: Side = if g.vr.hand is .Left { .Right } else { .Left }
+    if g.vr.now.hands[g.vr.hand.index()].there & 1 == 0 && g.vr.now.hands[other.index()].there & 1 != 0 { g.vr.hand = other }
+    g.hands_to_pad(active)
+    g.hand_to_mouse()
+}
+fn Vr.holds_other(v: Vr, side: Side) -> bool { v.hand != side && v.holds() && v.keys[v.hand.index()][4] & 2 == 0 }
+fn Game.hands_to_pad(mut g: Game, active: bool) {
+    let (l, r) = (g.vr.now.hands[0], g.vr.now.hands[1])
+    let p = g.in.pad(VR_ID)
+    if (l.there | r.there) & 1 == 0 {
+        if p < 4 { g.in.pads[p] = NO_PAD }
+        return
+    }
+    if p == 4 {
+        if g.in.pads[0].id == TOUCH_ID { g.in.pads[0] = NO_PAD }
+        p = g.in.pad(0)
+        if p == 4 { return }
+        g.in.pads[p].id = VR_ID
+        g.in.pads[p].used = true
+    }
+    let k = g.vr.keys
+    // As on an Xbox controller: A and B are on the right, X and Y on the left, and the hands hold the shoulders.
+    let all: [(PadButton, u64, u64); 9] = [(.A, 1, 0), (.B, 1, 1), (.X, 0, 0), (.Y, 0, 1), (.LeftStick, 0, 2), (.RightStick, 1, 2), (.LeftShoulder, 0, 5), (.RightShoulder, 1, 5), (.Start, 0, 3)]
+    for (b, side, i) in all {
+        let now = k[side][i]
+        if b is .Start { now |= k[1][3] }
+        g.in.pads[p].buttons[b.code()] = now
+    }
+    g.in.pads[p].axes[0] = l.stick_x
+    g.in.pads[p].axes[1] = -l.stick_y
+    g.in.pads[p].axes[2] = r.stick_x
+    g.in.pads[p].axes[3] = -r.stick_y
+    g.in.pads[p].axes[4] = l.trigger
+    g.in.pads[p].axes[5] = r.trigger
+    let pushed = std.f32.max(std.f32.max(std.f32.abs(l.stick_x), std.f32.abs(l.stick_y)), std.f32.max(std.f32.abs(r.stick_x), std.f32.abs(r.stick_y))) > 0.5
+    if active || pushed {
+        g.in.hand = .Pad
+        g.vr.rest = g.vr.spot
+    }
+}
+fn Game.hand_to_mouse(mut g: Game) {
+    g.vr.pointing = !g.vr.had_scene || g.in_menu()
+    let h = g.vr.now.hands[g.vr.hand.index()]
+    g.vr.on_panel = false
+    let hidden = g.vr.how.at is .Off && g.vr.had_scene
+    let k = g.vr.keys[g.vr.hand.index()][4]
+    if h.there & 1 != 0 && !hidden && (g.vr.meets(h.aim.at, h.aim.ahead(), true)) is .Some((over, down, _)) {
+        // A button that the player holds follows the hand beyond the edge.
+        let near = if k & 1 != 0 { 0.5 } else { 0.0f32 }
+        if over >= -near && over <= 1.0 + near && down >= -near && down <= 1.0 + near {
+            let (x, y) = (unit(over), unit(down))
+            g.vr.on_panel = true
+            g.vr.spot = (x, y)
+            let (px, py) = (x * g.pw.to_f32(), y * g.ph.to_f32())
+            g.in.dx += px - g.in.x
+            g.in.dy += py - g.in.y
+            g.in.x = px
+            g.in.y = py
+            let (rx, ry) = g.vr.rest
+            if g.vr.pointing && (std.f32.abs(x - rx) > 0.012 || std.f32.abs(y - ry) > 0.02 || k & 2 != 0) {
+                g.in.hand = .Mouse
+                g.vr.rest = (x, y)
+            }
+            if g.vr.pointing { let (_, sy) = steady(h.stick_x, h.stick_y); g.in.wheel_y += sy * g.dt * 10.0 }
+        }
+    }
+    // A press starts on the panel, and it always ends.
+    if k & 2 != 0 && g.vr.on_panel { g.in.buttons[1] = change(g.in.buttons[1], true) }
+    if k & 4 != 0 && g.in.buttons[1] & 1 != 0 { g.in.buttons[1] = change(g.in.buttons[1], false) }
+}
+
+// A headset on the screen, for a game maker without one: `B2D_VR=fake`.
+
+/// What happens at the computer while the headset shows the game. Returns whether the game does not see it.
+fn Game.vr_takes(mut g: Game, mut e: Event) -> bool needs { Host } {
+    if g.vr.fake && g.fake_takes(e) { return true }
+    match e.kind {
+        // The window is as large as the panel for the mouse.
+        3 | 4 => {
+            let d = std.f32.max(Sdl.density(g.window), 0.01)
+            let (kx, ky) = (d * g.pw.to_f32() / std.f32.max(g.vr.win_w.to_f32(), 1.0), d * g.ph.to_f32() / std.f32.max(g.vr.win_h.to_f32(), 1.0))
+            e.x *= kx
+            e.dx *= kx
+            e.y *= ky
+            e.dy *= ky
+            false
+        }
+        // The headset says whether the game has the input, and when it stops.
+        7 | 14 => true
+        _ => false
+    }
+}
+/// The mouse and some keys move the headset, and the game does not see them. Returns whether it took this event.
+fn Game.fake_takes(mut g: Game, e: Event) -> bool needs { Host } {
+    let i = e.code.to_u64()
+    match e.kind {
+        // Keys belong to the headset only while the right button of the mouse is down.
+        2 => {
+            if i >= 512 || (!g.vr.fake_buttons[3] && g.vr.fake_keys[i] == 0) { return false }
+            g.vr.fake_keys[i] = if e.down != 0 { 1 } else { 0 }
+            return true
+        }
+        3 => { if i < 8 { g.vr.fake_buttons[i] = e.down != 0 } }
+        4 => {
+            if g.vr.fake_buttons[3] {
+                let f = g.vr.fake_head.ahead()
+                let yaw = heading(g.vr.fake_head.turn) - e.dx * 0.004
+                let pitch = std.f32.min(std.f32.max(std.f32.asin(std.f32.min(std.f32.max(f.y, -1.0), 1.0)) - e.dy * 0.004, -1.1), 1.1)
+                g.vr.fake_head.turn = Turn.around(V3 { x: 1.0 }, pitch).then(Turn.around(UP, yaw))
+            }
+            let k = Sdl.density(g.window)
+            g.vr.fake_x = e.x * k
+            g.vr.fake_y = e.y * k
+        }
+        5 => g.vr.fake_reach = std.f32.min(std.f32.max(g.vr.fake_reach + e.y * 0.05, 0.1), 0.8)
+        _ => return false
+    }
+    true
+}
+/// Whether a key of the headset on the screen is down: 1 or 0.
+fn Vr.key(v: Vr, k: Key) -> f32 { if v.fake_keys[k.code()] != 0 { 1.0 } else { 0.0 } }
+/// Put the head and the hands where the mouse and the keys say.
+fn Game.fake_turn(mut g: Game) needs { Host } {
+    let dt: f32 = if g.even { 1.0 / 60.0 } else { g.dt }
+    let q = Turn.around(UP, heading(g.vr.fake_head.turn))
+    let step = q.apply(v3(g.vr.key(.D) - g.vr.key(.A), g.vr.key(.E) - g.vr.key(.Q), g.vr.key(.S) - g.vr.key(.W)))
+    let (left, x, y) = (g.vr.key(.Tab) != 0.0, g.vr.key(.Right) - g.vr.key(.Left), g.vr.key(.Up) - g.vr.key(.Down))
+    let buttons = (if g.vr.key(.N1) != 0.0 { 1u32 } else { 0 }) | (if g.vr.key(.N2) != 0.0 { 2u32 } else { 0 }) | (if g.vr.key(.N3) != 0.0 { 4u32 } else { 0 }) | (if g.vr.key(.N4) != 0.0 { 8u32 } else { 0 })
+    let squeeze = if g.vr.key(.F) != 0.0 || g.vr.fake_buttons[2] { 1.0f32 } else { 0.0 }
+    if left { g.vr.fake_left = true } else if g.vr.fake_buttons[3] { g.vr.fake_left = false }
+    g.vr.fake_head.at = g.vr.fake_head.at.plus(step, dt * 1.5)
+    let head = g.vr.fake_head
+    for i in 0..2u64 { g.vr.now.eyes[i].pose = RawPose { at: head.point(g.vr.now.eyes[i].pose.at), turn: head.turn } }
+    // The ray goes to what the mouse shows in the picture of the left eye.
+    let (sx, sy, sw, sh) = g.vr.mirror()
+    let e = g.vr.now.eyes[0]
+    let (mx, my) = (sx.to_f32() + g.vr.fake_x / std.f32.max(g.vr.win_w.to_f32(), 1.0) * sw.to_f32(), sy.to_f32() + (1.0 - g.vr.fake_y / std.f32.max(g.vr.win_h.to_f32(), 1.0)) * sh.to_f32())
+    let (u, v) = (unit((mx - e.x.to_f32()) / e.w.to_f32()), unit((my - e.y.to_f32()) / e.h.to_f32()))
+    let way = e.pose.turn.apply(v3(e.left + (e.right - e.left) * u, e.down + (e.up - e.down) * v, -1.0)).unit()
+    let far = if g.vr.placed && g.vr.meets(e.pose.at, way, true) is .Some((_, _, far)) { far } else { 4.0f32 }
+    let target = e.pose.at.plus(way, far)
+    let body = RawPose { at: head.at, turn: q }
+    for i in 0..2u64 {
+        let side: f32 = if i == 0 { -1.0 } else { 1.0 }
+        let used = (i == 0) == g.vr.fake_left
+        let at = body.point(v3(side * 0.2, -0.28, -(if used { g.vr.fake_reach } else { 0.3f32 })))
+        let aim = if used { Turn.facing(at.sub(target), UP) } else { q }
+        let was = g.vr.now.hands[i]
+        g.vr.now.hands[i] = RawHand {
+            there: 1, buttons: if used { buttons } else { 0 }, grip: RawPose { at, turn: Turn.around(V3 { x: 1.0 }, 0.9).then(aim) }, aim: RawPose { at, turn: aim }
+            speed: if was.there != 0 && dt > 0.0 { at.sub(was.grip.at).mul(1.0 / dt) } else { V3 {} }, spin: V3 {}, trigger: if used && g.vr.fake_buttons[1] { 1.0 } else { 0.0 }, squeeze: if used { squeeze } else { 0.0 }, stick_x: if used { x } else { 0.0 }, stick_y: if used { y } else { 0.0 }
+        }
+    }
+    g.vr.now.head = head
+    g.vr.now.seat = RawPose { at: v3(0.0, 1.6, 0.0), turn: Turn {} }
+}
+
+fn test_eyes(head: RawPose) -> RawVr {
+    let v = NO_VR
+    v.head = head
+    v.seat = RawPose { at: v3(0.3, 1.6, -0.2), turn: Turn.around(UP, 0.4) }
+    v.eyes[0] = RawEye { pose: RawPose { at: head.point(v3(-0.032, 0.0, 0.0)), turn: Turn.around(UP, 0.08).then(head.turn) }, left: -1.2, right: 0.9, down: -1.1, up: 0.95, x: 0, y: 0, w: 1000, h: 1100 }
+    v.eyes[1] = RawEye { pose: RawPose { at: head.point(v3(0.032, 0.0, 0.0)), turn: Turn.around(UP, -0.08).then(head.turn) }, left: -0.9, right: 1.2, down: -1.1, up: 0.95, x: 1000, y: 0, w: 1000, h: 1100 }
+    v
+}
+
+test "a room and a seat bring the player into the world" {
+    let v = Vr.new()
+    v.now = test_eyes(RawPose { at: v3(0.3, 1.6, -0.2), turn: Turn.around(UP, 0.4) })
+    // Without a room, the head of a player who sits still is the camera, turned but level.
+    let c = Camera3 { eye: v3(10.0, 5.0, 3.0), target: v3(20.0, -5.0, 3.0) }
+    v.rig = v.rig_of(c)
+    let p = v.rig.pose(v.now.head)
+    assert near3(p.at, c.eye) && near3(p.ahead(), v3(1.0, 0.0, 0.0)) && near3(p.turn.apply(UP), UP)
+    assert near3(v.rig.back(v.rig.point(v3(1.0, 2.0, 3.0))), v3(1.0, 2.0, 3.0))
+    // With a room, the feet stand on its ground, and the head is as high as the player.
+    v.room = .Some(VrRoom { at: v3(5.0, 1.0, 5.0), yaw: std.f32.PI * 0.5, size: 2.0 })
+    v.rig = v.rig_of(c)
+    let p = v.rig.pose(v.now.head)
+    assert near3(p.at, v3(5.0, 1.0 + 3.2, 5.0)) && near3(p.ahead(), v3(-1.0, 0.0, 0.0))
+    // The front of the head is where z goes.
+    assert near3(v.rig.place(v.now.head).turn.apply(V3 { z: 1.0 }), v3(-1.0, 0.0, 0.0))
+    // The player says that the middle is somewhere else.
+    v.middle = .Some(RawPose { at: v3(1.0, 1.2, 1.0), turn: Turn.around(UP, 2.0) })
+    v.now.head = RawPose { at: v3(1.0, 1.2, 1.0), turn: Turn.around(UP, 2.0) }
+    v.rig = v.rig_of(c)
+    assert near3(v.rig.pose(v.now.head).at, v3(5.0, 1.0 + 2.4, 5.0)) && near3(v.rig.pose(v.now.head).ahead(), v3(-1.0, 0.0, 0.0))
+}
+
+test "the heading of a head that looks up, down or to the side" {
+    for yaw in [0.0f32, 1.0, -2.0, 3.0] {
+        for pitch in [0.0f32, 0.8, -0.8, 1.5, -1.5] {
+            let q = Turn.around(V3 { x: 1.0 }, pitch).then(Turn.around(UP, yaw))
+            assert std.f32.abs(turn_between(heading(q), yaw)) < 0.001
+        }
+    }
+    assert close(turn_between(3.0, -3.0), 2.0 * std.f32.PI - 6.0) && close(turn_between(0.5, 0.2), -0.3)
+}
+
+test "a lens for an eye, and a view around both eyes" {
+    let m = uneven_lens(-1.2, 0.9, -1.1, 0.95, 0.1, 100.0)
+    let (p, _) = m.project(v3(0.9 * 5.0, 0.95 * 5.0, -5.0))
+    assert close(p.x, 1.0) && close(p.y, 1.0)
+    let (p, w) = m.project(v3(-1.2 * 3.0, -1.1 * 3.0, -3.0))
+    assert close(p.x, -1.0) && close(p.y, -1.0) && close(w, 3.0)
+    let (p, _) = m.project(v3(0.0, 0.0, -0.1))
+    assert close(p.z, -1.0)
+    // An even lens is the one of a camera.
+    let (a, b) = (uneven_lens(-0.8, 0.8, -0.5, 0.5, 0.25, 50.0), Mat4.lens(2.0 * std.f32.atan(0.5), 1.6, 0.25, 50.0))
+    for i in 0..16u64 { assert close(a.m[i], b.m[i]) }
+    // Whatever one eye sees is inside of the view around both.
+    let v = test_eyes(RawPose { at: v3(1.0, 1.7, 2.0), turn: Turn.angles(0.7, 0.2, 0.3) })
+    let w = v.around()
+    let apex = v.head.point(v3(0.0, 0.0, w.behind))
+    let back = v.head.turn.back()
+    assert w.behind > 0.0 && w.behind < 0.1
+    for e in v.eyes {
+        for x in [e.left, 0.0, e.right] { for y in [e.down, 0.0, e.up] { for far in [0.1f32, 0.5, 3.0, 1000.0] {
+            let p = back.apply(e.pose.point(v3(x * far, y * far, -far)).sub(apex))
+            assert p.z < 0.0 && std.f32.abs(p.x) <= -p.z * w.wide * 1.0001 && std.f32.abs(p.y) <= -p.z * w.high * 1.0001
+        } } }
+    }
+}
+
+test "the panel comes after the player, and a hand finds its place on it" {
+    let v = Vr.new()
+    v.how.wide = 1.9
+    v.now = test_eyes(RawPose { at: v3(0.0, 1.6, 0.0), turn: Turn {} })
+    v.place_panel(0.016, 0.5)
+    assert near3(v.place.at, v3(0.0, 1.5, -2.0)) && close(v.high, 0.95)
+    let .Some((x, y, far)) = v.meets(v3(0.0, 1.5, 0.0), v3(0.0, 0.0, -1.0), true) else { assert false; return }
+    assert close(x, 0.5) && close(y, 0.5) && close(far, 2.0)
+    let .Some((x, y, _)) = v.meets(v3(0.475, 1.7375, 0.0), v3(0.0, 0.0, -1.0), true) else { assert false; return }
+    assert close(x, 0.75) && close(y, 0.25)
+    assert v.meets(v3(0.0, 1.5, 0.0), v3(0.0, 0.0, 1.0), true) is .None && v.meets(v3(0.0, 1.5, -4.0), v3(0.0, 0.0, 1.0), true) is .None
+    v.spot = (0.75, 0.25)
+    assert near3(v.laser_end(), v3(0.475, 1.7375, -2.0))
+    // A small look to the side leaves it, and a large one brings it along.
+    v.now.head.turn = Turn.around(UP, 0.4)
+    v.place_panel(0.016, 0.5)
+    assert near3(v.place.at, v3(0.0, 1.5, -2.0))
+    v.now.head.turn = Turn.around(UP, 1.5)
+    for _ in 0..300u32 { v.place_panel(0.016, 0.5) }
+    assert v.place.at.x < -1.9 && !v.moves
+    // In the world, its front is where z goes.
+    v.room = .Some(VrRoom { at: v3(100.0, 0.0, 0.0) })
+    v.rig = v.rig_of(Camera3 {})
+    v.how = VrPanel { at: .World { place: Place3 { at: v3(100.0, 2.0, -3.0) } }, wide: 3.0 }
+    v.place_panel(0.016, 0.5)
+    assert near3(v.rig.point(v.place.at), v3(100.0, 2.0, -3.0)) && near3(v.rig.turn.apply(v.place.turn.apply(BACKWARD)), BACKWARD) && close(v.wide, 3.0)
+}
+
+test "the fingers of a closed hand are nearer to the palm" {
+    let (open, shut) = (RawHand { there: 1, ..NO_HAND }, RawHand { there: 1, trigger: 1.0, squeeze: 1.0, ..NO_HAND })
+    let (a, b) = (closed_hand(open, false), closed_hand(shut, false))
+    for tip in [10u64, 15, 20, 25] { assert a[tip].far(a[0]) > b[tip].far(b[0]) && b[tip].x < b[7].x }
+    // The left hand is the right one in a mirror.
+    let c = closed_hand(shut, true)
+    for i in 0..26u64 { assert near3(v3(-c[i].x, c[i].y, c[i].z), b[i]) }
+}

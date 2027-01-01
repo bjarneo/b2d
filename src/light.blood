@@ -20,7 +20,7 @@ pub struct Lamp {
 @repr(C) @derive(Copy)
 pub struct Beam3 { at: V3, reach: f32, light: V3, layer: f32, way: V3, wide: f32 }
 @repr(C) @derive(Copy)
-pub struct Eye3 { right: V3, up: V3, back: V3, eye: V3, tan_x: f32, tan_y: f32, first: f32, steps: f32 }
+pub struct Eye3 { right: V3, up: V3, back: V3, eye: V3, tan_x: f32, tan_y: f32, mid_x: f32, mid_y: f32, first: f32, steps: f32 }
 const LAMPS_MOST: u64 = 128
 /// The size of the block with all lamps, and how many numbers the cells have.
 const LAMP_BLOCK: u64 = 7168
@@ -65,12 +65,14 @@ fn Stage.add_lamp_view(mut s: Stage, at: V3, way: V3, angle: f32, reach: f32) {
 /// From -1 to 1 on each side, to 0 to 1.
 const HALF: Mat4 = Mat4 { m: [0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.5, 0.5, 0.5, 1.0] }
 
-/// Bring the lamps and their cells to the graphics card.
-fn Game.tell_lamps(mut g: Game) -> (u32, u64) needs { Host } {
-    if g.stage.cells_texture == 0 {
-        Gl.new_textures(1, mut g.stage.cells_texture)
+/// Bring the lamps and their cells for one pane to the graphics card.
+fn Game.tell_lamps(mut g: Game, pane: u64) -> (u32, u64) needs { Host } {
+    if g.stage.cells_texture[pane] == 0 {
+        let id: u32 = 0
+        Gl.new_textures(1, mut id)
+        g.stage.cells_texture[pane] = id
         Gl.unit(TEXTURE_0 + 21)
-        Gl.bind_texture(TEXTURE_3D, g.stage.cells_texture)
+        Gl.bind_texture(TEXTURE_3D, id)
         Gl.tex_storage3(TEXTURE_3D, 1, 0x8D70, 16, 9, 24)
         Gl.tex_param(TEXTURE_3D, 0x2801, 0x2600)
         Gl.tex_param(TEXTURE_3D, 0x2800, 0x2600)
@@ -83,15 +85,12 @@ fn Game.tell_lamps(mut g: Game) -> (u32, u64) needs { Host } {
         Gl.bind_texture(TEXTURES, g.stage.lamp_map.texture)
         Gl.bind_fbo(0x8D40, g.target.fbo)
     }
-    let c = g.stage.camera
-    let q = Turn.facing(c.eye.sub(c.target), c.up)
-    let (_, _, w, h, tall) = g.view_3d()
-    let k = std.f32.tan(c.fov * 0.5) / tall
-    let eye = Eye3 { right: q.apply(V3 { x: 1.0 }), up: q.apply(UP), back: q.apply(V3 { z: 1.0 }), eye: c.eye, tan_x: k * w.to_f32(), tan_y: k * h.to_f32(), first: CELL_FIRST, steps: CELL_STEPS }
+    let p = g.stage.panes[pane]
+    let eye = Eye3 { right: p.right, up: p.up, back: p.right.cross(p.up), eye: p.eye, tan_x: p.wide, tan_y: p.high, mid_x: p.mid_x, mid_y: p.mid_y, first: CELL_FIRST, steps: CELL_STEPS }
     let at = g.stage.room_for(LAMP_BLOCK, 256)
     Shim.lamps(g.stage.beams, g.stage.lamp_maps, eye, g.stage.address, mut g.stage.cell_bits)
     Gl.unit(TEXTURE_0 + 21)
-    Gl.bind_texture(TEXTURE_3D, g.stage.cells_texture)
+    Gl.bind_texture(TEXTURE_3D, g.stage.cells_texture[pane])
     Gl.tex_cells(TEXTURE_3D, 0, 0, 0, 0, 16, 9, 24, 0x8D99, 0x1405, g.stage.cell_bits)
     at
 }

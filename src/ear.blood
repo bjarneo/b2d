@@ -17,6 +17,8 @@ pub fn Game.to_ear(g: Game, at: V3) -> V3 { g.audio.ear.toward(at) }
 pub fn Game.listen_at(mut g: Game, c: Camera3) needs { Host } { g.listen_moving(c, V3 {}) }
 /// Like `listen_at`, also providing the camera's velocity in metres per second for Doppler pitch shift.
 pub fn Game.listen_moving(mut g: Game, c: Camera3, vel: V3) needs { Host } {
+    // In a headset, the player hears with their own head.
+    let c = if g.vr.on { g.head_camera(c) } else { c }
     let t = Turn.facing(c.eye.sub(c.target), c.up)
     g.audio.ear = Ear { at: c.eye, right: t.apply(V3 { x: 1.0 }), up: t.apply(V3 { y: 1.0 }), front: t.apply(V3 { z: -1.0 }), vel, ..g.audio.ear }
     g.audio.turn_heads()

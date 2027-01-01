@@ -235,6 +235,30 @@ struct Made3 { state: u64, id: u32, version: u32 }
 @derive(Copy)
 struct Deep { fbo: u32, id: u32 }
 
+/// One picture of a scene: that of the window, of a canvas, or of one eye in a headset.
+@derive(Copy)
+struct Pane {
+    /// The part of the target that it fills, in pixels from the bottom left.
+    x: i32
+    y: i32
+    w: i32
+    h: i32
+    /// From the world to this picture, from -1 to 1 on each side.
+    to: Mat4
+    /// Where it looks from, and its sides.
+    eye: V3
+    right: V3
+    up: V3
+    /// How far its edges are from its middle, 1 unit away. Then where that middle is: for an eye it is not straight ahead.
+    wide: f32
+    high: f32
+    mid_x: f32
+    mid_y: f32
+    /// How large a pixel is on a thing that is 1 unit away.
+    pixel: f32
+}
+const NO_PANE: Pane = Pane { x: 0, y: 0, w: 1, h: 1, to: Mat4 { m: [0.0; 16] }, eye: V3 { x: 0.0, y: 0.0, z: 0.0 }, right: V3 { x: 1.0, y: 0.0, z: 0.0 }, up: V3 { x: 0.0, y: 1.0, z: 0.0 }, wide: 1.0, high: 1.0, mid_x: 0.0, mid_y: 0.0, pixel: 0.002 }
+
 const COPY: u32 = 0x8F37
 const TEXTURES: u32 = 0x8C1A
 const TEXTURE_3D: u32 = 0x806F
@@ -277,8 +301,6 @@ struct Stage {
     /// How far each snow of this scene has moved, and which one is next.
     drifts: Vec<V3>
     snow_at: u64
-    /// How large a pixel is on a thing that is 1 unit away.
-    pixel: f32
     dot: Option<Image>
     grain: u32
     grain_bound: bool
@@ -305,8 +327,17 @@ struct Stage {
     shaders: Vec<Own3>
     depths: Vec<Deep>
     // The scene.
+    /// In a headset, it is the head of the player.
     camera: Camera3
+    /// From the world to all that the camera sees. In a headset, that is what both eyes see.
     to_screen: Mat4
+    /// The pictures of this scene, how many there are, and which one b2d draws now.
+    panes: [Pane; 2]
+    pane_n: u64
+    pane: u64
+    /// Where the walls of `view` meet, and how far an eye can be from there to each side of the world.
+    apex: V3
+    apart: V3
     view: View3
     out: Put3
     sun: Sun
@@ -317,7 +348,8 @@ struct Stage {
     lamp_maps: Vec<Mat4>
     /// The light of the lamps comes from cells: there are many, or some of them throw shadows.
     cells: bool
-    cells_texture: u32
+    /// One for each pane.
+    cells_texture: [u32; 2]
     cell_bits: Vec<u32>
     /// The views that need a shadow map, and the bits of those for the sun.
     casts: Vec<Cast3>
@@ -360,10 +392,8 @@ struct Stage {
     commands: Vec<Command>
     batches: Vec<Batch>
     numbers: Vec<f32>
-    /// How many bytes of them belong to the scene, and two lines of them.
+    /// How many bytes of them belong to one pane.
     scene_size: u64
-    screen: [f32; 4]
-    lens: [f32; 4]
     /// The buffers with the orders and with the bones, and where they start in them.
     list: (u32, u64)
     bones: (u32, u64)
@@ -384,20 +414,20 @@ struct Stage {
 
 fn Stage.new() -> Stage {
     Stage {
-        ready: false, open: false, lists: false, stays: false, deep: false, clean: false, window: 0, own: .None, vao: 0, vao_bones: 0, vao_spots: 0, square: .None, flat_square: .None, whole: .None, decal_box: .None, skybox: 0, skybox_mips: 0.0, skybox_power: 1.0, snows: [], drifts: [], snow_at: 0, pixel: 0.002, dot: .None, grain: 0, grain_bound: false, slant: 1.0
+        ready: false, open: false, lists: false, stays: false, deep: false, clean: false, window: 0, own: .None, vao: 0, vao_bones: 0, vao_spots: 0, square: .None, flat_square: .None, whole: .None, decal_box: .None, skybox: 0, skybox_mips: 0.0, skybox_power: 1.0, snows: [], drifts: [], snow_at: 0, dot: .None, grain: 0, grain_bound: false, slant: 1.0
         meshes: [], looks: [], fars: [], shelves: [], rooms: [], mine: [], want: 0, most: 0, count: 0, turn: 0, address: 0, kinds: [], table: [], programs: [], shaders: [], depths: []
-        camera: Camera3 {}, to_screen: Mat4.none(), view: View3 { picture: NO_WALLS, map: [NO_WALLS; 24], eye: V3 {}, maps: 0 }, out: Put3 { r: NO_RECORD, far: 0.0, reach: 0.0 }, sun: Sun {}, fog: .None, lamps: [], beams: [], lamp_maps: [], cells: false, cells_texture: 0, cell_bits: [], casts: [], sunny: 0, sky_top: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, sky_side: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, effects: .None, post: Post3 {}, hides: false, behind: false, shadows: .None, sun_map: Layers3 {}, lamp_map: Layers3 {}, map: Map3 {}, wiped: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, wiped_at: 0xFFFFFFFFFFFFFFFF
-        orders: [], records: [], pulls: [], dressed: [], limbs: [], keys: [], ranks: [], picked: [], solid: [], groups: [], plan: [], later: [], solids: 0, seen_by_eye: 0, commands: [], batches: [], numbers: [], scene_size: 0, screen: [0.0; 4], lens: [0.0; 4], list: (0, 0), bones: (0, 0)
+        camera: Camera3 {}, to_screen: Mat4.none(), panes: [NO_PANE; 2], pane_n: 1, pane: 0, apex: V3 {}, apart: V3 {}, view: View3 { picture: NO_WALLS, map: [NO_WALLS; 24], eye: V3 {}, maps: 0 }, out: Put3 { r: NO_RECORD, far: 0.0, reach: 0.0 }, sun: Sun {}, fog: .None, lamps: [], beams: [], lamp_maps: [], cells: false, cells_texture: [0; 2], cell_bits: [], casts: [], sunny: 0, sky_top: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, sky_side: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, effects: .None, post: Post3 {}, hides: false, behind: false, shadows: .None, sun_map: Layers3 {}, lamp_map: Layers3 {}, map: Map3 {}, wiped: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, wiped_at: 0xFFFFFFFFFFFFFFFF
+        orders: [], records: [], pulls: [], dressed: [], limbs: [], keys: [], ranks: [], picked: [], solid: [], groups: [], plan: [], later: [], solids: 0, seen_by_eye: 0, commands: [], batches: [], numbers: [], scene_size: 0, list: (0, 0), bones: (0, 0)
         now_program: 0, now_state: 0, now_image: 0, now_more: [0; 3], now_vao: 0, now_shelf: 0, now_source: 0, now_page: 0, drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
     }
 }
 
 /// Drawing goes to another target now. A canvas has a depth buffer after its first scene.
-fn Stage.look_at(mut s: Stage, fbo: u32) {
+fn Stage.look_at(mut s: Stage, t: Target) {
     s.clean = false
     s.wiped_at = 0xFFFFFFFFFFFFFFFF
-    s.deep = fbo == 0 && s.window == 2
-    for d in s.depths { if d.fbo == fbo { s.deep = true } }
+    s.deep = t.fbo == 0 && s.window == 2
+    for d in s.depths { if d.fbo == t.fbo { s.deep = true } }
 }
 /// What to clear together with the colours: a chip that draws in tiles does both at the same time for nothing.
 fn Stage.wipe(mut s: Stage, c: Color, drawn: u64) -> u32 {
@@ -508,7 +538,7 @@ pub fn Game.mesh_box(g: Game, m: Mesh) -> Box3 { g.stage.meshes[m.at.to_u64()].b
 
 /// The part of the target that a scene fills, in pixels from the bottom left, and the height of the game's picture in pixels.
 fn Game.view_3d(g: Game) -> (i32, i32, i32, i32, f32) {
-    if g.target.fbo != 0 || !(g.set.fit is .Scale) { return (0, 0, g.target.w, g.target.h, g.target.h.to_f32()) }
+    if !g.target.main || !(g.set.fit is .Scale) { return (0, 0, g.target.w, g.target.h, g.target.h.to_f32()) }
     let high = g.h * g.base.a
     if g.set.spill { return (0, 0, g.target.w, g.target.h, high) }
     let (w, h) = ((g.w * g.base.a + 0.5).to_i32(), (high + 0.5).to_i32())
@@ -524,18 +554,32 @@ fn Camera3.matrix(c: Camera3, wide: f32, high: f32) -> Mat4 {
     }
     Mat4.look(c.eye, c.target, c.up).then(lens)
 }
+/// The picture of a camera in this part of the target. `tall` is the height of the game's picture in pixels.
+fn Camera3.pane(c: Camera3, x: i32, y: i32, w: i32, h: i32, tall: f32) -> Pane {
+    let (wide, high) = (std.f32.max(w.to_f32(), 1.0) / tall, std.f32.max(h.to_f32(), 1.0) / tall)
+    let q = Turn.facing(c.eye.sub(c.target), c.up)
+    let k = std.f32.tan(c.fov * 0.5)
+    Pane { x, y, w, h, to: c.matrix(wide, high), eye: c.eye, right: q.apply(V3 { x: 1.0 }), up: q.apply(UP), wide: k * wide, high: k * high, mid_x: 0.0, mid_y: 0.0, pixel: (if c.ortho > 0.0 { c.ortho } else { k * 2.0 }) / tall }
+}
 
 /// Start a scene in 3D. Everything until `end_3d` belongs to it. It starts with a plain sun, without fog and without lamps.
 /// What you draw in 2D before it lies behind it, and what you draw after `end_3d` lies on top.
 pub fn Game.begin_3d(mut g: Game, c: Camera3) needs { Host } {
     assert !g.stage.open && !g.s.keeping && c.near > 0.0 && c.far > c.near
     g.start_3d()
-    let (_, _, w, h, tall) = g.view_3d()
     g.stage.open = true
-    g.stage.camera = c
-    g.stage.to_screen = c.matrix(std.f32.max(w.to_f32(), 1.0) / tall, std.f32.max(h.to_f32(), 1.0) / tall)
+    if g.shows_in_eyes() { g.look_around(c) } else {
+        let (x, y, w, h, tall) = g.view_3d()
+        g.stage.camera = c
+        g.stage.panes[0] = c.pane(x, y, w, h, tall)
+        g.stage.pane_n = 1
+        g.stage.to_screen = g.stage.panes[0].to
+        g.stage.apex = c.eye
+        g.stage.apart = V3 {}
+    }
+    g.stage.pane = 0
     g.stage.view.picture = g.stage.to_screen.sight().walls8()
-    g.stage.view.eye = c.eye
+    g.stage.view.eye = g.stage.camera.eye
     g.stage.view.maps = 0
     g.stage.casts.clear()
     g.stage.sunny = 0
@@ -564,6 +608,7 @@ pub fn Game.begin_3d(mut g: Game, c: Camera3) needs { Host } {
 /// Where a point of the world is in the picture, in the units of 2D, and how far away it is. A point behind the camera has no place.
 /// It works at any time, for names over figures and for arrows at the edge.
 pub fn Game.to_screen(g: Game, c: Camera3, at: V3) -> Option<(f32, f32, f32)> {
+    if g.shows_in_eyes() && c.ortho <= 0.0 { return g.on_panel(c, at) }
     let (x, y, w, h, tall) = g.view_3d()
     let (p, w_clip) = c.matrix(std.f32.max(w.to_f32(), 1.0) / tall, std.f32.max(h.to_f32(), 1.0) / tall).project(at)
     let far = if c.ortho > 0.0 {
@@ -571,15 +616,16 @@ pub fn Game.to_screen(g: Game, c: Camera3, at: V3) -> Option<(f32, f32, f32)> {
         at.sub(c.eye).dot(forward)
     } else { w_clip }
     if far <= 0.0 { return .None }
-    let base = if g.target.fbo == 0 { g.base } else { STILL }
+    let base = if g.target.main { g.base } else { STILL }
     let px = x.to_f32() + (p.x * 0.5 + 0.5) * w.to_f32()
     let py = g.target.h.to_f32() - y.to_f32() - (p.y * 0.5 + 0.5) * h.to_f32()
     .Some(((px - base.x) / base.a, (py - base.y) / base.d, far))
 }
 /// The ray from the camera through a point of the picture, such as the mouse. `Heights.hit` and `Shape3.hit` say what it meets.
 pub fn Game.ray(g: Game, c: Camera3, x: f32, y: f32) -> Ray {
+    if g.shows_in_eyes() && c.ortho <= 0.0 { return g.through_panel(c, x, y) }
     let (left, low, w, h, tall) = g.view_3d()
-    let base = if g.target.fbo == 0 { g.base } else { STILL }
+    let base = if g.target.main { g.base } else { STILL }
     let u = ((x * base.a + base.x - left.to_f32()) / std.f32.max(w.to_f32(), 1.0) * 2.0 - 1.0) * w.to_f32() / tall
     let v = ((g.target.h.to_f32() - y * base.d - base.y - low.to_f32()) / std.f32.max(h.to_f32(), 1.0) * 2.0 - 1.0) * h.to_f32() / tall
     let q = Turn.facing(c.eye.sub(c.target), c.up)
@@ -671,7 +717,12 @@ pub fn Game.blockers(mut g: Game, boxes: [Box3]) needs { Host } {
     if boxes.len() == 0 { return }
     if !g.stage.hides { Shim.hide_start(g.stage.to_screen) }
     g.stage.hides = true
-    Shim.hide_boxes(boxes, g.stage.view.eye)
+    let d = g.stage.apart
+    if d == (V3 {}) { Shim.hide_boxes(boxes, g.stage.apex); return }
+    // One eye can see what the other one cannot. What is behind a box that is smaller by the distance between the eyes is behind it for both.
+    let small: Vec<Box3> = Vec.with_capacity(boxes.len())
+    for b in boxes { if b.half.x > d.x && b.half.y > d.y && b.half.z > d.z { small.push(Box3 { middle: b.middle, half: b.half.sub(d) }) } }
+    if small.len() > 0 { Shim.hide_boxes(small, g.stage.apex) }
 }
 
 /// Draw a mesh at a place, as it looks since `make_mesh`.
@@ -871,17 +922,23 @@ fn Stage.join_orders(mut s: Stage, from: u64, end: u64) {
     }
 }
 
-/// The numbers of the scene for the shaders, in the order of `SCENE3`.
-fn Stage.tell(mut s: Stage, to: Mat4, seconds: f32) {
-    s.numbers.clear()
+/// The numbers of one pane for the shaders, in the order of `SCENE3`. With `turned`, its first row is at the top. `corner` is where it starts on the
+/// target, and `w` and `h` are its size in pixels, which can be smaller than on the target.
+fn Stage.tell(mut s: Stage, pane: u64, turned: bool, corner: (f32, f32), w: f32, h: f32, seconds: f32) {
     let c = s.camera
+    let p = s.panes[pane]
+    let to = p.to
+    if turned { for i in 0..4u64 { to.m[i * 4 + 1] = -to.m[i * 4 + 1] } }
+    let (left, low) = corner
+    let screen = if turned { [left, low + h, 1.0 / w, -1.0 / h] } else { [left, low, 1.0 / w, 1.0 / h] }
+    let lens = if c.ortho > 0.0 { [c.near, c.far - c.near, 0.0, -1.0] } else { [(c.far + c.near) / (c.far - c.near), 2.0 * c.far * c.near / (c.far - c.near), 0.0, 1.0] }
+    let pixel = p.pixel * std.f32.max(p.w.to_f32(), 1.0) / w
     let sun = s.sun
     let f = s.fog ?? Fog {}
-    let q = Turn.facing(c.eye.sub(c.target), c.up)
     let deep = if f.high > f.low { 1.0 / (f.high - f.low) } else { 0.0 }
     let four = [
-        four_of(c.eye, seconds), four_of(sun.way.unit(), sun.soft), colour_of(sun.color), colour_of(sun.sky), colour_of(sun.ground), colour_of(sun.rim), colour_of(f.color)
-        [f.start, 1.0 / std.f32.max(f.end - f.start, 0.001), f.most, s.pixel], [f.high, deep, 1.0 / std.f32.max(f.deep, 0.001), 0.0], four_of(q.apply(V3 { x: 1.0 }), if to.m[1] * s.to_screen.m[1] + to.m[5] * s.to_screen.m[5] < 0.0 { -1.0 } else { 1.0 }), four_of(q.apply(UP), 0.0)
+        four_of(p.eye, seconds), four_of(sun.way.unit(), sun.soft), colour_of(sun.color), colour_of(sun.sky), colour_of(sun.ground), colour_of(sun.rim), colour_of(f.color)
+        [f.start, 1.0 / std.f32.max(f.end - f.start, 0.001), f.most, pixel], [f.high, deep, 1.0 / std.f32.max(f.deep, 0.001), 0.0], four_of(p.right, if turned { -1.0 } else { 1.0 }), four_of(p.up, 0.0)
     ]
     for v in to.m { s.numbers.push(v) }
     for v in four { for k in v { s.numbers.push(k) } }
@@ -896,13 +953,21 @@ fn Stage.tell(mut s: Stage, to: Mat4, seconds: f32) {
     for v in s.map.to_map.m { s.numbers.push(v) }
     let sky_t = [s.sky_top.r * s.sky_top.a, s.sky_top.g * s.sky_top.a, s.sky_top.b * s.sky_top.a, s.skybox_mips]
     let sky_s = [s.sky_side.r * s.sky_side.a, s.sky_side.g * s.sky_side.a, s.sky_side.b * s.sky_side.a, s.skybox_power]
-    let more = [s.map.numbers, s.map.scale[0], s.map.scale[1], s.map.shift[0], s.map.shift[1], sky_t, sky_s, s.screen, s.lens, [CELL_FIRST, CELL_STEPS, 0.0, 0.0]]
+    let more = [s.map.numbers, s.map.scale[0], s.map.scale[1], s.map.shift[0], s.map.shift[1], sky_t, sky_s, screen, lens, [CELL_FIRST, CELL_STEPS, 0.0, 0.0]]
     for v in more { for k in v { s.numbers.push(k) } }
     let inv = to.inverse()
     for v in inv.m { s.numbers.push(v) }
-    // The matrix of each shadow map stands on its own, because a program gets only the one that it needs.
+    // Both eyes of a headset see the same side of a picture that looks at the camera, and it does not lean with the head.
+    let (across, upward) = if s.pane_n == 1 { (p.right, p.up) } else {
+        let q = Turn.facing(c.eye.sub(c.target), UP)
+        (q.apply(V3 { x: 1.0 }), q.apply(UP))
+    }
+    for v in [[p.wide, p.high, p.mid_x, p.mid_y], four_of(c.eye, 0.0), four_of(across, 0.0), four_of(upward, 0.0)] { for k in v { s.numbers.push(k) } }
     while s.numbers.len() % 64 != 0 { s.numbers.push(0.0) }
-    s.scene_size = s.numbers.len() * 4
+    if pane == 0 { s.scene_size = s.numbers.len() * 4 }
+}
+/// The matrix of each shadow map stands on its own, because a program gets only the one that it needs.
+fn Stage.tell_casts(mut s: Stage) {
     for i in 0..s.casts.len() {
         for v in s.casts[i].clip.m { s.numbers.push(v) }
         while s.numbers.len() % 64 != 0 { s.numbers.push(0.0) }
@@ -956,8 +1021,8 @@ fn Game.aim_3d(mut g: Game) needs { Host } {
     }
     if !g.stage.clean { Gl.clear(0x100) }
     g.stage.clean = false
-    let (x, y, w, h, _) = g.view_3d()
-    Gl.viewport(x, y, w, h)
+    let p = g.stage.panes[g.stage.pane]
+    Gl.viewport(p.x, p.y, p.w, p.h)
 }
 
 /// Whether the window can show 3D without help: its depth buffer has 24 bits.
@@ -977,6 +1042,7 @@ pub fn Game.end_3d(mut g: Game) needs { Host } {
     g.stage.open = false
     if g.stage.orders.len() == 0 {
         g.s.submit()
+        if g.stage.pane_n > 1 { g.draw_eyes(0, 0, false, 0, 0, [(0, 0); 2]) }
         g.stage.shut_rooms()
         g.stage.leave_rooms()
         return
@@ -1004,24 +1070,24 @@ pub fn Game.end_3d(mut g: Game) needs { Host } {
         g.stage.list = g.stage.room_for(g.stage.commands.len() * 20, 4)
         Shim.fill_orders(g.stage.address, g.stage.commands, g.stage.commands.len() * 20)
     }
-    let (x, y, w, h, tall) = g.view_3d()
-    let c = g.stage.camera
-    let k = if c.ortho > 0.0 { c.ortho * 0.5 } else { std.f32.tan(c.fov * 0.5) }
     let with_effects = g.stage.effects.is_some() || g.stage.behind
     // With effects, the picture of the scene can be smaller than the window.
     let part = g.scene_part()
-    let tall = if part < 1.0 { tall * part_side(w, part).to_f32() / std.f32.max(w.to_f32(), 1.0) } else { tall }
-    let (w, h) = (part_side(w, part), part_side(h, part))
-    g.stage.pixel = 2.0 * k / tall
-    let to = g.stage.to_screen
+    let eyes = g.stage.pane_n
     // A canvas has its first row at the top, as images do. A scene with effects turns its picture at the end.
-    let turned = !with_effects && (g.target.fbo != 0 || !g.window_is_deep())
-    if turned { for i in 0..4u64 { to.m[i * 4 + 1] = -to.m[i * 4 + 1] } }
-    let (wide, high) = (std.f32.max(w.to_f32(), 1.0), std.f32.max(h.to_f32(), 1.0))
-    let (left, low) = if with_effects { (0.0f32, 0.0f32) } else { (x.to_f32(), y.to_f32()) }
-    g.stage.screen = if turned { [left, low + high, 1.0 / wide, -1.0 / high] } else { [left, low, 1.0 / wide, 1.0 / high] }
-    g.stage.lens = if c.ortho > 0.0 { [c.near, c.far - c.near, k * wide / tall, -1.0] } else { [(c.far + c.near) / (c.far - c.near), 2.0 * c.far * c.near / (c.far - c.near), k * wide / tall, k * high / tall] }
-    g.stage.tell(to, g.time.to_f32())
+    let turned = !with_effects && eyes == 1 && (!g.target.main || !g.window_is_deep())
+    if turned && g.target.main {
+        // `draw_beside` draws it alone on a canvas.
+        g.stage.panes[0].x = 0
+        g.stage.panes[0].y = 0
+    }
+    g.stage.numbers.clear()
+    for i in 0..eyes {
+        let p = g.stage.panes[i]
+        let corner = if with_effects { (0.0f32, 0.0f32) } else { (p.x.to_f32(), p.y.to_f32()) }
+        g.stage.tell(i, turned, corner, part_side(p.w, part).to_f32(), part_side(p.h, part).to_f32(), g.time.to_f32())
+    }
+    g.stage.tell_casts()
     let (numbers, from) = g.stage.room_for(g.stage.numbers.len() * 4, 256)
     Shim.fill_numbers(g.stage.address, g.stage.numbers, g.stage.numbers.len() * 4)
     if g.stage.pulls.len() > 0 {
@@ -1030,18 +1096,26 @@ pub fn Game.end_3d(mut g: Game) needs { Host } {
         g.stage.bones = g.stage.room_for(g.stage.pulls.len() * 4, 256)
         Shim.fill_numbers(g.stage.address, g.stage.pulls, g.stage.pulls.len() * 4)
     }
-    let lamps = if g.stage.cells { g.tell_lamps() } else { (0u32, 0u64) }
+    let lamps = [(0u32, 0u64); 2]
+    if g.stage.cells { for i in 0..eyes { lamps[i] = g.tell_lamps(i) } }
     // New pixels of images must be there before a mesh shows them.
     if g.s.es { Shim.put_all() }
     g.stage.shut_rooms()
     Gl.buffer_range(UNIFORM, 2, numbers, from, g.stage.scene_size)
-    if g.stage.cells { Gl.buffer_range(UNIFORM, 5, lamps.0, lamps.1, LAMP_BLOCK) }
+    if g.stage.cells { g.stage.use_lamps(lamps[0]) }
     if g.stage.lists { Gl.bind_buffer(LISTS, g.stage.list.0) }
     // The shadows come first, so that a chip that draws in tiles does not have to leave the picture in the middle of it.
-    if g.stage.casts.len() > 0 { g.draw_maps(my_batches, numbers, from + g.stage.scene_size) }
+    if g.stage.casts.len() > 0 { g.draw_maps(my_batches, numbers, from + g.stage.scene_size * eyes) }
     g.s.submit()
-    if with_effects { g.draw_with_effects(solid_batches, my_batches) } else if turned && g.target.fbo == 0 { g.draw_beside(my_batches) } else { g.draw_scene(my_batches) }
+    if eyes > 1 { g.draw_eyes(solid_batches, my_batches, with_effects, numbers, from, lamps) } else if with_effects { g.draw_with_effects(solid_batches, my_batches) } else if turned && g.target.main { g.draw_beside(my_batches) } else { g.draw_scene(my_batches) }
     g.stage.leave_rooms()
+}
+
+/// Let the shaders read these lamps, and the cells of the pane in work.
+fn Stage.use_lamps(mut s: Stage, lamps: (u32, u64)) needs { Host } {
+    Gl.buffer_range(UNIFORM, 5, lamps.0, lamps.1, LAMP_BLOCK)
+    Gl.unit(TEXTURE_0 + 21)
+    Gl.bind_texture(TEXTURE_3D, s.cells_texture[s.pane])
 }
 
 /// Draw the scene into a picture of its own, and put that on the window.
@@ -1087,11 +1161,11 @@ fn Game.own_canvas(mut g: Game, w: u32, h: u32) -> Canvas needs { Host } {
 fn Game.draw_scene(mut g: Game, n: u64) needs { Host } {
     g.aim_3d()
     let kinds = g.stage.scene_kinds()
-    g.start_draws(g.target.fbo != 0)
+    g.start_draws(!g.target.main)
     for i in 0..n { g.draw_batch(g.stage.batches[i], kinds) }
     g.stop_draws()
     // A chip that draws in tiles does not have to keep the depth.
-    if g.s.es { Gl.forget(0x8D40, 1, [if g.target.fbo == 0 { 0x1801u32 } else { 0x8D00 }]) }
+    if g.s.es && g.stage.pane_n == 1 { Gl.forget(0x8D40, 1, [if g.target.fbo == 0 { 0x1801u32 } else { 0x8D00 }]) }
 }
 /// The bits that everything in this scene gets.
 fn Stage.scene_kinds(s: Stage) -> u64 {

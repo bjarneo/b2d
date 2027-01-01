@@ -1,0 +1,235 @@
+/// A booth at a fair: ten cans, and six balls to throw at them.
+/// In a headset you take a ball with your hand and throw it with your arm. On a screen the mouse aims, and a click throws.
+namespace cans
+
+/// Everything is in metres, and the player stands at 0. The cans are on a table, 3 metres away.
+const TABLE: b2d.V3 = b2d.V3 { x: 0.0, y: 1.0, z: -3.1 }
+const COUNTER: f32 = 0.92
+const CAN: b2d.V3 = b2d.V3 { x: 0.066, y: 0.2, z: 0.0 }
+const BALL: f32 = 0.045
+const BALLS: u64 = 6
+const CANS: u64 = 10
+const SCREEN: b2d.Camera3 = b2d.Camera3 { eye: b2d.V3 { x: 0.0, y: 1.62, z: 0.35 }, target: b2d.V3 { x: 0.0, y: 1.3, z: -3.1 }, fov: 0.8, near: 0.05, far: 200.0 }
+
+/// Somebody holds this ball, or it lies in its place on the counter, or it is on its way.
+@derive(Copy, Eq)
+enum Where { Waits, Held, Gone }
+@derive(Copy)
+struct Ball { body: b2d.Body3, state: Where }
+
+struct Booth {
+    world: b2d.World3
+    cans: Vec<b2d.Body3>
+    balls: Vec<Ball>
+    /// Which ball is in the left and the right hand.
+    hands: [Option<u64>; 2]
+    down: u64
+    /// How long the last ball is away.
+    over: f32
+}
+
+/// Where a ball waits on the counter.
+fn rest(i: u64) -> b2d.V3 { b2d.v3((i.to_f32() - 2.5) * 0.13, COUNTER + BALL, -0.5) }
+/// Where a can stands: four, three, two and one on top.
+fn stand(i: u64) -> b2d.V3 {
+    let (row, n) = (0u64, i)
+    while n >= 4 - row { n -= 4 - row; row += 1 }
+    TABLE.add(b2d.v3((n.to_f32() - (3 - row).to_f32() * 0.5) * 0.15, (row.to_f32() + 0.5) * CAN.y, 0.0))
+}
+
+fn Booth.open() -> Booth needs { b2d.Host } {
+    let w = b2d.World3.open(b2d.v3(0.0, -9.8, 0.0))
+    let still = b2d.Solid3 { motion: .Fixed, friction: 0.8 }
+    let _ = w.add_box(b2d.v3(0.0, -0.1, 0.0), b2d.v3(30.0, 0.2, 30.0), still)
+    let _ = w.add_box(TABLE.sub(b2d.v3(0.0, 0.03, 0.0)), b2d.v3(1.5, 0.06, 0.5), still)
+    let _ = w.add_box(b2d.v3(0.0, 1.5, -4.1), b2d.v3(4.0, 3.0, 0.1), b2d.Solid3 { motion: .Fixed, bounce: 0.3 })
+    let _ = w.add_box(b2d.v3(0.0, COUNTER - 0.03, -0.55), b2d.v3(2.4, 0.06, 0.34), still)
+    let b = Booth { world: move w, cans: [], balls: [], hands: [.None; 2], down: 0, over: 0.0 }
+    b.build()
+    b
+}
+/// Put up the cans, and give the balls back.
+fn Booth.build(mut b: Booth) needs { b2d.Host } {
+    for c in b.cans { b.world.remove(c) }
+    for c in b.balls { b.world.remove(c.body) }
+    b.cans.clear()
+    b.balls.clear()
+    b.hands = [.None; 2]
+    b.down = 0
+    b.over = 0.0
+    for i in 0..CANS { b.cans.push(b.world.add_cylinder(stand(i), CAN.x, CAN.y, b2d.Solid3 { mass: 0.12, friction: 0.5, bounce: 0.1 })) }
+    for i in 0..BALLS { b.balls.push(Ball { body: b.world.add_ball(rest(i), BALL, b2d.Solid3 { mass: 0.15, friction: 0.7, bounce: 0.35, roll: 0.05, bullet: true }), state: .Waits }) }
+}
+fn Booth.next_ball(b: Booth) -> Option<u64> {
+    for i in 0..b.balls.len() { if b.balls[i].state == .Waits { return .Some(i) } }
+    .None
+}
+/// Throw a ball so that it comes to this point, and not below it.
+fn Booth.throw_at(mut b: Booth, i: u64, from: b2d.V3, to: b2d.V3) needs { b2d.Host } {
+    let way = to.sub(from)
+    let time = way.len() / 9.0
+    b.world.move_to(b.balls[i].body, from, b2d.Turn {})
+    b.world.set_speed(b.balls[i].body, way.mul(1.0 / time).add(b2d.v3(0.0, 4.9 * time, 0.0)))
+    b.balls[i].state = .Gone
+}
+/// The hands of a player in a headset: they take a ball that is near, carry it, and let it go with their speed.
+fn Booth.hands_on(mut b: Booth, mut g: b2d.Game, dt: f32) needs { b2d.Host } {
+    for side in [b2d.Side.Left, b2d.Side.Right] {
+        let k: u64 = if side is .Left { 0 } else { 1 }
+        let .Some(h) = g.vr_hand(side) else { continue }
+        // A closed hand holds: with the grip button, the trigger, or the fingers alone.
+        let closed = std.f32.max(h.squeeze, h.trigger)
+        match b.hands[k] {
+            .Some(i) => {
+                let body = b.balls[i].body
+                if closed > 0.35 { b.world.glide_to(body, h.grip.at, h.grip.turn, std.f32.max(dt, 0.005)) } else {
+                    // An arm in a small room is careful, so the ball gets a little more.
+                    b.world.set_speed(body, h.speed.mul(1.4))
+                    b.world.set_spin(body, h.spin)
+                    b.balls[i].state = .Gone
+                    b.hands[k] = .None
+                }
+            }
+            .None => if g.vr_pressed(side, .Squeeze) || g.vr_pressed(side, .Trigger) {
+                for i in 0..b.balls.len() { if b.hands[k] is .None && !(b.balls[i].state == .Held) && b.world.at(b.balls[i].body).far(h.grip.at) < 0.16 {
+                    b.hands[k] = .Some(i)
+                    b.balls[i].state = .Held
+                    g.vr_rumble(side, 0.4, 0.04)
+                } }
+            }
+        }
+    }
+}
+/// Count what fell. Returns true in the frame in which the round ends.
+fn Booth.count(mut b: Booth, dt: f32) -> bool needs { b2d.Host } {
+    b.down = 0
+    for i in 0..b.cans.len() { if b.world.at(b.cans[i]).far(stand(i)) > 0.12 { b.down += 1 } }
+    let was = b.over
+    let away = true
+    for c in b.balls { if !(c.state == .Gone) { away = false } }
+    if away || b.down == CANS { b.over += dt }
+    was < 1.8 && b.over >= 1.8
+}
+
+struct Looks { booth: b2d.Mesh, can: b2d.Mesh, ball: b2d.Mesh, bulb: b2d.Mesh, hand: b2d.Look }
+fn looks(mut g: b2d.Game) -> Looks needs { b2d.Host } {
+    let (wood, dark, red, white) = (b2d.hex(0xB98552), b2d.hex(0x7A4F33), b2d.hex(0xD8443C), b2d.hex(0xF4ECDD))
+    let s = b2d.Shape3.plane(30.0, 30.0, 1).painted(b2d.hex(0x55704A))
+    let add = [
+        (b2d.v3(0.0, 1.5, -4.1), b2d.v3(4.0, 3.0, 0.1), dark), (TABLE.sub(b2d.v3(0.0, 0.03, 0.0)), b2d.v3(1.5, 0.06, 0.5), wood), (b2d.v3(0.0, 0.485, -3.1), b2d.v3(1.3, 0.97, 0.36), red)
+        (b2d.v3(0.0, COUNTER - 0.03, -0.55), b2d.v3(2.4, 0.06, 0.34), wood), (b2d.v3(0.0, 0.43, -0.58), b2d.v3(2.3, 0.86, 0.2), red)
+        (b2d.v3(-1.95, 1.45, -0.7), b2d.v3(0.1, 2.9, 0.1), white), (b2d.v3(1.95, 1.45, -0.7), b2d.v3(0.1, 2.9, 0.1), white)
+    ]
+    for (at, size, color) in add { s.add(b2d.Shape3.box(size.x, size.y, size.z).painted(color), b2d.Place3 { at }) }
+    // The roof has stripes, and they hang down in front.
+    for i in 0..10u32 {
+        let (x, color) = (i.to_f32() * 0.42 - 1.89, if i % 2 == 0 { red } else { white })
+        s.add(b2d.Shape3.box(0.42, 0.04, 3.6).painted(color), b2d.Place3 { at: b2d.v3(x, 2.98, -2.35) })
+        s.add(b2d.Shape3.box(0.42, 0.26, 0.03).painted(color), b2d.Place3 { at: b2d.v3(x, 2.86, -0.56) })
+    }
+    let tin = b2d.Shape3.cylinder(CAN.x, CAN.x, CAN.y, 24).painted(b2d.hex(0xD8DEE6))
+    tin.add(b2d.Shape3.cylinder(CAN.x * 1.02, CAN.x * 1.02, CAN.y * 0.62, 24).painted(b2d.hex(0x2F7FC4)), b2d.Place3 {})
+    Looks {
+        booth: g.make_mesh(s, b2d.Look { rough: 0.8 }), can: g.make_mesh(tin, b2d.Look { rough: 0.35, metal: 0.3 }), ball: g.make_mesh(b2d.Shape3.ball(BALL, 20), b2d.Look { color: b2d.hex(0xF2C230), rough: 0.6 })
+        bulb: g.make_mesh(b2d.Shape3.ball(0.045, 12), b2d.Look { color: b2d.hex(0xFFDFA0), glow: 2.0, shadow: false }), hand: b2d.Look { color: b2d.hex(0xE8C4A8), rough: 0.7 }
+    }
+}
+fn Booth.draw(b: Booth, mut g: b2d.Game, l: Looks) needs { b2d.Host } {
+    // In a headset the eyes of the player are the camera, and this one only says how far they see.
+    g.begin_3d(SCREEN)
+    g.sun(b2d.Sun { way: b2d.v3(-0.5, 0.55, 0.65), color: b2d.hex(0xE8A878), sky: b2d.hex(0x7C86B8), ground: b2d.hex(0x4A4640) })
+    g.shadows(b2d.Shadows { reach: 7.0, size: 2048 })
+    g.sky(b2d.Sky { top: b2d.hex(0x33477E), horizon: b2d.hex(0xF0B48A), high: 0.5 })
+    g.mesh(l.booth, b2d.Place3 {})
+    for i in 0..9u32 {
+        let x = i.to_f32() * 0.45 - 1.8
+        g.mesh(l.bulb, b2d.Place3 { at: b2d.v3(x, 2.66 - (1.0 - x * x / 3.3) * 0.1, -0.56) })
+    }
+    for x in [-1.1f32, 1.1] { g.lamp(b2d.Lamp { at: b2d.v3(x, 2.5, -2.2), reach: 4.0, color: b2d.hex(0xFFC890) }) }
+    for c in b.cans { g.mesh(l.can, b.world.place(c)) }
+    for c in b.balls { g.mesh(l.ball, b.world.place(c.body)) }
+    g.vr_hands(l.hand)
+    g.end_3d()
+}
+/// The points, and the button for a new round. In a headset it hangs on the wall behind the cans, and a hand points at the button.
+fn Booth.sign(b: Booth, mut g: b2d.Game, seat: kit.Seat) -> bool needs { b2d.Host } {
+    let (w, h) = (g.width(), g.height())
+    let u = h / 720.0
+    let top = if g.vr() { h * 0.24 } else { 22.0 * u }
+    g.color(b2d.hex(0x1A1410).with_alpha(0.72))
+    let small = std.f32.max(22.0 * u, g.readable())
+    g.round_rect(w * 0.5 - 230.0 * u, top, 460.0 * u, 92.0 * u + small * 1.2, 18.0 * u)
+    g.color(b2d.hex(0xFFF2D8))
+    g.font_size(54.0 * u)
+    g.text_in("${b.down} of ${CANS}", 0.0, top + 8.0 * u, w, .Center)
+    let left = 0u32
+    for c in b.balls { if !(c.state == .Gone) { left += 1 } }
+    kit.font(mut g, 22.0 * u)
+    g.text_in(if b.over > 1.8 { if b.down == CANS { "All down with ${BALLS.to_u32() - left} balls" } else { "No more balls" } } else if left == 1 { "1 ball" } else { "${left} balls" }, 0.0, top + 76.0 * u, w, .Center)
+    if b.over < 1.8 || !seat.taken { return false }
+    // A button of our own: 2D in a headset takes the ray of a hand as the mouse.
+    let (x, y, long, high) = (w * 0.5 - 110.0 * u, top + 136.0 * u, 220.0 * u, 60.0 * u)
+    let m = g.mouse()
+    let on = m.x > x && m.x < x + long && m.y > y && m.y < y + high
+    g.color(b2d.hex(if on { 0xFF6A58 } else { 0xD8443C }))
+    g.round_rect(x, y, long, high, 14.0 * u)
+    g.color(b2d.hex(0xFFFFFF))
+    kit.font(mut g, 26.0 * u)
+    g.text_in("Again", x, y + high * 0.5 - 17.0 * u, long, .Center)
+    (on && g.mouse_pressed(.Left)) || g.pressed(.Space) || g.pad_pressed(0, .A)
+}
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Cans", width: 1280, height: 720, depth: true, samples: 4, background: b2d.hex(0xF0B48A), vr: true })?
+        defer g.close()
+        let l = looks(mut g)
+        let clink = kit.tone(mut g, kit.Tone { from: 2100.0, to: 1500.0, long: 0.16, hard: 0.5, noise: 0.25, volume: 0.35 })
+        let thud = kit.tone(mut g, kit.Tone { from: 190.0, to: 80.0, long: 0.14, noise: 0.5, volume: 0.5 })
+        let won = kit.tone(mut g, kit.Tone { from: 520.0, to: 1040.0, long: 0.6, hard: 0.2, volume: 0.35 })
+        let b = Booth.open()
+        let seat = kit.Seat.new()
+        // The player stands on the ground before the counter, and looks at the cans.
+        g.vr_room(b2d.VrRoom {})
+        g.vr_panel(b2d.VrPanel { at: .World { place: b2d.Place3 { at: b2d.v3(0.0, 2.1, -4.04) } }, wide: 3.2 })
+        let (wait, quiet) = (1.0f32, 0.0f32)
+        while g.next() {
+            let dt = std.f32.min(g.dt(), 0.05)
+            // Who takes a ball plays, without a button before it.
+            let new = seat.look(mut g)
+            if !seat.taken && (g.vr_pressed(.Left, .Squeeze) || g.vr_pressed(.Right, .Squeeze)) { seat.taken = true; new = true }
+            if new { b.build() }
+            if !seat.paused {
+                wait -= dt
+                if g.vr() { b.hands_on(mut g, dt) }
+                if !seat.taken {
+                    // The booth shows how it goes.
+                    if wait < 0.0 && b.over == 0.0 {
+                        if b.next_ball() is .Some(i) { b.throw_at(i, b2d.v3(0.2, 1.4, -0.3), stand(g.random(0.0, 9.99).to_u64()).add(b2d.v3(g.random(-0.1, 0.1), g.random(-0.05, 0.1), 0.0))) }
+                        wait = 1.3
+                    }
+                    if b.over > 4.0 { b.build() }
+                } else if !g.vr() && !new && g.mouse_pressed(.Left) && b.over < 1.8 { if b.next_ball() is .Some(i) {
+                    let m = g.mouse()
+                    let r = g.ray(SCREEN, m.x, m.y)
+                    // To the thing under the mouse, or as far as the cans.
+                    let to = if b.world.ray(r.from.plus(r.way, 0.9), r.from.plus(r.way, 12.0), b2d.Seek3 {}) is .Some(s) { s.at } else { r.from.plus(r.way, 3.5) }
+                    b.throw_at(i, b2d.v3(0.2, 1.4, -0.3), to)
+                } }
+                b.world.step(dt)
+                quiet -= dt
+                for t in b.world.touches() { if t.speed > 0.8 && quiet < 0.0 {
+                    let tin = false
+                    for c in b.cans { if c == t.a || c == t.b { tin = true } }
+                    g.play_with(if tin { clink } else { thud }, b2d.Play { volume: std.f32.min(t.speed * 0.14, 1.0), pitch: g.random(0.85, 1.2) })
+                    quiet = 0.03
+                } }
+                if b.count(dt) && b.down == CANS { g.play(won) }
+            }
+            b.draw(mut g, l)
+            if b.sign(mut g, seat) { b.build() }
+            if !g.vr() { seat.sign(mut g, "CANS", "The mouse aims   ·   Click: throw   ·   Space: again", "Play it with the mouse, or in a headset", "Tap where the ball goes", b2d.hex(0xFFFFFF)) } else { seat.rest(mut g) }
+        }
+        b.world.close()
+    }
+}

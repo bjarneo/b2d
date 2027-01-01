@@ -1,4 +1,4 @@
-/// b2d: a game engine for 2D and 3D, on Linux, Windows, Android and the web.
+/// b2d: a game engine for 2D, 3D and VR, on Linux, Windows, Android and the web.
 Package {
     name: "b2d"
     src: "src"
@@ -12,7 +12,7 @@ Package {
             c_sources: [
                 "native/shim.c", "native/files.c", "native/android.c", "native/vera.c", "native/physics.c", "native/space.c", "native/many.c", "native/light.c"
                 "native/hide.c", "native/grains.c", "native/grid3.c", "native/solid3.c", "native/walker3.c", "native/car3.c", "native/net.c", "native/http.c", "native/play.c"
-                "native/night.c", "native/windows.c"
+                "native/night.c", "native/xr.c", "native/windows.c"
                 "vendor/box2d/src/aabb.c"
                 "vendor/box2d/src/arena_allocator.c"
                 "vendor/box2d/src/bitset.c"
@@ -113,10 +113,10 @@ Package {
                 "vendor/box3d/src/wide8.c"
                 "vendor/box3d/src/world_snapshot.c"
             ]
-            include_dirs: ["vendor/box2d/include", "vendor/box3d/include"]
+            include_dirs: ["vendor/box2d/include", "vendor/box3d/include", "vendor/openxr/include"]
             c_flags: ["-O3", "-DNDEBUG", "-DB2_SIMD_WIDTH=8", "-I/usr/include/freetype2"]
             libs: ["SDL3", "OpenGL", "freetype", "vorbisfile", "mpg123", "m"]
         }
-        windows: Link { libs: ["opengl32", "ws2_32", "iphlpapi", "bcrypt"] }
+        windows: Link { libs: ["opengl32", "ws2_32", "iphlpapi", "bcrypt", "advapi32"] }
     }
 }

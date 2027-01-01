@@ -118,11 +118,25 @@ static uint64_t give(const char *s, char *to, uint64_t cap) {
 uint64_t b2d_sdl_error(char *to, size_t cap) { return give(SDL_GetError(), to, cap); }
 uint64_t b2d_gl_name(GLenum what, char *to, size_t cap) { return give((const char *)glGetString(what), to, cap); }
 
+extern _Bool b2d_vr_owns_window(void);
 uint64_t b2d_window(const char *title, size_t n, int w, int h, uint64_t flags) {
 	char name[256];
 	if (n > 255) n = 255;
 	memcpy(name, title, n);
 	name[n] = 0;
+	if (b2d_vr_owns_window()) {
+		/* SDL lets OpenGL alone when the window goes behind the headset. */
+		SDL_PropertiesID p = SDL_CreateProperties();
+		SDL_Window *window;
+		SDL_SetStringProperty(p, SDL_PROP_WINDOW_CREATE_TITLE_STRING, name);
+		SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, w);
+		SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, h);
+		SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, (Sint64)flags);
+		SDL_SetBooleanProperty(p, SDL_PROP_WINDOW_CREATE_EXTERNAL_GRAPHICS_CONTEXT_BOOLEAN, true);
+		window = SDL_CreateWindowWithProperties(p);
+		SDL_DestroyProperties(p);
+		return (uint64_t)window;
+	}
 	return (uint64_t)SDL_CreateWindow(name, w, h, flags);
 }
 /* The context of OpenGL. On Windows, most of the functions of OpenGL are there only after this. */
