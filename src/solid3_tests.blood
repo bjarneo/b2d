@@ -32,6 +32,25 @@ test "a box falls on the ground, lies there and sleeps" {
     }
 }
 
+test "pushes and twists of a hold do not wait for the next step" {
+    provide { Host } {
+        let ends = [V3 {}, V3 {}]
+        for hold in [0u32, 100] {
+            let w = World3.open(V3 {})
+            let b = w.add_box(V3 {}, v3(1.0, 1.0, 1.0), Solid3 {})
+            for i in 0..20 + hold {
+                w.push(b, v3(6.0, 0.0, 0.0))
+                w.twist(b, v3(0.0, 50.0, 0.0))
+                w.step(if i >= 10 && i < 10 + hold { HOLD } else { 0.016666668 })
+            }
+            ends[if hold == 0 { 0u64 } else { 1 }] = w.speed(b)
+            w.close()
+        }
+        assert ends[0].x > 1.0
+        assert ends[0].far(ends[1]) < 0.01
+    }
+}
+
 test "forms have the mass of their size" {
     provide { Host } {
         let w = World3.open(EARTH)

@@ -60,6 +60,7 @@ sh tests/run.sh
 | `native/physics.c`, `solid3.c`, `grid3.c`, `walker3.c`, `car3.c` | Physics wrappers around Box2D and Box3D: bodies, chunked block worlds, ground, walkers, and cars |
 | `native/night.c`, `net.c` | AVX2 2D shadow raycasting, and dual-stack IPv6/IPv4 batched UDP sockets (`recvmmsg`/`sendmmsg`) with SipHash seals, X25519, and AVX2/SSE2 ChaCha20 + 128-bit Poly1305 AEAD |
 | `bench/src/` | Performance benchmarks for every subsystem (14 binaries) |
+| `tests/tunes/` | Numbers that change while the game runs, `hold`, and `B2D_LIVE` |
 | `tests/vr/` | Headsets: pictures in the simulator, and two strict stand-ins, `runtime.c` for OpenXR and `browser.mjs` for WebXR |
 | `tools/` | `api.py`, `check_docs.py`, `speed.py`, `android.py`, `windows.py`, `check_c.py`, `web.py` + `web/b2d.js`, and `relay.py` |
 | `vendor/box3d/`, `vendor/box2d/` | Box3D 0.1 and Box2D 3.2, with the small changes listed in `NOTICE` |

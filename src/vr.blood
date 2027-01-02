@@ -973,7 +973,8 @@ fn Game.fake_takes(mut g: Game, e: Event) -> bool needs { Host } {
 fn Vr.key(v: Vr, k: Key) -> f32 { if v.fake_keys[k.code()] != 0 { 1.0 } else { 0.0 } }
 /// Put the head and the hands where the mouse and the keys say.
 fn Game.fake_turn(mut g: Game) needs { Host } {
-    let dt: f32 = if g.even { 1.0 / 60.0 } else { g.dt }
+    // The real time, because a hand moves in a hold too.
+    let dt: f32 = if g.even { 1.0 / 60.0 } else { std.f32.min(std.f32.max(g.took.to_f32() * 0.001, 0.001), 0.1) }
     let q = Turn.around(UP, heading(g.vr.fake_head.turn))
     let step = q.apply(v3(g.vr.key(.D) - g.vr.key(.A), g.vr.key(.E) - g.vr.key(.Q), g.vr.key(.S) - g.vr.key(.W)))
     let (left, x, y) = (g.vr.key(.Tab) != 0.0, g.vr.key(.Right) - g.vr.key(.Left), g.vr.key(.Up) - g.vr.key(.Down))

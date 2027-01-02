@@ -608,7 +608,7 @@ fn Menu.point(mut m: Menu, d: Did) -> u32 {
         let a = m.pull.to_u64()
         m.areas[a].goal = std.f32.min(std.f32.max(m.areas[a].goal - by, 0.0), m.areas[a].most())
         m.areas[a].now = m.areas[a].goal
-        if d.down { if d.dt > 0.0 { m.areas[a].speed += (-by / d.dt - m.areas[a].speed) * 0.4 } } else { m.pulls = false }
+        if d.down { if d.dt > 0.0 && !is_held(d.dt) { m.areas[a].speed += (-by / d.dt - m.areas[a].speed) * 0.4 } } else { m.pulls = false }
     }
     m.last_y = d.y
     if d.down { m.held_for += d.dt }
