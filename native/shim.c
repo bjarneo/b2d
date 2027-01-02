@@ -233,7 +233,7 @@ int b2d_file_save(const char *path, size_t n, const char *data, size_t size) {
 
 /* What b2d needs to know of an event. */
 typedef struct { unsigned kind, code, down, which; float x, y, dx, dy; unsigned char text[32]; } Event;
-enum { NOTHING, QUIT, KEY, BUTTON, MOTION, WHEEL, SIZED, FOCUS, PAD, AXIS, PAD_ADDED, PAD_GONE, TEXT, FINGER, LEAVE, RESET };
+enum { NOTHING, QUIT, KEY, BUTTON, MOTION, WHEEL, SIZED, FOCUS, PAD, AXIS, PAD_ADDED, PAD_GONE, TEXT, FINGER, LEAVE, RESET, TEXT_EDIT };
 
 /* Drag-and-drop file paths received during SDL_PollEvent. */
 #define DROP_CAP 32
@@ -405,6 +405,14 @@ int b2d_poll(Event *to) {
 		to->code = (unsigned)strlen(e.text.text);
 		if (to->code > 32) to->code = 0;
 		memcpy(to->text, e.text.text, to->code);
+		break;
+	case SDL_EVENT_TEXT_EDITING:
+		to->kind = TEXT_EDIT;
+		to->code = e.edit.text ? (unsigned)strlen(e.edit.text) : 0;
+		if (to->code > 32) to->code = 32;
+		to->down = e.edit.start > 0 ? (unsigned)e.edit.start : 0;
+		to->which = e.edit.length > 0 ? (unsigned)e.edit.length : 0;
+		if (to->code && e.edit.text) memcpy(to->text, e.edit.text, to->code);
 		break;
 	case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e.gdevice.which); *to = (Event){ PAD_ADDED, 0, 0, e.gdevice.which }; break;
 	case SDL_EVENT_GAMEPAD_REMOVED: SDL_CloseGamepad(SDL_GetGamepadFromID(e.gdevice.which)); *to = (Event){ PAD_GONE, 0, 0, e.gdevice.which }; break;

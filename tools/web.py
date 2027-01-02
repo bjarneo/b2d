@@ -178,6 +178,8 @@ def main():
     p.add_argument('entry', help='what you give to `blood build`, such as hello.main')
     p.add_argument('-o', dest='out', type=Path, default=Path('dist'), help='output folder (default: dist/)')
     p.add_argument('--files', type=Path, action='append', default=[], metavar='FOLDER', help='asset folder or file to pack')
+    p.add_argument('--incremental', action='store_true', help='write assets.manifest.json and loose files for incremental background download')
+    p.add_argument('--compat', action='store_true', help='also emit game.async.wasm via wasm-opt --asyncify for browsers without WebAssembly JSPI')
     p.add_argument('--title', help='HTML page title')
     p.add_argument('--dev', action='store_true', help='faster dev build instead of --opt 3 --lto full')
     p.add_argument('--serve', action='store_true', help='start a local HTTP server after building')
@@ -204,8 +206,39 @@ def main():
 
     shutil.copy(ROOT / 'tools' / 'web' / 'b2d.js', a.out / 'b2d.js')
     (a.out / 'index.html').write_text(index_html(title))
+    if a.compat:
+        wasm_opt = shutil.which('wasm-opt')
+        if wasm_opt:
+            run(wasm_opt, '--asyncify', '--pass-arg=asyncify-imports@env.SDL_GL_SwapWindow', '-O2', wasm_out, '-o', a.out / 'game.async.wasm')
+            print(f'{a.out}/game.async.wasm: {(a.out / "game.async.wasm").stat().st_size / 1e6:.2f} MB (non-JSPI fallback)')
+        else:
+            print('web.py: warning: --compat requested but `wasm-opt` (Binaryen) was not found in PATH', file=sys.stderr)
     if a.files:
-        pack_assets(a.files, a.out / 'assets.pack')
+        if a.incremental:
+            import json as _json
+            manifest_files = []
+            assets_root = a.out / 'assets'
+            if assets_root.exists():
+                shutil.rmtree(assets_root)
+            for p_in in a.files:
+                if p_in.is_absolute() or '..' in p_in.parts:
+                    stop(f'{p_in}: name asset paths relative to the project folder')
+                files_list = sorted(p_in.rglob('*')) if p_in.is_dir() else [p_in]
+                for f in files_list:
+                    if not f.is_file():
+                        continue
+                    rel = f.as_posix()
+                    dst = assets_root / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(f, dst)
+                    manifest_files.append({'path': rel, 'url': f'assets/{rel}', 'size': f.stat().st_size})
+            (a.out / 'assets.manifest.json').write_text(_json.dumps({'version': 1, 'files': manifest_files}, indent=2))
+            if (a.out / 'assets.pack').exists():
+                (a.out / 'assets.pack').unlink()
+        else:
+            pack_assets(a.files, a.out / 'assets.pack')
+            if (a.out / 'assets.manifest.json').exists():
+                (a.out / 'assets.manifest.json').unlink()
     elif (a.out / 'assets.pack').exists():
         (a.out / 'assets.pack').unlink()
 

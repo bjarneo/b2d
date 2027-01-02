@@ -3,27 +3,94 @@ export async function startB2D(canvas, wasmUrl = 'game.wasm', assetsUrl = 'asset
   const dec = new TextDecoder('utf-8');
   const enc = new TextEncoder();
 
-  // --- Packed asset table (loaded before main() starts so b2d_file is synchronous) ---
+  // --- Incremental asset pack streaming & on-demand asset manifest ---
   const assetFiles = new Map();
   const decodedAudio = new Map();
-  try {
-    const resp = await fetch(assetsUrl);
-    if (resp.ok) {
-      const buf = new Uint8Array(await resp.arrayBuffer());
-      const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-      if (buf.length >= 8 && dec.decode(buf.subarray(0, 4)) === 'B2DW') {
-        const count = dv.getUint32(4, true);
-        let pos = 8;
-        for (let i = 0; i < count; i++) {
-          const nlen = dv.getUint32(pos, true); pos += 4;
-          const name = dec.decode(buf.subarray(pos, pos + nlen)); pos += nlen;
-          const dlen = dv.getUint32(pos, true); pos += 4;
-          assetFiles.set(name, buf.subarray(pos, pos + dlen));
-          pos += dlen;
-        }
+  const assetStatus = { loaded: 0, total: 0, bytesLoaded: 0, totalBytes: 0, done: false, manifest: new Map() };
+  window.__B2D_ASSETS = assetStatus;
+
+  const parsePackBuffer = (buf) => {
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    if (buf.length >= 8 && dec.decode(buf.subarray(0, 4)) === 'B2DW') {
+      const count = dv.getUint32(4, true);
+      assetStatus.total = count;
+      let pos = 8;
+      for (let i = 0; i < count; i++) {
+        if (pos + 4 > buf.length) break;
+        const nlen = dv.getUint32(pos, true); pos += 4;
+        if (pos + nlen + 4 > buf.length) break;
+        const name = dec.decode(buf.subarray(pos, pos + nlen)); pos += nlen;
+        const dlen = dv.getUint32(pos, true); pos += 4;
+        if (pos + dlen > buf.length) break;
+        assetFiles.set(name, buf.subarray(pos, pos + dlen));
+        pos += dlen;
+        assetStatus.loaded = i + 1;
       }
     }
-  } catch (_) { /* No asset pack for games without external files. */ }
+  };
+
+  // Start incremental manifest or background streaming pack download without blocking game startup when manifest exists.
+  const assetsReady = (async () => {
+    try {
+      const mResp = await fetch('assets.manifest.json');
+      if (mResp.ok) {
+        const man = await mResp.json();
+        const items = Array.isArray(man.files) ? man.files : [];
+        assetStatus.total = items.length;
+        for (const it of items) {
+          assetStatus.manifest.set(it.path, it.url || `assets/${it.path}`);
+          assetStatus.totalBytes += Number(it.size || 0);
+        }
+        // Background incremental download so game can start before all assets arrive.
+        (async () => {
+          for (const it of items) {
+            if (assetFiles.has(it.path)) continue;
+            try {
+              const r = await fetch(it.url || `assets/${it.path}`);
+              if (r.ok) {
+                const b = new Uint8Array(await r.arrayBuffer());
+                assetFiles.set(it.path, b);
+                assetStatus.loaded++;
+                assetStatus.bytesLoaded += b.length;
+              }
+            } catch (_) {}
+          }
+          assetStatus.done = true;
+        })();
+        return;
+      }
+    } catch (_) {}
+
+    try {
+      const resp = await fetch(assetsUrl);
+      if (resp.ok) {
+        const total = Number(resp.headers.get('content-length') || 0);
+        assetStatus.totalBytes = total;
+        if (resp.body && typeof resp.body.getReader === 'function') {
+          const reader = resp.body.getReader();
+          const chunks = [];
+          let got = 0;
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            chunks.push(value);
+            got += value.length;
+            assetStatus.bytesLoaded = got;
+          }
+          const full = new Uint8Array(got);
+          let off = 0;
+          for (const ch of chunks) { full.set(ch, off); off += ch.length; }
+          parsePackBuffer(full);
+        } else {
+          const buf = new Uint8Array(await resp.arrayBuffer());
+          assetStatus.bytesLoaded = buf.length;
+          parsePackBuffer(buf);
+        }
+      }
+    } catch (_) { /* No asset pack for games without external files. */ }
+    assetStatus.done = true;
+  })();
+  await assetsReady;
 
   // --- Memory helpers (always refresh views in case memory.grow occurred) ---
   let memory = null;
@@ -53,8 +120,9 @@ export async function startB2D(canvas, wasmUrl = 'game.wasm', assetsUrl = 'asset
     return ptr;
   };
 
-  // --- WebGL2 context & object handle tables ---
+  // --- WebGL2 context, context-loss recovery & object handle tables ---
   let gl = null;
+  let glLost = false;
   let currentProgram = 0;
   let currentVao = 0;
   let currentFbo = 0;
@@ -63,6 +131,36 @@ export async function startB2D(canvas, wasmUrl = 'game.wasm', assetsUrl = 'asset
   const wantedTex2D = new Int32Array(32);
   const actualTex2D = new Int32Array(32);
   const fboColorTex = new Map();
+  canvas.addEventListener('webglcontextlost', (ev) => {
+    ev.preventDefault();
+    glLost = true;
+  }, false);
+  canvas.addEventListener('webglcontextrestored', () => {
+    glLost = false;
+    objs.length = 1;
+    shaderMeta.clear();
+    progMeta.clear();
+    boundBufByTarget.clear();
+    fboColorTex.clear();
+    wantedTex2D.fill(0);
+    actualTex2D.fill(0);
+    currentProgram = 0;
+    currentVao = 0;
+    currentFbo = 0;
+    if (gl) gl.getExtension('EXT_color_buffer_float');
+    // Emit b2d RESET (kind 15, code 1) so Game.restore_graphics rebuilds all GPU resources.
+    pushEv(15, 1, 0, 0, 0, 0, 0, 0, '');
+  }, false);
+  // IME pre-edit composition events (kind 16 = TEXT_EDIT).
+  canvas.addEventListener('compositionupdate', (ev) => {
+    if (textInputOn && ev.data) pushEv(16, 0, ev.data.length, 0, 0, 0, 0, 0, ev.data);
+  });
+  canvas.addEventListener('compositionend', (ev) => {
+    if (textInputOn) {
+      pushEv(16, 0, 0, 0, 0, 0, 0, 0, '');
+      if (ev.data) pushEv(12, 0, 0, 0, 0, 0, 0, 0, ev.data);
+    }
+  });
   function syncFeedbackTextures() {
     if (!gl) return;
     const att = currentFbo ? (fboColorTex.get(currentFbo) || 0) : 0;
@@ -1576,20 +1674,73 @@ int findLSB(uint v) {
     }),
   };
 
-  // --- Instantiate & launch game.wasm ---
-  if (typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function') {
-    throw new Error('This browser does not support WebAssembly JSPI yet. Use Chrome 137+, Edge 137+, Firefox 139+, or download the single-file native game.');
-  }
+  // --- Instantiate & launch game.wasm (JSPI with Asyncify fallback for browsers without JSPI) ---
   await lookForHeadset();
   navigator.xr?.addEventListener?.('devicechange', lookForHeadset);
-  const wasmBytes = await (await fetch(wasmUrl)).arrayBuffer();
-  const { instance } = await WebAssembly.instantiate(wasmBytes, { env });
-  exports = instance.exports;
-  memory = exports.memory;
-  if (typeof exports.__wasm_call_ctors === 'function') exports.__wasm_call_ctors();
-  const hud = document.getElementById('b2d-loading');
-  if (hud) hud.remove();
+  const hasJspi = typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function';
 
-  const runMain = WebAssembly.promising(exports.main);
-  await runMain();
+  if (hasJspi) {
+    const wasmBytes = await (await fetch(wasmUrl)).arrayBuffer();
+    const { instance } = await WebAssembly.instantiate(wasmBytes, { env });
+    exports = instance.exports;
+    memory = exports.memory;
+    if (typeof exports.__wasm_call_ctors === 'function') exports.__wasm_call_ctors();
+    const hud = document.getElementById('b2d-loading');
+    if (hud) hud.remove();
+    const runMain = WebAssembly.promising(exports.main);
+    await runMain();
+  } else {
+    // Non-JSPI browser fallback: try loading Asyncify-instrumented `game.async.wasm` built via `tools/web.py --compat`.
+    const asyncUrl = wasmUrl.replace(/\.wasm$/, '.async.wasm');
+    const resp = await fetch(asyncUrl).catch(() => null);
+    if (!resp || !resp.ok) {
+      throw new Error('This browser lacks WebAssembly JSPI and no Asyncify fallback (game.async.wasm) was bundled. Rebuild with `python3 tools/web.py --compat` or use Chrome 137+, Edge 137+, or Firefox 139+.');
+    }
+    let asyncState = 0; // 0 = normal, 1 = unwinding, 2 = rewinding
+    let asyncBufPtr = 0;
+    const asyncEnv = {
+      ...env,
+      SDL_GL_SwapWindow: () => {
+        if (asyncState === 2) {
+          exports.asyncify_stop_rewind();
+          asyncState = 0;
+          pollGamepads();
+          return 1;
+        }
+        frameCount++;
+        asyncState = 1;
+        exports.asyncify_start_unwind(asyncBufPtr);
+        return 1;
+      },
+    };
+    const wasmBytes = await resp.arrayBuffer();
+    const { instance } = await WebAssembly.instantiate(wasmBytes, { env: asyncEnv });
+    exports = instance.exports;
+    memory = exports.memory;
+    if (typeof exports.__wasm_call_ctors === 'function') exports.__wasm_call_ctors();
+    asyncBufPtr = exports.malloc(65536) >>> 0;
+    u32()[asyncBufPtr >>> 2] = asyncBufPtr + 8;
+    u32()[(asyncBufPtr + 4) >>> 2] = asyncBufPtr + 65536;
+    const hud = document.getElementById('b2d-loading');
+    if (hud) hud.remove();
+
+    await new Promise((resolve, reject) => {
+      const pump = () => {
+        try {
+          if (asyncState === 2) exports.asyncify_start_rewind(asyncBufPtr);
+          exports.main();
+          if (asyncState === 1) {
+            exports.asyncify_stop_unwind();
+            asyncState = 2;
+            requestAnimationFrame(pump);
+          } else {
+            resolve();
+          }
+        } catch (err) {
+          reject(err);
+        }
+      };
+      pump();
+    });
+  }
 }

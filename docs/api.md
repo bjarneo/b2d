@@ -787,6 +787,150 @@ fn Game.rich_text(mut g: Game, spans: [Span], x: f32, y: f32)
 fn Game.rich_text_in(mut g: Game, spans: [Span], x: f32, y: f32, width: f32, align: Align)
 ```
 
+## Localization, RTL, shaping, IME and accessibility
+
+```text
+/// CLDR cardinal plural category.
+enum PluralForm { Zero, One, Two, Few, Many, Other }
+
+/// Determine the CLDR cardinal plural category for integer `n` in BCP-47 `locale` (e.g. `"en-US"`, `"fr"`, `"ru"`, `"ar"`, `"ja"`).
+fn plural_form(locale: str, n: i64) -> PluralForm
+
+/// Extract lowercase primary language code before `'-'` or `'_'` (e.g. `"nb-NO"` -> `"nb"`).
+fn primary_lang(tag: str) -> str
+
+/// Multi-locale translation table with automatic language fallback, `{n}` plural rules, and `{0}` argument interpolation.
+struct Translations {
+    /// Active player locale tag (e.g. `"nb-NO"` or `"ar"`).
+    active: str
+    /// Fallback locale tag when a key is missing in `active` (default `"en"`).
+    fallback: str
+}
+
+/// Create a `Translations` table with default fallback `"en"`.
+fn Translations.new(active_locale: str) -> Translations
+
+/// Set the active locale directly from the player's OS locale (`Game.locale()`).
+fn Translations.use_game_locale(mut tr: Translations, g: Game)
+
+/// Insert or replace a translation string for `locale` and `key`.
+fn Translations.set(mut tr: Translations, locale: str, key: str, value: str)
+
+/// Insert a pluralized translation string for `locale`, `key`, and `form`.
+fn Translations.set_plural(mut tr: Translations, locale: str, key: str, form: PluralForm, value: str)
+
+/// Parse simple `key = value` lines (ignoring `#` comments) into `locale`. Supports `\n` escapes.
+fn Translations.load_text(mut tr: Translations, locale: str, text: str)
+
+/// Look up `key` across `active` -> primary language -> `fallback` -> `key`.
+fn Translations.t(tr: Translations, key: str) -> str
+
+/// Look up a pluralized key for count `n` using the active locale's CLDR plural rules and replace `{n}` with `n`.
+fn Translations.t_plural(tr: Translations, key: str, n: i64) -> str
+
+/// Look up `key` and substitute `{0}`, `{1}`, ... with `args`.
+fn Translations.t_args(tr: Translations, key: str, args: [str]) -> str
+
+/// Base writing direction for text layout and UI mirroring.
+enum TextDir { Ltr, Rtl, Auto }
+
+/// Return `true` when `locale` uses right-to-left script (Arabic, Hebrew, Persian, Urdu, Pashto, Yiddish, Divehi).
+fn is_rtl_locale(locale: str) -> bool
+
+/// Return `true` when Unicode codepoint `cp` is a strong right-to-left character.
+fn is_rtl_codepoint(cp: u32) -> bool
+
+/// Mirror horizontal text alignment when rendering an RTL layout.
+fn rtl_align(align: Align, rtl: bool) -> Align
+
+/// Mirror an item's X coordinate inside a container `(box_x, box_w)` when `rtl` is true.
+fn rtl_x(box_x: f32, box_w: f32, item_x: f32, item_w: f32, rtl: bool) -> f32
+
+/// Apply Arabic contextual letter shaping and Lam-Alef ligatures.
+fn shape_arabic(s: str) -> str
+
+/// Reorder a single line of bidirectional text into visual left-to-right order while preserving embedded LTR/numeric runs.
+fn reorder_bidi_visual(s: str, base_dir: TextDir) -> str
+
+/// Return `true` when codepoint `cp` extends the preceding grapheme cluster (combining mark, Indic sign/virama, variation selector, skin tone modifier, or ZWJ).
+fn is_cluster_extend(cp: u32) -> bool
+
+/// Split UTF-8 string `s` into atomic extended grapheme clusters so line breaks never tear apart combining marks, Indic conjuncts, or ZWJ emoji.
+fn grapheme_clusters(s: str) -> Vec<str>
+
+/// Wrap text into lines of at most `max_width` pixels while keeping grapheme clusters intact, then shape and apply bidi visual ordering.
+fn Game.text_in_shaped(mut g: Game, s: str, x: f32, y: f32, max_width: f32, align: Align, dir: TextDir)
+
+/// Active IME pre-edit composition string (for CJK and dead-key input methods), or `""` when not composing.
+fn Game.ime_text(g: Game) -> str
+
+/// Caret offset in characters within `Game.ime_text()`.
+fn Game.ime_cursor(g: Game) -> u32
+
+/// Selected pre-edit length in characters within `Game.ime_text()`.
+fn Game.ime_selection(g: Game) -> u32
+
+/// Return `true` while an OS input method editor is composing text.
+fn Game.ime_active(g: Game) -> bool
+
+/// Tell the OS input method editor where the active text input rectangle lies in game units.
+fn Game.set_ime_rect(mut g: Game, x: f32, y: f32, w: f32, h: f32)
+
+/// Colour-vision deficiency compensation mode.
+enum ColorBlindMode { None, Protanopia, Deuteranopia, Tritanopia }
+
+/// Player accessibility settings spanning menus, text sizes, motion reduction, captions, and colour palettes.
+struct Accessibility {
+    /// UI text scale multiplier (`0.8` to `2.0`, default `1.0`).
+    text_scale: f32 = 1.0
+    /// Enable high-contrast UI colours and strong focus outlines.
+    high_contrast: bool = false
+    /// Reduce or disable camera shake, screen transitions, and animated UI motion.
+    reduce_motion: bool = false
+    /// Screen shake multiplier (`0.0` = off, `1.0` = full). Forced to `0.0` when `reduce_motion` is true.
+    shake_scale: f32 = 1.0
+    /// Show closed captions / sound descriptions.
+    captions: bool = false
+    /// Convert hold-to-sprint or hold-to-aim controls into toggles.
+    hold_to_toggle: bool = false
+    /// Optional colour-blind palette adjustment.
+    color_blind: ColorBlindMode = ColorBlindMode.None
+}
+
+/// Effective camera shake multiplier respecting `reduce_motion`.
+fn Accessibility.effective_shake(a: Accessibility) -> f32
+
+/// Adjust a game colour for colour-vision accessibility when `mode` is active.
+fn accessible_color(c: Color, mode: ColorBlindMode) -> Color
+
+/// Apply `Accessibility` settings to `Game` menu styles (font scaling, high contrast, motion reduction).
+fn Game.apply_accessibility(mut g: Game, a: Accessibility)
+
+/// Timed closed-caption line for speech and important sound cues.
+struct CaptionLine {
+    speaker: str
+    text: str
+    time_left: f32
+}
+
+/// Queue of active closed captions drawn at the bottom of the screen when `Accessibility.captions` is enabled.
+struct CaptionQueue {
+    lines: Vec<CaptionLine>
+}
+
+/// Create an empty `CaptionQueue`.
+fn CaptionQueue.new() -> CaptionQueue
+
+/// Push a timed caption (e.g. `speaker = "SFX"`, `text = "[Door creaks open]"`, `duration = 3.0`).
+fn CaptionQueue.push(mut q: CaptionQueue, speaker: str, text: str, duration: f32)
+
+/// Advance caption timers by `dt` seconds and drop expired captions.
+fn CaptionQueue.update(mut q: CaptionQueue, dt: f32)
+
+/// Draw active captions at the bottom center of the screen with high-contrast backing.
+fn CaptionQueue.draw(q: CaptionQueue, mut g: Game, a: Accessibility)
+```
+
 ## Canvases, clipping and shaders
 
 ```text
@@ -6937,6 +7081,106 @@ fn Game.save_checkpoint(mut g: Game, slot: str, data: SaveData, max_keep: u32) -
 
 /// Load the newest intact checkpoint for `slot`, falling back to older checkpoints if the newest is corrupt.
 fn Game.load_checkpoint(g: Game, slot: str) -> Option<SaveData> fails
+```
+
+## Android optional services
+
+```text
+/// Kind of in-app purchase product.
+enum ProductKind { Consumable, NonConsumable, Subscription }
+
+/// Store product definition returned by `AndroidBilling`.
+struct StoreProduct {
+    sku: str
+    title: str
+    price_text: str
+    kind: ProductKind
+}
+
+/// Purchase outcome for an in-app billing transaction.
+enum PurchaseState { Pending, Purchased, Cancelled, Failed, Restored }
+
+/// Verified purchase receipt entry.
+struct PurchaseReceipt {
+    sku: str
+    order_id: str
+    token: str
+    state: PurchaseState
+}
+
+/// Optional Android in-app billing service manager (opt-in via `tools/android.py --billing`).
+struct AndroidBilling {
+    enabled: bool
+    sandbox: bool
+    catalog: Vec<StoreProduct>
+    receipts: Vec<PurchaseReceipt>
+}
+
+/// Create an `AndroidBilling` manager. On desktop or when `sandbox` is true, purchases simulate cleanly for testing.
+fn AndroidBilling.new(enabled: bool, sandbox: bool) -> AndroidBilling
+
+/// Register a store product SKU in the local catalog.
+fn AndroidBilling.register_product(mut b: AndroidBilling, sku: str, title: str, price_text: str, kind: ProductKind)
+
+/// Start a purchase for `sku` and return the resulting `PurchaseReceipt`.
+fn AndroidBilling.purchase(mut b: AndroidBilling, sku: str) -> PurchaseReceipt
+
+/// Return `true` if the player owns a purchased or restored receipt for `sku`.
+fn AndroidBilling.owns(b: AndroidBilling, sku: str) -> bool
+
+/// Format of an optional Android ad placement.
+enum AdKind { Banner, Interstitial, Rewarded }
+
+/// Lifecycle state of an ad placement.
+enum AdState { Idle, Loading, Ready, Showing, Rewarded, Closed, Failed }
+
+/// Optional Android ad placement controller (opt-in via `tools/android.py --ads`).
+struct AndroidAds {
+    enabled: bool
+    unit_id: str
+    kind: AdKind
+    state: AdState
+    rewards_earned: u32
+}
+
+/// Create an `AndroidAds` placement for `kind` and `unit_id`.
+fn AndroidAds.new(enabled: bool, kind: AdKind, unit_id: str) -> AndroidAds
+
+/// Request loading an ad into this placement.
+fn AndroidAds.load(mut a: AndroidAds) -> bool
+
+/// Display a loaded ad. Returns `true` when shown; rewarded ads increment `rewards_earned`.
+fn AndroidAds.show(mut a: AndroidAds) -> bool
+
+/// Incoming or scheduled Android push / local notification message.
+struct PushMessage {
+    id: u32
+    title: str
+    body: str
+    payload: str
+    delay_seconds: u32
+}
+
+/// Optional Android messaging and local notification service (opt-in via `tools/android.py --notifications`).
+struct AndroidMessages {
+    enabled: bool
+    device_token: str
+    inbox: Vec<PushMessage>
+    scheduled: Vec<PushMessage>
+    next_id: u32
+}
+
+/// Create an `AndroidMessages` client.
+fn AndroidMessages.new(enabled: bool) -> AndroidMessages
+
+/// Schedule a local notification after `delay_seconds` and return its message ID (`0` if disabled).
+fn AndroidMessages.schedule_local(mut m: AndroidMessages, title: str, body: str, payload: str, delay_seconds: u32) -> u32
+
+/// Push an incoming cloud message into the inbox queue.
+fn AndroidMessages.deliver(mut m: AndroidMessages, title: str, body: str, payload: str)
+
+/// Take and clear all unread incoming messages from the inbox.
+fn AndroidMessages.poll_inbox(mut m: AndroidMessages) -> Vec<PushMessage>
 ```
 
 ## Files and errors

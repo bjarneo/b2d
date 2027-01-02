@@ -2,7 +2,7 @@
 """Write docs/api.md from the comments in src/*.blood."""
 import os, re
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('gfx2d', '2D textures, atlases, skeletons, normal lights and particles'), ('batch', 'Drawing: many things and layers'), ('text', 'Text'), ('target', 'Canvases, clipping and shaders'),
+PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('gfx2d', '2D textures, atlases, skeletons, normal lights and particles'), ('batch', 'Drawing: many things and layers'), ('text', 'Text'), ('locale', 'Localization, RTL, shaping, IME and accessibility'), ('target', 'Canvases, clipping and shaders'),
          ('input', 'Input'), ('touch', 'Touch screens'), ('action', 'Own keys'), ('widgets', 'Menus'), ('menu', 'Menus: look and place'),
          ('sprite', 'Animation and movement'), ('map', 'Maps of tiles'), ('path', 'Find ways'), ('navmesh', '3D: navigation meshes'), ('night', 'Light and dark'),
          ('sound', 'Sound'), ('ear', 'Sound in 3D'), ('physics', 'Physics'), ('particles', 'Particles'),
@@ -14,7 +14,7 @@ PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('gfx2d', '2D textur
          ('net', 'Network play'), ('netplay', 'Multiplayer simulation and replication'), ('voice', 'Voice chat'), ('message', 'Messages'), ('glide', 'Smooth movement of others'),
          ('jobs', 'Background jobs'), ('resources', 'Resource lifetime'), ('assets', 'Asset management'),
          ('state', 'Game states, fixed timestep and timers'), ('camera', 'Cameras and split-screen'),
-         ('random', 'Random numbers'), ('save', 'Saved files'), ('host', 'Files and errors')]
+         ('random', 'Random numbers'), ('save', 'Saved files'), ('android_services', 'Android optional services'), ('host', 'Files and errors')]
 HIDDEN = re.compile(r'Raw[A-Z]|struct (Moved|Drawn|Event|Record|Pull|Skin|Put3|Walls|View3|Command|Beam3|Eye3|Grain3|Rules3|Stand3|Pose3)\b|extern service')
 out = ['# Function reference', '', 'Every public name in b2d. `tools/api.py` writes this page from the source.', '',
        'A function that starts with `Game.` is called on the game: `Game.circle` is `g.circle(x, y, r)`.',

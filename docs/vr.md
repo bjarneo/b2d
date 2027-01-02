@@ -205,7 +205,7 @@ adb install cans-vr.apk
 ```
 
 - This is a second app. The app for phones is the one without `--vr`, because a phone and a headset need different entries in the app.
-- It runs on Android 10 or later. Your game needs b2d v0.22.0 or newer, and the `tools/android.py` of that version.
+- It runs on Android 10 or later. Your game needs b2d v0.23.0 or newer, and the `tools/android.py` of that version.
 - To install it, turn on the developer mode of the headset, and connect it with a cable.
 - `--run` installs the app and starts it. `adb logcat -s b2d` shows its messages.
 - To give it to players, sign it with [your own key](android.md#give-it-to-players). Each store has its own rules for what an app must do.

@@ -66,6 +66,17 @@ def check():
     assert 'android.permission.RECORD_AUDIO' in headset
     assert 'android.hardware.microphone' in headset
 
+    # Optional Android platform services (billing, ads, notifications).
+    svc_args = make_args()
+    svc_args.billing = True
+    svc_args.ads = True
+    svc_args.notifications = True
+    svc_phone = mod.manifest(svc_args)
+    assert 'com.android.vending.BILLING' in svc_phone
+    assert 'com.google.android.gms.permission.AD_ID' in svc_phone
+    assert 'android.permission.INTERNET' in svc_phone
+    assert 'android.permission.POST_NOTIFICATIONS' in svc_phone
+
     print('android manifest checks passed')
 
 

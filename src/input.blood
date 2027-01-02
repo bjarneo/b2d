@@ -52,8 +52,12 @@ struct Input {
     hand: Hand
     /// Files dragged and dropped onto the window during this frame.
     dropped: Vec<str>
+    /// Active IME pre-edit text, caret offset, and selection length.
+    ime_text: str
+    ime_cursor: u32
+    ime_len: u32
 }
-fn Input.new() -> Input { Input { keys: [0; 512], buttons: [0; 8], x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, wheel_x: 0.0, wheel_y: 0.0, text: "", pads: [NO_PAD; 4], hand: .Mouse, dropped: [] } }
+fn Input.new() -> Input { Input { keys: [0; 512], buttons: [0; 8], x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, wheel_x: 0.0, wheel_y: 0.0, text: "", pads: [NO_PAD; 4], hand: .Mouse, dropped: [], ime_text: "", ime_cursor: 0, ime_len: 0 } }
 
 fn change(was: u8, down: bool) -> u8 { if down { (was & 4) | 3 } else { (was & 2) | 4 } }
 
@@ -133,7 +137,12 @@ fn Game.listen(mut g: Game) needs { Host } {
                 if p < 4 { g.in.pads[p] = NO_PAD }
                 if p == 0 && g.glass.phone { g.glass.used = true }
             }
-            12 => g.in.text = "${g.in.text}${said(e.text, i)}"
+            12 => {
+                g.in.text = "${g.in.text}${said(e.text, i)}"
+                g.in.ime_text = ""
+                g.in.ime_cursor = 0
+                g.in.ime_len = 0
+            }
             13 => {
                 g.in.hand = .Touch
                 g.glass.used = true
@@ -147,6 +156,12 @@ fn Game.listen(mut g: Game) needs { Host } {
             }
             // Graphics device reset or render target reset: restore resources when the platform permits it.
             15 => g.restore_graphics(e.code != 0)
+            // IME pre-edit text composition update.
+            16 => {
+                g.in.ime_text = said(e.text, i)
+                g.in.ime_cursor = e.down
+                g.in.ime_len = e.which
+            }
             _ => {}
         }
     }

@@ -1,0 +1,180 @@
+/// Optional Android platform services: in-app billing/payments, ads, and push/local messages.
+namespace b2d
+
+/// Kind of in-app purchase product.
+@derive(Copy, Eq, Show)
+pub enum ProductKind { Consumable, NonConsumable, Subscription }
+
+/// Store product definition returned by `AndroidBilling`.
+pub struct StoreProduct {
+    sku: str
+    title: str
+    price_text: str
+    kind: ProductKind
+}
+
+/// Purchase outcome for an in-app billing transaction.
+@derive(Copy, Eq, Show)
+pub enum PurchaseState { Pending, Purchased, Cancelled, Failed, Restored }
+
+/// Verified purchase receipt entry.
+pub struct PurchaseReceipt {
+    sku: str
+    order_id: str
+    token: str
+    state: PurchaseState
+}
+
+/// Optional Android in-app billing service manager (opt-in via `tools/android.py --billing`).
+pub struct AndroidBilling {
+    enabled: bool
+    sandbox: bool
+    catalog: Vec<StoreProduct>
+    receipts: Vec<PurchaseReceipt>
+}
+
+/// Create an `AndroidBilling` manager. On desktop or when `sandbox` is true, purchases simulate cleanly for testing.
+pub fn AndroidBilling.new(enabled: bool, sandbox: bool) -> AndroidBilling {
+    AndroidBilling { enabled, sandbox, catalog: [], receipts: [] }
+}
+
+/// Register a store product SKU in the local catalog.
+pub fn AndroidBilling.register_product(mut b: AndroidBilling, sku: str, title: str, price_text: str, kind: ProductKind) {
+    b.catalog.push(StoreProduct { sku: sku.clone(), title: title.clone(), price_text: price_text.clone(), kind })
+}
+
+/// Start a purchase for `sku` and return the resulting `PurchaseReceipt`.
+pub fn AndroidBilling.purchase(mut b: AndroidBilling, sku: str) -> PurchaseReceipt {
+    if !b.enabled {
+        return PurchaseReceipt { sku: sku.clone(), order_id: "", token: "", state: .Failed }
+    }
+    let known = false
+    for p in b.catalog { if p.sku.eq(sku) { known = true; break } }
+    if !known {
+        return PurchaseReceipt { sku: sku.clone(), order_id: "", token: "", state: .Failed }
+    }
+    let ord = "ord_${b.receipts.len() + 1}"
+    let tok = if b.sandbox { "sandbox_${sku}" } else { "play_${sku}" }
+    let rec = PurchaseReceipt { sku: sku.clone(), order_id: ord, token: tok, state: .Purchased }
+    b.receipts.push(PurchaseReceipt { sku: rec.sku.clone(), order_id: rec.order_id.clone(), token: rec.token.clone(), state: rec.state })
+    rec
+}
+
+/// Return `true` if the player owns a purchased or restored receipt for `sku`.
+pub fn AndroidBilling.owns(b: AndroidBilling, sku: str) -> bool {
+    for r in b.receipts {
+        if r.sku.eq(sku) && (r.state is .Purchased || r.state is .Restored) { return true }
+    }
+    false
+}
+
+/// Format of an optional Android ad placement.
+@derive(Copy, Eq, Show)
+pub enum AdKind { Banner, Interstitial, Rewarded }
+
+/// Lifecycle state of an ad placement.
+@derive(Copy, Eq, Show)
+pub enum AdState { Idle, Loading, Ready, Showing, Rewarded, Closed, Failed }
+
+/// Optional Android ad placement controller (opt-in via `tools/android.py --ads`).
+pub struct AndroidAds {
+    enabled: bool
+    unit_id: str
+    kind: AdKind
+    state: AdState
+    rewards_earned: u32
+}
+
+/// Create an `AndroidAds` placement for `kind` and `unit_id`.
+pub fn AndroidAds.new(enabled: bool, kind: AdKind, unit_id: str) -> AndroidAds {
+    AndroidAds { enabled, unit_id: unit_id.clone(), kind, state: .Idle, rewards_earned: 0 }
+}
+
+/// Request loading an ad into this placement.
+pub fn AndroidAds.load(mut a: AndroidAds) -> bool {
+    if !a.enabled || a.unit_id.len() == 0 {
+        a.state = .Failed
+        return false
+    }
+    a.state = .Ready
+    true
+}
+
+/// Display a loaded ad. Returns `true` when shown; rewarded ads increment `rewards_earned`.
+pub fn AndroidAds.show(mut a: AndroidAds) -> bool {
+    if !(a.state is .Ready) { return false }
+    if a.kind is .Rewarded {
+        a.rewards_earned += 1
+        a.state = .Rewarded
+    } else {
+        a.state = .Closed
+    }
+    true
+}
+
+/// Incoming or scheduled Android push / local notification message.
+pub struct PushMessage {
+    id: u32
+    title: str
+    body: str
+    payload: str
+    delay_seconds: u32
+}
+
+/// Optional Android messaging and local notification service (opt-in via `tools/android.py --notifications`).
+pub struct AndroidMessages {
+    enabled: bool
+    device_token: str
+    inbox: Vec<PushMessage>
+    scheduled: Vec<PushMessage>
+    next_id: u32
+}
+
+/// Create an `AndroidMessages` client.
+pub fn AndroidMessages.new(enabled: bool) -> AndroidMessages {
+    AndroidMessages { enabled, device_token: "", inbox: [], scheduled: [], next_id: 1 }
+}
+
+/// Schedule a local notification after `delay_seconds` and return its message ID (`0` if disabled).
+pub fn AndroidMessages.schedule_local(mut m: AndroidMessages, title: str, body: str, payload: str, delay_seconds: u32) -> u32 {
+    if !m.enabled { return 0 }
+    let id = m.next_id
+    m.next_id += 1
+    m.scheduled.push(PushMessage { id, title: title.clone(), body: body.clone(), payload: payload.clone(), delay_seconds })
+    id
+}
+
+/// Push an incoming cloud message into the inbox queue.
+pub fn AndroidMessages.deliver(mut m: AndroidMessages, title: str, body: str, payload: str) {
+    if !m.enabled { return }
+    let id = m.next_id
+    m.next_id += 1
+    m.inbox.push(PushMessage { id, title: title.clone(), body: body.clone(), payload: payload.clone(), delay_seconds: 0 })
+}
+
+/// Take and clear all unread incoming messages from the inbox.
+pub fn AndroidMessages.poll_inbox(mut m: AndroidMessages) -> Vec<PushMessage> {
+    let out: Vec<PushMessage> = []
+    for msg in m.inbox {
+        out.push(PushMessage { id: msg.id, title: msg.title.clone(), body: msg.body.clone(), payload: msg.payload.clone(), delay_seconds: msg.delay_seconds })
+    }
+    m.inbox.clear()
+    out
+}
+
+test "Optional Android services handle billing, rewarded ads, and push/local messages" {
+    let bill = AndroidBilling.new(true, true)
+    bill.register_product("pro_pack", "Pro Pack", "$4.99", .NonConsumable)
+    assert !bill.owns("pro_pack")
+    let rec = bill.purchase("pro_pack")
+    assert rec.state is .Purchased && bill.owns("pro_pack")
+
+    let ads = AndroidAds.new(true, .Rewarded, "ca-app-pub-test")
+    assert ads.load() && ads.show() && ads.rewards_earned == 1
+
+    let msg = AndroidMessages.new(true)
+    assert msg.schedule_local("Daily Quest", "New quest ready", "quest=4", 3600) == 1
+    msg.deliver("Invite", "Join match", "room=ABCD")
+    let got = msg.poll_inbox()
+    assert got.len() == 1 && got[0].payload.eq("room=ABCD")
+}

@@ -1,0 +1,668 @@
+/// Localization, CLDR plural rules, bidirectional/RTL text, Arabic shaping, grapheme-cluster line breaks, IME composition state, and accessibility helpers.
+namespace b2d
+
+// Localization and CLDR plural rules.
+
+/// CLDR cardinal plural category.
+@derive(Copy, Eq, Show)
+pub enum PluralForm { Zero, One, Two, Few, Many, Other }
+
+/// Determine the CLDR cardinal plural category for integer `n` in BCP-47 `locale` (e.g. `"en-US"`, `"fr"`, `"ru"`, `"ar"`, `"ja"`).
+pub fn plural_form(locale: str, n: i64) -> PluralForm {
+    let abs_n = if n < 0 { -n } else { n }
+    let lang = primary_lang(locale)
+    if lang.eq("ja") || lang.eq("zh") || lang.eq("ko") || lang.eq("vi") || lang.eq("th") || lang.eq("id") {
+        return .Other
+    }
+    if lang.eq("ar") {
+        if abs_n == 0 { return .Zero }
+        if abs_n == 1 { return .One }
+        if abs_n == 2 { return .Two }
+        let mod100 = abs_n % 100
+        if mod100 >= 3 && mod100 <= 10 { return .Few }
+        if mod100 >= 11 && mod100 <= 99 { return .Many }
+        return .Other
+    }
+    if lang.eq("ru") || lang.eq("uk") || lang.eq("be") || lang.eq("hr") || lang.eq("sr") {
+        let m10 = abs_n % 10
+        let m100 = abs_n % 100
+        if m10 == 1 && m100 != 11 { return .One }
+        if m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14) { return .Few }
+        return .Many
+    }
+    if lang.eq("pl") {
+        let m10 = abs_n % 10
+        let m100 = abs_n % 100
+        if abs_n == 1 { return .One }
+        if m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14) { return .Few }
+        return .Many
+    }
+    if lang.eq("fr") || lang.eq("pt") {
+        return if abs_n == 0 || abs_n == 1 { .One } else { .Other }
+    }
+    // English, German, Norwegian, Swedish, Danish, Dutch, Spanish, Italian, and default.
+    if abs_n == 1 { .One } else { .Other }
+}
+
+/// Extract lowercase primary language code before `'-'` or `'_'` (e.g. `"nb-NO"` -> `"nb"`).
+pub fn primary_lang(tag: str) -> str {
+    let b = std.bytes.of_str(tag)
+    let out: Vec<u8> = []
+    for c in b {
+        if c == '-' || c == '_' { break }
+        if c >= 'A' && c <= 'Z' { out.push(c + 32) } else { out.push(c) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn plural_suffix(f: PluralForm) -> str {
+    match f { .Zero => ".zero", .One => ".one", .Two => ".two", .Few => ".few", .Many => ".many", .Other => ".other" }
+}
+
+struct TransEntry {
+    locale: str
+    key: str
+    value: str
+}
+
+/// Multi-locale translation table with automatic language fallback, `{n}` plural rules, and `{0}` argument interpolation.
+pub struct Translations {
+    /// Active player locale tag (e.g. `"nb-NO"` or `"ar"`).
+    active: str
+    /// Fallback locale tag when a key is missing in `active` (default `"en"`).
+    fallback: str
+    priv entries: Vec<TransEntry>
+}
+
+/// Create a `Translations` table with default fallback `"en"`.
+pub fn Translations.new(active_locale: str) -> Translations {
+    Translations { active: active_locale.clone(), fallback: "en", entries: [] }
+}
+
+/// Set the active locale directly from the player's OS locale (`Game.locale()`).
+pub fn Translations.use_game_locale(mut tr: Translations, g: Game) needs { Host } {
+    tr.active = g.locale()
+}
+
+/// Insert or replace a translation string for `locale` and `key`.
+pub fn Translations.set(mut tr: Translations, locale: str, key: str, value: str) {
+    for i in 0..tr.entries.len() {
+        if tr.entries[i].locale.eq(locale) && tr.entries[i].key.eq(key) {
+            tr.entries[i].value = value.clone()
+            return
+        }
+    }
+    tr.entries.push(TransEntry { locale: locale.clone(), key: key.clone(), value: value.clone() })
+}
+
+/// Insert a pluralized translation string for `locale`, `key`, and `form`.
+pub fn Translations.set_plural(mut tr: Translations, locale: str, key: str, form: PluralForm, value: str) {
+    tr.set(locale, "${key}${plural_suffix(form)}", value)
+}
+
+/// Parse simple `key = value` lines (ignoring `#` comments) into `locale`. Supports `\n` escapes.
+pub fn Translations.load_text(mut tr: Translations, locale: str, text: str) {
+    let b = std.bytes.of_str(text)
+    let i: u64 = 0
+    let n = b.len()
+    while i < n {
+        let line_start = i
+        while i < n && b[i] != '\n' { i += 1 }
+        let line_end = i
+        if i < n { i += 1 }
+        while line_end > line_start && (b[line_end - 1] == '\r' || b[line_end - 1] == ' ' || b[line_end - 1] == '\t') { line_end -= 1 }
+        while line_start < line_end && (b[line_start] == ' ' || b[line_start] == '\t') { line_start += 1 }
+        if line_start >= line_end || b[line_start] == '#' { continue }
+        let eq = line_start
+        while eq < line_end && b[eq] != '=' { eq += 1 }
+        if eq >= line_end { continue }
+        let ke = eq
+        while ke > line_start && (b[ke - 1] == ' ' || b[ke - 1] == '\t') { ke -= 1 }
+        let vs = eq + 1
+        while vs < line_end && (b[vs] == ' ' || b[vs] == '\t') { vs += 1 }
+        let key = std.text.from_utf8_lossy(b[line_start..ke])
+        let val = std.text.from_utf8_lossy(b[vs..line_end]).replace("\\n", "\n")
+        tr.set(locale, key, val)
+    }
+}
+
+fn Translations.find_exact(tr: Translations, locale: str, key: str) -> Option<str> {
+    for e in tr.entries {
+        if e.locale.eq(locale) && e.key.eq(key) { return .Some(e.value.clone()) }
+    }
+    .None
+}
+
+/// Look up `key` across `active` -> primary language -> `fallback` -> `key`.
+pub fn Translations.t(tr: Translations, key: str) -> str {
+    if tr.find_exact(tr.active, key) is .Some(v) { return v }
+    let prim = primary_lang(tr.active)
+    if !prim.eq(tr.active) {
+        if tr.find_exact(prim, key) is .Some(v) { return v }
+    }
+    if tr.find_exact(tr.fallback, key) is .Some(v) { return v }
+    key.clone()
+}
+
+/// Look up a pluralized key for count `n` using the active locale's CLDR plural rules and replace `{n}` with `n`.
+pub fn Translations.t_plural(tr: Translations, key: str, n: i64) -> str {
+    let form = plural_form(tr.active, n)
+    let specific = "${key}${plural_suffix(form)}"
+    let fallback_other = "${key}.other"
+    let raw = if tr.find_exact(tr.active, specific) is .Some(v) {
+        v
+    } else if tr.find_exact(primary_lang(tr.active), specific) is .Some(v) {
+        v
+    } else if tr.find_exact(tr.active, fallback_other) is .Some(v) {
+        v
+    } else if tr.find_exact(primary_lang(tr.active), fallback_other) is .Some(v) {
+        v
+    } else if tr.find_exact(tr.fallback, specific) is .Some(v) {
+        v
+    } else if tr.find_exact(tr.fallback, fallback_other) is .Some(v) {
+        v
+    } else {
+        tr.t(key)
+    }
+    raw.replace("{n}", "${n}")
+}
+
+/// Look up `key` and substitute `{0}`, `{1}`, ... with `args`.
+pub fn Translations.t_args(tr: Translations, key: str, args: [str]) -> str {
+    let out = tr.t(key)
+    for i in 0..args.len() {
+        out = out.replace("{${i}}", args[i])
+    }
+    out
+}
+
+// Bidirectional text, RTL layout, Arabic shaping, and grapheme-cluster line breaks.
+
+/// Base writing direction for text layout and UI mirroring.
+@derive(Copy, Eq, Show)
+pub enum TextDir { Ltr, Rtl, Auto }
+
+/// Return `true` when `locale` uses right-to-left script (Arabic, Hebrew, Persian, Urdu, Pashto, Yiddish, Divehi).
+pub fn is_rtl_locale(locale: str) -> bool {
+    let l = primary_lang(locale)
+    l.eq("ar") || l.eq("he") || l.eq("iw") || l.eq("fa") || l.eq("ur") || l.eq("ps") || l.eq("yi") || l.eq("dv")
+}
+
+/// Return `true` when Unicode codepoint `cp` is a strong right-to-left character.
+pub fn is_rtl_codepoint(cp: u32) -> bool {
+    (cp >= 0x0590 && cp <= 0x08FF) || (cp >= 0xFB1D && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFF)
+}
+
+fn push_utf8(mut out: Vec<u8>, cp: u32) {
+    if cp < 0x80 {
+        out.push(cp.to_u8())
+    } else if cp < 0x800 {
+        out.push((0xC0 | (cp >> 6)).to_u8())
+        out.push((0x80 | (cp & 0x3F)).to_u8())
+    } else if cp < 0x10000 {
+        out.push((0xE0 | (cp >> 12)).to_u8())
+        out.push((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        out.push((0x80 | (cp & 0x3F)).to_u8())
+    } else {
+        out.push((0xF0 | (cp >> 18)).to_u8())
+        out.push((0x80 | ((cp >> 12) & 0x3F)).to_u8())
+        out.push((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        out.push((0x80 | (cp & 0x3F)).to_u8())
+    }
+}
+
+fn to_codepoints(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let i: u64 = 0
+    while i < s.len() { out.push(character(s, mut i)) }
+    out
+}
+
+fn from_codepoints(cps: [u32]) -> str {
+    let out: Vec<u8> = Vec.with_capacity(cps.len() * 2)
+    for cp in cps { push_utf8(mut out, cp) }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Mirror horizontal text alignment when rendering an RTL layout.
+pub fn rtl_align(align: Align, rtl: bool) -> Align {
+    if !rtl { return align }
+    match align { .Left => .Right, .Right => .Left, .Center => .Center }
+}
+
+/// Mirror an item's X coordinate inside a container `(box_x, box_w)` when `rtl` is true.
+pub fn rtl_x(box_x: f32, box_w: f32, item_x: f32, item_w: f32, rtl: bool) -> f32 {
+    if !rtl { item_x } else { box_x + box_w - (item_x - box_x) - item_w }
+}
+
+/// Return Arabic Presentation Forms-B `[isolated, final, initial, medial]` for codepoint `cp`, or `(0, 0, 0, 0)`.
+fn arabic_forms(cp: u32) -> (u32, u32, u32, u32) {
+    match cp {
+        0x0621 => (0xFE80, 0, 0, 0)
+        0x0622 => (0xFE81, 0xFE82, 0, 0)
+        0x0623 => (0xFE83, 0xFE84, 0, 0)
+        0x0624 => (0xFE85, 0xFE86, 0, 0)
+        0x0625 => (0xFE87, 0xFE88, 0, 0)
+        0x0626 => (0xFE89, 0xFE8A, 0xFE8B, 0xFE8C)
+        0x0627 => (0xFE8D, 0xFE8E, 0, 0)
+        0x0628 => (0xFE8F, 0xFE90, 0xFE91, 0xFE92)
+        0x0629 => (0xFE93, 0xFE94, 0, 0)
+        0x062A => (0xFE95, 0xFE96, 0xFE97, 0xFE98)
+        0x062B => (0xFE99, 0xFE9A, 0xFE9B, 0xFE9C)
+        0x062C => (0xFE9D, 0xFE9E, 0xFE9F, 0xFEA0)
+        0x062D => (0xFEA1, 0xFEA2, 0xFEA3, 0xFEA4)
+        0x062E => (0xFEA5, 0xFEA6, 0xFEA7, 0xFEA8)
+        0x062F => (0xFEA9, 0xFEAA, 0, 0)
+        0x0630 => (0xFEAB, 0xFEAC, 0, 0)
+        0x0631 => (0xFEAD, 0xFEAE, 0, 0)
+        0x0632 => (0xFEAF, 0xFEB0, 0, 0)
+        0x0633 => (0xFEB1, 0xFEB2, 0xFEB3, 0xFEB4)
+        0x0634 => (0xFEB5, 0xFEB6, 0xFEB7, 0xFEB8)
+        0x0635 => (0xFEB9, 0xFEBA, 0xFEBB, 0xFEBC)
+        0x0636 => (0xFEBD, 0xFEBE, 0xFEBF, 0xFEC0)
+        0x0637 => (0xFEC1, 0xFEC2, 0xFEC3, 0xFEC4)
+        0x0638 => (0xFEC5, 0xFEC6, 0xFEC7, 0xFEC8)
+        0x0639 => (0xFEC9, 0xFECA, 0xFECB, 0xFECC)
+        0x063A => (0xFECD, 0xFECE, 0xFECF, 0xFED0)
+        0x0641 => (0xFED1, 0xFED2, 0xFED3, 0xFED4)
+        0x0642 => (0xFED5, 0xFED6, 0xFED7, 0xFED8)
+        0x0643 => (0xFED9, 0xFEDA, 0xFEDB, 0xFEDC)
+        0x0644 => (0xFEDD, 0xFEDE, 0xFEDF, 0xFEE0)
+        0x0645 => (0xFEE1, 0xFEE2, 0xFEE3, 0xFEE4)
+        0x0646 => (0xFEE5, 0xFEE6, 0xFEE7, 0xFEE8)
+        0x0647 => (0xFEE9, 0xFEEA, 0xFEEB, 0xFEEC)
+        0x0648 => (0xFEED, 0xFEEE, 0, 0)
+        0x0649 => (0xFEEF, 0xFEF0, 0, 0)
+        0x064A => (0xFEF1, 0xFEF2, 0xFEF3, 0xFEF4)
+        _ => (0, 0, 0, 0)
+    }
+}
+
+/// Apply Arabic contextual letter shaping and Lam-Alef ligatures.
+pub fn shape_arabic(s: str) -> str {
+    let cps = to_codepoints(s)
+    let n = cps.len()
+    let out: Vec<u32> = Vec.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        let cur = cps[i]
+        let (iso, fin, ini, med) = arabic_forms(cur)
+        if iso == 0 {
+            out.push(cur)
+            i += 1
+            continue
+        }
+        // Check previous joining capability (can connect forward).
+        let prev_joins = false
+        if i > 0 {
+            let (_, _, p_ini, _) = arabic_forms(cps[i - 1])
+            if p_ini != 0 { prev_joins = true }
+        }
+        // Lam-Alef mandatory ligature.
+        if cur == 0x0644 && i + 1 < n {
+            let nx = cps[i + 1]
+            let lig: u32 = match nx {
+                0x0622 => if prev_joins { 0xFEF6 } else { 0xFEF5 }
+                0x0623 => if prev_joins { 0xFEF8 } else { 0xFEF7 }
+                0x0625 => if prev_joins { 0xFEFA } else { 0xFEF9 }
+                0x0627 => if prev_joins { 0xFEFC } else { 0xFEFB }
+                _ => 0
+            }
+            if lig != 0 {
+                out.push(lig)
+                i += 2
+                continue
+            }
+        }
+        let next_joins = false
+        if i + 1 < n {
+            let (_, n_fin, _, _) = arabic_forms(cps[i + 1])
+            if n_fin != 0 { next_joins = true }
+        }
+        let chosen = if prev_joins && next_joins && med != 0 {
+            med
+        } else if prev_joins && fin != 0 {
+            fin
+        } else if next_joins && ini != 0 {
+            ini
+        } else {
+            iso
+        }
+        out.push(chosen)
+        i += 1
+    }
+    from_codepoints(out)
+}
+
+fn mirror_bracket(cp: u32) -> u32 {
+    match cp {
+        '(' => ')'
+        ')' => '('
+        '[' => ']'
+        ']' => '['
+        '{' => '}'
+        '}' => '{'
+        '<' => '>'
+        '>' => '<'
+        _ => cp
+    }
+}
+
+/// Reorder a single line of bidirectional text into visual left-to-right order while preserving embedded LTR/numeric runs.
+pub fn reorder_bidi_visual(s: str, base_dir: TextDir) -> str {
+    let shaped = shape_arabic(s)
+    let cps = to_codepoints(shaped)
+    let n = cps.len()
+    if n == 0 { return "" }
+    let rtl_base = match base_dir {
+        .Rtl => true
+        .Ltr => false
+        .Auto => {
+            let found = false
+            for cp in cps {
+                if is_rtl_codepoint(cp) { found = true; break }
+                if (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') { break }
+            }
+            found
+        }
+    }
+    if !rtl_base {
+        let has_rtl = false
+        for cp in cps { if is_rtl_codepoint(cp) { has_rtl = true; break } }
+        if !has_rtl { return shaped }
+    }
+    // Split into directional runs: true = RTL run, false = LTR/number run.
+    let run_start: Vec<u64> = []
+    let run_end: Vec<u64> = []
+    let run_rtl: Vec<bool> = []
+    let i: u64 = 0
+    while i < n {
+        let is_ltr = (cps[i] >= 'A' && cps[i] <= 'Z') || (cps[i] >= 'a' && cps[i] <= 'z') || (cps[i] >= '0' && cps[i] <= '9')
+        let cur_rtl = if is_rtl_codepoint(cps[i]) { true } else if is_ltr { false } else { rtl_base }
+        let start = i
+        i += 1
+        while i < n {
+            let l2 = (cps[i] >= 'A' && cps[i] <= 'Z') || (cps[i] >= 'a' && cps[i] <= 'z') || (cps[i] >= '0' && cps[i] <= '9')
+            let r2 = if is_rtl_codepoint(cps[i]) { true } else if l2 { false } else { cur_rtl }
+            if r2 != cur_rtl { break }
+            i += 1
+        }
+        run_start.push(start)
+        run_end.push(i)
+        run_rtl.push(cur_rtl)
+    }
+    let out: Vec<u32> = Vec.with_capacity(n)
+    let rcount = run_start.len()
+    for step in 0..rcount {
+        let ri = if rtl_base { rcount - 1 - step } else { step }
+        let a = run_start[ri]
+        let b = run_end[ri]
+        if run_rtl[ri] {
+            let k = b
+            while k > a {
+                k -= 1
+                out.push(mirror_bracket(cps[k]))
+            }
+        } else {
+            for k in a..b { out.push(cps[k]) }
+        }
+    }
+    from_codepoints(out)
+}
+
+/// Return `true` when codepoint `cp` extends the preceding grapheme cluster (combining mark, Indic sign/virama, variation selector, skin tone modifier, or ZWJ).
+pub fn is_cluster_extend(cp: u32) -> bool {
+    (cp >= 0x0300 && cp <= 0x036F) // Combining Diacritical Marks
+        || (cp >= 0x0483 && cp <= 0x0489)
+        || (cp >= 0x0591 && cp <= 0x05BD)
+        || (cp >= 0x064B && cp <= 0x065F) // Arabic harakat
+        || cp == 0x0670
+        || (cp >= 0x0900 && cp <= 0x0903) || (cp >= 0x093A && cp <= 0x094F) || (cp >= 0x0951 && cp <= 0x0957) || (cp >= 0x0962 && cp <= 0x0963) // Devanagari marks & virama
+        || (cp >= 0x0E31 && cp <= 0x0E3A) || (cp >= 0x0E47 && cp <= 0x0E4E) // Thai combining
+        || (cp >= 0xFE00 && cp <= 0xFE0F) // Variation selectors
+        || (cp >= 0x1F3FB && cp <= 0x1F3FF) // Emoji skin tones
+        || cp == 0x200D // Zero-width joiner
+}
+
+/// Split UTF-8 string `s` into atomic extended grapheme clusters so line breaks never tear apart combining marks, Indic conjuncts, or ZWJ emoji.
+pub fn grapheme_clusters(s: str) -> Vec<str> {
+    let cps = to_codepoints(s)
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = cps.len()
+    while i < n {
+        let cluster: Vec<u32> = [cps[i]]
+        let prev = cps[i]
+        i += 1
+        while i < n {
+            let cur = cps[i]
+            // Keep ZWJ-joined next base character, virama conjuncts (0x094D), or any extending mark attached.
+            if prev == 0x200D || prev == 0x094D || is_cluster_extend(cur) {
+                cluster.push(cur)
+                prev = cur
+                i += 1
+            } else {
+                break
+            }
+        }
+        out.push(from_codepoints(cluster))
+    }
+    out
+}
+
+/// Wrap text into lines of at most `max_width` pixels while keeping grapheme clusters intact, then shape and apply bidi visual ordering.
+pub fn Game.text_in_shaped(mut g: Game, s: str, x: f32, y: f32, max_width: f32, align: Align, dir: TextDir) needs { Host } {
+    let clusters = grapheme_clusters(s)
+    let lines: Vec<str> = []
+    let cur = ""
+    let last_space_line = ""
+    let after_space = ""
+    let had_space = false
+    for cl in clusters {
+        if cl.eq("\n") {
+            lines.push(cur)
+            cur = ""
+            had_space = false
+            last_space_line = ""
+            after_space = ""
+            continue
+        }
+        let cand = "${cur}${cl}"
+        if max_width > 0.0 && cur.len() > 0 && g.text_width(cand) > max_width {
+            if had_space && last_space_line.len() > 0 {
+                lines.push(last_space_line)
+                cur = "${after_space}${cl}"
+            } else {
+                lines.push(cur)
+                cur = cl.clone()
+            }
+            had_space = false
+            last_space_line = ""
+            after_space = ""
+        } else {
+            if cl.eq(" ") {
+                had_space = true
+                last_space_line = cur.clone()
+                after_space = ""
+                cur = cand
+            } else {
+                cur = cand
+                if had_space { after_space = "${after_space}${cl}" }
+            }
+        }
+    }
+    if cur.len() > 0 || lines.len() == 0 { lines.push(cur) }
+    let rtl = match dir { .Rtl => true, .Ltr => false, .Auto => false }
+    let use_align = rtl_align(align, rtl)
+    let top = y
+    for ln in lines {
+        let vis = reorder_bidi_visual(ln, dir)
+        let lw = g.text_width(vis)
+        let lx = match use_align { .Left => x, .Center => x + (max_width - lw) * 0.5, .Right => x + max_width - lw }
+        g.text(vis, lx, top)
+        top += g.line_height()
+    }
+}
+
+// IME composition accessors on Game.
+
+/// Active IME pre-edit composition string (for CJK and dead-key input methods), or `""` when not composing.
+pub fn Game.ime_text(g: Game) -> str { g.in.ime_text.clone() }
+/// Caret offset in characters within `Game.ime_text()`.
+pub fn Game.ime_cursor(g: Game) -> u32 { g.in.ime_cursor }
+/// Selected pre-edit length in characters within `Game.ime_text()`.
+pub fn Game.ime_selection(g: Game) -> u32 { g.in.ime_len }
+/// Return `true` while an OS input method editor is composing text.
+pub fn Game.ime_active(g: Game) -> bool { g.in.ime_text.len() > 0 }
+/// Tell the OS input method editor where the active text input rectangle lies in game units.
+pub fn Game.set_ime_rect(mut g: Game, x: f32, y: f32, w: f32, h: f32) needs { Host } {
+    let sx = (g.base.a * x + g.base.x).to_i32()
+    let sy = (g.base.d * y + g.base.y).to_i32()
+    let sw = std.f32.max(g.base.a * w, 1.0).to_i32()
+    let sh = std.f32.max(g.base.d * h, 1.0).to_i32()
+    Shim.type_at(g.window, sx, sy, sw, sh)
+}
+
+// Accessibility configuration, colour-blind palette remapping, captions, and hold-to-toggle helper.
+
+/// Colour-vision deficiency compensation mode.
+@derive(Copy, Eq, Show)
+pub enum ColorBlindMode { None, Protanopia, Deuteranopia, Tritanopia }
+
+/// Player accessibility settings spanning menus, text sizes, motion reduction, captions, and colour palettes.
+@derive(Copy)
+pub struct Accessibility {
+    /// UI text scale multiplier (`0.8` to `2.0`, default `1.0`).
+    text_scale: f32 = 1.0
+    /// Enable high-contrast UI colours and strong focus outlines.
+    high_contrast: bool = false
+    /// Reduce or disable camera shake, screen transitions, and animated UI motion.
+    reduce_motion: bool = false
+    /// Screen shake multiplier (`0.0` = off, `1.0` = full). Forced to `0.0` when `reduce_motion` is true.
+    shake_scale: f32 = 1.0
+    /// Show closed captions / sound descriptions.
+    captions: bool = false
+    /// Convert hold-to-sprint or hold-to-aim controls into toggles.
+    hold_to_toggle: bool = false
+    /// Optional colour-blind palette adjustment.
+    color_blind: ColorBlindMode = ColorBlindMode.None
+}
+
+/// Effective camera shake multiplier respecting `reduce_motion`.
+pub fn Accessibility.effective_shake(a: Accessibility) -> f32 {
+    if a.reduce_motion { 0.0 } else { std.f32.min(std.f32.max(a.shake_scale, 0.0), 1.0) }
+}
+
+/// Adjust a game colour for colour-vision accessibility when `mode` is active.
+pub fn accessible_color(c: Color, mode: ColorBlindMode) -> Color {
+    match mode {
+        .None => c
+        .Protanopia => Color { r: c.r * 0.567 + c.g * 0.433, g: c.r * 0.558 + c.g * 0.442, b: c.g * 0.242 + c.b * 0.758, a: c.a }
+        .Deuteranopia => Color { r: c.r * 0.625 + c.g * 0.375, g: c.r * 0.700 + c.g * 0.300, b: c.g * 0.300 + c.b * 0.700, a: c.a }
+        .Tritanopia => Color { r: c.r * 0.950 + c.g * 0.050, g: c.g * 0.433 + c.b * 0.567, b: c.g * 0.475 + c.b * 0.525, a: c.a }
+    }
+}
+
+/// Apply `Accessibility` settings to `Game` menu styles (font scaling, high contrast, motion reduction).
+pub fn Game.apply_accessibility(mut g: Game, a: Accessibility) {
+    let sc = std.f32.min(std.f32.max(a.text_scale, 0.8), 2.0)
+    let st = g.menu.style
+    st.size = sc
+    st.motion = !a.reduce_motion
+    if a.high_contrast {
+        st.card = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.98 }
+        st.ink = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+        st.soft = Color { r: 0.92, g: 0.92, b: 0.92, a: 1.0 }
+        st.accent = hex(0xFFD700)
+        st.on_accent = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+        st.button = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.16 }
+        st.button_hot = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.30 }
+    }
+    g.menu.style = st
+    g.menu.looks += 1
+}
+
+/// Timed closed-caption line for speech and important sound cues.
+pub struct CaptionLine {
+    speaker: str
+    text: str
+    time_left: f32
+}
+
+/// Queue of active closed captions drawn at the bottom of the screen when `Accessibility.captions` is enabled.
+pub struct CaptionQueue {
+    lines: Vec<CaptionLine>
+}
+
+/// Create an empty `CaptionQueue`.
+pub fn CaptionQueue.new() -> CaptionQueue { CaptionQueue { lines: [] } }
+
+/// Push a timed caption (e.g. `speaker = "SFX"`, `text = "[Door creaks open]"`, `duration = 3.0`).
+pub fn CaptionQueue.push(mut q: CaptionQueue, speaker: str, text: str, duration: f32) {
+    q.lines.push(CaptionLine { speaker: speaker.clone(), text: text.clone(), time_left: std.f32.max(duration, 0.5) })
+    while q.lines.len() > 4 { let _ = try q.lines.remove(0) }
+}
+
+/// Advance caption timers by `dt` seconds and drop expired captions.
+pub fn CaptionQueue.update(mut q: CaptionQueue, dt: f32) {
+    let i: u64 = 0
+    while i < q.lines.len() {
+        q.lines[i].time_left -= dt
+        if q.lines[i].time_left <= 0.0 { let _ = try q.lines.swap_remove(i) } else { i += 1 }
+    }
+}
+
+/// Draw active captions at the bottom center of the screen with high-contrast backing.
+pub fn CaptionQueue.draw(q: CaptionQueue, mut g: Game, a: Accessibility) needs { Host } {
+    if !a.captions || q.lines.len() == 0 { return }
+    let sz = std.f32.max(16.0 * std.f32.min(std.f32.max(a.text_scale, 0.8), 2.0), g.readable())
+    g.font_size(sz)
+    let lh = g.line_height() + 6.0
+    let y = g.height() - 24.0 - lh * q.lines.len().to_f32()
+    for ln in q.lines {
+        let full = if ln.speaker.len() > 0 { "${ln.speaker}: ${ln.text}" } else { ln.text.clone() }
+        let tw = g.text_width(full)
+        let bx = (g.width() - tw - 24.0) * 0.5
+        g.color(Color { r: 0.0, g: 0.0, b: 0.0, a: 0.88 })
+        g.round_rect(bx, y - 3.0, tw + 24.0, lh, 6.0)
+        g.color(hex(0xFFFFFF))
+        g.text(full, bx + 12.0, y)
+        y += lh
+    }
+}
+
+test "Translations, CLDR plurals, Arabic shaping, bidi reordering, grapheme clusters, and Accessibility work" {
+    let tr = Translations.new("ru-RU")
+    tr.load_text("en", "# comment\ngreet = Hello {0}\napple.one = {n} apple\napple.other = {n} apples\n")
+    tr.set_plural("ru", "apple", .One, "{n} yabloko")
+    tr.set_plural("ru", "apple", .Few, "{n} yabloka")
+    tr.set_plural("ru", "apple", .Many, "{n} yablok")
+    assert tr.t_args("greet", ["Ada"]).eq("Hello Ada")
+    assert tr.t_plural("apple", 1).eq("1 yabloko")
+    assert tr.t_plural("apple", 3).eq("3 yabloka")
+    assert tr.t_plural("apple", 5).eq("5 yablok")
+    assert plural_form("ar", 0) is .Zero && plural_form("ar", 2) is .Two && plural_form("ja", 1) is .Other
+
+    // Arabic Lam-Alef ligature and bidi visual order.
+    let lam_alef = from_codepoints([0x0644, 0x0627])
+    let shaped = shape_arabic(lam_alef)
+    assert to_codepoints(shaped).len() == 1 && to_codepoints(shaped)[0] == 0xFEFB
+    assert is_rtl_locale("ar-EG") && is_rtl_locale("he") && !is_rtl_locale("en-US")
+    let bidi = reorder_bidi_visual("123", .Rtl)
+    assert bidi.eq("123")
+
+    // Grapheme clusters keep combining marks and ZWJ sequences intact.
+    let combined = from_codepoints([0x0065, 0x0301, 0x0078]) // e + acute + x
+    let cl = grapheme_clusters(combined)
+    assert cl.len() == 2
+
+    // Accessibility shake & captions.
+    let acc = Accessibility { reduce_motion: true, shake_scale: 1.0, captions: true }
+    assert acc.effective_shake() == 0.0
+    let cq = CaptionQueue.new()
+    cq.push("SFX", "[Thunder]", 1.0)
+    cq.update(0.5)
+    assert cq.lines.len() == 1
+    cq.update(0.6)
+    assert cq.lines.len() == 0
+}

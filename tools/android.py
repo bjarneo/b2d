@@ -223,13 +223,23 @@ def manifest(a):
     env = ''.join(f'\n    <meta-data android:name={quoteattr("SDL_ENV." + e.split("=", 1)[0])} android:value={quoteattr(e.split("=", 1)[1])} />' for e in a.env)
     # Multiplayer needs multicast and wake locks. HTTP clients need INTERNET independently of multiplayer. Mic needs RECORD_AUDIO.
     wants = ['VIBRATE']
-    if getattr(a, 'internet', a.network):
+    if getattr(a, 'internet', a.network) or getattr(a, 'ads', False):
         wants.append('INTERNET')
     if a.network:
         wants += ['CHANGE_WIFI_MULTICAST_STATE', 'WAKE_LOCK']
     if getattr(a, 'mic', False):
         wants.append('RECORD_AUDIO')
-    permissions = '\n  '.join(f'<uses-permission android:name="android.permission.{w}" />' for w in wants)
+    if getattr(a, 'notifications', False):
+        wants.append('POST_NOTIFICATIONS')
+    extra_perms = []
+    if getattr(a, 'billing', False):
+        extra_perms.append('com.android.vending.BILLING')
+    if getattr(a, 'ads', False):
+        extra_perms.append('com.google.android.gms.permission.AD_ID')
+    permissions = '\n  '.join(
+        [f'<uses-permission android:name="android.permission.{w}" />' for w in wants]
+        + [f'<uses-permission android:name="{w}" />' for w in extra_perms]
+    )
     mic_feature = '\n  <uses-feature android:name="android.hardware.microphone" android:required="false" />' if getattr(a, 'mic', False) else ''
     changes = 'layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation'
     return f'''<?xml version="1.0" encoding="utf-8"?>
@@ -386,6 +396,9 @@ def main():
     p.add_argument('--number', type=int, default=1, help='the version for Android: a higher number for each update')
     p.add_argument('--portrait', action='store_true', help='for a game that is higher than wide')
     p.add_argument('--vr', action='store_true', help='an app for a headset with Android inside, such as a Quest. Make a second one without this for phones')
+    p.add_argument('--billing', action='store_true', help='opt in to Android in-app billing permission')
+    p.add_argument('--ads', action='store_true', help='opt in to Android ad identifier and network permissions')
+    p.add_argument('--notifications', action='store_true', help='opt in to Android POST_NOTIFICATIONS permission')
     p.add_argument('--loader', type=Path, help='with --vr: another library that finds the headset, for tests')
     p.add_argument('--key', type=Path, help='a keystore of your own, for an app that you give to players')
     p.add_argument('--key-name', help='the key in it')
