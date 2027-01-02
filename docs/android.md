@@ -23,7 +23,7 @@ You make the app on Linux. You need Python 3, and these three things:
 
    ```sh
    mkdir -p tools
-   curl -L -o tools/android.py https://github.com/bjarneo/b2d/raw/v0.21.0/tools/android.py
+   curl -L -o tools/android.py https://github.com/bjarneo/b2d/raw/v0.21.1/tools/android.py
    ```
 
 The first run downloads SDL, FreeType, Vorbis and mpg123 and builds them. That takes a minute. After that, an app takes about as long as a normal build.
