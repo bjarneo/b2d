@@ -131,59 +131,257 @@ pub fn NavMesh.debug_draw(m: NavMesh, mut g: Game, lift: f32) needs { Host } {
     g.free_mesh(mesh)
 }
 
-/// Rolling 120-frame performance profiler HUD (frame-time graph, FPS, 2D quads/draws, 3D triangles/draws).
+/// Frame-time percentiles over the rolling profiler window, in milliseconds.
+@derive(Copy, Show)
+pub struct FramePercentiles {
+    avg_ms: f32
+    p50_ms: f32
+    p95_ms: f32
+    p99_ms: f32
+    max_ms: f32
+    samples: u64
+}
+
+/// CPU timing record for one named engine or game system.
+pub struct SystemTiming {
+    name: str
+    last_ms: f32
+    avg_ms: f32
+    max_ms: f32
+    calls: u64
+}
+
+/// GPU timing record for one named render pass.
+pub struct PassTiming {
+    name: str
+    slot: u32
+    ms: f32
+}
+
+/// Process memory and engine resource allocation counters.
+@derive(Copy, Show)
+pub struct MemoryStats {
+    /// OS resident memory in bytes.
+    rss_bytes: u64
+    /// OS C heap live bytes where available.
+    heap_bytes: u64
+    /// OS heap allocation block count where available.
+    os_allocs: u64
+    /// Estimated live GPU and audio resource bytes tracked by b2d.
+    resource_bytes: u64
+    /// Number of currently live user resources.
+    resource_count: u64
+    /// Cumulative user resource allocations since game start.
+    total_allocs: u64
+    /// Cumulative user resource frees since game start.
+    total_frees: u64
+}
+
+/// Return current OS memory use and engine resource allocation counts.
+pub fn Game.memory_stats(g: Game) -> MemoryStats needs { Host } {
+    let rss: u64 = 0
+    let heap: u64 = 0
+    let os_allocs: u64 = 0
+    Shim.mem_stats(mut rss, mut heap, mut os_allocs)
+    let rep = g.resource_report()
+    MemoryStats {
+        rss_bytes: rss
+        heap_bytes: heap
+        os_allocs
+        resource_bytes: rep.total_bytes
+        resource_count: rep.total_count
+        total_allocs: g.ledger.total_allocs
+        total_frees: g.ledger.total_frees
+    }
+}
+
+struct CpuSlot {
+    name: str
+    start_ns: u64
+    last_ms: f32
+    avg_ms: f32
+    max_ms: f32
+    calls: u64
+}
+
+struct GpuSlot {
+    name: str
+    slot: i32
+}
+
+/// Rolling 120-frame performance profiler HUD with percentiles, per-system CPU timings, GPU pass timings, and memory use.
 pub struct Profiler {
     priv work: [f32; 120]
     priv took: [f32; 120]
     priv at: u64
     priv filled: u64
+    priv last_frame: u64
+    priv cpu: Vec<CpuSlot>
+    priv gpu: Vec<GpuSlot>
 }
 
-/// Create a new frame-time `Profiler` HUD. Keep one and call `prof.draw(mut g, x, y)` in your loop.
+/// Create a new frame-time `Profiler` HUD. Call `prof.record(g)` or `prof.draw(mut g, x, y)` in your loop.
 pub fn Profiler.new() -> Profiler {
-    Profiler { work: [0.0; 120], took: [0.0; 120], at: 0, filled: 0 }
+    Profiler {
+        work: [0.0; 120], took: [0.0; 120], at: 0, filled: 0, last_frame: 0xFFFFFFFFFFFFFFFF
+        cpu: [], gpu: []
+    }
 }
 
-/// Record the last frame's stats and draw a compact performance overlay at screen coordinates `(x, y)`.
-pub fn Profiler.draw(mut p: Profiler, mut g: Game, x: f32, y: f32) needs { Host } {
+/// Record the last frame's statistics without drawing the HUD. Safe to call alongside `draw` in the same frame.
+pub fn Profiler.record(mut p: Profiler, g: Game) {
+    if g.frames == p.last_frame { return }
+    p.last_frame = g.frames
     let st = g.stats()
     p.work[p.at] = st.work
     p.took[p.at] = st.took
     p.at = (p.at + 1) % 120
     if p.filled < 120 { p.filled += 1 }
-    let avg_w: f32 = 0.0
-    let max_w: f32 = 0.0
+}
+
+/// Record a synthetic frame sample in milliseconds (useful for headless analysis and tests).
+pub fn Profiler.push_sample(mut p: Profiler, work_ms: f32, took_ms: f32) {
+    p.work[p.at] = work_ms
+    p.took[p.at] = took_ms
+    p.at = (p.at + 1) % 120
+    if p.filled < 120 { p.filled += 1 }
+}
+
+/// Compute average, p50, p95, p99, and maximum frame work times across recorded samples.
+pub fn Profiler.percentiles(p: Profiler) -> FramePercentiles {
+    if p.filled == 0 {
+        return FramePercentiles { avg_ms: 0.0, p50_ms: 0.0, p95_ms: 0.0, p99_ms: 0.0, max_ms: 0.0, samples: 0 }
+    }
+    let vals: Vec<f32> = Vec.with_capacity(p.filled)
+    let sum: f32 = 0.0
     for i in 0..p.filled {
         let v = p.work[i]
-        avg_w += v
-        if v > max_w { max_w = v }
+        vals.push(v)
+        sum += v
     }
-    if p.filled > 0 { avg_w /= p.filled.to_f32() }
+    // Insertion sort (at most 120 samples).
+    for i in 1..vals.len() {
+        let key = vals[i]
+        let j = i
+        while j > 0 && vals[j - 1] > key {
+            vals[j] = vals[j - 1]
+            j -= 1
+        }
+        vals[j] = key
+    }
+    let n = vals.len()
+    let p50 = vals[(n - 1) * 50 / 100]
+    let p95 = vals[(n - 1) * 95 / 100]
+    let p99 = vals[(n - 1) * 99 / 100]
+    FramePercentiles { avg_ms: sum / n.to_f32(), p50_ms: p50, p95_ms: p95, p99_ms: p99, max_ms: vals[n - 1], samples: n }
+}
+
+/// Start timing a named CPU system (e.g. `"physics"`, `"ai"`, `"audio"`). Pair with `Profiler.end_cpu`.
+pub fn Profiler.begin_cpu(mut p: Profiler, name: str) needs { Host } {
+    let now = Sdl.ticks()
+    for i in 0..p.cpu.len() {
+        if p.cpu[i].name.eq(name) {
+            p.cpu[i].start_ns = now
+            return
+        }
+    }
+    p.cpu.push(CpuSlot { name: name.clone(), start_ns: now, last_ms: 0.0, avg_ms: 0.0, max_ms: 0.0, calls: 0 })
+}
+
+/// Stop timing a named CPU system and update its moving average and peak milliseconds.
+pub fn Profiler.end_cpu(mut p: Profiler, name: str) needs { Host } {
+    let now = Sdl.ticks()
+    for i in 0..p.cpu.len() {
+        if p.cpu[i].name.eq(name) {
+            let ms = ((now - p.cpu[i].start_ns).to_f64() / 1000000.0).to_f32()
+            p.cpu[i].last_ms = ms
+            p.cpu[i].avg_ms = if p.cpu[i].calls == 0 { ms } else { p.cpu[i].avg_ms * 0.9 + ms * 0.1 }
+            if ms > p.cpu[i].max_ms { p.cpu[i].max_ms = ms }
+            p.cpu[i].calls += 1
+            return
+        }
+    }
+}
+
+/// Return recorded CPU timings for all profiled systems.
+pub fn Profiler.cpu_systems(p: Profiler) -> Vec<SystemTiming> {
+    let out: Vec<SystemTiming> = Vec.with_capacity(p.cpu.len())
+    for c in p.cpu {
+        out.push(SystemTiming { name: c.name.clone(), last_ms: c.last_ms, avg_ms: c.avg_ms, max_ms: c.max_ms, calls: c.calls })
+    }
+    out
+}
+
+/// Start timing a named GPU render pass (up to 16 distinct passes). Pair with `Profiler.end_gpu_pass`.
+pub fn Profiler.begin_gpu_pass(mut p: Profiler, name: str) needs { Host } {
+    for i in 0..p.gpu.len() {
+        if p.gpu[i].name.eq(name) {
+            Shim.gpu_pass_begin(p.gpu[i].slot)
+            return
+        }
+    }
+    if p.gpu.len() >= 16 { return }
+    let slot = p.gpu.len().to_i32()
+    p.gpu.push(GpuSlot { name: name.clone(), slot })
+    Shim.gpu_pass_begin(slot)
+}
+
+/// Stop timing a named GPU render pass.
+pub fn Profiler.end_gpu_pass(mut p: Profiler, name: str) needs { Host } {
+    for i in 0..p.gpu.len() {
+        if p.gpu[i].name.eq(name) {
+            Shim.gpu_pass_end(p.gpu[i].slot)
+            return
+        }
+    }
+}
+
+/// Return measured GPU times in milliseconds for all registered render passes.
+pub fn Profiler.gpu_passes(p: Profiler) -> Vec<PassTiming> needs { Host } {
+    let out: Vec<PassTiming> = Vec.with_capacity(p.gpu.len())
+    for gp in p.gpu {
+        out.push(PassTiming { name: gp.name.clone(), slot: gp.slot.to_u32(), ms: Shim.gpu_pass_ms(gp.slot) })
+    }
+    out
+}
+
+/// Record the last frame's stats and draw a compact performance overlay at screen coordinates `(x, y)`.
+pub fn Profiler.draw(mut p: Profiler, mut g: Game, x: f32, y: f32) needs { Host } {
+    p.record(g)
+    let st = g.stats()
+    let pct = p.percentiles()
+    let mem = g.memory_stats()
 
     let saved_color = g.color
     let saved_font = g.font
-    let w = 264.0f32
-    let h = 114.0f32
-    g.color(Color { r: 0.05, g: 0.07, b: 0.1, a: 0.84 })
+    let extra_rows = std.num.min(p.cpu.len(), 4) + std.num.min(p.gpu.len(), 4)
+    let w = 296.0f32
+    let h = 148.0f32 + extra_rows.to_f32() * 14.0
+    g.color(Color { r: 0.05, g: 0.07, b: 0.1, a: 0.86 })
     g.round_rect(x, y, w, h, 8.0)
     g.font_size(13.0)
     g.color(hex(0xFFFFFF))
     let fps = g.fps().to_u32()
-    let avg_t10 = (avg_w * 10.0 + 0.5).to_u32()
-    let max_t10 = (max_w * 10.0 + 0.5).to_u32()
-    g.text("${fps} fps  work ${avg_t10 / 10}.${avg_t10 % 10} ms (max ${max_t10 / 10}.${max_t10 % 10})", x + 10.0, y + 8.0)
+    let avg_t10 = (pct.avg_ms * 10.0 + 0.5).to_u32()
+    let p95_t10 = (pct.p95_ms * 10.0 + 0.5).to_u32()
+    let p99_t10 = (pct.p99_ms * 10.0 + 0.5).to_u32()
+    let max_t10 = (pct.max_ms * 10.0 + 0.5).to_u32()
+    g.text("${fps} fps  avg ${avg_t10 / 10}.${avg_t10 % 10}  max ${max_t10 / 10}.${max_t10 % 10} ms", x + 10.0, y + 8.0)
     g.color(hex(0xA6B6CC))
     g.font_size(11.5)
-    g.text("2D: ${st.quads} quads / ${st.draws} draws   3D: ${st.triangles} tris / ${st.draws_3d}", x + 10.0, y + 26.0)
+    g.text("p95 ${p95_t10 / 10}.${p95_t10 % 10} ms   p99 ${p99_t10 / 10}.${p99_t10 % 10} ms", x + 10.0, y + 25.0)
+    g.text("2D: ${st.quads} quads / ${st.draws} draws   3D: ${st.triangles} tris / ${st.draws_3d}", x + 10.0, y + 40.0)
+    let rss_mb = mem.rss_bytes / (1024 * 1024)
+    let res_kb = (mem.resource_bytes + 1023) / 1024
+    g.text("mem: ${rss_mb} MB rss   res: ${res_kb} KB (${mem.resource_count} live, ${mem.total_allocs} allocs)", x + 10.0, y + 55.0)
 
     // Rolling bar chart (scale: 0..33.3 ms, reference line at 16.7 ms = 60 fps).
     let gx = x + 10.0
-    let gy = y + 46.0
-    let gw = 240.0f32
+    let gy = y + 74.0
+    let gw = 276.0f32
     let gh = 58.0f32
     g.color(Color { r: 0.12, g: 0.16, b: 0.22, a: 0.9 })
     g.rect(gx, gy, gw, gh)
-    // 16.7 ms budget line (halfway up 33.3 ms scale).
     g.color(Color { r: 1.0, g: 0.85, b: 0.3, a: 0.35 })
     g.rect(gx, gy + gh * 0.5, gw, 1.0)
     for k in 0..p.filled {
@@ -192,10 +390,59 @@ pub fn Profiler.draw(mut p: Profiler, mut g: Game, x: f32, y: f32) needs { Host 
         let frac = std.f32.min(std.f32.max(ms / 33.333, 0.0), 1.0)
         let bh = std.f32.max(frac * gh, 1.0)
         g.color(if ms < 8.0 { hex(0x4EE07A) } else if ms < 16.7 { hex(0xFFD24C) } else { hex(0xFF4D5E) })
-        g.rect(gx + k.to_f32() * 2.0, gy + gh - bh, 1.8, bh)
+        g.rect(gx + k.to_f32() * 2.3, gy + gh - bh, 2.0, bh)
+    }
+
+    let ry = gy + gh + 6.0
+    for i in 0..std.num.min(p.cpu.len(), 4) {
+        let c = p.cpu[i]
+        let ms10 = (c.avg_ms * 10.0 + 0.5).to_u32()
+        g.color(hex(0x90D8FF))
+        g.text("cpu ${c.name}: ${ms10 / 10}.${ms10 % 10} ms", x + 10.0, ry)
+        ry += 14.0
+    }
+    for i in 0..std.num.min(p.gpu.len(), 4) {
+        let gp = p.gpu[i]
+        let ms = Shim.gpu_pass_ms(gp.slot)
+        let ms10 = (ms * 10.0 + 0.5).to_u32()
+        g.color(hex(0xA4F09A))
+        g.text("gpu ${gp.name}: ${ms10 / 10}.${ms10 % 10} ms", x + 10.0, ry)
+        ry += 14.0
     }
     g.color = saved_color
     g.font = saved_font
+}
+
+test "profiler computes percentiles, CPU system timings, GPU pass timings, and memory stats" {
+    provide { Host } {
+        let p = Profiler.new()
+        for i in 1..101u32 { p.push_sample(i.to_f32() * 0.2, i.to_f32() * 0.2) }
+        let pct = p.percentiles()
+        assert pct.samples == 100
+        assert pct.p50_ms >= 9.8 && pct.p50_ms <= 10.4
+        assert pct.p95_ms >= 18.8 && pct.p95_ms <= 19.4
+        assert pct.p99_ms >= 19.6 && pct.p99_ms <= 20.1
+        assert std.f32.abs(pct.max_ms - 20.0) < 0.05
+
+        p.begin_cpu("ai")
+        let acc: u64 = 0
+        for i in 0..1000u64 { acc += i }
+        p.end_cpu("ai")
+        let sys = p.cpu_systems()
+        assert sys.len() == 1 && sys[0].name.eq("ai") && sys[0].calls == 1 && acc > 0
+
+        let g = try { open(Setup { title: "ProfTest", width: 160, height: 120 })? } catch { _ => return }
+        defer g.close()
+        p.begin_gpu_pass("main")
+        g.color(hex(0xFFFFFF))
+        g.rect(10.0, 10.0, 20.0, 20.0)
+        g.finish()
+        p.end_gpu_pass("main")
+        let passes = p.gpu_passes()
+        assert passes.len() == 1 && passes[0].name.eq("main") && passes[0].ms >= 0.0
+        let mem = g.memory_stats()
+        assert mem.rss_bytes > 0
+    }
 }
 
 test "profiler records frames and 2D physics debug shapes inspect bodies" {

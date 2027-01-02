@@ -1,0 +1,561 @@
+/// Developer tools: frame pause and single-frame stepping, live variable editor, debug console, and runtime inspector.
+namespace b2d
+
+/// Pause and single-frame stepping controller for debugging game loops.
+@derive(Copy)
+pub struct FrameStepper {
+    /// True when simulation is paused.
+    paused: bool = false
+    /// Fixed delta time used when stepping one frame while paused.
+    step_dt: f32 = 0.016666668
+    /// Time scale multiplier when running normally.
+    scale: f32 = 1.0
+    /// Number of queued single-frame steps while paused.
+    pending_steps: u32 = 0
+    /// Total stepped or simulated frames counted by this controller.
+    frame: u64 = 0
+}
+
+/// Create a running `FrameStepper` with a 1/60 s single-step delta.
+pub fn FrameStepper.new() -> FrameStepper { FrameStepper {} }
+
+/// Pause the game simulation.
+pub fn FrameStepper.pause(mut s: FrameStepper) { s.paused = true }
+
+/// Resume normal simulation.
+pub fn FrameStepper.resume(mut s: FrameStepper) {
+    s.paused = false
+    s.pending_steps = 0
+}
+
+/// Toggle pause state.
+pub fn FrameStepper.toggle_pause(mut s: FrameStepper) {
+    if s.paused { s.resume() } else { s.pause() }
+}
+
+/// Advance the paused simulation by exactly one frame.
+pub fn FrameStepper.step_once(mut s: FrameStepper) {
+    s.paused = true
+    s.pending_steps += 1
+}
+
+/// Advance the paused simulation by `n` frames.
+pub fn FrameStepper.step_many(mut s: FrameStepper, n: u32) {
+    s.paused = true
+    s.pending_steps += n
+}
+
+/// Handle keyboard shortcuts for pause and single-frame stepping.
+pub fn FrameStepper.handle_keys(mut s: FrameStepper, g: Game, pause_key: Key, step_key: Key) {
+    if g.pressed(pause_key) { s.toggle_pause() }
+    if g.pressed(step_key) { s.step_once() }
+}
+
+/// Compute the simulation delta time for this frame. Returns `0.0` when paused without a pending step.
+pub fn FrameStepper.dt(mut s: FrameStepper, raw_dt: f32) -> f32 {
+    if s.paused {
+        if s.pending_steps > 0 {
+            s.pending_steps -= 1
+            s.frame += 1
+            return s.step_dt
+        }
+        return 0.0
+    }
+    s.frame += 1
+    if raw_dt > 0.0 { raw_dt * std.f32.max(s.scale, 0.0) } else { 0.0 }
+}
+
+/// Return `true` when the game should execute simulation logic this frame.
+pub fn FrameStepper.should_step(s: FrameStepper) -> bool { !s.paused || s.pending_steps > 0 }
+
+// Live variable editor.
+
+/// Kind and current value of a live editable variable.
+pub enum LiveValue {
+    Float { value: f32, lo: f32, hi: f32 }
+    Int { value: i64, lo: i64, hi: i64 }
+    Bool { value: bool }
+    Text { value: str }
+}
+
+/// One entry in a `LiveVars` table.
+pub struct LiveVar {
+    name: str
+    val: LiveValue
+}
+
+/// Live variable registry editable from code, the debug console, or the runtime inspector UI.
+pub struct LiveVars {
+    vars: Vec<LiveVar>
+}
+
+/// Create an empty `LiveVars` table.
+pub fn LiveVars.new() -> LiveVars { LiveVars { vars: [] } }
+
+fn LiveVars.find(v: LiveVars, name: str) -> Option<u64> {
+    for i in 0..v.vars.len() {
+        if v.vars[i].name.eq(name) { return .Some(i) }
+    }
+    .None
+}
+
+/// Register a bounded float variable if not already present and return its current value.
+pub fn LiveVars.float(mut v: LiveVars, name: str, default_val: f32, lo: f32, hi: f32) -> f32 {
+    if v.find(name) is .Some(i) {
+        if v.vars[i].val is .Float { value, .. } { return value }
+    }
+    v.vars.push(LiveVar { name: name.clone(), val: .Float { value: default_val, lo, hi } })
+    default_val
+}
+
+/// Register a bounded integer variable if not already present and return its current value.
+pub fn LiveVars.int(mut v: LiveVars, name: str, default_val: i64, lo: i64, hi: i64) -> i64 {
+    if v.find(name) is .Some(i) {
+        if v.vars[i].val is .Int { value, .. } { return value }
+    }
+    v.vars.push(LiveVar { name: name.clone(), val: .Int { value: default_val, lo, hi } })
+    default_val
+}
+
+/// Register a boolean variable if not already present and return its current value.
+pub fn LiveVars.bool(mut v: LiveVars, name: str, default_val: bool) -> bool {
+    if v.find(name) is .Some(i) {
+        if v.vars[i].val is .Bool { value } { return value }
+    }
+    v.vars.push(LiveVar { name: name.clone(), val: .Bool { value: default_val } })
+    default_val
+}
+
+/// Register a string variable if not already present and return its current value.
+pub fn LiveVars.text(mut v: LiveVars, name: str, default_val: str) -> str {
+    if v.find(name) is .Some(i) {
+        if v.vars[i].val is .Text { value } { return value.clone() }
+    }
+    v.vars.push(LiveVar { name: name.clone(), val: .Text { value: default_val.clone() } })
+    default_val.clone()
+}
+
+/// Read a float variable, or `fallback` if missing.
+pub fn LiveVars.get_float(v: LiveVars, name: str, fallback: f32) -> f32 {
+    if v.find(name) is .Some(i) {
+        if v.vars[i].val is .Float { value, .. } { return value }
+    }
+    fallback
+}
+
+/// Read an integer variable, or `fallback` if missing.
+pub fn LiveVars.get_int(v: LiveVars, name: str, fallback: i64) -> i64 {
+    if v.find(name) is .Some(i) {
+        if v.vars[i].val is .Int { value, .. } { return value }
+    }
+    fallback
+}
+
+/// Read a boolean variable, or `fallback` if missing.
+pub fn LiveVars.get_bool(v: LiveVars, name: str, fallback: bool) -> bool {
+    if v.find(name) is .Some(i) {
+        if v.vars[i].val is .Bool { value } { return value }
+    }
+    fallback
+}
+
+/// Read a text variable, or `fallback` if missing.
+pub fn LiveVars.get_text(v: LiveVars, name: str, fallback: str) -> str {
+    if v.find(name) is .Some(i) {
+        if v.vars[i].val is .Text { value } { return value.clone() }
+    }
+    fallback.clone()
+}
+
+/// Set a registered variable from a parsed string value. Returns `true` on success.
+pub fn LiveVars.set_str(mut v: LiveVars, name: str, raw: str) -> bool {
+    let .Some(i) = v.find(name) else { return false }
+    match v.vars[i].val {
+        .Float { lo, hi, .. } => {
+            if parse_f32_simple(raw) is .Some(num) {
+                let clamped = std.f32.min(std.f32.max(num, lo), hi)
+                v.vars[i].val = .Float { value: clamped, lo, hi }
+                return true
+            }
+            false
+        }
+        .Int { lo, hi, .. } => {
+            if parse_i64_simple(raw) is .Some(num) {
+                let clamped = if num < lo { lo } else if num > hi { hi } else { num }
+                v.vars[i].val = .Int { value: clamped, lo, hi }
+                return true
+            }
+            false
+        }
+        .Bool { .. } => {
+            if raw.eq("true") || raw.eq("1") || raw.eq("on") {
+                v.vars[i].val = .Bool { value: true }
+                return true
+            }
+            if raw.eq("false") || raw.eq("0") || raw.eq("off") {
+                v.vars[i].val = .Bool { value: false }
+                return true
+            }
+            false
+        }
+        .Text { .. } => {
+            v.vars[i].val = .Text { value: raw.clone() }
+            true
+        }
+    }
+}
+
+/// Format the current value of variable `name`, or `.None` if absent.
+pub fn LiveVars.format(v: LiveVars, name: str) -> Option<str> {
+    let .Some(i) = v.find(name) else { return .None }
+    .Some(format_live_value(v.vars[i].val))
+}
+
+fn format_live_value(val: LiveValue) -> str {
+    match val {
+        .Float { value, .. } => {
+            let neg = value < 0.0
+            let a = std.f32.abs(value)
+            let w = (a * 100.0 + 0.5).to_u64()
+            let pre = if neg { "-" } else { "" }
+            "${pre}${w / 100}.${(w / 10) % 10}${w % 10}"
+        }
+        .Int { value, .. } => "${value}"
+        .Bool { value } => if value { "true" } else { "false" }
+        .Text { value } => value.clone()
+    }
+}
+
+fn parse_i64_simple(s: str) -> Option<i64> {
+    let n = s.len()
+    if n == 0 { return .None }
+    let i: u64 = 0
+    let neg = false
+    if s.byte(0) == '-' { neg = true; i = 1 } else if s.byte(0) == '+' { i = 1 }
+    if i >= n { return .None }
+    let acc: i64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        acc = acc * 10 + (b - '0').to_i64()
+        i += 1
+    }
+    .Some(if neg { -acc } else { acc })
+}
+
+fn parse_f32_simple(s: str) -> Option<f32> {
+    let n = s.len()
+    if n == 0 { return .None }
+    let i: u64 = 0
+    let neg = false
+    if s.byte(0) == '-' { neg = true; i = 1 } else if s.byte(0) == '+' { i = 1 }
+    if i >= n { return .None }
+    let whole: f64 = 0.0
+    let frac: f64 = 0.0
+    let div: f64 = 1.0
+    let in_frac = false
+    let digits: u32 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == '.' && !in_frac {
+            in_frac = true
+        } else if b >= '0' && b <= '9' {
+            digits += 1
+            if in_frac {
+                div *= 10.0
+                frac += (b - '0').to_f64() / div
+            } else {
+                whole = whole * 10.0 + (b - '0').to_f64()
+            }
+        } else {
+            return .None
+        }
+        i += 1
+    }
+    if digits == 0 { return .None }
+    let v = (whole + frac).to_f32()
+    .Some(if neg { -v } else { v })
+}
+
+fn split_words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes = std.bytes.of_str(line)
+    let i: u64 = 0
+    let n = bytes.len()
+    while i < n {
+        while i < n && (bytes[i] == ' ' || bytes[i] == '\t') { i += 1 }
+        if i >= n { break }
+        let start = i
+        while i < n && bytes[i] != ' ' && bytes[i] != '\t' { i += 1 }
+        out.push(std.text.from_utf8_lossy(bytes[start..i]))
+    }
+    out
+}
+
+// Debug console.
+
+/// One colored output line in `DebugConsole`.
+pub struct ConsoleLine {
+    text: str
+    color: Color
+}
+
+/// Interactive developer debug console with built-in commands, live variable access, and custom command forwarding.
+pub struct DebugConsole {
+    open: bool
+    input: str
+    lines: Vec<ConsoleLine>
+    history: Vec<str>
+    custom_queue: Vec<str>
+    max_lines: u64
+}
+
+/// Create a closed `DebugConsole`.
+pub fn DebugConsole.new() -> DebugConsole {
+    DebugConsole { open: false, input: "", lines: [], history: [], custom_queue: [], max_lines: 200 }
+}
+
+/// Append a log line with `color`.
+pub fn DebugConsole.print(mut c: DebugConsole, text: str, color: Color) {
+    c.lines.push(ConsoleLine { text: text.clone(), color })
+    while c.lines.len() > c.max_lines {
+        let _ = try c.lines.remove(0)
+    }
+}
+
+/// Append a neutral info line.
+pub fn DebugConsole.log(mut c: DebugConsole, text: str) { c.print(text, hex(0xDCE6F2)) }
+/// Append a yellow warning line.
+pub fn DebugConsole.warn(mut c: DebugConsole, text: str) { c.print(text, hex(0xFFD24C)) }
+/// Append a red error line.
+pub fn DebugConsole.error(mut c: DebugConsole, text: str) { c.print(text, hex(0xFF5B6B)) }
+/// Clear all console output lines.
+pub fn DebugConsole.clear(mut c: DebugConsole) { c.lines.clear() }
+
+/// Take and clear all unrecognized commands so game code can execute custom commands.
+pub fn DebugConsole.take_custom(mut c: DebugConsole) -> Vec<str> {
+    let out = c.custom_queue.clone()
+    c.custom_queue.clear()
+    out
+}
+
+/// Execute a command line against built-in tools (`help`, `vars`, `get`, `set`, `pause`, `resume`, `step`, `stats`, `resources`, `mem`, `clear`).
+pub fn DebugConsole.exec(mut c: DebugConsole, line: str, mut vars: LiveVars, mut stepper: FrameStepper, g: Game) needs { Host } {
+    let words = split_words(line)
+    if words.len() == 0 { return }
+    c.history.push(line.clone())
+    c.print("> ${line}", hex(0x7CC8FF))
+    let cmd = words[0]
+    if cmd.eq("help") {
+        c.log("commands: help, vars, get <k>, set <k> <v>, pause, resume, step [n], stats, resources, mem, clear")
+    } else if cmd.eq("clear") {
+        c.clear()
+    } else if cmd.eq("vars") {
+        if vars.vars.len() == 0 { c.log("(no live vars)") }
+        for lv in vars.vars { c.log("${lv.name} = ${format_live_value(lv.val)}") }
+    } else if cmd.eq("get") && words.len() >= 2 {
+        if vars.format(words[1]) is .Some(val) { c.log("${words[1]} = ${val}") } else { c.error("unknown var: ${words[1]}") }
+    } else if cmd.eq("set") && words.len() >= 3 {
+        if vars.set_str(words[1], words[2]) {
+            let cur = vars.format(words[1]) ?? words[2].clone()
+            c.log("${words[1]} = ${cur}")
+        } else {
+            c.error("failed to set ${words[1]} to ${words[2]}")
+        }
+    } else if cmd.eq("pause") {
+        stepper.pause()
+        c.log("paused at frame ${stepper.frame}")
+    } else if cmd.eq("resume") {
+        stepper.resume()
+        c.log("resumed")
+    } else if cmd.eq("step") {
+        let count: u32 = if words.len() >= 2 {
+            match parse_i64_simple(words[1]) {
+                .Some(n) => if n > 0 { n.to_u32() } else { 1 }
+                .None => 1
+            }
+        } else { 1 }
+        stepper.step_many(count)
+        c.log("stepping ${count} frame(s)")
+    } else if cmd.eq("stats") {
+        let st = g.stats()
+        c.log("fps=${g.fps().to_u32()} quads=${st.quads} draws=${st.draws} tris=${st.triangles} draws3d=${st.draws_3d}")
+    } else if cmd.eq("resources") || cmd.eq("leaks") {
+        c.log(g.resource_report().summary())
+    } else if cmd.eq("mem") {
+        let m = g.memory_stats()
+        c.log("rss=${m.rss_bytes / (1024 * 1024)}MB heap=${m.heap_bytes / 1024}KB res=${m.resource_bytes / 1024}KB live=${m.resource_count} allocs=${m.total_allocs}")
+    } else {
+        c.custom_queue.push(line.clone())
+    }
+}
+
+/// Draw the interactive debug console overlay when `c.open` is true.
+pub fn DebugConsole.draw(mut c: DebugConsole, mut g: Game, mut vars: LiveVars, mut stepper: FrameStepper) needs { Host } {
+    if !c.open { return }
+    let w = std.f32.min(g.width() - 24.0, 620.0)
+    let h = 240.0f32
+    let x = 12.0f32
+    let y = g.height() - h - 12.0
+    g.color(Color { r: 0.04, g: 0.05, b: 0.08, a: 0.92 })
+    g.round_rect(x, y, w, h, 8.0)
+    g.font_size(12.0)
+    let visible: u64 = 12
+    let start = if c.lines.len() > visible { c.lines.len() - visible } else { 0 }
+    let ly = y + 10.0
+    for i in start..c.lines.len() {
+        g.color(c.lines[i].color)
+        g.text(c.lines[i].text, x + 10.0, ly)
+        ly += 15.0
+    }
+    // Text input bar.
+    g.begin_menu("Console", Panel { x: 0.5, y: 0.88, width: w - 16.0 })
+    let _ = g.field("cmd", mut c.input, 128)
+    g.end_menu()
+    if g.pressed(.Enter) && c.input.len() > 0 {
+        let cmd = c.input.clone()
+        c.input = ""
+        c.exec(cmd, mut vars, mut stepper, g)
+    }
+}
+
+// Runtime inspector.
+
+/// One watched key-value entry in the runtime inspector.
+pub struct InspectRow {
+    group: str
+    key: str
+    value: str
+}
+
+/// Runtime inspector overlay displaying game state, live variables, resource counts, profiler summary, and frame controls.
+pub struct Inspector {
+    open: bool
+    /// Active tab: `0` = State, `1` = Vars, `2` = Resources, `3` = Profiler.
+    tab: u32
+    rows: Vec<InspectRow>
+}
+
+/// Create a closed `Inspector`.
+pub fn Inspector.new() -> Inspector {
+    Inspector { open: false, tab: 0, rows: [] }
+}
+
+/// Toggle inspector visibility with `key` (for example `Key.F3`).
+pub fn Inspector.handle_toggle(mut ins: Inspector, g: Game, key: Key) {
+    if g.pressed(key) { ins.open = !ins.open }
+}
+
+/// Clear per-frame watched state entries at the start of each frame.
+pub fn Inspector.clear(mut ins: Inspector) { ins.rows.clear() }
+
+/// Push a watched state key-value row under `group` for display in the State tab.
+pub fn Inspector.watch(mut ins: Inspector, group: str, key: str, value: str) {
+    ins.rows.push(InspectRow { group: group.clone(), key: key.clone(), value: value.clone() })
+}
+
+/// Draw the runtime inspector panel when `ins.open` is true.
+pub fn Inspector.draw(mut ins: Inspector, mut g: Game, mut vars: LiveVars, mut stepper: FrameStepper, prof: Profiler) needs { Host } {
+    if !ins.open { return }
+    let w = 320.0f32
+    let h = std.f32.min(g.height() - 24.0, 440.0)
+    g.begin_menu("Inspector", Panel { x: 0.85, y: 0.5, width: w, height: h })
+    if g.button(if stepper.paused { "Resume" } else { "Pause" }) { stepper.toggle_pause() }
+    if g.button("Step +1 Frame") { stepper.step_once() }
+    let tab_names = ["State", "Vars", "Resources", "Profiler"]
+    let chosen = ins.tab.to_u64()
+    if g.dropdown("Tab", tab_names, mut chosen) { ins.tab = chosen.to_u32() }
+    if ins.tab == 0 {
+        for r in ins.rows { g.label("${r.group}.${r.key}: ${r.value}") }
+    } else if ins.tab == 1 {
+        for i in 0..vars.vars.len() {
+            let name = vars.vars[i].name.clone()
+            match vars.vars[i].val {
+                .Float { value, lo, hi } => {
+                    let v = value
+                    if g.slider(name, mut v, Range { from: lo, to: hi }) { vars.vars[i].val = .Float { value: v, lo, hi } }
+                }
+                .Int { value, lo, hi } => {
+                    let v = value.to_f32()
+                    if g.slider(name, mut v, Range { from: lo.to_f32(), to: hi.to_f32(), step: 1.0 }) {
+                        vars.vars[i].val = .Int { value: std.f32.round(v).to_i64(), lo, hi }
+                    }
+                }
+                .Bool { value } => {
+                    let b = value
+                    if g.toggle(name, mut b) { vars.vars[i].val = .Bool { value: b } }
+                }
+                .Text { value } => {
+                    let t = value.clone()
+                    if g.field(name, mut t, 64) { vars.vars[i].val = .Text { value: t } }
+                }
+            }
+        }
+    } else if ins.tab == 2 {
+        let rep = g.resource_report()
+        let mem = g.memory_stats()
+        g.label(rep.summary())
+        g.label("RSS: ${mem.rss_bytes / (1024 * 1024)} MB   Allocs: ${mem.total_allocs} / Frees: ${mem.total_frees}")
+        for e in rep.leaks {
+            if e.tag.len() > 0 { g.label("${e.tag} (${e.bytes} B)") }
+        }
+    } else {
+        let pct = prof.percentiles()
+        let avg10 = (pct.avg_ms * 10.0 + 0.5).to_u32()
+        let p95 = (pct.p95_ms * 10.0 + 0.5).to_u32()
+        let p99 = (pct.p99_ms * 10.0 + 0.5).to_u32()
+        g.label("Frame avg ${avg10 / 10}.${avg10 % 10} ms  p95 ${p95 / 10}.${p95 % 10}  p99 ${p99 / 10}.${p99 % 10}")
+        for c in prof.cpu_systems() {
+            let ms10 = (c.avg_ms * 10.0 + 0.5).to_u32()
+            g.label("CPU ${c.name}: ${ms10 / 10}.${ms10 % 10} ms")
+        }
+        for gp in prof.gpu_passes() {
+            let ms10 = (gp.ms * 10.0 + 0.5).to_u32()
+            g.label("GPU ${gp.name}: ${ms10 / 10}.${ms10 % 10} ms")
+        }
+    }
+    g.end_menu()
+}
+
+test "FrameStepper pauses and advances one frame at a time" {
+    let s = FrameStepper.new()
+    assert std.f32.abs(s.dt(0.016) - 0.016) < 0.0001
+    s.pause()
+    assert s.dt(0.016) == 0.0
+    s.step_once()
+    assert std.f32.abs(s.dt(0.016) - s.step_dt) < 0.0001
+    assert s.dt(0.016) == 0.0
+    s.resume()
+    assert s.dt(0.02) > 0.019
+}
+
+test "DebugConsole edits LiveVars, controls FrameStepper, and queues custom commands" {
+    provide { Host } {
+        let g = try { open(Setup { title: "DevtoolsTest", width: 320, height: 240 })? } catch { _ => return }
+        defer g.close()
+        let vars = LiveVars.new()
+        let _ = vars.float("gravity", 900.0, 0.0, 2000.0)
+        let _ = vars.int("lives", 3, 0, 99)
+        let _ = vars.bool("god", false)
+        let stepper = FrameStepper.new()
+        let con = DebugConsole.new()
+
+        con.exec("set gravity 450.5", mut vars, mut stepper, g)
+        con.exec("set lives 9", mut vars, mut stepper, g)
+        con.exec("set god true", mut vars, mut stepper, g)
+        con.exec("pause", mut vars, mut stepper, g)
+        con.exec("step 2", mut vars, mut stepper, g)
+        con.exec("spawn boss 5", mut vars, mut stepper, g)
+
+        assert std.f32.abs(vars.get_float("gravity", 0.0) - 450.5) < 0.01
+        assert vars.get_int("lives", 0) == 9
+        assert vars.get_bool("god", false)
+        assert stepper.paused && stepper.pending_steps == 2
+        let custom = con.take_custom()
+        assert custom.len() == 1 && custom[0].eq("spawn boss 5")
+
+        let ins = Inspector.new()
+        ins.watch("player", "hp", "100")
+        assert ins.rows.len() == 1
+    }
+}

@@ -1297,6 +1297,135 @@ uint64_t b2d_file_list(const char *dir, size_t n, char *to, size_t cap) {
 	return out;
 }
 
+/* GPU pass timer queries (double-buffered GL_TIME_ELAPSED with wall-clock fallback) and OS memory stats. */
+#define MAX_GPU_PASSES 16
+typedef void (*fn_gl_gen_queries)(int, unsigned *);
+typedef void (*fn_gl_begin_query)(unsigned, unsigned);
+typedef void (*fn_gl_end_query)(unsigned);
+typedef void (*fn_gl_get_query_iv)(unsigned, unsigned, int *);
+typedef void (*fn_gl_get_query_ui64v)(unsigned, unsigned, uint64_t *);
+
+static struct {
+	int tried, has_gl;
+	fn_gl_gen_queries gen;
+	fn_gl_begin_query begin;
+	fn_gl_end_query end;
+	fn_gl_get_query_iv get_iv;
+	fn_gl_get_query_ui64v get_ui64v;
+	unsigned q[MAX_GPU_PASSES][2];
+	int parity[MAX_GPU_PASSES];
+	int started[MAX_GPU_PASSES];
+	uint64_t cpu_start[MAX_GPU_PASSES];
+	float last_ms[MAX_GPU_PASSES];
+} gpu_timer;
+
+static void gpu_timer_init(void) {
+	if (gpu_timer.tried) return;
+	gpu_timer.tried = 1;
+	gpu_timer.gen = (fn_gl_gen_queries)SDL_GL_GetProcAddress("glGenQueries");
+	gpu_timer.begin = (fn_gl_begin_query)SDL_GL_GetProcAddress("glBeginQuery");
+	gpu_timer.end = (fn_gl_end_query)SDL_GL_GetProcAddress("glEndQuery");
+	gpu_timer.get_iv = (fn_gl_get_query_iv)SDL_GL_GetProcAddress("glGetQueryObjectiv");
+	gpu_timer.get_ui64v = (fn_gl_get_query_ui64v)SDL_GL_GetProcAddress("glGetQueryObjectui64v");
+	if (!gpu_timer.get_ui64v) gpu_timer.get_ui64v = (fn_gl_get_query_ui64v)SDL_GL_GetProcAddress("glGetQueryObjectui64vEXT");
+	gpu_timer.has_gl = gpu_timer.gen && gpu_timer.begin && gpu_timer.end && gpu_timer.get_iv && gpu_timer.get_ui64v;
+}
+
+void b2d_gpu_pass_begin(int slot) {
+	if (slot < 0 || slot >= MAX_GPU_PASSES) return;
+	gpu_timer_init();
+	gpu_timer.cpu_start[slot] = SDL_GetTicksNS();
+	if (gpu_timer.has_gl) {
+		if (!gpu_timer.q[slot][0]) gpu_timer.gen(2, gpu_timer.q[slot]);
+		int prev = gpu_timer.parity[slot] ^ 1;
+		if (gpu_timer.started[slot] && gpu_timer.q[slot][prev]) {
+			int avail = 0;
+			gpu_timer.get_iv(gpu_timer.q[slot][prev], 0x8867 /* GL_QUERY_RESULT_AVAILABLE */, &avail);
+			if (avail) {
+				uint64_t ns = 0;
+				gpu_timer.get_ui64v(gpu_timer.q[slot][prev], 0x8866 /* GL_QUERY_RESULT */, &ns);
+				gpu_timer.last_ms[slot] = (float)((double)ns / 1000000.0);
+			}
+		}
+		if (gpu_timer.q[slot][gpu_timer.parity[slot]]) {
+			gpu_timer.begin(0x88BF /* GL_TIME_ELAPSED */, gpu_timer.q[slot][gpu_timer.parity[slot]]);
+		}
+	}
+}
+
+void b2d_gpu_pass_end(int slot) {
+	if (slot < 0 || slot >= MAX_GPU_PASSES) return;
+	uint64_t elapsed_ns = SDL_GetTicksNS() - gpu_timer.cpu_start[slot];
+	if (gpu_timer.has_gl && gpu_timer.q[slot][gpu_timer.parity[slot]]) {
+		gpu_timer.end(0x88BF /* GL_TIME_ELAPSED */);
+		gpu_timer.started[slot] = 1;
+		gpu_timer.parity[slot] ^= 1;
+		if (gpu_timer.last_ms[slot] == 0.0f) gpu_timer.last_ms[slot] = (float)((double)elapsed_ns / 1000000.0);
+	} else {
+		gpu_timer.last_ms[slot] = (float)((double)elapsed_ns / 1000000.0);
+	}
+}
+
+float b2d_gpu_pass_ms(int slot) {
+	if (slot < 0 || slot >= MAX_GPU_PASSES) return 0.0f;
+	return gpu_timer.last_ms[slot];
+}
+
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <malloc.h>
+#include <stdio.h>
+#include <unistd.h>
+#elif defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+void b2d_mem_stats(uint64_t *rss_bytes, uint64_t *heap_bytes, uint64_t *os_allocs) {
+	*rss_bytes = 0;
+	*heap_bytes = 0;
+	*os_allocs = 0;
+#if defined(__linux__) && !defined(__ANDROID__)
+	FILE *f = fopen("/proc/self/statm", "r");
+	if (f) {
+		unsigned long sz = 0, rss = 0;
+		if (fscanf(f, "%lu %lu", &sz, &rss) == 2) {
+			long pg = sysconf(_SC_PAGESIZE);
+			if (pg > 0) *rss_bytes = (uint64_t)rss * (uint64_t)pg;
+		}
+		fclose(f);
+	}
+#if defined(__GLIBC__)
+	struct mallinfo2 mi = mallinfo2();
+	*heap_bytes = (uint64_t)mi.uordblks;
+	*os_allocs = (uint64_t)(mi.ordblks + mi.hblks);
+#endif
+#elif defined(_WIN32)
+	typedef struct {
+		DWORD cb;
+		DWORD PageFaultCount;
+		SIZE_T PeakWorkingSetSize;
+		SIZE_T WorkingSetSize;
+		SIZE_T QuotaPeakPagedPoolUsage;
+		SIZE_T QuotaPagedPoolUsage;
+		SIZE_T QuotaPeakNonPagedPoolUsage;
+		SIZE_T QuotaNonPagedPoolUsage;
+		SIZE_T PagefileUsage;
+		SIZE_T PeakPagefileUsage;
+	} B2D_PMC;
+	typedef BOOL (WINAPI *fn_gpmi)(HANDLE, B2D_PMC *, DWORD);
+	HMODULE k32 = GetModuleHandleA("kernel32.dll");
+	fn_gpmi fn = k32 ? (fn_gpmi)GetProcAddress(k32, "K32GetProcessMemoryInfo") : 0;
+	if (fn) {
+		B2D_PMC pmc = { 0 };
+		pmc.cb = sizeof pmc;
+		if (fn(GetCurrentProcess(), &pmc, sizeof pmc)) {
+			*rss_bytes = (uint64_t)pmc.WorkingSetSize;
+			*heap_bytes = (uint64_t)pmc.PagefileUsage;
+		}
+	}
+#endif
+}
+
 /* B2D_SHOT=60:picture.png asks for a picture of frame 60. Returns the length of the path. */
 uint64_t b2d_shot(char *to, size_t cap, unsigned *frame) {
 	const char *s = SDL_getenv("B2D_SHOT");

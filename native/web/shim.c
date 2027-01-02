@@ -34,6 +34,17 @@ extern int js_remove(const char *path, size_t n);
 extern uint64_t js_list(const char *dir, size_t n, char *to, size_t cap);
 extern int js_decode_audio(const unsigned char *data, size_t n, int *rate, int *channels, short **out_pcm, size_t *out_len);
 extern double js_now_ms(void);
+static double web_gpu_start[16];
+static float web_gpu_ms[16];
+void b2d_gpu_pass_begin(int slot) { if (slot >= 0 && slot < 16) web_gpu_start[slot] = js_now_ms(); }
+void b2d_gpu_pass_end(int slot) { if (slot >= 0 && slot < 16) web_gpu_ms[slot] = (float)(js_now_ms() - web_gpu_start[slot]); }
+float b2d_gpu_pass_ms(int slot) { return (slot >= 0 && slot < 16) ? web_gpu_ms[slot] : 0.0f; }
+void b2d_mem_stats(uint64_t *rss_bytes, uint64_t *heap_bytes, uint64_t *os_allocs) {
+	uint64_t linear = (uint64_t)__builtin_wasm_memory_size(0) * 65536ull;
+	*rss_bytes = linear;
+	*heap_bytes = linear;
+	*os_allocs = 0;
+}
 extern uint64_t js_random_u64(void);
 extern uint64_t js_net_open(unsigned port);
 extern void js_net_close(uint64_t net);

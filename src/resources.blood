@@ -64,15 +64,18 @@ struct LiveResource {
 struct ResourceLedger {
     entries: Vec<LiveResource>
     internal_depth: u32
+    total_allocs: u64
+    total_frees: u64
 }
 
 fn ResourceLedger.new() -> ResourceLedger {
-    ResourceLedger { entries: [], internal_depth: 0 }
+    ResourceLedger { entries: [], internal_depth: 0, total_allocs: 0, total_frees: 0 }
 }
 
 fn ResourceLedger.add(mut l: ResourceLedger, kind: ResourceKind, id: u64, bytes: u64) {
     if id == 0 && !(kind is .Mesh || kind is .Sound || kind is .Font || kind is .Shader3D || kind is .Layer) { return }
     let internal = l.internal_depth > 0
+    if !internal { l.total_allocs += 1 }
     for i in 0..l.entries.len() {
         if l.entries[i].kind == kind && l.entries[i].id == id {
             l.entries[i].bytes = bytes
@@ -86,6 +89,7 @@ fn ResourceLedger.add(mut l: ResourceLedger, kind: ResourceKind, id: u64, bytes:
 fn ResourceLedger.remove(mut l: ResourceLedger, kind: ResourceKind, id: u64) {
     for i in 0..l.entries.len() {
         if l.entries[i].kind == kind && l.entries[i].id == id {
+            if !l.entries[i].internal { l.total_frees += 1 }
             let _ = try l.entries.swap_remove(i)
             return
         }
