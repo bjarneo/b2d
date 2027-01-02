@@ -28,7 +28,7 @@ pub fn main() fails { b2d.Error } {
 
 To see it without a headset, start it in the [simulator](#try-it-without-a-headset): `B2D_VR=fake blood run room.main`.
 
-This part of b2d is new. Its tests use the OpenXR runtime Monado, a strict stand-in for OpenXR on Linux and in the Android emulator, and Chromium. Nobody has tried it on a real headset yet, so tell us what does not work.
+This part of b2d is new. Its tests use the OpenXR runtime Monado, a strict stand-in for OpenXR on Linux and in the Android emulator, and Chromium. On a Meta Quest 3, [cans](../examples/cans/src/main.blood) runs at 72 pictures a second. Nobody has tried another headset yet, so tell us what does not work.
 
 [cans](../examples/cans/src/main.blood) is a small game for a headset and for a screen. The player takes balls with the hands and throws them at cans.
 

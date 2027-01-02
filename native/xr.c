@@ -743,7 +743,7 @@ typedef XrSwapchainImageOpenGLKHR Image;
 static _Bool make_chain(int most_w, int most_h) {
 	XrViewConfigurationView views[2] = { { XR_TYPE_VIEW_CONFIGURATION_VIEW }, { XR_TYPE_VIEW_CONFIGURATION_VIEW } };
 	XrEnvironmentBlendMode blends[8];
-	int64_t forms[64];
+	int64_t *forms;
 	Image images[16];
 	uint32_t n = 0;
 	int w, h, side = 0;
@@ -763,10 +763,16 @@ static _Bool make_chain(int most_w, int most_h) {
 	xr.eye_h = (int)((float)h * k) & ~1;
 	pic.w = xr.eye_w * 2;
 	pic.h = xr.eye_h;
-	TRY(EnumerateSwapchainFormats(xr.session, 64, &n, forms));
+	/* The list of a Quest 3 has more than 64 formats. */
+	n = 0;
+	TRY(EnumerateSwapchainFormats(xr.session, 0, &n, 0));
+	forms = SDL_calloc(n + 1, sizeof *forms);
+	if (!forms) return 0;
+	if (!good(xrEnumerateSwapchainFormats(xr.session, n, &n, forms), "EnumerateSwapchainFormats")) { SDL_free(forms); return 0; }
 	xr.form = 0;
 	for (uint32_t i = 0; i < n; i++) if (forms[i] == RGBA8 && !xr.form) xr.form = RGBA8;
 	for (uint32_t i = 0; i < n; i++) if (forms[i] == SRGB8) xr.form = SRGB8;
+	SDL_free(forms);
 	if (!xr.form) { SDL_Log("b2d: this headset takes no pictures with 8 bits for each colour"); return 0; }
 	/* b2d writes numbers for the eye. Images of the kind SRGB8 want just these, when OpenGL leaves them alone. OpenGL ES needs an extension for that. */
 	pic.pass = xr.form != SRGB8 || (pic.es && !SDL_GL_ExtensionSupported("GL_EXT_sRGB_write_control"));

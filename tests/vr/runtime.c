@@ -28,7 +28,7 @@ typedef void *EGLDisplay, *EGLConfig, *EGLContext;
 #include <openxr/openxr_platform.h>
 #include <openxr/openxr_loader_negotiation.h>
 
-enum { WIDE = 400, HIGH = 480, IMAGES = 3, SETS = 64 };
+enum { WIDE = 400, HIGH = 480, IMAGES = 3, SETS = 64, FORMS = 90 };
 static int mistakes, instances;
 static XrResult bad(const char *call, const char *why) {
 	SAY("headset: %s has a mistake: %s\n", call, why);
@@ -258,10 +258,12 @@ static XrResult fDestroySpace(XrSpace s) { WANT(space(s)); x.spaces[(uintptr_t)s
 static XrResult fEnumerateSwapchainFormats(XrSession s, uint32_t cap, uint32_t *n, int64_t *f) {
 	const char *own = getenv("B2D_TEST_FORM");
 	WANT(s && n);
-	*n = 2;
+	/* A Quest 3 has a long list, and the format that b2d wants can be the last one. */
+	*n = FORMS;
 	if (!cap) return XR_SUCCESS;
-	WANT(cap >= 2);
-	f[0] = 0x881A; f[1] = own && !strcmp(own, "rgba8") ? 0x8058 : 0x8C43;
+	WANT(cap >= FORMS);
+	for (int i = 0; i < FORMS; i++) f[i] = 0x881A;
+	f[FORMS - 1] = own && !strcmp(own, "rgba8") ? 0x8058 : 0x8C43;
 	return XR_SUCCESS;
 }
 static XrResult fCreateSwapchain(XrSession s, const XrSwapchainCreateInfo *c, XrSwapchain *to) {
