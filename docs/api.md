@@ -469,7 +469,7 @@ struct PackedAtlas {
     total_pixels: u64
 }
 
-/// Look up a packed sprite sub-image by `name`.
+/// Look up a packed sprite sub-image by `name` in O(1).
 fn PackedAtlas.get(a: PackedAtlas, name: str) -> Option<Image>
 
 /// Return packing efficiency in `0.0..1.0`.
@@ -487,7 +487,7 @@ struct AtlasPacker {
 /// Create an `AtlasPacker` with maximum page size `max_size` (e.g. `2048`) and pixel `padding` (e.g. `2`).
 fn AtlasPacker.new(max_size: u32, padding: u32) -> AtlasPacker
 
-/// Add raw RGBA8 sprite pixels under `name`.
+/// Add raw RGBA8 sprite pixels under `name`. Rejects sprites exceeding `max_size - 2 * padding`.
 fn AtlasPacker.add_pixels(mut p: AtlasPacker, name: str, w: u32, h: u32, pixels: [u8])
 
 /// Add a sprite loaded from image file `path` under `name`.
@@ -813,7 +813,7 @@ fn Translations.new(active_locale: str) -> Translations
 /// Set the active locale directly from the player's OS locale (`Game.locale()`).
 fn Translations.use_game_locale(mut tr: Translations, g: Game)
 
-/// Insert or replace a translation string for `locale` and `key`.
+/// Insert or replace a translation string for `locale` and `key` in O(1).
 fn Translations.set(mut tr: Translations, locale: str, key: str, value: str)
 
 /// Insert a pluralized translation string for `locale`, `key`, and `form`.
@@ -828,7 +828,7 @@ fn Translations.t(tr: Translations, key: str) -> str
 /// Look up a pluralized key for count `n` using the active locale's CLDR plural rules and replace `{n}` with `n`.
 fn Translations.t_plural(tr: Translations, key: str, n: i64) -> str
 
-/// Look up `key` and substitute `{0}`, `{1}`, ... with `args`.
+/// Look up `key` and substitute `{0}`, `{1}`, ... with `args` in a single pass (so values containing `{1}` are never re-expanded).
 fn Translations.t_args(tr: Translations, key: str, args: [str]) -> str
 
 /// Base writing direction for text layout and UI mirroring.
@@ -846,10 +846,10 @@ fn rtl_align(align: Align, rtl: bool) -> Align
 /// Mirror an item's X coordinate inside a container `(box_x, box_w)` when `rtl` is true.
 fn rtl_x(box_x: f32, box_w: f32, item_x: f32, item_w: f32, rtl: bool) -> f32
 
-/// Apply Arabic contextual letter shaping and Lam-Alef ligatures.
+/// Apply Arabic contextual letter shaping and Lam-Alef ligatures (skipping transparent harakat diacritics).
 fn shape_arabic(s: str) -> str
 
-/// Reorder a single line of bidirectional text into visual left-to-right order while preserving embedded LTR/numeric runs.
+/// Reorder a single line of bidirectional text into visual left-to-right order while preserving embedded LTR/numeric runs and grapheme clusters.
 fn reorder_bidi_visual(s: str, base_dir: TextDir) -> str
 
 /// Return `true` when codepoint `cp` extends the preceding grapheme cluster (combining mark, Indic sign/virama, variation selector, skin tone modifier, or ZWJ).
@@ -924,7 +924,7 @@ fn CaptionQueue.new() -> CaptionQueue
 /// Push a timed caption (e.g. `speaker = "SFX"`, `text = "[Door creaks open]"`, `duration = 3.0`).
 fn CaptionQueue.push(mut q: CaptionQueue, speaker: str, text: str, duration: f32)
 
-/// Advance caption timers by `dt` seconds and drop expired captions.
+/// Advance caption timers by `dt` seconds and drop expired captions while preserving FIFO chronology.
 fn CaptionQueue.update(mut q: CaptionQueue, dt: f32)
 
 /// Draw active captions at the bottom center of the screen with high-contrast backing.
@@ -2164,7 +2164,7 @@ fn NavMesh.triangles(m: NavMesh) -> u64
 /// Closest point on the walkable surface to `at`.
 fn NavMesh.nearest(m: NavMesh, at: V3) -> Option<V3>
 
-/// Whether `a` and `b` lie on the same connected walkable region (O(1) query).
+/// Whether `a` and `b` lie on the same connected walkable region (including across off-mesh links).
 fn NavMesh.joined(m: NavMesh, a: V3, b: V3) -> bool
 
 /// Add an off-mesh link (jump, ladder, drop, teleport, or door) connecting `from` to `to`. Returns its link ID (`0` if either endpoint is off the navmesh).
@@ -2236,13 +2236,16 @@ fn EntityRegistry.alive(r: EntityRegistry, e: EntityId) -> bool
 /// Number of currently alive entities.
 fn EntityRegistry.count(r: EntityRegistry) -> u64
 
-/// O(1) sparse-set component storage for any `Copy` component type `T`.
-struct ComponentStore<T> { .. }
+/// O(1) sparse-set component storage for any component type `T`.
+struct ComponentStore<T> {
+    /// Dense component array indexed by `ComponentStore.slot(e)`.
+    data: Vec<T>
+}
 
 /// Create an empty `ComponentStore`.
 fn ComponentStore.new<T>() -> ComponentStore<T>
 
-/// Attach or overwrite component `value` on entity `e`.
+/// Attach or overwrite component `value` on entity `e`. Ignores `NO_ENTITY`, zero generation, or stale handles older than the occupant.
 fn ComponentStore.set<T>(mut s: ComponentStore<T>, e: EntityId, move value: T)
 
 /// Return `true` if `e` holds a component in this store.
@@ -2263,7 +2266,7 @@ fn ComponentStore.all_entities<T>(s: ComponentStore<T>) -> Vec<EntityId>
 /// Query all entities that exist in both component stores `a` and `b` (iterates the smaller store).
 fn query2<A, B>(a: ComponentStore<A>, b: ComponentStore<B>) -> Vec<EntityId>
 
-/// Query all entities present in all three component stores `a`, `b`, and `c`.
+/// Query all entities present in all three component stores `a`, `b`, and `c` (iterates the smallest store).
 fn query3<A, B, C>(a: ComponentStore<A>, b: ComponentStore<B>, c: ComponentStore<C>) -> Vec<EntityId>
 
 /// Generational handle to an item allocated inside an `ObjectPool`.
@@ -2273,7 +2276,10 @@ struct PoolHandle {
 }
 
 /// Zero-churn generational free-list object pool for projectiles, enemies, and temporary game objects.
-struct ObjectPool<T> { .. }
+struct ObjectPool<T> {
+    /// Backing storage indexed by `ObjectPool.slot(h)`.
+    items: Vec<T>
+}
 
 /// Create an empty `ObjectPool`.
 fn ObjectPool.new<T>() -> ObjectPool<T>
@@ -2286,6 +2292,12 @@ fn ObjectPool.release<T>(mut p: ObjectPool<T>, h: PoolHandle) -> bool
 
 /// Return `true` when `h` points to an active pooled slot.
 fn ObjectPool.alive<T>(p: ObjectPool<T>, h: PoolHandle) -> bool
+
+/// Return the storage slot index for an active `PoolHandle`, or `.None` if stale or released.
+fn ObjectPool.slot<T>(p: ObjectPool<T>, h: PoolHandle) -> Option<u64>
+
+/// Replace the item stored at active handle `h`. Returns `false` if `h` is stale or released.
+fn ObjectPool.set<T>(mut p: ObjectPool<T>, h: PoolHandle, move value: T) -> bool
 
 /// Number of currently active objects in the pool.
 fn ObjectPool.live_count<T>(p: ObjectPool<T>) -> u64
@@ -2305,7 +2317,7 @@ struct TransformTree { .. }
 /// Create an empty `TransformTree`.
 fn TransformTree.new() -> TransformTree
 
-/// Add a node under `parent` (pass `NO_PARENT` for a root node) with initial `local` transform.
+/// Add a node under `parent` (pass `NO_PARENT` for a root node) with initial `local` transform, recycling removed slots.
 fn TransformTree.add(mut t: TransformTree, parent: NodeId, local: Place3) -> NodeId
 
 /// Update the local transform of `node`.
@@ -2314,10 +2326,10 @@ fn TransformTree.set_local(mut t: TransformTree, node: NodeId, local: Place3)
 /// Reparent `node` under `parent` (ignoring cycles).
 fn TransformTree.set_parent(mut t: TransformTree, node: NodeId, parent: NodeId)
 
-/// Mark `node` as removed.
+/// Mark `node` as removed and recycle its slot for future `add` calls.
 fn TransformTree.remove(mut t: TransformTree, node: NodeId)
 
-/// Recompute world transforms for all nodes in the hierarchy.
+/// Recompute world transforms for all nodes in the hierarchy without per-frame allocations.
 fn TransformTree.update_world(mut t: TransformTree)
 
 /// Return the solved world `Place3` of `node` (call after `update_world`).
@@ -2504,7 +2516,7 @@ fn Crowd.new() -> Crowd
 /// Add a `CrowdAgent` to the crowd and return its index.
 fn Crowd.add(mut c: Crowd, agent: CrowdAgent) -> u64
 
-/// Step all crowd agents by `dt` seconds using reciprocal velocity obstacle separation and optional static `obstacles`.
+/// Step all crowd agents by `dt` seconds using reciprocal velocity obstacle separation (spatially indexed for large crowds) and optional static `obstacles`.
 fn Crowd.step(mut c: Crowd, obstacles: [SteerObstacle], dt: f32)
 ```
 
@@ -2532,7 +2544,7 @@ fn AnimEventTrack.new() -> AnimEventTrack
 /// Register a 3D animation event on `clip` at `time` seconds.
 fn AnimEventTrack.add(mut tr: AnimEventTrack, clip: u32, time: f32, name: str)
 
-/// Return all event names triggered on `clip` as time advances from `prev_time` to `cur_time` (handling loop wrap-around over `clip_duration`).
+/// Return all event names triggered on `clip` as time advances from `prev_time` to `cur_time` (handling loop wrap-around over `clip_duration`, `t == 0`, and non-wrapping end-of-clip boundaries).
 fn AnimEventTrack.poll(tr: AnimEventTrack, clip: u32, prev_time: f32, cur_time: f32, clip_duration: f32) -> Vec<str>
 
 /// Condition evaluated to trigger a transition in an `AnimMachine`.
@@ -4923,7 +4935,7 @@ struct Lightmap {
 /// Create a blank `Lightmap` of size `w` by `h`.
 fn Lightmap.new(w: u32, h: u32) -> Lightmap
 
-/// Bake direct sunlight, point lamps, hard shadows, hemisphere sky GI, and 1-bounce diffuse radiosity onto `s` vertex colors and return a UV `Lightmap`.
+/// Bake direct sunlight, point lamps, grid-accelerated shadows, hemisphere sky GI, and multi-bounce diffuse radiosity onto `s` vertex colors and rasterize into UV `Lightmap`.
 fn bake_lightmap(mut s: Shape3, w: u32, h: u32, sun: Sun, lamps: [Lamp], bounces: u32) -> Lightmap
 
 /// Convert a `Lightmap` into an RGBA8 GPU `Image`.
@@ -5022,7 +5034,7 @@ struct StreamDiff {
     to_unload: Vec<RegionCoord>
 }
 
-/// Grid-based 3D world region streamer with load/unload hysteresis around the player.
+/// Grid-based 3D world region streamer with O(1) steady-state check and load/unload hysteresis around the player.
 struct WorldStreamer {
     cell_size: f32
     load_radius: i32
@@ -5543,7 +5555,7 @@ struct MemoryStats {
     total_frees: u64
 }
 
-/// Return current OS memory use and engine resource allocation counts.
+/// Return current OS memory use and engine resource allocation counts in O(1) without cloning resource tags.
 fn Game.memory_stats(g: Game) -> MemoryStats
 
 /// Rolling 120-frame performance profiler HUD with percentiles, per-system CPU timings, GPU pass timings, and memory use.
@@ -5558,7 +5570,7 @@ fn Profiler.record(mut p: Profiler, g: Game)
 /// Record a synthetic frame sample in milliseconds (useful for headless analysis and tests).
 fn Profiler.push_sample(mut p: Profiler, work_ms: f32, took_ms: f32)
 
-/// Compute average, p50, p95, p99, and maximum frame work times across recorded samples.
+/// Compute average, p50, p95, p99, and maximum frame work times across recorded samples (zero heap allocations).
 fn Profiler.percentiles(p: Profiler) -> FramePercentiles
 
 /// Start timing a named CPU system (e.g. `"physics"`, `"ai"`, `"audio"`). Pair with `Profiler.end_cpu`.
@@ -5808,7 +5820,7 @@ fn Replay.new(seed: u64, rate: u32, version: u32) -> Replay
 /// Store a complete game-state checkpoint at `tick` with its `state_hash`.
 fn Replay.add_checkpoint(mut r: Replay, tick: u64, state_hash: u64, data: [u8])
 
-/// Record the expected simulation `state_hash` at `tick` for replay divergence detection.
+/// Record the expected simulation `state_hash` at `tick` for replay divergence detection (kept sorted by tick).
 fn Replay.add_state_hash(mut r: Replay, tick: u64, state_hash: u64)
 
 /// Number of stored simulation checkpoints.
@@ -5823,7 +5835,7 @@ fn Replay.checkpoint_before(r: Replay, tick: u64) -> Option<ReplayCheckpoint>
 /// Seek the playback cursor to `frame` (typically right after restoring a checkpoint at `frame`).
 fn Replay.seek(mut r: Replay, frame: u64)
 
-/// Compare `actual_hash` against the recorded state hash at `tick`.
+/// Compare `actual_hash` against the recorded state hash at `tick` in O(log N).
 /// Returns `.Some(Divergence)` if the simulation diverged, or `.None` when matching or unchecked.
 fn Replay.verify_tick(r: Replay, tick: u64, actual_hash: u64) -> Option<Divergence>
 
@@ -5842,7 +5854,7 @@ fn Replay.rewind(mut r: Replay)
 /// Advance playback by one frame and return its input, or `.None` at end of replay.
 fn Replay.next(mut r: Replay) -> Option<ReplayInput>
 
-/// Deterministic 64-bit FNV-1a checksum covering seed, rate, version, and all recorded frames.
+/// Deterministic 64-bit FNV-1a checksum covering seed, rate, version, recorded frames, and v2 checkpoints/hashes.
 fn Replay.checksum(r: Replay) -> u64
 
 /// Serialize the replay to compact RLE-compressed bytes (`"B2DRPL01"`, or `"B2DRPL02"` when checkpoints or state hashes exist).
@@ -6433,14 +6445,14 @@ struct JitterBuffer {
 /// Create a `JitterBuffer` for `speaker` with initial delay `target_delay` packets (e.g. `2` or `3`).
 fn JitterBuffer.new(speaker: u32, target_delay: u32) -> JitterBuffer
 
-/// Push an arriving `VoicePacket` into the jitter buffer, keeping packets ordered by sequence number.
+/// Push an arriving `VoicePacket` into the jitter buffer, keeping packets ordered by modular sequence number.
 fn JitterBuffer.push(mut jb: JitterBuffer, move pkt: VoicePacket)
 
 /// Number of buffered packets currently awaiting playback.
 fn JitterBuffer.queued(jb: JitterBuffer) -> u64
 
 /// Pop and decode the next PCM voice frame (mono 16-bit samples), or `.None` while priming or idle.
-/// Conceals single lost packets by decaying the last sample smoothly to zero.
+/// Conceals single lost packets by decaying the last sample smoothly to zero, and snaps forward across large silence/rejoin gaps.
 fn JitterBuffer.pop_pcm(mut jb: JitterBuffer, frame_samples: u64) -> Option<Vec<i16>>
 
 /// Complete voice chat manager: microphone capture with VAD/push-to-talk, ADPCM packetization,
@@ -6493,7 +6505,7 @@ fn VoiceChat.set_speaker_gain(mut vc: VoiceChat, speaker: u32, gain: f32, muted:
 /// Receive an encoded remote voice packet into that speaker's jitter buffer.
 fn VoiceChat.receive(mut vc: VoiceChat, move pkt: VoicePacket)
 
-/// Decode and play buffered voice frames from all remote speakers through `Game` audio (non-spatial or 3D positional).
+/// Decode and stream buffered voice frames from all remote speakers through persistent `Game` audio streams (non-spatial or 3D positional).
 /// Returns the number of voice frames played this tick.
 fn VoiceChat.play(mut vc: VoiceChat, mut g: Game) -> u32
 ```
@@ -6734,7 +6746,7 @@ fn JobPool.state(p: JobPool, job: JobId) -> JobState
 /// Return completion progress for `job` in the range `0.0` to `1.0`.
 fn JobPool.progress(p: JobPool, job: JobId) -> f32
 
-/// Take output bytes from a completed job. Returns `.None` while still pending or if failed.
+/// Take output bytes from a completed job. Returns `.None` while still pending or if failed (reclaiming failed/cancelled records).
 fn JobPool.take_bytes(p: JobPool, job: JobId) -> Option<Vec<u8>>
 
 /// Take `f32` output values from a completed heightmap or compute job.
@@ -7151,6 +7163,9 @@ fn FixedClock.lerp(c: FixedClock, prev: f32, cur: f32) -> f32
 
 /// Interpolate a 3D vector between `prev` and `cur` using the current interpolation fraction.
 fn FixedClock.lerp_v3(c: FixedClock, prev: V3, cur: V3) -> V3
+
+/// Change the fixed tick rate in Hz and update the internal step duration.
+fn FixedClock.set_hz(mut c: FixedClock, hz: u32)
 
 /// Reset accumulator, blend, and tick counter.
 fn FixedClock.reset(mut c: FixedClock)
@@ -7649,6 +7664,7 @@ fn AndroidBilling.new(enabled: bool, sandbox: bool) -> AndroidBilling
 fn AndroidBilling.register_product(mut b: AndroidBilling, sku: str, title: str, price_text: str, kind: ProductKind)
 
 /// Start a purchase for `sku` and return the resulting `PurchaseReceipt`.
+/// Production Play Billing (`sandbox == false`) fails until a native Play Billing bridge confirms the purchase.
 fn AndroidBilling.purchase(mut b: AndroidBilling, sku: str) -> PurchaseReceipt
 
 /// Return `true` if the player owns a purchased or restored receipt for `sku`.
