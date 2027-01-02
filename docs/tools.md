@@ -87,6 +87,7 @@ These work with every game, without a change to its code. Start the program with
 | `B2D_FILM=600:film.y4m` | Saves the first 600 frames as a film, and stops. |
 | `B2D_THINGS=1` | Writes into the film what is where. See [below](#what-is-where). |
 | `B2D_SIZE=1920x1080` | Opens the window in this size. |
+| `B2D_LIVE=words` | Reads what happens from a file or a pipe, while the game runs. See [below](#change-the-game-while-it-runs). |
 | `B2D_KEYS="30:Down 40:Return"` | Plays the game: what happens in which frame. |
 | `B2D_VR=fake` | Shows the game in a [simulated headset](vr.md#try-it-without-a-headset). |
 
@@ -100,6 +101,8 @@ These work with every game, without a change to its code. Start the program with
 | `40:@640,360 45:click` | The mouse moves there and clicks. `second` is the other button, and `wheel-1` turns the wheel. |
 | `40:touch@640,360` | A finger taps there. `+touch@`, `move@` and `-touch@` pull it. |
 | `40:pad:A 40:stick:1,0` | A button and the left stick of a gamepad. |
+| `40:hold 90:go` | Time stands still from frame 40 to frame 90. `step` shows one more frame, and then it stands still again. |
+| `40:tune:Push=900` | Gives a [number of the game](#change-the-game-while-it-runs) another value. `40:tune:Push=` gives it back to the game. |
 
 A film has 60 frames in a second, also if the computer needs longer to draw them. The random numbers are the same each time. A film has no sound. The file is large, so send it to `ffmpeg`:
 
@@ -131,6 +134,49 @@ FRAME XPink%20slime=410,220,96,88 XTree=40,12,60,130
 ```
 
 The numbers are the left side, the top, the width and the height, in pixels of the film. A thing at the edge can lie partly outside. In a name, `%20` stands for a space, as in the address of a web page. The words with `X` are comments in the format Y4M, but many tools take only short lines. So use the setting only for a program that reads them.
+
+## Change the game while it runs
+
+Ask for a number with `g.tune`, and a person can change it while they play. Say its name, its value, the least and the most:
+
+```blood
+let push = g.tune("Slime: push", 820.0, 200.0, 2000.0)
+x += push * g.dt()
+```
+
+Start the game with `B2D_LIVE` and the path of an empty file:
+
+```sh
+: > words
+B2D_LIVE=words ./catch &
+```
+
+When the window is there, add one line at a time. Each one happens in the next frame:
+
+```sh
+echo 'tune:Slime:%20push=1600' >> words
+echo 'hold' >> words
+echo 'step' >> words
+echo 'tune:Slime:%20push=' >> words
+echo 'go' >> words
+```
+
+- A line has the words of `B2D_KEYS`, without a frame: `+W`, `click`, `@640,360`, `pad:A`, `hold`, `tune:`. All words of a line happen in the same frame. A line has at most 4095 bytes.
+- In its first frame, the game reads all lines that are in the file already.
+- The path can also be a pipe, such as `/dev/fd/3`. The game never waits for it. Windows and browsers do not have `B2D_LIVE`.
+- In a name, write `%20` for a space, `%27` for `'` and `%25` for `%`.
+- `g.tune` keeps a new value between the least and the most. Two calls with the same name are one number.
+- When nobody can change a number, `g.tune` gives back the value in the call, and it costs nothing.
+
+With `B2D_THINGS=1`, each picture of a film also says all numbers that the game asked for since its start: what each one is now, the least and the most. A program that shows the game can make a handle from that:
+
+```text
+FRAME XPink%20slime=410,220,96,88 XSlime:%20push=1600:200:2000
+```
+
+The name of a thing, a colon and a space at the start say that the number belongs to this thing. Write the value itself into the call, and not a name for it. Then such a program finds the place where it can keep a new one.
+
+`hold` is not a pause of the game. `g.dt()` is then a millionth of a second, and never 0, because games divide by it. The game still draws, so a new size, place or colour shows at once. A speed or a force shows only when time goes on, with `step` or `go`. Sounds go on. Ask for the number in a part of the code that runs in each frame. A game that counts frames goes on.
 
 ## Profiler HUD, replays, hot-reload & HTTP
 

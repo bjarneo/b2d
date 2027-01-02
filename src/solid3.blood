@@ -127,6 +127,8 @@ pub linear struct World3 {
     /// Time that has passed and is not in the world yet.
     priv late: f32
     priv blend: f32
+    /// A program holds the game.
+    priv still: bool
 }
 
 /// No body at all, for a place in your game that has none yet.
@@ -137,7 +139,7 @@ const HERE: Stand3 = Stand3 { at: V3 { x: 0.0, y: 0.0, z: 0.0 }, turn: Turn { x:
 pub fn World3.open(gravity: V3) -> World3 needs { Host } { World3.open_wide(gravity, 1) }
 /// The same for worlds with much in them: several cores work on it. The result is the same with each number of cores.
 pub fn World3.open_wide(gravity: V3, cores: i32) -> World3 needs { Host } {
-    World3 { id: Rock.world(gravity, cores), poses: [], touches: [], parted: [], late: 0.0, blend: 1.0 }
+    World3 { id: Rock.world(gravity, cores), poses: [], touches: [], parted: [], late: 0.0, blend: 1.0, still: false }
 }
 /// Give the world and its bodies back.
 pub fn World3.close(move w: World3) needs { Host } {
@@ -285,6 +287,7 @@ pub fn World3.step(mut w: World3, dt: f32) needs { Host } {
     w.touches.clear()
     w.parted.clear()
     if dt > 0.0 { w.late += dt }
+    w.still = is_held(dt)
     let steps: u32 = 0
     // At most 6 steps at a time, or a slow computer would never catch up.
     while w.late >= STEP && steps < 6 {
@@ -301,6 +304,7 @@ pub fn World3.tick(mut w: World3) needs { Host } {
     w.parted.clear()
     w.late = 0.0
     w.blend = 1.0
+    w.still = false
     w.go()
 }
 fn World3.go(mut w: World3) needs { Host } {
@@ -389,9 +393,9 @@ pub fn World3.kick(mut w: World3, b: Body3, v: V3) needs { Host } { if w.has(b) 
 pub fn World3.kick_at(mut w: World3, b: Body3, point: V3, v: V3) needs { Host } { if w.has(b) { Rock.kick_at(w.id, b.at, point, v) } }
 /// Push a body for the next step: call it before each step, as wind and rockets do. It is measured as gravity is,
 /// so `0, 9.81, 0` lifts what a gravity of `0, -9.81, 0` pulls.
-pub fn World3.push(mut w: World3, b: Body3, a: V3) needs { Host } { if w.has(b) { Rock.push(w.id, b.at, a, STEP) } }
+pub fn World3.push(mut w: World3, b: Body3, a: V3) needs { Host } { if w.has(b) && !w.still { Rock.push(w.id, b.at, a, STEP) } }
 /// Twist a body for the next step, around this direction.
-pub fn World3.twist(mut w: World3, b: Body3, torque: V3) needs { Host } { if w.has(b) { Rock.twist(w.id, b.at, torque) } }
+pub fn World3.twist(mut w: World3, b: Body3, torque: V3) needs { Host } { if w.has(b) && !w.still { Rock.twist(w.id, b.at, torque) } }
 /// The mass of a body in kilograms. Ground has none.
 pub fn World3.mass(w: World3, b: Body3) -> f32 needs { Host } { if w.has(b) { Rock.mass(w.id, b.at) } else { 0.0 } }
 /// Whether a body lies still and costs no time. It wakes when something touches it.

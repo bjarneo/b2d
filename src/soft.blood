@@ -42,7 +42,8 @@ pub fn Rope.points(r: Rope) -> [V3] { r.pos }
 /// Advance the rope by `dt` seconds with `gravity`, `wind`, optional floor height `floor_y`, and constraint `iters` (e.g. `6`).
 pub fn Rope.step(mut r: Rope, dt: f32, gravity: V3, wind: V3, floor_y: Option<f32>, iters: u32) {
     let n = r.pos.len()
-    if n < 2 || dt <= 0.0 { return }
+    // The swing is in the places, and not in the time. So it waits for the end of a hold.
+    if n < 2 || dt <= 0.0 || is_held(dt) { return }
     let dt2 = dt * dt
     let acc = gravity.add(wind).mul(dt2)
     let damp = std.f32.min(std.f32.max(r.damping, 0.5), 1.0)
@@ -210,7 +211,7 @@ pub fn Cloth.collide_sphere(mut c: Cloth, center: V3, radius: f32) {
 
 /// Advance the cloth by `dt` seconds with `gravity`, `wind`, optional `floor_y`, and solver `iters` (e.g. `4`).
 pub fn Cloth.step(mut c: Cloth, dt: f32, gravity: V3, wind: V3, floor_y: Option<f32>, iters: u32) {
-    if dt <= 0.0 { return }
+    if dt <= 0.0 || is_held(dt) { return }
     let dt2 = dt * dt
     let acc = gravity.add(wind).mul(dt2)
     let damp = std.f32.min(std.f32.max(c.damping, 0.5), 1.0)
@@ -272,6 +273,22 @@ pub fn Cloth.shape(c: Cloth, color: Color) -> Shape3 {
         }
     }
     s
+}
+
+test "rope and cloth stand still in a hold, and keep their swing" {
+    let (down, air) = (v3(0.0, -9.8, 0.0), V3 {})
+    let (a, b) = (Rope.new(v3(0.0, 5.0, 0.0), v3(2.0, 5.0, 0.0), 8), Rope.new(v3(0.0, 5.0, 0.0), v3(2.0, 5.0, 0.0), 8))
+    let c = Cloth.new(v3(0.0, 4.0, 0.0), v3(2.0, 0.0, 0.0), v3(0.0, -2.0, 0.0), 5, 5)
+    let d = Cloth.new(v3(0.0, 4.0, 0.0), v3(2.0, 0.0, 0.0), v3(0.0, -2.0, 0.0), 5, 5)
+    for i in 0..40u32 {
+        a.step(1.0 / 60.0, down, air, .None, 6)
+        b.step(1.0 / 60.0, down, air, .None, 6)
+        c.step(1.0 / 60.0, down, v3(0.0, 0.0, 4.0), .None, 4)
+        d.step(1.0 / 60.0, down, v3(0.0, 0.0, 4.0), .None, 4)
+        if i == 20 { for _ in 0..50u32 { b.step(HOLD, down, air, .None, 6); d.step(HOLD, down, v3(0.0, 0.0, 4.0), .None, 4) } }
+    }
+    assert a.points()[7] == b.points()[7]
+    assert c.pos[24] == d.pos[24]
 }
 
 test "rope and cloth settle under gravity and respect pins and floor" {

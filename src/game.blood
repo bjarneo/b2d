@@ -134,6 +134,8 @@ pub linear struct Game {
     priv film_h: i32
     /// A program asks what is where.
     priv tells: bool
+    /// A program can change the numbers of `tune`.
+    priv tunes: bool
     priv even: bool
     priv fps: f32
     priv fps_frames: u64
@@ -207,12 +209,13 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let _ = Sdl.pixels(window, mut film_w, mut film_h)
     let film = Shim.film(film_w, film_h)
     let tells = Shim.tells()
+    let tunes = Shim.tunes()
     let even = film > 0 || shot.len() > 0
     let seed = if even { 1 } else { Sdl.ticks() ^ context }
     let g = Game {
         s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], clouds: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), glass: Glass.new(), set: move set
         window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0, main: true }, resolve_fbo: 0, clipped: false, masking: 0, pad_always: false, focused: true, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
-        work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), vr: Vr.new(), post2d: .None, frames: 0, shot: move shot, shot_frame, film, film_w, film_h, tells, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
+        work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), vr: Vr.new(), post2d: .None, frames: 0, shot: move shot, shot_frame, film, film_w, film_h, tells, tunes, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
     g.glass.phone = Shim.phone()
     g.glass.used = g.glass.phone
@@ -516,7 +519,10 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
     g.dt = if g.even { 1.0 / 60.0 } else if took > 0.1 { 0.1 } else { took.to_f32() }
     // A headset says how much time is between two of its pictures. That is steadier than a clock.
     if g.vr.on && !g.even && g.vr.now.dt > 0.0 { g.dt = std.f32.min(g.vr.now.dt, 0.1) }
+    // The sounds go on in a hold, and so do their fades.
     g.audio.feed(g.dt)
+    // A program holds the game. Time is never 0, because games divide by it.
+    if g.tunes && Shim.held() { g.dt = HOLD }
     g.time += g.dt.to_f64()
     g.fps_frames += 1
     g.fps_time += took
@@ -529,6 +535,11 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
     g.menu_turn()
     g.open
 }
+
+/// The time of a frame in which a program holds the game.
+const HOLD: f32 = 0.000001
+/// Whether time stands still in a frame of this length. 0 is the pause of a game itself.
+fn is_held(dt: f32) -> bool { dt > 0.0 && dt < HOLD * 10.0 }
 
 /// End the loop: the next `next` returns `false`.
 pub fn Game.quit(mut g: Game) { g.open = false }
@@ -707,6 +718,15 @@ pub fn Game.here(mut g: Game, name: str, x: f32, y: f32, w: f32, h: f32) needs {
     let inside = left + wide > 0.0 && top + high > 0.0 && left < g.pw.to_f32() && top < g.ph.to_f32()
     if !inside || !(wide < 100000.0) || !(high < 100000.0) { return }
     Shim.thing(std.bytes.of_str(name), left, top, wide, high)
+}
+
+/// A number that a person can change while the game runs: `let push = g.tune("Slime: push", 820.0, 200.0, 2000.0)`.
+/// The numbers are the one of the game, the least and the most. It gives back the first one, until a program such as an editor sends another,
+/// see `B2D_LIVE` in tools.md. In a game that somebody only plays, it costs nothing.
+/// Ask for it again in each frame, and write the number itself into the call. Then an editor finds the place to keep a new one.
+pub fn Game.tune(g: Game, name: str, value: f32, low: f32, high: f32) -> f32 needs { Host } {
+    if !g.tunes { return value }
+    Shim.tune(std.bytes.of_str(name), value, low, high)
 }
 
 /// The picture so far, as a PNG file.
