@@ -5516,7 +5516,7 @@ struct PublicRoom {
     max_players: u32
 }
 
-/// Go to the network. It fails only if the system does not let this program use it.
+/// Go to the network. It fails only if the system does not let this program use it, or if `B2D_NET=none` says that there is no network.
 fn Net.open(move set: Lan) -> Net fails
 
 /// Leave the network. The others know it at once.

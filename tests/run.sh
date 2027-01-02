@@ -85,6 +85,8 @@ for job in $pids; do wait "$job"; done
 # These measure time, so they run alone.
 ./net
 "$several" ./net
+# A program that starts the game can say that there is no network.
+B2D_NET=none ./net 2>&1 | grep -q NoNetwork
 if [ -n "$1" ]; then cp ./*.png "$1"; fi
 # Run automated browser and WebXR tests when wasm-ld, node, and Chromium are present.
 cd - > /dev/null
