@@ -2,7 +2,7 @@
 """Write docs/api.md from the comments in src/*.blood."""
 import os, re
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('batch', 'Drawing: many things and layers'), ('text', 'Text'), ('target', 'Canvases, clipping and shaders'),
+PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('gfx2d', '2D textures, atlases, skeletons, normal lights and particles'), ('batch', 'Drawing: many things and layers'), ('text', 'Text'), ('target', 'Canvases, clipping and shaders'),
          ('input', 'Input'), ('touch', 'Touch screens'), ('action', 'Own keys'), ('widgets', 'Menus'), ('menu', 'Menus: look and place'),
          ('sprite', 'Animation and movement'), ('map', 'Maps of tiles'), ('path', 'Find ways'), ('navmesh', '3D: navigation meshes'), ('night', 'Light and dark'),
          ('sound', 'Sound'), ('ear', 'Sound in 3D'), ('physics', 'Physics'), ('particles', 'Particles'),
@@ -10,7 +10,7 @@ PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('batch', 'Drawing: 
          ('shape3', '3D: shapes'), ('coat', '3D: textures'), ('ground', '3D: ground'), ('many', '3D: many things'), ('grains', '3D: particles'),
          ('draft', '3D: files'), ('tidy', '3D: the order of triangles'), ('model', '3D: models and figures'),
          ('shadow', '3D: shadows'), ('weather', '3D: sky, snow and shaders'), ('trail', '3D: trails'), ('solid3', '3D: physics'), ('walker', '3D: walkers'), ('car', '3D: cars'),
-         ('ragdoll', '3D: ragdolls'), ('vr', 'Headsets'), ('soft', 'Ropes and cloth'), ('debug', 'Debug visualizers and profiler'), ('devtools', 'Developer tools'), ('replay', 'Input replay'), ('http', 'HTTP client'),
+         ('ragdoll', '3D: ragdolls'), ('world3d', '3D: lightmaps, probes, LOD, Draco, streaming and terrain'), ('vr', 'Headsets'), ('vr_extra', 'Headsets: foveation, passthrough, anchors, grab and locomotion'), ('soft', 'Ropes and cloth'), ('debug', 'Debug visualizers and profiler'), ('devtools', 'Developer tools'), ('replay', 'Input replay'), ('http', 'HTTP client'),
          ('net', 'Network play'), ('netplay', 'Multiplayer simulation and replication'), ('voice', 'Voice chat'), ('message', 'Messages'), ('glide', 'Smooth movement of others'),
          ('jobs', 'Background jobs'), ('resources', 'Resource lifetime'), ('assets', 'Asset management'),
          ('state', 'Game states, fixed timestep and timers'), ('camera', 'Cameras and split-screen'),

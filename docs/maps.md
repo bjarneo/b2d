@@ -22,7 +22,7 @@ The transform in use is the camera: move, scale and turn it as you want. What is
 - Tiles that are turned, mirrored or animated. Tilesets from one image with a border and spaces, or with an image for each tile.
 - Layers with objects, layers with an image, groups, colours, offsets and parallax.
 - Properties of the map, of layers, of tiles and of objects.
-- Maps with square cells and with diamonds. b2d has no staggered maps, no maps with six sides, and it does not read templates.
+- Maps with square cells, diamonds, staggered grids, and hexagonal grids. Also imports Tiled object templates (`.tx` and `.tj`).
 
 A file that b2d cannot use gives `Error.BadMap`, with the reason.
 

@@ -205,7 +205,7 @@ adb install cans-vr.apk
 ```
 
 - This is a second app. The app for phones is the one without `--vr`, because a phone and a headset need different entries in the app.
-- It runs on Android 10 or later. Your game needs b2d v0.21.0 or newer, and the `tools/android.py` of that version.
+- It runs on Android 10 or later. Your game needs b2d v0.22.0 or newer, and the `tools/android.py` of that version.
 - To install it, turn on the developer mode of the headset, and connect it with a cable.
 - `--run` installs the app and starts it. `adb logcat -s b2d` shows its messages.
 - To give it to players, sign it with [your own key](android.md#give-it-to-players). Each store has its own rules for what an app must do.
@@ -261,4 +261,4 @@ A headset wants 72 to 120 pictures in a second, and each of them has two eyes. A
 - **The player is in the ground.** `at` in `VrRoom` is the ground, and not the eyes.
 - **A thing looks flat or doubled.** A picture in 2D behind the scene, such as a painted sky, has no depth. Use `g.sky` or a skybox.
 
-b2d shows a virtual world. To mix it with a picture of the real room is not possible yet.
+Mixed reality passthrough is enabled with `g.vr_set_passthrough(.AlphaBlend)`, foveated rendering with `g.vr_set_foveation(.Medium)`, dynamic resolution scaling with `DynamicRes`, spatial anchors with `AnchorStore`, eye gaze with `g.vr_eye_gaze()`, grab/throw interaction with `VrGrabber`, and arc teleportation with `VrLocomotion`.

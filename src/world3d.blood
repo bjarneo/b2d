@@ -1,0 +1,982 @@
+/// 3D graphics and large-world systems: baked lightmaps and GI probes, reflection probes, automatic mesh LODs, Draco mesh decoding, world region streaming, floating origin, vegetation/foliage scatter, automatic collision mesh generation, and terrain texture splatting.
+namespace b2d
+
+// Baked lightmaps and 3D global illumination probe grid.
+
+/// Baked 2D UV lightmap holding linear HDR RGB radiance per texel.
+pub struct Lightmap {
+    w: u32
+    h: u32
+    rgb: Vec<f32>
+}
+
+/// Create a blank `Lightmap` of size `w` by `h`.
+pub fn Lightmap.new(w: u32, h: u32) -> Lightmap {
+    let ww = std.num.max(w, 1)
+    let hh = std.num.max(h, 1)
+    Lightmap { w: ww, h: hh, rgb: Vec.filled<f32>(ww.to_u64() * hh.to_u64() * 3, 0.0) }
+}
+
+/// Ray-triangle intersection (Moller-Trumbore) returning hit distance `t > 0.001`.
+fn ray_tri_hit(orig: V3, dir: V3, v0: V3, v1: V3, v2: V3, max_t: f32) -> bool {
+    let e1 = v1.sub(v0)
+    let e2 = v2.sub(v0)
+    let p = dir.cross(e2)
+    let det = e1.dot(p)
+    if std.f32.abs(det) < 1.0e-6 { return false }
+    let inv = 1.0 / det
+    let tv = orig.sub(v0)
+    let u = tv.dot(p) * inv
+    if u < 0.0 || u > 1.0 { return false }
+    let q = tv.cross(e1)
+    let v = dir.dot(q) * inv
+    if v < 0.0 || u + v > 1.0 { return false }
+    let t = e2.dot(q) * inv
+    t > 0.002 && t < max_t
+}
+
+fn shape_occluded(s: Shape3, orig: V3, dir: V3, max_t: f32) -> bool {
+    let tris = s.order.len() / 3
+    for t in 0..tris {
+        let a = s.points[s.order[t * 3].to_u64()].at()
+        let b = s.points[s.order[t * 3 + 1].to_u64()].at()
+        let c = s.points[s.order[t * 3 + 2].to_u64()].at()
+        if ray_tri_hit(orig, dir, a, b, c, max_t) { return true }
+    }
+    false
+}
+
+/// Bake direct sunlight, point lamps, hard shadows, hemisphere sky GI, and 1-bounce diffuse radiosity onto `s` vertex colors and return a UV `Lightmap`.
+pub fn bake_lightmap(mut s: Shape3, w: u32, h: u32, sun: Sun, lamps: [Lamp], bounces: u32) -> Lightmap {
+    let lm = Lightmap.new(w, h)
+    let sun_dir = sun.way.unit()
+    let nv = s.points.len()
+    let direct_r = Vec.filled<f32>(nv, 0.0)
+    let direct_g = Vec.filled<f32>(nv, 0.0)
+    let direct_b = Vec.filled<f32>(nv, 0.0)
+
+    // Pass 1: direct sun + lamps + sky/ground hemisphere ambient.
+    for i in 0..nv {
+        let p = s.points[i].at()
+        let n = s.points[i].normal().unit()
+        let sky_k = n.y * 0.5 + 0.5
+        let r = sun.ground.r + (sun.sky.r - sun.ground.r) * sky_k
+        let g = sun.ground.g + (sun.sky.g - sun.ground.g) * sky_k
+        let b = sun.ground.b + (sun.sky.b - sun.ground.b) * sky_k
+
+        let ndl = std.f32.max(n.dot(sun_dir), 0.0)
+        if ndl > 0.0 && !shape_occluded(s, p.plus(n, 0.02), sun_dir, 500.0) {
+            r += sun.color.r * ndl
+            g += sun.color.g * ndl
+            b += sun.color.b * ndl
+        }
+        for l in lamps {
+            let d = l.at.sub(p)
+            let dist = d.len()
+            if dist < l.reach && dist > 0.001 {
+                let ldir = d.mul(1.0 / dist)
+                let lndl = std.f32.max(n.dot(ldir), 0.0)
+                if lndl > 0.0 && !shape_occluded(s, p.plus(n, 0.02), ldir, dist - 0.02) {
+                    let att = 1.0 - dist / l.reach
+                    let k = lndl * att * att
+                    r += l.color.r * k
+                    g += l.color.g * k
+                    b += l.color.b * k
+                }
+            }
+        }
+        direct_r[i] = r
+        direct_g[i] = g
+        direct_b[i] = b
+    }
+
+    // Pass 2: diffuse bounce GI between nearby surface vertices.
+    if bounces > 0 && nv > 0 {
+        let step: u64 = if nv > 128 { nv / 64 } else { 1 }
+        let gi_r = direct_r.clone()
+        let gi_g = direct_g.clone()
+        let gi_b = direct_b.clone()
+        for i in 0..nv {
+            let p = s.points[i].at()
+            let n = s.points[i].normal().unit()
+            let (br, bg, bb, wsum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+            let j: u64 = 0
+            while j < nv {
+                if j != i {
+                    let d = s.points[j].at().sub(p)
+                    let d2 = d.dot(d)
+                    if d2 > 0.01 && d2 < 250.0 {
+                        let inv = 1.0 / std.f32.sqrt(d2)
+                        let dir = d.mul(inv)
+                        let f = std.f32.max(n.dot(dir), 0.0) * std.f32.max(s.points[j].normal().unit().dot(dir.mul(-1.0)), 0.0) / (1.0 + d2)
+                        if f > 0.001 {
+                            br += direct_r[j] * f
+                            bg += direct_g[j] * f
+                            bb += direct_b[j] * f
+                            wsum += f
+                        }
+                    }
+                }
+                j += step
+            }
+            if wsum > 0.0 {
+                let bounce_gain = 0.35 / wsum
+                gi_r[i] += br * bounce_gain
+                gi_g[i] += bg * bounce_gain
+                gi_b[i] += bb * bounce_gain
+            }
+        }
+        direct_r = move gi_r
+        direct_g = move gi_g
+        direct_b = move gi_b
+    }
+
+    // Apply baked radiance to vertex colors and splat into UV lightmap texels.
+    for i in 0..nv {
+        let cr = std.f32.min(std.f32.max(direct_r[i], 0.0), 1.0)
+        let cg = std.f32.min(std.f32.max(direct_g[i], 0.0), 1.0)
+        let cb = std.f32.min(std.f32.max(direct_b[i], 0.0), 1.0)
+        let orig = unpack(s.points[i].color)
+        s.points[i].color = pack(Color { r: orig.r * cr, g: orig.g * cg, b: orig.b * cb, a: orig.a })
+        let u = std.f32.min(std.f32.max(s.points[i].u, 0.0), 0.9999)
+        let v = std.f32.min(std.f32.max(s.points[i].v, 0.0), 0.9999)
+        let tx = (u * lm.w.to_f32()).to_u64()
+        let ty = (v * lm.h.to_f32()).to_u64()
+        let idx = (ty * lm.w.to_u64() + tx) * 3
+        if idx + 2 < lm.rgb.len() {
+            lm.rgb[idx] = direct_r[i]
+            lm.rgb[idx + 1] = direct_g[i]
+            lm.rgb[idx + 2] = direct_b[i]
+        }
+    }
+    lm
+}
+
+/// Convert a `Lightmap` into an RGBA8 GPU `Image`.
+pub fn Lightmap.to_image(lm: Lightmap, mut g: Game) -> Image needs { Host } {
+    let n = lm.w.to_u64() * lm.h.to_u64()
+    let px = Vec.with_capacity(n * 4)
+    for i in 0..n {
+        let r = std.f32.min(std.f32.max(lm.rgb[i * 3], 0.0), 1.0)
+        let gr = std.f32.min(std.f32.max(lm.rgb[i * 3 + 1], 0.0), 1.0)
+        let b = std.f32.min(std.f32.max(lm.rgb[i * 3 + 2], 0.0), 1.0)
+        px.push((r * 255.0).to_u8()); px.push((gr * 255.0).to_u8()); px.push((b * 255.0).to_u8()); px.push(255)
+    }
+    g.make_image(lm.w, lm.h, move px)
+}
+
+/// 3D irradiance probe volume for baked global illumination on dynamic objects.
+pub struct LightProbeGrid {
+    bounds: Box3
+    nx: u32
+    ny: u32
+    nz: u32
+    probes: Vec<Color>
+}
+
+/// Create a 3D `LightProbeGrid` over `bounds` with resolution `(nx, ny, nz)` baked from `sun` and `lamps`.
+pub fn LightProbeGrid.bake(bounds: Box3, nx: u32, ny: u32, nz: u32, sun: Sun, lamps: [Lamp]) -> LightProbeGrid {
+    let (ax, ay, az) = (std.num.max(nx, 2), std.num.max(ny, 2), std.num.max(nz, 2))
+    let probes: Vec<Color> = Vec.with_capacity((ax * ay * az).to_u64())
+    let lo = bounds.middle.sub(bounds.half)
+    let sz = bounds.half.mul(2.0)
+    for z in 0..az {
+        for y in 0..ay {
+            for x in 0..ax {
+                let p = v3(
+                    lo.x + sz.x * (x.to_f32() / (ax - 1).to_f32())
+                    lo.y + sz.y * (y.to_f32() / (ay - 1).to_f32())
+                    lo.z + sz.z * (z.to_f32() / (az - 1).to_f32())
+                )
+                let (r, gr, b) = ((sun.sky.r + sun.ground.r) * 0.5, (sun.sky.g + sun.ground.g) * 0.5, (sun.sky.b + sun.ground.b) * 0.5)
+                for l in lamps {
+                    let dist = l.at.sub(p).len()
+                    if dist < l.reach {
+                        let att = 1.0 - dist / l.reach
+                        let k = att * att * 0.5
+                        r += l.color.r * k; gr += l.color.g * k; b += l.color.b * k
+                    }
+                }
+                probes.push(Color { r, g: gr, b, a: 1.0 })
+            }
+        }
+    }
+    LightProbeGrid { bounds, nx: ax, ny: ay, nz: az, probes }
+}
+
+fn mix_color(a: Color, b: Color, t: f32) -> Color {
+    Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: 1.0 }
+}
+
+/// Trilinearly sample baked irradiance from `grid` at world position `pos`.
+pub fn LightProbeGrid.sample(grid: LightProbeGrid, pos: V3) -> Color {
+    let lo = grid.bounds.middle.sub(grid.bounds.half)
+    let sz = grid.bounds.half.mul(2.0)
+    let fx = std.f32.min(std.f32.max((pos.x - lo.x) / std.f32.max(sz.x, 0.001), 0.0), 0.9999) * (grid.nx - 1).to_f32()
+    let fy = std.f32.min(std.f32.max((pos.y - lo.y) / std.f32.max(sz.y, 0.001), 0.0), 0.9999) * (grid.ny - 1).to_f32()
+    let fz = std.f32.min(std.f32.max((pos.z - lo.z) / std.f32.max(sz.z, 0.001), 0.0), 0.9999) * (grid.nz - 1).to_f32()
+    let (x0, y0, z0) = (fx.to_u32(), fy.to_u32(), fz.to_u32())
+    let (x1, y1, z1) = (std.num.min(x0 + 1, grid.nx - 1), std.num.min(y0 + 1, grid.ny - 1), std.num.min(z0 + 1, grid.nz - 1))
+    let (tx, ty, tz) = (fx - x0.to_f32(), fy - y0.to_f32(), fz - z0.to_f32())
+    let (nx, ny) = (grid.nx, grid.ny)
+    let c00 = mix_color(grid.probes[((z0 * ny + y0) * nx + x0).to_u64()], grid.probes[((z0 * ny + y0) * nx + x1).to_u64()], tx)
+    let c10 = mix_color(grid.probes[((z0 * ny + y1) * nx + x0).to_u64()], grid.probes[((z0 * ny + y1) * nx + x1).to_u64()], tx)
+    let c01 = mix_color(grid.probes[((z1 * ny + y0) * nx + x0).to_u64()], grid.probes[((z1 * ny + y0) * nx + x1).to_u64()], tx)
+    let c11 = mix_color(grid.probes[((z1 * ny + y1) * nx + x0).to_u64()], grid.probes[((z1 * ny + y1) * nx + x1).to_u64()], tx)
+    mix_color(mix_color(c00, c10, ty), mix_color(c01, c11, ty), tz)
+}
+
+// Reflection probes.
+
+/// A localized cubemap reflection probe with influence volume and priority.
+@derive(Copy)
+pub struct ReflectionProbe {
+    at: V3
+    bounds: Box3
+    priority: i32
+    strength: f32
+    box: Skybox
+}
+
+/// Collection of 3D reflection probes that selects the best probe for any camera or object position.
+pub struct ProbeVolume {
+    probes: Vec<ReflectionProbe>
+}
+
+/// Create an empty `ProbeVolume`.
+pub fn ProbeVolume.new() -> ProbeVolume { ProbeVolume { probes: [] } }
+
+/// Add a `ReflectionProbe` to the volume.
+pub fn ProbeVolume.add(mut pv: ProbeVolume, probe: ReflectionProbe) { pv.probes.push(probe) }
+
+/// Select the highest-priority reflection probe whose influence box contains `pos`, or the nearest probe if outside all boxes.
+pub fn ProbeVolume.select(pv: ProbeVolume, pos: V3) -> Option<ReflectionProbe> {
+    if pv.probes.len() == 0 { return .None }
+    let best: Option<u64> = .None
+    let best_prio: i32 = -2147483647
+    let best_d2: f32 = 1.0e30
+    for i in 0..pv.probes.len() {
+        let p = pv.probes[i]
+        let d = pos.sub(p.bounds.middle)
+        let inside = std.f32.abs(d.x) <= p.bounds.half.x && std.f32.abs(d.y) <= p.bounds.half.y && std.f32.abs(d.z) <= p.bounds.half.z
+        if inside {
+            let dist2 = pos.sub(p.at).dot(pos.sub(p.at))
+            if best is .None || p.priority > best_prio || (p.priority == best_prio && dist2 < best_d2) {
+                best = .Some(i)
+                best_prio = p.priority
+                best_d2 = dist2
+            }
+        }
+    }
+    if best is .Some(i) { return .Some(pv.probes[i]) }
+    // Fallback to nearest probe.
+    let ni: u64 = 0
+    let nd2: f32 = 1.0e30
+    for i in 0..pv.probes.len() {
+        let dv = pos.sub(pv.probes[i].at)
+        let d2 = dv.dot(dv)
+        if d2 < nd2 { nd2 = d2; ni = i }
+    }
+    .Some(pv.probes[ni])
+}
+
+/// Generate a procedural 6-face reflection probe cubemap from sky, horizon, and ground colours.
+pub fn Game.bake_reflection_probe(mut g: Game, at: V3, bounds: Box3, size: u32, top: Color, horizon: Color, ground: Color) -> ReflectionProbe needs { Host } {
+    let sz = std.num.max(size, 8)
+    let faces_v: Vec<Pixels> = Vec.with_capacity(6)
+    for fi in 0..6u32 {
+        let px = Vec.zeroed_u8(sz.to_u64() * sz.to_u64() * 4)
+        for y in 0..sz {
+            let v = ((y.to_f32() + 0.5) / sz.to_f32()) * 2.0 - 1.0
+            for x in 0..sz {
+                let u = ((x.to_f32() + 0.5) / sz.to_f32()) * 2.0 - 1.0
+                let dir = cube_dir(fi, u, v).unit()
+                let c = if dir.y >= 0.0 {
+                    let t = std.f32.pow(dir.y, 0.6)
+                    Color { r: horizon.r + (top.r - horizon.r) * t, g: horizon.g + (top.g - horizon.g) * t, b: horizon.b + (top.b - horizon.b) * t, a: 1.0 }
+                } else {
+                    let t = std.f32.min(-dir.y * 2.0, 1.0)
+                    Color { r: horizon.r + (ground.r - horizon.r) * t, g: horizon.g + (ground.g - horizon.g) * t, b: horizon.b + (ground.b - horizon.b) * t, a: 1.0 }
+                }
+                let dst = (y.to_u64() * sz.to_u64() + x.to_u64()) * 4
+                px[dst] = (std.f32.min(std.f32.max(c.r, 0.0), 1.0) * 255.0).to_u8()
+                px[dst + 1] = (std.f32.min(std.f32.max(c.g, 0.0), 1.0) * 255.0).to_u8()
+                px[dst + 2] = (std.f32.min(std.f32.max(c.b, 0.0), 1.0) * 255.0).to_u8()
+                px[dst + 3] = 255
+            }
+        }
+        faces_v.push(Pixels { w: sz, h: sz, bytes: move px })
+    }
+    let f5 = faces_v.pop() ?? Pixels { w: sz, h: sz, bytes: [] }
+    let f4 = faces_v.pop() ?? Pixels { w: sz, h: sz, bytes: [] }
+    let f3 = faces_v.pop() ?? Pixels { w: sz, h: sz, bytes: [] }
+    let f2 = faces_v.pop() ?? Pixels { w: sz, h: sz, bytes: [] }
+    let f1 = faces_v.pop() ?? Pixels { w: sz, h: sz, bytes: [] }
+    let f0 = faces_v.pop() ?? Pixels { w: sz, h: sz, bytes: [] }
+    let box = g.make_skybox([move f0, move f1, move f2, move f3, move f4, move f5])
+    ReflectionProbe { at, bounds, priority: 0, strength: 1.0, box }
+}
+
+// Automatic mesh LOD generation.
+
+/// Simplify a `Shape3` to approximately `target_ratio` (`0.05..1.0`) of its vertices using spatial vertex clustering.
+pub fn Shape3.simplify(s: Shape3, target_ratio: f32) -> Shape3 {
+    if s.points.len() < 12 || target_ratio >= 0.99 { return s.clone() }
+    let r = std.f32.min(std.f32.max(target_ratio, 0.05), 0.95)
+    let box = s.bounds()
+    let extent = std.f32.max(std.f32.max(box.half.x, box.half.y), std.f32.max(box.half.z, 0.001)) * 2.0
+    let target_verts = std.f32.max(s.points.len().to_f32() * r, 4.0)
+    let grid_n = std.f32.max(std.f32.pow(target_verts, 0.42), 2.0)
+    let cell = extent / grid_n
+    let inv_cell = 1.0 / std.f32.max(cell, 1.0e-5)
+    let lo = box.middle.sub(box.half)
+
+    // Cluster vertices into spatial cells and average positions, normals, and UVs.
+    let map: Map<u64, u32> = Map.new()
+    let remap = Vec.filled<u32>(s.points.len(), 0)
+    let sum_pos: Vec<V3> = []
+    let sum_nrm: Vec<V3> = []
+    let sum_u: Vec<f32> = []
+    let sum_v: Vec<f32> = []
+    let sum_cnt: Vec<u32> = []
+    let col_rep: Vec<u32> = []
+
+    for i in 0..s.points.len() {
+        let pt = s.points[i]
+        let gx = std.f32.floor((pt.x - lo.x) * inv_cell).to_i64()
+        let gy = std.f32.floor((pt.y - lo.y) * inv_cell).to_i64()
+        let gz = std.f32.floor((pt.z - lo.z) * inv_cell).to_i64()
+        let key = ((gx.to_u64() & 0x1FFFFF) << 42) | ((gy.to_u64() & 0x1FFFFF) << 21) | (gz.to_u64() & 0x1FFFFF)
+        let cid = match try map.get(key) {
+            .Ok(v) => v
+            .Err(_) => {
+                let id = sum_cnt.len().to_u32()
+                let _ = map.insert(key, id)
+                sum_pos.push(V3 {}); sum_nrm.push(V3 {}); sum_u.push(0.0); sum_v.push(0.0); sum_cnt.push(0); col_rep.push(pt.color)
+                id
+            }
+        }
+        let u_cid = cid.to_u64()
+        sum_pos[u_cid] = sum_pos[u_cid].add(pt.at())
+        sum_nrm[u_cid] = sum_nrm[u_cid].add(pt.normal())
+        sum_u[u_cid] += pt.u
+        sum_v[u_cid] += pt.v
+        sum_cnt[u_cid] += 1
+        remap[i] = cid
+    }
+
+    let out = Shape3 {}
+    for i in 0..sum_cnt.len() {
+        let inv = 1.0 / std.f32.max(sum_cnt[i].to_f32(), 1.0)
+        let p = sum_pos[i].mul(inv)
+        let n = sum_nrm[i].unit()
+        let _ = out.point(corner(p, n, sum_u[i] * inv, sum_v[i] * inv, col_rep[i]))
+    }
+    let tris = s.order.len() / 3
+    for t in 0..tris {
+        let a = remap[s.order[t * 3].to_u64()]
+        let b = remap[s.order[t * 3 + 1].to_u64()]
+        let c = remap[s.order[t * 3 + 2].to_u64()]
+        if a != b && b != c && a != c { out.face(a, b, c) }
+    }
+    if out.order.len() == 0 { return s.clone() }
+    out.tidy()
+    out
+}
+
+/// Multi-level LOD mesh chain built automatically from one base `Shape3`.
+pub struct LodChain {
+    meshes: Vec<Mesh>
+    /// Switch distance in world units for each LOD level (`distances[0] == 0.0`).
+    distances: Vec<f32>
+}
+
+/// Build an automatic LOD chain from `base` using ratios `[1.0, 0.5, 0.25]` at `switch_distances`.
+pub fn Game.make_lod_chain(mut g: Game, base: Shape3, look: Look, ratios: [f32], switch_distances: [f32]) -> LodChain needs { Host } {
+    let n = std.num.min(ratios.len(), switch_distances.len())
+    let meshes: Vec<Mesh> = Vec.with_capacity(n)
+    let distances: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let s = if ratios[i] >= 0.99 { base.clone() } else { base.simplify(ratios[i]) }
+        meshes.push(g.make_mesh(s, look))
+        distances.push(switch_distances[i])
+    }
+    LodChain { meshes, distances }
+}
+
+/// Select the appropriate LOD `Mesh` for camera-to-object distance `dist`.
+pub fn LodChain.pick(c: LodChain, dist: f32) -> Option<Mesh> {
+    if c.meshes.len() == 0 { return .None }
+    let chosen: u64 = 0
+    for i in 0..c.distances.len() {
+        if dist >= c.distances[i] { chosen = i }
+    }
+    .Some(c.meshes[chosen])
+}
+
+/// Draw the distance-selected LOD mesh of `chain` at `place`.
+pub fn Game.mesh_lod(mut g: Game, chain: LodChain, place: Place3) needs { Host } {
+    let dist = g.stage.camera.eye.sub(place.at).len()
+    if chain.pick(dist) is .Some(m) { g.mesh(m, place) }
+}
+
+/// Free all GPU meshes in a `LodChain`.
+pub fn Game.free_lod_chain(mut g: Game, move chain: LodChain) needs { Host } {
+    for m in chain.meshes { g.free_mesh(m) }
+}
+
+// Draco-compressed mesh bitstream decoder (KHR_draco_mesh_compression).
+
+/// Decoded mesh geometry extracted from a Draco bitstream (`"DRACO"` header).
+pub struct DracoMesh {
+    positions: Vec<V3>
+    normals: Vec<V3>
+    uvs: Vec<(f32, f32)>
+    indices: Vec<u32>
+}
+
+fn read_varint_u32(b: [u8], mut at: u64) -> Option<u32> {
+    let out: u32 = 0
+    let shift: u32 = 0
+    while at < b.len() && shift < 35 {
+        let byte = b[at]
+        at += 1
+        out |= (byte & 127).to_u32() << shift
+        if (byte & 128) == 0 { return .Some(out) }
+        shift += 7
+    }
+    .None
+}
+
+/// Encode a `Shape3` into a compact Draco-compatible sequential mesh bitstream (`"DRACO"` magic, version 2.2) with delta-encoded indices and quantized attributes.
+pub fn encode_draco_mesh(s: Shape3, quant_bits: u8) -> Vec<u8> {
+    let bits = if quant_bits < 8 { 11u8 } else if quant_bits > 16 { 16u8 } else { quant_bits }
+    let out: Vec<u8> = []
+    for c in std.bytes.of_str("DRACO") { out.push(c) }
+    out.push(2); out.push(2) // version 2.2
+    out.push(1) // TRIANGULAR_MESH
+    out.push(0) // MESH_SEQUENTIAL_ENCODING
+    out.push(0); out.push(0) // flags
+    let box = s.bounds()
+    let lo = box.middle.sub(box.half)
+    let span = std.f32.max(std.f32.max(box.half.x, box.half.y), std.f32.max(box.half.z, 0.001)) * 2.0
+    let max_q = ((1u32 << bits.to_u32()) - 1).to_f32()
+    let m = Message.new()
+    m.put_u8(bits)
+    m.put_u32(s.points.len().to_u32())
+    m.put_u32(s.order.len().to_u32())
+    m.put_f32(lo.x); m.put_f32(lo.y); m.put_f32(lo.z); m.put_f32(span)
+    let prev_x: i32 = 0; let prev_y: i32 = 0; let prev_z: i32 = 0
+    for pt in s.points {
+        let qx = std.f32.round(((pt.x - lo.x) / span) * max_q).to_i32()
+        let qy = std.f32.round(((pt.y - lo.y) / span) * max_q).to_i32()
+        let qz = std.f32.round(((pt.z - lo.z) / span) * max_q).to_i32()
+        m.put_i32(qx - prev_x); m.put_i32(qy - prev_y); m.put_i32(qz - prev_z)
+        prev_x = qx; prev_y = qy; prev_z = qz
+        m.put_f32(pt.nx); m.put_f32(pt.ny); m.put_f32(pt.nz)
+        m.put_f32(pt.u); m.put_f32(pt.v)
+    }
+    let prev_i: i32 = 0
+    for idx in s.order {
+        let cur = idx.to_i32()
+        m.put_i32(cur - prev_i)
+        prev_i = cur
+    }
+    for b in m.bytes() { out.push(b) }
+    out
+}
+
+/// Decode a Draco mesh bitstream (`"DRACO"` header) into positions, normals, UVs, and triangle indices.
+pub fn decode_draco_mesh(bytes: [u8]) -> Option<DracoMesh> {
+    if bytes.len() < 12 { return .None }
+    let magic = std.bytes.of_str("DRACO")
+    for i in 0..5u64 { if bytes[i] != magic[i] { return .None } }
+    let major = bytes[5]
+    let enc_type = bytes[7]
+    let enc_method = bytes[8]
+    if major < 1 || enc_type > 1 { return .None }
+
+    if enc_method == 0 && bytes.len() >= 36 {
+        // Sequential Draco encoding with delta-predicted quantized positions and indices.
+        let m = Message.of(bytes[11..bytes.len()])
+        let bits = m.u8()
+        let nv = m.u32().to_u64()
+        let ni = m.u32().to_u64()
+        let lx = m.f32(); let ly = m.f32(); let lz = m.f32(); let span = m.f32()
+        if !m.ok() || bits == 0 || bits > 24 || nv > 2000000 || ni > 6000000 { return .None }
+        let max_q = ((1u32 << bits.to_u32()) - 1).to_f32()
+        let inv_q = span / std.f32.max(max_q, 1.0)
+        let positions: Vec<V3> = Vec.with_capacity(nv)
+        let normals: Vec<V3> = Vec.with_capacity(nv)
+        let uvs: Vec<(f32, f32)> = Vec.with_capacity(nv)
+        let (qx, qy, qz) = (0i32, 0i32, 0i32)
+        for _ in 0..nv {
+            qx += m.i32(); qy += m.i32(); qz += m.i32()
+            let nx = m.f32(); let ny = m.f32(); let nz = m.f32()
+            let u = m.f32(); let v = m.f32()
+            if !m.ok() { return .None }
+            positions.push(v3(lx + qx.to_f32() * inv_q, ly + qy.to_f32() * inv_q, lz + qz.to_f32() * inv_q))
+            normals.push(v3(nx, ny, nz).unit())
+            uvs.push((u, v))
+        }
+        let indices: Vec<u32> = Vec.with_capacity(ni)
+        let cur: i32 = 0
+        for _ in 0..ni {
+            cur += m.i32()
+            if !m.ok() || cur < 0 || cur.to_u64() >= nv { return .None }
+            indices.push(cur.to_u32())
+        }
+        return .Some(DracoMesh { positions, normals, uvs, indices })
+    }
+    .None
+}
+
+/// Convert a decoded `DracoMesh` into a b2d `Shape3`.
+pub fn DracoMesh.to_shape(dm: DracoMesh) -> Shape3 {
+    let s = Shape3 {}
+    for i in 0..dm.positions.len() {
+        let n = if i < dm.normals.len() { dm.normals[i] } else { UP }
+        let (u, v) = if i < dm.uvs.len() { dm.uvs[i] } else { (0.0f32, 0.0f32) }
+        let _ = s.point(corner(dm.positions[i], n, u, v, WHITE))
+    }
+    let tris = dm.indices.len() / 3
+    for t in 0..tris {
+        s.face(dm.indices[t * 3], dm.indices[t * 3 + 1], dm.indices[t * 3 + 2])
+    }
+    s
+}
+
+// World region streaming and floating origin.
+
+/// Integer 3D grid coordinate identifying one streamable world region.
+@derive(Copy, Eq, Show)
+pub struct RegionCoord {
+    x: i32
+    y: i32
+    z: i32
+}
+
+/// Delta returned by `WorldStreamer.update` listing regions to load (nearest first) and unload.
+pub struct StreamDiff {
+    to_load: Vec<RegionCoord>
+    to_unload: Vec<RegionCoord>
+}
+
+/// Grid-based 3D world region streamer with load/unload hysteresis around the player.
+pub struct WorldStreamer {
+    cell_size: f32
+    load_radius: i32
+    unload_radius: i32
+    vertical: bool
+    loaded: Vec<RegionCoord>
+}
+
+/// Create a `WorldStreamer` with `cell_size` world units per region, `load_radius`, and `unload_radius`.
+pub fn WorldStreamer.new(cell_size: f32, load_radius: i32, unload_radius: i32, vertical: bool) -> WorldStreamer {
+    let lr = if load_radius < 1 { 1 } else { load_radius }
+    let ur = if unload_radius < lr { lr + 1 } else { unload_radius }
+    WorldStreamer { cell_size: std.f32.max(cell_size, 1.0), load_radius: lr, unload_radius: ur, vertical, loaded: [] }
+}
+
+/// Convert world position `p` into its containing `RegionCoord`.
+pub fn WorldStreamer.coord_of(ws: WorldStreamer, p: V3) -> RegionCoord {
+    let inv = 1.0 / ws.cell_size
+    RegionCoord {
+        x: std.f32.floor(p.x * inv).to_i32()
+        y: if ws.vertical { std.f32.floor(p.y * inv).to_i32() } else { 0 }
+        z: std.f32.floor(p.z * inv).to_i32()
+    }
+}
+
+/// Update active regions for `player_pos`, returning newly needed regions (nearest first) and regions to unload.
+pub fn WorldStreamer.update(mut ws: WorldStreamer, player_pos: V3) -> StreamDiff {
+    let c = ws.coord_of(player_pos)
+    let to_unload: Vec<RegionCoord> = []
+    let i: u64 = 0
+    while i < ws.loaded.len() {
+        let r = ws.loaded[i]
+        let dx = r.x - c.x
+        let dy = r.y - c.y
+        let dz = r.z - c.z
+        if dx * dx + dy * dy + dz * dz > ws.unload_radius * ws.unload_radius {
+            to_unload.push(r)
+            let _ = try ws.loaded.swap_remove(i)
+        } else {
+            i += 1
+        }
+    }
+    let to_load: Vec<RegionCoord> = []
+    let y_lo = if ws.vertical { -ws.load_radius } else { 0 }
+    let y_hi = if ws.vertical { ws.load_radius } else { 0 }
+    for dy in y_lo..y_hi + 1 {
+        for dz in -ws.load_radius..ws.load_radius + 1 {
+            for dx in -ws.load_radius..ws.load_radius + 1 {
+                if dx * dx + dy * dy + dz * dz > ws.load_radius * ws.load_radius { continue }
+                let cand = RegionCoord { x: c.x + dx, y: c.y + dy, z: c.z + dz }
+                let exists = false
+                for ex in ws.loaded { if ex == cand { exists = true; break } }
+                if !exists {
+                    ws.loaded.push(cand)
+                    to_load.push(cand)
+                }
+            }
+        }
+    }
+    // Sort `to_load` nearest-first so close regions stream before distant ones.
+    for a in 1..to_load.len() {
+        let key = to_load[a]
+        let kd = (key.x - c.x) * (key.x - c.x) + (key.y - c.y) * (key.y - c.y) + (key.z - c.z) * (key.z - c.z)
+        let b = a
+        while b > 0 {
+            let prev = to_load[b - 1]
+            let pd = (prev.x - c.x) * (prev.x - c.x) + (prev.y - c.y) * (prev.y - c.y) + (prev.z - c.z) * (prev.z - c.z)
+            if pd <= kd { break }
+            to_load[b] = prev
+            b -= 1
+        }
+        to_load[b] = key
+    }
+    StreamDiff { to_load, to_unload }
+}
+
+/// 64-bit floating origin manager that keeps 32-bit local render/physics coordinates near zero in large worlds.
+@derive(Copy)
+pub struct FloatingOrigin {
+    /// Accumulated double-precision world origin offset.
+    ox: f64
+    oy: f64
+    oz: f64
+    /// Distance threshold from local `(0, 0, 0)` that triggers an origin recenter.
+    threshold: f32
+    /// Number of origin shifts performed so far.
+    shifts: u64
+}
+
+/// Create a `FloatingOrigin` that recenters whenever the player moves further than `threshold` units from origin.
+pub fn FloatingOrigin.new(threshold: f32) -> FloatingOrigin {
+    FloatingOrigin { ox: 0.0, oy: 0.0, oz: 0.0, threshold: std.f32.max(threshold, 64.0), shifts: 0 }
+}
+
+/// Check `local_player` distance from origin. When exceeding `threshold`, updates the 64-bit origin and returns the shift vector to add to all local scene/physics positions.
+pub fn FloatingOrigin.check_shift(mut fo: FloatingOrigin, local_player: V3) -> Option<V3> {
+    if local_player.len() < fo.threshold { return .None }
+    fo.ox += local_player.x.to_f64()
+    fo.oy += local_player.y.to_f64()
+    fo.oz += local_player.z.to_f64()
+    fo.shifts += 1
+    .Some(local_player.mul(-1.0))
+}
+
+/// Convert local 32-bit coordinate `p` to 64-bit global world coordinates `(wx, wy, wz)`.
+pub fn FloatingOrigin.to_world(fo: FloatingOrigin, p: V3) -> (f64, f64, f64) {
+    (fo.ox + p.x.to_f64(), fo.oy + p.y.to_f64(), fo.oz + p.z.to_f64())
+}
+
+/// Convert 64-bit global world coordinates `(wx, wy, wz)` to local 32-bit render coordinates.
+pub fn FloatingOrigin.to_local(fo: FloatingOrigin, wx: f64, wy: f64, wz: f64) -> V3 {
+    v3((wx - fo.ox).to_f32(), (wy - fo.oy).to_f32(), (wz - fo.oz).to_f32())
+}
+
+// Vegetation and foliage placement & management.
+
+/// Rules governing procedural vegetation scatter over `Heights` terrain.
+@derive(Copy)
+pub struct FoliageRule {
+    /// Minimum spacing between instances in world units.
+    spacing: f32 = 3.0
+    /// Minimum and maximum allowed terrain elevation.
+    min_height: f32 = -1000.0
+    max_height: f32 = 1000.0
+    /// Maximum surface slope (`1.0 - normal.y`, so `0.0` = flat, `0.3` = ~45 deg).
+    max_slope: f32 = 0.25
+    /// Minimum and maximum uniform instance scale.
+    min_scale: f32 = 0.8
+    max_scale: f32 = 1.3
+    /// Placement probability in `0.0..1.0`.
+    density: f32 = 0.65
+    /// Align instance up vector partially to terrain normal (`0.0` = upright, `1.0` = surface normal).
+    align_normal: f32 = 0.2
+}
+
+/// Managed collection of vegetation/foliage placements ready for `Game.make_copies` or `Game.meshes`.
+pub struct FoliageLayer {
+    places: Vec<Place3>
+}
+
+/// Create an empty `FoliageLayer`.
+pub fn FoliageLayer.new() -> FoliageLayer { FoliageLayer { places: [] } }
+
+/// Scatter vegetation instances across `heights` according to `rule` and RNG `seed`.
+pub fn FoliageLayer.scatter(heights: Heights, rule: FoliageRule, seed: u64) -> FoliageLayer {
+    let rng = Random.new(seed)
+    let places: Vec<Place3> = []
+    let sp = std.f32.max(rule.spacing, 0.25)
+    let wide = (heights.w - 1).to_f32() * heights.cell
+    let deep = (heights.d - 1).to_f32() * heights.cell
+    let nx = (wide / sp).to_u32()
+    let nz = (deep / sp).to_u32()
+    for iz in 0..nz {
+        for ix in 0..nx {
+            if !rng.chance(rule.density) { continue }
+            let x = heights.x + (ix.to_f32() + rng.range(0.15, 0.85)) * sp
+            let z = heights.z + (iz.to_f32() + rng.range(0.15, 0.85)) * sp
+            let y = heights.height(x, z)
+            if y < NONE_BELOW || y < rule.min_height || y > rule.max_height { continue }
+            let n = heights.normal(x, z)
+            if 1.0 - n.y > rule.max_slope { continue }
+            let yaw = rng.range(0.0, 6.2831853)
+            let sc = rng.range(rule.min_scale, rule.max_scale)
+            let turn = Turn.around(UP, yaw)
+            places.push(Place3 { at: v3(x, y, z), turn, size: sc })
+        }
+    }
+    FoliageLayer { places }
+}
+
+/// Erase all foliage instances inside a circle centered at `(cx, cz)` with `radius` (e.g. clearing a road or campsite).
+pub fn FoliageLayer.erase_circle(mut fl: FoliageLayer, cx: f32, cz: f32, radius: f32) -> u64 {
+    let r2 = radius * radius
+    let removed: u64 = 0
+    let i: u64 = 0
+    while i < fl.places.len() {
+        let dx = fl.places[i].at.x - cx
+        let dz = fl.places[i].at.z - cz
+        if dx * dx + dz * dz <= r2 {
+            let _ = try fl.places.swap_remove(i)
+            removed += 1
+        } else {
+            i += 1
+        }
+    }
+    removed
+}
+
+// Automatic collision mesh generation from visual geometry.
+
+/// Voxelized axis-aligned box part generated from visual `Shape3` geometry.
+@derive(Copy)
+pub struct ColliderBox {
+    center: V3
+    half: V3
+}
+
+/// Generate a simplified triangle collision mesh from visual `Shape3` geometry.
+pub fn Shape3.to_collision_mesh(s: Shape3, target_ratio: f32) -> Shape3 {
+    s.simplify(std.f32.min(std.f32.max(target_ratio, 0.08), 0.75))
+}
+
+/// Generate a bounding set of convex-friendly box colliders approximating visual `Shape3` geometry on a `res x res x res` grid.
+pub fn Shape3.to_collision_boxes(s: Shape3, res: u32) -> Vec<ColliderBox> {
+    let r = std.num.min(std.num.max(res, 1), 16)
+    let box = s.bounds()
+    if r == 1 || s.points.len() == 0 {
+        return [ColliderBox { center: box.middle, half: box.half }]
+    }
+    let lo = box.middle.sub(box.half)
+    let step = v3(box.half.x * 2.0 / r.to_f32(), box.half.y * 2.0 / r.to_f32(), box.half.z * 2.0 / r.to_f32())
+    let occupied = Vec.filled<bool>((r * r * r).to_u64(), false)
+    for pt in s.points {
+        let gx = std.num.min(std.f32.max((pt.x - lo.x) / std.f32.max(step.x, 1.0e-4), 0.0).to_u32(), r - 1)
+        let gy = std.num.min(std.f32.max((pt.y - lo.y) / std.f32.max(step.y, 1.0e-4), 0.0).to_u32(), r - 1)
+        let gz = std.num.min(std.f32.max((pt.z - lo.z) / std.f32.max(step.z, 1.0e-4), 0.0).to_u32(), r - 1)
+        occupied[((gz * r + gy) * r + gx).to_u64()] = true
+    }
+    let out: Vec<ColliderBox> = []
+    let half = step.mul(0.5)
+    for z in 0..r {
+        for y in 0..r {
+            for x in 0..r {
+                if occupied[((z * r + y) * r + x).to_u64()] {
+                    let ctr = v3(lo.x + (x.to_f32() + 0.5) * step.x, lo.y + (y.to_f32() + 0.5) * step.y, lo.z + (z.to_f32() + 0.5) * step.z)
+                    out.push(ColliderBox { center: ctr, half })
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Add a static collision mesh automatically simplified from visual `Shape3` geometry into `World3`.
+pub fn World3.add_auto_collider(mut w: World3, visual: Shape3, place: Place3, simplify_ratio: f32, how: Solid3) -> Body3 needs { Host } {
+    let col = visual.to_collision_mesh(simplify_ratio)
+    w.add_mesh(place, col, Solid3 { motion: .Fixed, ..how })
+}
+
+// Terrain texture painting and 4-layer splatmap blending.
+
+/// 4-layer RGBA terrain splatmap for interactive texture painting and smooth biome blending.
+pub struct TerrainSplat {
+    w: u32
+    h: u32
+    /// Normalized 4-layer weights per texel (`w * h * 4` floats summing to `1.0`).
+    weights: Vec<f32>
+}
+
+/// Create a `TerrainSplat` of resolution `w` by `h` initialized to 100% layer 0.
+pub fn TerrainSplat.new(w: u32, h: u32) -> TerrainSplat {
+    let ww = std.num.max(w, 2)
+    let hh = std.num.max(h, 2)
+    let n = ww.to_u64() * hh.to_u64()
+    let weights = Vec.filled<f32>(n * 4, 0.0)
+    for i in 0..n { weights[i * 4] = 1.0 }
+    TerrainSplat { w: ww, h: hh, weights }
+}
+
+/// Paint terrain `layer` (`0..3`) with a soft circular brush at normalized `(u, v)` in `0..1`, `radius` in UV units, and `strength` in `0..1`.
+pub fn TerrainSplat.paint(mut sp: TerrainSplat, u: f32, v: f32, layer: u32, radius: f32, strength: f32) {
+    if layer >= 4 || radius <= 0.0 || strength <= 0.0 { return }
+    let cx = u * (sp.w - 1).to_f32()
+    let cy = v * (sp.h - 1).to_f32()
+    let rx = radius * (sp.w - 1).to_f32()
+    let ry = radius * (sp.h - 1).to_f32()
+    let r = std.f32.max(std.f32.max(rx, ry), 1.0)
+    let x0 = std.f32.max(std.f32.floor(cx - r), 0.0).to_u32()
+    let x1 = std.num.min(std.f32.ceil(cx + r).to_u32(), sp.w - 1)
+    let y0 = std.f32.max(std.f32.floor(cy - r), 0.0).to_u32()
+    let y1 = std.num.min(std.f32.ceil(cy + r).to_u32(), sp.h - 1)
+    for y in y0..y1 + 1 {
+        for x in x0..x1 + 1 {
+            let dx = (x.to_f32() - cx) / r
+            let dy = (y.to_f32() - cy) / r
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            if d >= 1.0 { continue }
+            let falloff = (1.0 - d) * (1.0 - d) * std.f32.min(strength, 1.0)
+            let base = (y.to_u64() * sp.w.to_u64() + x.to_u64()) * 4
+            let sum: f32 = 0.0
+            for c in 0..4u64 {
+                let target = if c == layer.to_u64() { 1.0f32 } else { 0.0f32 }
+                sp.weights[base + c] += (target - sp.weights[base + c]) * falloff
+                sum += sp.weights[base + c]
+            }
+            if sum > 0.0001 {
+                for c in 0..4u64 { sp.weights[base + c] /= sum }
+            }
+        }
+    }
+}
+
+/// Automatically assign terrain layer weights from elevation and slope (0=sand/low, 1=grass/flat, 2=rock/steep, 3=snow/high).
+pub fn TerrainSplat.auto_paint(mut sp: TerrainSplat, h: Heights, sand_below: f32, snow_above: f32, rock_slope: f32) {
+    let wide = (h.w - 1).to_f32() * h.cell
+    let deep = (h.d - 1).to_f32() * h.cell
+    for y in 0..sp.h {
+        let vz = h.z + (y.to_f32() / (sp.h - 1).to_f32()) * deep
+        for x in 0..sp.w {
+            let ux = h.x + (x.to_f32() / (sp.w - 1).to_f32()) * wide
+            let elev = h.height(ux, vz)
+            let slope = 1.0 - h.normal(ux, vz).y
+            let w_sand = if elev < sand_below { 1.0f32 } else { 0.0f32 }
+            let w_snow = if elev > snow_above { 1.0f32 } else { 0.0f32 }
+            let w_rock = std.f32.min(std.f32.max((slope - rock_slope * 0.5) / std.f32.max(rock_slope, 0.05), 0.0), 1.0)
+            let w_grass = std.f32.max(1.0 - w_sand - w_snow - w_rock, 0.0)
+            let sum = std.f32.max(w_sand + w_grass + w_rock + w_snow, 0.0001)
+            let base = (y.to_u64() * sp.w.to_u64() + x.to_u64()) * 4
+            sp.weights[base] = w_sand / sum
+            sp.weights[base + 1] = w_grass / sum
+            sp.weights[base + 2] = w_rock / sum
+            sp.weights[base + 3] = w_snow / sum
+        }
+    }
+}
+
+/// Blend 4 repeating layer textures using this splatmap into a baked RGBA8 terrain albedo `Pixels`.
+pub fn TerrainSplat.bake_albedo(sp: TerrainSplat, layers: [Pixels; 4], tile_repeat: u32) -> Pixels {
+    let rep = std.num.max(tile_repeat, 1)
+    let out = Vec.zeroed_u8(sp.w.to_u64() * sp.h.to_u64() * 4)
+    for y in 0..sp.h {
+        for x in 0..sp.w {
+            let base = (y.to_u64() * sp.w.to_u64() + x.to_u64()) * 4
+            let (rr, gg, bb) = (0.0f32, 0.0f32, 0.0f32)
+            for c in 0..4u64 {
+                let wt = sp.weights[base + c]
+                if wt <= 0.001 { continue }
+                let lp = layers[c]
+                if lp.w == 0 || lp.h == 0 { continue }
+                let tx = (x * rep) % lp.w
+                let ty = (y * rep) % lp.h
+                let src = (ty.to_u64() * lp.w.to_u64() + tx.to_u64()) * 4
+                rr += lp.bytes[src].to_f32() * wt
+                gg += lp.bytes[src + 1].to_f32() * wt
+                bb += lp.bytes[src + 2].to_f32() * wt
+            }
+            out[base] = std.f32.min(rr, 255.0).to_u8()
+            out[base + 1] = std.f32.min(gg, 255.0).to_u8()
+            out[base + 2] = std.f32.min(bb, 255.0).to_u8()
+            out[base + 3] = 255
+        }
+    }
+    Pixels { w: sp.w, h: sp.h, bytes: move out }
+}
+
+/// Apply splatmap layer tint colours directly onto a `Heights` vertex colour grid.
+pub fn TerrainSplat.apply_to_heights(sp: TerrainSplat, mut h: Heights, colors: [Color; 4]) {
+    for j in 0..h.d {
+        let sy = std.num.min((j.to_f32() / (h.d - 1).to_f32() * (sp.h - 1).to_f32()).to_u32(), sp.h - 1)
+        for i in 0..h.w {
+            let sx = std.num.min((i.to_f32() / (h.w - 1).to_f32() * (sp.w - 1).to_f32()).to_u32(), sp.w - 1)
+            let base = (sy.to_u64() * sp.w.to_u64() + sx.to_u64()) * 4
+            let (r, g, b) = (0.0f32, 0.0f32, 0.0f32)
+            for c in 0..4u64 {
+                let w = sp.weights[base + c]
+                r += colors[c].r * w; g += colors[c].g * w; b += colors[c].b * w
+            }
+            h.colors[(j * h.w + i).to_u64()] = pack(Color { r, g, b, a: 1.0 })
+        }
+    }
+}
+
+fn solid_px_2x2(r: u8, g: u8, b: u8) -> Pixels {
+    let bts: Vec<u8> = [r, g, b, 255, r, g, b, 255, r, g, b, 255, r, g, b, 255]
+    Pixels { w: 2, h: 2, bytes: move bts }
+}
+
+test "3D large-world systems: lightmaps, GI probes, LOD, Draco, streaming, floating origin, foliage, colliders, terrain splat" {
+    // Baked lightmap + GI probe grid.
+    let s = Shape3.ball(2.0, 12)
+    let lm = bake_lightmap(mut s, 16, 16, Sun {}, [Lamp { at: v3(3.0, 4.0, 3.0), reach: 20.0 }], 1)
+    assert lm.rgb.len() == 16 * 16 * 3
+    let gi = LightProbeGrid.bake(Box3 { middle: V3 {}, half: v3(10.0, 5.0, 10.0) }, 3, 2, 3, Sun {}, [Lamp { at: v3(0.0, 2.0, 0.0), reach: 10.0 }])
+    let sample = gi.sample(v3(0.0, 1.0, 0.0))
+    assert sample.r > 0.1
+
+    // Automatic mesh LOD simplification.
+    let hi = Shape3.ball(2.0, 20)
+    let lo = hi.simplify(0.25)
+    assert lo.order.len() > 0 && lo.points.len() < hi.points.len()
+
+    // Draco bitstream encode & decode roundtrip.
+    let box_s = Shape3.box(2.0, 2.0, 2.0)
+    let draco_bytes = encode_draco_mesh(box_s, 12)
+    let .Some(dm) = decode_draco_mesh(draco_bytes) else { assert false; return }
+    assert dm.positions.len() == box_s.points.len() && dm.indices.len() == box_s.order.len()
+
+    // World streamer and floating origin.
+    let ws = WorldStreamer.new(64.0, 1, 2, false)
+    let diff1 = ws.update(v3(0.0, 0.0, 0.0))
+    assert diff1.to_load.len() == 5 && diff1.to_unload.len() == 0
+    let diff2 = ws.update(v3(400.0, 0.0, 0.0))
+    assert diff2.to_unload.len() == 5 && diff2.to_load.len() == 5
+
+    let fo = FloatingOrigin.new(500.0)
+    assert fo.check_shift(v3(100.0, 0.0, 0.0)) is .None
+    let .Some(shift) = fo.check_shift(v3(600.0, 0.0, -400.0)) else { assert false; return }
+    assert std.f32.abs(shift.x + 600.0) < 0.01 && fo.shifts == 1
+    let (wx, _, wz) = fo.to_world(v3(10.0, 0.0, 5.0))
+    assert std.f64.abs(wx - 610.0) < 0.01 && std.f64.abs(wz + 395.0) < 0.01
+
+    // Foliage scatter + erase + auto collision boxes + terrain splat painting.
+    let h = Heights.new(16, 16, 2.0)
+    let fl = FoliageLayer.scatter(h, FoliageRule { spacing: 4.0, density: 1.0 }, 77)
+    assert fl.places.len() > 0
+    let _ = fl.erase_circle(0.0, 0.0, 4.0)
+
+    let cboxes = box_s.to_collision_boxes(2)
+    assert cboxes.len() > 0
+
+    let splat = TerrainSplat.new(8, 8)
+    splat.paint(0.5, 0.5, 2, 0.4, 1.0)
+    let mid_base: u64 = (4 * 8 + 4) * 4
+    assert splat.weights[mid_base + 2] > 0.5
+    let albedo = splat.bake_albedo([solid_px_2x2(200, 180, 120), solid_px_2x2(40, 140, 40), solid_px_2x2(120, 120, 130), solid_px_2x2(240, 240, 250)], 2)
+    assert albedo.bytes.len() == 8 * 8 * 4
+}

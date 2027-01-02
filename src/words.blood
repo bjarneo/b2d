@@ -158,8 +158,10 @@ struct GltfMesh { primitives: Vec<GltfPart>, weights: Option<Vec<f32>>, names: V
 fn GltfMesh.of(n: Said) -> GltfMesh fails { Flaw } { GltfMesh { primitives: must("primitives", n.many("primitives", GltfPart.of)?)?, weights: n.reals("weights")?, names: match n.part("extras") { .Some(more) => more.names("targetNames"), .None => [] } } }
 struct GltfPart { attributes: GltfFields, indices: Option<u64>, material: Option<u64>, mode: Option<u64>, targets: Option<Vec<GltfFields>>, extensions: Option<GltfPartMore> }
 fn GltfPart.of(n: Said) -> GltfPart fails { Flaw } { GltfPart { attributes: must("attributes", n.one("attributes", GltfFields.of)?)?, indices: n.whole("indices")?, material: n.whole("material")?, mode: n.whole("mode")?, targets: n.many("targets", GltfFields.of)?, extensions: n.one("extensions", GltfPartMore.of)? } }
-struct GltfPartMore { KHR_draco_mesh_compression: Option<GltfNothing> }
-fn GltfPartMore.of(n: Said) -> GltfPartMore fails { Flaw } { GltfPartMore { KHR_draco_mesh_compression: n.one("KHR_draco_mesh_compression", GltfNothing.of)? } }
+struct GltfDraco { bufferView: Option<u64> }
+fn GltfDraco.of(n: Said) -> GltfDraco fails { Flaw } { GltfDraco { bufferView: n.whole("bufferView")? } }
+struct GltfPartMore { KHR_draco_mesh_compression: Option<GltfDraco> }
+fn GltfPartMore.of(n: Said) -> GltfPartMore fails { Flaw } { GltfPartMore { KHR_draco_mesh_compression: n.one("KHR_draco_mesh_compression", GltfDraco.of)? } }
 struct GltfFields { POSITION: Option<u64>, NORMAL: Option<u64>, TEXCOORD_0: Option<u64>, TEXCOORD_1: Option<u64>, COLOR_0: Option<u64>, JOINTS_0: Option<u64>, WEIGHTS_0: Option<u64>, JOINTS_1: Option<u64>, WEIGHTS_1: Option<u64> }
 fn GltfFields.of(n: Said) -> GltfFields fails { Flaw } { GltfFields { POSITION: n.whole("POSITION")?, NORMAL: n.whole("NORMAL")?, TEXCOORD_0: n.whole("TEXCOORD_0")?, TEXCOORD_1: n.whole("TEXCOORD_1")?, COLOR_0: n.whole("COLOR_0")?, JOINTS_0: n.whole("JOINTS_0")?, WEIGHTS_0: n.whole("WEIGHTS_0")?, JOINTS_1: n.whole("JOINTS_1")?, WEIGHTS_1: n.whole("WEIGHTS_1")? } }
 struct GltfMaterial { name: Option<str>, pbrMetallicRoughness: Option<GltfPaint>, normalTexture: Option<GltfSlot>, occlusionTexture: Option<GltfSlot>, emissiveTexture: Option<GltfSlot>, emissiveFactor: Option<Few>, alphaMode: Option<str>, alphaCutoff: Option<f32>, doubleSided: Option<bool>, extensions: Option<GltfMore> }

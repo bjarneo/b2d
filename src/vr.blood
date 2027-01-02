@@ -169,12 +169,16 @@ struct Vr {
     fake_head: RawPose
     fake_keys: [u8; 512]
     fake_buttons: [bool; 8]
+    /// Foveated rendering intensity (`0.0..1.0`) and mixed-reality passthrough mode (`0`=off, `1`=alpha, `2`=additive).
+    foveation: f32
+    passthrough: u32
 }
 fn Vr.new() -> Vr {
     Vr {
         open: false, on: false, stops: false, fake: false, both: false, now: NO_VR, panel: 0, canvas: .None, win_w: 0, win_h: 0, room: .None, rig: NO_RIG, middle: .None, recentred: 0, how: VrPanel {}, place: NO_POSE, wide: 2.3, high: 1.3, placed: false, moves: false
         fresh: false, scene: false, shown: false, pointing: false, flat: false, had_scene: false, back: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, keys: [[0; 6]; 2], hand: .Right, on_panel: false, spot: (0.5, 0.5), rest: (0.5, 0.5), program: 0, vao: 0, bone: .None
         fake_x: 0.0, fake_y: 0.0, fake_reach: 0.35, fake_left: false, fake_head: RawPose { at: V3 { x: 0.0, y: 1.6, z: 0.0 }, turn: Turn {} }, fake_keys: [0; 512], fake_buttons: [false; 8]
+        foveation: 0.0, passthrough: 0
     }
 }
 

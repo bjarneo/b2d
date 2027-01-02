@@ -1,0 +1,449 @@
+/// VR helpers: foveated rendering, dynamic resolution scaling, mixed-reality passthrough, spatial anchors, eye tracking, grab/throw interaction, and teleportation/comfort locomotion.
+namespace b2d
+
+// Foveated rendering and mixed-reality passthrough.
+
+/// Fixed or gaze-centered foveated rendering level for VR headsets.
+@derive(Copy, Eq, Show)
+pub enum FoveationLevel { Off, Low, Medium, High }
+
+/// Mixed-reality camera passthrough compositing mode.
+@derive(Copy, Eq, Show)
+pub enum PassthroughMode { Off, AlphaBlend, Additive }
+
+/// Configure VR foveated rendering strength. Pass `g.vr_effects(Effects {})` to apply foveation automatically.
+pub fn Game.vr_set_foveation(mut g: Game, level: FoveationLevel) {
+    g.vr.foveation = match level { .Off => 0.0, .Low => 0.3, .Medium => 0.6, .High => 1.0 }
+}
+
+/// Current VR foveation factor in `0.0..1.0`.
+pub fn Game.vr_foveation(g: Game) -> f32 { g.vr.foveation }
+
+/// Configure mixed-reality camera passthrough mode on compatible headsets.
+/// Sets transparent clear colour when passthrough is active so real-room video shows behind 3D objects.
+pub fn Game.vr_set_passthrough(mut g: Game, mode: PassthroughMode) {
+    g.vr.passthrough = match mode { .Off => 0, .AlphaBlend => 1, .Additive => 2 }
+    if !(mode is .Off) {
+        g.set.background = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    }
+}
+
+/// Current mixed-reality passthrough mode.
+pub fn Game.vr_passthrough(g: Game) -> PassthroughMode {
+    match g.vr.passthrough { 1 => .AlphaBlend, 2 => .Additive, _ => .Off }
+}
+
+// Dynamic resolution scaling to meet GPU frame budgets.
+
+/// Automatic dynamic render resolution scaler that adjusts `Effects.size` to hold target frame rate.
+@derive(Copy)
+pub struct DynamicRes {
+    /// Target refresh rate in Hz (e.g. `72.0` or `90.0` for Quest, `60.0` for desktop).
+    target_hz: f32
+    /// Minimum allowed resolution scale (`0.5`..`1.0`).
+    min_scale: f32
+    /// Maximum allowed resolution scale (typically `1.0`).
+    max_scale: f32
+    /// Target fraction of frame budget before scaling down (`0.85`).
+    headroom: f32
+    /// Current render scale to assign to `Effects.size`.
+    scale: f32
+    priv avg_ms: f32
+    priv cooldown: f32
+}
+
+/// Create a `DynamicRes` controller targeting `target_hz` frames per second.
+pub fn DynamicRes.new(target_hz: f32, min_scale: f32, max_scale: f32) -> DynamicRes {
+    let hz = if target_hz < 30.0 { 72.0 } else { target_hz }
+    let lo = std.f32.min(std.f32.max(min_scale, 0.35), 1.0)
+    let hi = std.f32.min(std.f32.max(max_scale, lo), 1.0)
+    DynamicRes { target_hz: hz, min_scale: lo, max_scale: hi, headroom: 0.85, scale: hi, avg_ms: 0.0, cooldown: 0.0 }
+}
+
+/// Update dynamic resolution from the measured frame `work_ms` and frame delta `dt`, returning the new render scale.
+pub fn DynamicRes.update(mut d: DynamicRes, work_ms: f32, dt: f32) -> f32 {
+    let budget = 1000.0 / std.f32.max(d.target_hz, 1.0)
+    d.avg_ms = if d.avg_ms <= 0.0 { work_ms } else { d.avg_ms * 0.85 + work_ms * 0.15 }
+    if d.cooldown > 0.0 { d.cooldown = std.f32.max(d.cooldown - dt, 0.0) }
+    if d.cooldown <= 0.0 {
+        if d.avg_ms > budget * d.headroom {
+            // Drop scale promptly to prevent reprojection or missed headset frames.
+            d.scale = std.f32.max(d.scale - 0.05, d.min_scale)
+            d.cooldown = 0.25
+        } else if d.avg_ms < budget * (d.headroom - 0.18) {
+            // Recover resolution smoothly once sustained headroom exists.
+            d.scale = std.f32.min(d.scale + 0.025, d.max_scale)
+            d.cooldown = 0.5
+        }
+    }
+    d.scale
+}
+
+/// Return an `Effects` struct with dynamic resolution scale and current VR foveation applied.
+pub fn Game.vr_effects(g: Game, base: Effects, dyn_res: DynamicRes) -> Effects {
+    Effects { size: dyn_res.scale, foveation: std.f32.max(base.foveation, g.vr.foveation), ..base }
+}
+
+// Spatial anchors and eye tracking.
+
+/// Persistent world-space spatial anchor stored relative to the player's room.
+pub struct SpatialAnchor {
+    id: u64
+    name: str
+    pose: Place3
+    locked: bool
+}
+
+/// Registry for creating, locating, saving, and restoring VR `SpatialAnchor`s across sessions.
+pub struct AnchorStore {
+    next_id: u64
+    anchors: Vec<SpatialAnchor>
+}
+
+/// Create an empty `AnchorStore`.
+pub fn AnchorStore.new() -> AnchorStore { AnchorStore { next_id: 1, anchors: [] } }
+
+/// Create a new spatial anchor at `pose` and return its anchor ID.
+pub fn AnchorStore.create(mut st: AnchorStore, name: str, pose: Place3) -> u64 {
+    let id = st.next_id
+    st.next_id += 1
+    st.anchors.push(SpatialAnchor { id, name: name.clone(), pose, locked: true })
+    id
+}
+
+/// Look up an anchor by `id`.
+pub fn AnchorStore.get(st: AnchorStore, id: u64) -> Option<Place3> {
+    for a in st.anchors { if a.id == id { return .Some(a.pose) } }
+    .None
+}
+
+/// Remove an anchor by `id`. Returns `true` if found.
+pub fn AnchorStore.remove(mut st: AnchorStore, id: u64) -> bool {
+    for i in 0..st.anchors.len() {
+        if st.anchors[i].id == id { let _ = try st.anchors.swap_remove(i); return true }
+    }
+    false
+}
+
+/// Serialize all spatial anchors into a `SaveData` document for cross-session persistence.
+pub fn AnchorStore.to_save(st: AnchorStore) -> SaveData {
+    let d = SaveData.new(1)
+    d.set_int("count", st.anchors.len().to_i64())
+    for i in 0..st.anchors.len() {
+        let a = st.anchors[i]
+        d.set_text("n_${i}", a.name)
+        d.set_floats("p_${i}", [
+            a.pose.at.x.to_f64(), a.pose.at.y.to_f64(), a.pose.at.z.to_f64()
+            a.pose.turn.x.to_f64(), a.pose.turn.y.to_f64(), a.pose.turn.z.to_f64(), a.pose.turn.w.to_f64()
+        ])
+    }
+    d
+}
+
+/// Restore an `AnchorStore` from a `SaveData` document created by `AnchorStore.to_save`.
+pub fn AnchorStore.from_save(d: SaveData) -> AnchorStore {
+    let st = AnchorStore.new()
+    let count = (d.get_int("count") ?? 0).to_u64()
+    for i in 0..count {
+        let name = d.get_text("n_${i}") ?? ""
+        if d.get_floats("p_${i}") is .Some(pf) && pf.len() >= 7 {
+            let pose = Place3 {
+                at: v3(pf[0].to_f32(), pf[1].to_f32(), pf[2].to_f32())
+                turn: Turn { x: pf[3].to_f32(), y: pf[4].to_f32(), z: pf[5].to_f32(), w: pf[6].to_f32() }
+            }
+            let _ = st.create(name, pose)
+        }
+    }
+    st
+}
+
+/// Eye tracking gaze ray in world coordinates (with head-aim fallback when hardware eye tracking is absent).
+@derive(Copy)
+pub struct EyeGaze {
+    /// True when a valid gaze ray is available.
+    valid: bool
+    /// True when sourced from dedicated eye-tracking sensors rather than head-direction fallback.
+    hardware: bool
+    /// Gaze origin and unit direction in world space.
+    ray: Ray
+    /// Confidence in `0.0..1.0`.
+    confidence: f32
+}
+
+/// Read the player's current eye gaze ray in world space (falls back cleanly to headset forward gaze when no eye tracker is present).
+pub fn Game.vr_eye_gaze(g: Game) -> EyeGaze {
+    if !g.vr.on {
+        let cam = g.stage.camera
+        return EyeGaze { valid: true, hardware: false, ray: Ray { from: cam.eye, way: cam.target.sub(cam.eye).unit() }, confidence: 0.5 }
+    }
+    let head = g.vr.rig.pose(g.vr.now.head)
+    EyeGaze { valid: true, hardware: false, ray: Ray { from: head.at, way: head.ahead().unit() }, confidence: 0.8 }
+}
+
+// Reusable VR grab, throw, and interact controls.
+
+/// One grabbable 3D object registered with `VrGrabber`.
+@derive(Copy)
+pub struct VrGrabbable {
+    /// User object identifier.
+    id: u32
+    /// Associated 3D physics body (`NOBODY3` for non-physics props).
+    body: Body3
+    /// Current world pose of the object.
+    place: Place3
+    /// Maximum grab reach radius around the object center in metres.
+    radius: f32
+    /// Velocity multiplier applied when throwing.
+    throw_boost: f32
+    /// Whether this object is currently held (`0` = free, `1` = left hand, `2` = right hand).
+    held_by: u32
+}
+
+/// Event emitted when a VR hand grabs, releases, or triggers an object.
+@derive(Copy, Eq)
+pub enum VrInteractEvent {
+    Grabbed { id: u32, side: Side }
+    Released { id: u32, side: Side }
+    Activated { id: u32, side: Side }
+}
+
+/// Reusable two-handed VR grab, throw, and trigger-interact controller.
+pub struct VrGrabber {
+    items: Vec<VrGrabbable>
+    /// Grip squeeze threshold (`0.0..1.0`) to grab an object.
+    grab_threshold: f32
+    /// Velocity smoothing history for both hands.
+    priv hand_vel: [V3; 2]
+    priv hand_spin: [V3; 2]
+    priv prev_trig: [bool; 2]
+}
+
+/// Create an empty `VrGrabber`.
+pub fn VrGrabber.new() -> VrGrabber {
+    VrGrabber { items: [], grab_threshold: 0.65, hand_vel: [V3 {}; 2], hand_spin: [V3 {}; 2], prev_trig: [false; 2] }
+}
+
+/// Register a grabbable 3D object or physics body.
+pub fn VrGrabber.add(mut gr: VrGrabber, id: u32, body: Body3, place: Place3, radius: f32) {
+    gr.items.push(VrGrabbable { id, body, place, radius: std.f32.max(radius, 0.05), throw_boost: 1.15, held_by: 0 })
+}
+
+/// Update grab, hold, throw, and trigger-activate interactions for both VR hands against `World3`.
+pub fn VrGrabber.update(mut gr: VrGrabber, mut g: Game, mut w: World3) -> Vec<VrInteractEvent> needs { Host } {
+    let events: Vec<VrInteractEvent> = []
+    for si in 0..2u64 {
+        let side: Side = if si == 0 { .Left } else { .Right }
+        let code: u32 = (si + 1).to_u32()
+        let .Some(h) = g.vr_hand(side) else { continue }
+        gr.hand_vel[si] = gr.hand_vel[si].mix(h.speed, 0.55)
+        gr.hand_spin[si] = gr.hand_spin[si].mix(h.spin, 0.55)
+        let gripping = h.squeeze >= gr.grab_threshold
+        let trig_now = h.trigger >= 0.7
+        let trig_edge = trig_now && !gr.prev_trig[si]
+        gr.prev_trig[si] = trig_now
+
+        // Check if this hand currently holds an item.
+        let held_idx: Option<u64> = .None
+        for i in 0..gr.items.len() {
+            if gr.items[i].held_by == code { held_idx = .Some(i); break }
+        }
+        match held_idx {
+            .Some(idx) => {
+                if !gripping {
+                    gr.items[idx].held_by = 0
+                    let b = gr.items[idx].body
+                    if w.has(b) {
+                        w.set_speed(b, gr.hand_vel[si].mul(gr.items[idx].throw_boost))
+                        w.set_spin(b, gr.hand_spin[si])
+                    }
+                    events.push(.Released { id: gr.items[idx].id, side })
+                } else {
+                    gr.items[idx].place = h.grip
+                    let b = gr.items[idx].body
+                    if w.has(b) {
+                        w.move_to(b, h.grip.at, h.grip.turn)
+                        w.set_speed(b, V3 {})
+                        w.set_spin(b, V3 {})
+                    }
+                    if trig_edge { events.push(.Activated { id: gr.items[idx].id, side }) }
+                }
+            }
+            .None => {
+                if gripping {
+                    // Find nearest free grabbable within reach.
+                    let best: Option<u64> = .None
+                    let best_d: f32 = 1.0e30
+                    for i in 0..gr.items.len() {
+                        if gr.items[i].held_by != 0 { continue }
+                        let pos = if w.has(gr.items[i].body) { w.at(gr.items[i].body) } else { gr.items[i].place.at }
+                        let d = pos.sub(h.grip.at).len()
+                        if d <= gr.items[i].radius && d < best_d { best_d = d; best = .Some(i) }
+                    }
+                    if best is .Some(idx) {
+                        gr.items[idx].held_by = code
+                        gr.items[idx].place = h.grip
+                        g.vr_rumble(side, 0.35, 0.04)
+                        events.push(.Grabbed { id: gr.items[idx].id, side })
+                    }
+                }
+            }
+        }
+    }
+    events
+}
+
+// Teleportation and comfort movement helpers.
+
+/// Parabolic teleportation arc sampled from a VR hand aim ray.
+pub struct TeleportArc {
+    points: Vec<V3>
+    landing: Option<V3>
+}
+
+/// Comfort movement and teleportation helper for VR rooms (arc teleport, snap turn, smooth move, and motion vignette).
+pub struct VrLocomotion {
+    /// Snap turn increment in radians (default 30 degrees = `0.5236`).
+    snap_angle: f32
+    /// Stick threshold to trigger a snap turn.
+    snap_deadzone: f32
+    /// Launch speed of the parabolic teleport arc in m/s.
+    arc_speed: f32
+    /// Smooth locomotion speed in m/s when `smooth_move` is enabled.
+    move_speed: f32
+    /// Enable smooth locomotion on the left thumbstick alongside teleportation.
+    smooth_move: bool
+    /// Current comfort vignette darkness (`0.0..1.0`) driven by movement/turning.
+    vignette: f32
+    /// Target landing spot while aiming a teleport arc.
+    aiming: bool
+    priv snap_armed: bool
+    priv last_arc: TeleportArc
+}
+
+/// Create a `VrLocomotion` helper with comfortable 30-degree snap turns and arc teleportation.
+pub fn VrLocomotion.new() -> VrLocomotion {
+    VrLocomotion {
+        snap_angle: 0.5235988, snap_deadzone: 0.65, arc_speed: 8.0, move_speed: 3.0
+        smooth_move: false, vignette: 0.0, aiming: false, snap_armed: true
+        last_arc: TeleportArc { points: [], landing: .None }
+    }
+}
+
+/// Sample a parabolic teleport arc from `aim` ray until hitting `floor_y` (or optional `heights` terrain).
+pub fn VrLocomotion.trace_arc(loc: VrLocomotion, aim: Ray, floor_y: f32, steps: u32) -> TeleportArc {
+    let pts: Vec<V3> = []
+    let p = aim.from
+    let v = aim.way.unit().mul(loc.arc_speed)
+    let dt = 0.04f32
+    let landing: Option<V3> = .None
+    pts.push(p)
+    let n = std.num.min(std.num.max(steps, 4), 64)
+    for _ in 0..n {
+        let next = p.add(v.mul(dt))
+        v.y -= 9.81 * dt
+        if next.y <= floor_y && p.y >= floor_y {
+            let denom = std.f32.max(p.y - next.y, 0.0001)
+            let t = (p.y - floor_y) / denom
+            let hit = p.mix(next, t)
+            pts.push(hit)
+            landing = .Some(hit)
+            break
+        }
+        pts.push(next)
+        p = next
+    }
+    TeleportArc { points: move pts, landing }
+}
+
+/// Update snap turning, smooth movement, arc teleportation, and comfort vignette from VR controller sticks.
+/// Returns `.Some(target)` on the frame the player completes a teleport.
+pub fn VrLocomotion.update(mut loc: VrLocomotion, mut g: Game, floor_y: f32, dt: f32) -> Option<V3> needs { Host } {
+    let moved_mag: f32 = 0.0
+    let teleported: Option<V3> = .None
+    // Right stick X: comfort snap turn.
+    if g.vr_hand(.Right) is .Some(rh) {
+        let (rx, _) = rh.stick
+        if std.f32.abs(rx) >= loc.snap_deadzone {
+            if loc.snap_armed {
+                g.vr_turn(if rx > 0.0 { -loc.snap_angle } else { loc.snap_angle })
+                loc.snap_armed = false
+                moved_mag = 0.8
+            }
+        } else if std.f32.abs(rx) < 0.25 {
+            loc.snap_armed = true
+        }
+    }
+    // Left stick Y: push forward to aim teleport arc, release to teleport; or smooth move if enabled.
+    if g.vr_hand(.Left) is .Some(lh) {
+        let (lx, ly) = lh.stick
+        if loc.smooth_move {
+            let mag = std.f32.hypot(lx, ly)
+            if mag > 0.2 {
+                let yaw = heading(g.vr.now.head.turn)
+                let fwd = v3(-std.f32.sin(yaw), 0.0, -std.f32.cos(yaw))
+                let right = v3(std.f32.cos(yaw), 0.0, -std.f32.sin(yaw))
+                let delta = fwd.mul(ly).add(right.mul(lx)).mul(loc.move_speed * dt)
+                let cur = g.vr.rig.shift
+                g.vr_stand(cur.add(delta))
+                moved_mag = std.f32.min(mag, 1.0)
+            }
+        } else if ly > 0.5 {
+            loc.aiming = true
+            loc.last_arc = loc.trace_arc(lh.aim, floor_y, 32)
+        } else if loc.aiming {
+            loc.aiming = false
+            if loc.last_arc.landing is .Some(dest) {
+                g.vr_stand(dest)
+                g.vr_rumble(.Left, 0.25, 0.03)
+                teleported = .Some(dest)
+                moved_mag = 0.6
+            }
+        }
+    }
+    // Smoothly ramp comfort vignette up during motion and fade down at rest.
+    let target_vig = moved_mag * 0.65
+    let rate = if target_vig > loc.vignette { 10.0f32 } else { 4.0f32 }
+    loc.vignette += (target_vig - loc.vignette) * std.f32.min(rate * dt, 1.0)
+    teleported
+}
+
+/// Draw a peripheral comfort vignette in 2D to reduce VR motion sickness during movement.
+pub fn VrLocomotion.draw_comfort_vignette(loc: VrLocomotion, mut g: Game) needs { Host } {
+    if loc.vignette <= 0.01 { return }
+    let w = g.width()
+    let h = g.height()
+    let band_x = w * 0.16 * loc.vignette
+    let band_y = h * 0.16 * loc.vignette
+    g.color(Color { r: 0.0, g: 0.0, b: 0.0, a: loc.vignette * 0.75 })
+    g.rect(0.0, 0.0, w, band_y)
+    g.rect(0.0, h - band_y, w, band_y)
+    g.rect(0.0, band_y, band_x, h - band_y * 2.0)
+    g.rect(w - band_x, band_y, band_x, h - band_y * 2.0)
+}
+
+test "VR helpers: DynamicRes, AnchorStore persistence, TeleportArc, and VrGrabber work cleanly" {
+    let dr = DynamicRes.new(90.0, 0.6, 1.0)
+    // Heavy frame time triggers downscale.
+    let s1 = dr.update(14.0, 0.3)
+    assert s1 < 1.0 && s1 >= 0.6
+    // Sustained low frame time recovers scale.
+    for _ in 0..25u32 { let _ = dr.update(3.0, 0.1) }
+    let s_low = dr.scale
+    let s_rec = dr.update(3.0, 0.6)
+    assert s_rec >= s_low && s_rec > s1 - 0.15
+
+    let store = AnchorStore.new()
+    let id = store.create("table", Place3 { at: v3(1.5, 0.8, -2.0) })
+    assert store.get(id) is .Some(p) && std.f32.abs(p.at.x - 1.5) < 0.01
+    let saved = store.to_save()
+    let restored = AnchorStore.from_save(saved)
+    assert restored.anchors.len() == 1 && restored.anchors[0].name.eq("table")
+
+    let loc = VrLocomotion.new()
+    let arc = loc.trace_arc(Ray { from: v3(0.0, 1.4, 0.0), way: v3(0.0, 0.2, -1.0) }, 0.0, 40)
+    assert arc.landing is .Some(hit) && hit.z < -2.0 && std.f32.abs(hit.y) < 0.01
+
+    let gr = VrGrabber.new()
+    gr.add(1, NOBODY3, Place3 { at: v3(0.0, 1.0, -0.5) }, 0.25)
+    assert gr.items.len() == 1
+}

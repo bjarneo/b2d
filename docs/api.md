@@ -406,6 +406,258 @@ fn Game.triangle(mut g: Game, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f
 fn Game.polygon(mut g: Game, points: [f32])
 ```
 
+## 2D textures, atlases, skeletons, normal lights and particles
+
+```text
+/// Parsed texture format inside a KTX2 file.
+enum Ktx2Format {
+    Rgba8
+    Srgb8Alpha8
+    Rgb8
+    Rg8
+    R8
+    BasisEtc1s
+    BasisUastc
+    Bc1
+    Bc3
+    Bc7
+    Etc2
+    Unknown
+}
+
+/// Decoded KTX2 container metadata and mip level payloads.
+struct Ktx2Texture {
+    width: u32
+    height: u32
+    levels: u32
+    format: Ktx2Format
+    supercompression: u32
+    /// Raw or decompressed level 0 payload bytes.
+    level0: Vec<u8>
+    /// RGBA8 pixels decoded for immediate upload to `Game.make_image` or `Game.make_texture`.
+    rgba: Vec<u8>
+}
+
+/// Parse a KTX2 / Basis Universal texture from bytes. Supports uncompressed, Zstd-supercompressed, BC1, and Basis Universal metadata/transcode fallback.
+fn parse_ktx2(bytes: [u8]) -> Option<Ktx2Texture>
+
+/// Encode RGBA8 pixels into a Zstd-supercompressed KTX2 byte buffer.
+fn encode_ktx2_rgba(w: u32, h: u32, rgba: [u8], compress: bool) -> Vec<u8>
+
+/// Load a KTX2 / Basis Universal texture as a 2D `Image`.
+fn Game.load_ktx2(mut g: Game, path: str) -> Image fails
+
+/// Load a KTX2 / Basis Universal texture as a repeating 3D texture via `make_texture`.
+fn Game.load_ktx2_texture(mut g: Game, path: str, how: Coat) -> Image fails
+
+/// Entry describing one packed sprite inside a `PackedAtlas`.
+struct AtlasRegion {
+    name: str
+    page: u32
+    x: u32
+    y: u32
+    w: u32
+    h: u32
+    image: Image
+}
+
+/// Multi-page texture atlas created by `AtlasPacker.build`.
+struct PackedAtlas {
+    pages: Vec<Image>
+    regions: Vec<AtlasRegion>
+    used_pixels: u64
+    total_pixels: u64
+}
+
+/// Look up a packed sprite sub-image by `name`.
+fn PackedAtlas.get(a: PackedAtlas, name: str) -> Option<Image>
+
+/// Return packing efficiency in `0.0..1.0`.
+fn PackedAtlas.occupancy(a: PackedAtlas) -> f32
+
+/// Free all GPU atlas page textures owned by this `PackedAtlas`.
+fn PackedAtlas.free(move a: PackedAtlas, mut g: Game)
+
+/// Automatic texture atlas packer that combines sprites from multiple files or pixel buffers with edge extrusion.
+struct AtlasPacker {
+    max_size: u32
+    padding: u32
+}
+
+/// Create an `AtlasPacker` with maximum page size `max_size` (e.g. `2048`) and pixel `padding` (e.g. `2`).
+fn AtlasPacker.new(max_size: u32, padding: u32) -> AtlasPacker
+
+/// Add raw RGBA8 sprite pixels under `name`.
+fn AtlasPacker.add_pixels(mut p: AtlasPacker, name: str, w: u32, h: u32, pixels: [u8])
+
+/// Add a sprite loaded from image file `path` under `name`.
+fn AtlasPacker.add_file(mut p: AtlasPacker, name: str, path: str) fails
+
+/// Pack all added sprites into GPU texture atlas pages and return a `PackedAtlas`.
+fn AtlasPacker.build(mut p: AtlasPacker, mut g: Game) -> PackedAtlas
+
+/// One bone in a 2D skeleton hierarchy.
+struct Bone2D {
+    name: str
+    /// Parent bone index, or `-1` for a root bone.
+    parent: i32
+    /// Rest local offset from parent.
+    x: f32
+    y: f32
+    /// Rest local angle in radians.
+    angle: f32
+    /// Bone length along local +X.
+    length: f32
+    sx: f32
+    sy: f32
+}
+
+/// World-space transform of a solved 2D bone.
+struct WorldBone2D {
+    x: f32
+    y: f32
+    angle: f32
+    sx: f32
+    sy: f32
+    tip_x: f32
+    tip_y: f32
+}
+
+/// Keyframe on one bone in a `Clip2D`.
+struct BoneKey2D {
+    bone: u32
+    time: f32
+    dx: f32
+    dy: f32
+    angle: f32
+    sx: f32
+    sy: f32
+}
+
+/// Named 2D skeletal animation clip.
+struct Clip2D {
+    name: str
+    duration: f32
+    looping: bool
+    keys: Vec<BoneKey2D>
+}
+
+/// Sprite attachment bound to a bone in a `Skeleton2D`.
+struct Slot2D {
+    bone: u32
+    image: Image
+    ox: f32
+    oy: f32
+    angle: f32
+}
+
+/// 2D skeleton with forward kinematics, 2-bone IK, animation clip playback, blending, and sprite attachments.
+struct Skeleton2D {
+    bones: Vec<Bone2D>
+    slots: Vec<Slot2D>
+    local_dx: Vec<f32>
+    local_dy: Vec<f32>
+    local_ang: Vec<f32>
+    local_sx: Vec<f32>
+    local_sy: Vec<f32>
+    world: Vec<WorldBone2D>
+}
+
+/// Create an empty `Skeleton2D`.
+fn Skeleton2D.new() -> Skeleton2D
+
+/// Add a bone with parent index (`-1` for root) and return its bone index.
+fn Skeleton2D.add_bone(mut sk: Skeleton2D, name: str, parent: i32, x: f32, y: f32, angle: f32, length: f32) -> u32
+
+/// Attach sprite `image` to `bone` at local offset `(ox, oy)` and rotation `angle`.
+fn Skeleton2D.attach(mut sk: Skeleton2D, bone: u32, image: Image, ox: f32, oy: f32, angle: f32)
+
+/// Reset all bones to their rest pose.
+fn Skeleton2D.reset_pose(mut sk: Skeleton2D)
+
+/// Sample `clip` at `time` seconds and blend into the current pose with `weight` in `0.0..1.0`.
+fn Skeleton2D.play_clip(mut sk: Skeleton2D, clip: Clip2D, time: f32, weight: f32)
+
+/// Solve forward kinematics for all bones anchored at world `(root_x, root_y)` with optional horizontal flip.
+fn Skeleton2D.solve(mut sk: Skeleton2D, root_x: f32, root_y: f32, flip_x: bool)
+
+/// Solve 2-bone analytical 2D inverse kinematics for `upper` and `lower` bones to reach `(tx, ty)`.
+fn Skeleton2D.solve_ik(mut sk: Skeleton2D, upper: u32, lower: u32, tx: f32, ty: f32, bend_sign: f32)
+
+/// Draw all attached sprites for the solved `Skeleton2D`.
+fn Skeleton2D.draw(sk: Skeleton2D, mut g: Game)
+
+/// Draw wireframe bone segments and joint dots for debugging a `Skeleton2D`.
+fn Skeleton2D.debug_draw(sk: Skeleton2D, mut g: Game)
+
+/// One point light for 2D normal-mapped sprites (`draw_normal_lit`).
+struct NormalLight2D {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// Height above the 2D sprite plane (positive lifts light toward viewer).
+    z: f32 = 60.0
+    reach: f32 = 300.0
+    color: Color = Color { r: 1.0, g: 0.92, b: 0.8, a: 1.0 }
+    power: f32 = 1.2
+}
+
+/// Generate a tangent-space RGBA8 normal map from a grayscale/RGBA height image using Sobel gradients.
+fn normal_map_from_height(p: Pixels, strength: f32) -> Pixels
+
+/// Evaluate CPU-side 2D normal-mapped lighting for a surface normal `(nx, ny, nz)` at `(wx, wy)` against `lights`.
+fn eval_normal_lights_2d(wx: f32, wy: f32, normal: V3, ambient: Color, lights: [NormalLight2D]) -> Color
+
+/// Create the built-in 2D normal-mapped lighting shader for `Game.draw_normal_lit`.
+fn Game.make_normal_light_shader(mut g: Game) -> Shader fails
+
+/// Draw a 2D image shaded with up to 8 dynamic `NormalLight2D` lights using a shader from `make_normal_light_shader`.
+fn Game.draw_normal_lit(mut g: Game, sh: Shader, img: Image, x: f32, y: f32, normal: V3, ambient: Color, lights: [NormalLight2D])
+
+/// One emitter layer inside a reusable `ParticleDef`.
+struct ParticleLayerDef {
+    ox: f32 = 0.0
+    oy: f32 = 0.0
+    delay: f32 = 0.0
+    burst: u32 = 0
+    duration: f32 = 0.0
+    blend: Blend = Blend.Alpha
+    spray: Spray = Spray {}
+}
+
+/// Reusable multi-layer particle effect blueprint that can be instantiated anywhere.
+struct ParticleDef {
+    name: str
+    layers: Vec<ParticleLayerDef>
+}
+
+/// Create an empty reusable `ParticleDef` named `name`.
+fn ParticleDef.new(name: str) -> ParticleDef
+
+/// Add an emitter layer to this particle effect blueprint.
+fn ParticleDef.add_layer(mut d: ParticleDef, layer: ParticleLayerDef)
+
+/// Built-in reusable explosion particle preset (flash + sparks + smoke).
+fn ParticleDef.explosion() -> ParticleDef
+
+/// Built-in reusable fire particle preset.
+fn ParticleDef.fire() -> ParticleDef
+
+/// Live spawned instance of a `ParticleDef`.
+struct ParticleEffect {
+    x: f32
+    y: f32
+}
+
+/// Spawn a live `ParticleEffect` instance from `def` at `(x, y)` with RNG `seed`.
+fn ParticleDef.spawn(def: ParticleDef, x: f32, y: f32, seed: u64) -> ParticleEffect
+
+/// Advance all layers of a live `ParticleEffect` by `dt` seconds.
+fn ParticleEffect.update(mut e: ParticleEffect, dt: f32)
+
+/// Draw all layers of a live `ParticleEffect`.
+fn ParticleEffect.draw(mut e: ParticleEffect, mut g: Game)
+```
+
 ## Drawing: many things and layers
 
 ```text
@@ -616,7 +868,7 @@ fn Game.shader(mut g: Game, s: Shader)
 /// Draw without a shader of your own again.
 fn Game.no_shader(mut g: Game)
 
-/// Built-in 2D post-processing settings for `draw_post`: bloom, vignette, colour grading, chromatic aberration, and CRT scanlines.
+/// Built-in 2D post-processing settings for `draw_post`: bloom, vignette, colour grading, chromatic aberration, scanlines, sepia, pixelation, film grain, blur, tint, and screen transitions.
 struct Post2D {
     /// Soft glow strength around bright pixels (`0.0` disables bloom).
     bloom: f32 = 0.0
@@ -632,9 +884,25 @@ struct Post2D {
     chromatic: f32 = 0.0
     /// Retro CRT horizontal scanline strength (`0.0` = off).
     scanlines: f32 = 0.0
+    /// Warm sepia tone blend (`0.0` = off, `1.0` = full sepia).
+    sepia: f32 = 0.0
+    /// Mosaic pixelation block size in texels (`0.0` = off).
+    pixelate: f32 = 0.0
+    /// Animated film grain noise strength (`0.0` = off).
+    grain: f32 = 0.0
+    /// Soft box blur radius in texels (`0.0` = off).
+    blur: f32 = 0.0
+    /// Time seed in seconds for animated grain.
+    time: f32 = 0.0
+    /// Multiplicative colour grade tint.
+    tint: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// Screen transition cover amount (`0.0` = open, `1.0` = closed).
+    transition: f32 = 0.0
+    /// Transition mode: `0` = fade, `1` = horizontal wipe, `2` = radial iris.
+    transition_kind: u32 = 0
 }
 
-/// Draw a `Canvas` at `(x, y, w, h)` with built-in 2D post-processing (bloom, vignette, colour grading, chromatic aberration, scanlines).
+/// Draw a `Canvas` at `(x, y, w, h)` with built-in 2D post-processing (bloom, vignette, colour grading, chromatic aberration, scanlines, sepia, pixelation, film grain, blur, tint, and transitions).
 fn Game.draw_post(mut g: Game, c: Canvas, x: f32, y: f32, w: f32, h: f32, p: Post2D)
 ```
 
@@ -1460,6 +1728,9 @@ struct MapLayer {
     // Tiles: the first cell, and how many there are.
 }
 
+/// Cell grid geometry of a Tiled `TileMap`.
+enum MapLayout { Orthogonal, Isometric, Staggered, Hexagonal }
+
 /// A map: its layers, its objects and its tiles.
 struct TileMap {
     /// How many cells there are. A map without an end has as many as somebody painted.
@@ -1473,6 +1744,14 @@ struct TileMap {
     tile_h: f32
     /// The cells are diamonds.
     diamond: bool
+    /// Full Tiled map orientation (`Orthogonal`, `Isometric`, `Staggered`, or `Hexagonal`).
+    layout: MapLayout
+    /// True when staggered or hexagonal columns shift along X instead of rows along Y.
+    stagger_x: bool
+    /// True when odd rows or columns shift by half a tile (Tiled `staggerindex="odd"`).
+    stagger_odd: bool
+    /// Length of a hexagonal side along the stagger axis (`hexsidelength`).
+    hex_side: f32
     back: Option<Color>
     layers: Vec<MapLayer>
     objects: Vec<MapObject>
@@ -1523,7 +1802,7 @@ fn TileMap.tile_image(m: TileMap, tile: u32) -> Option<Image>
 /// The cell at a point of the map.
 fn TileMap.cell_at(m: TileMap, x: f32, y: f32) -> (i32, i32)
 
-/// The top left of a cell on the map. For diamonds, the top of the box around it.
+/// The top left of a cell on the map. For diamonds, staggered, and hexagonal maps, the top left of the tile bounding box.
 fn TileMap.place_of(m: TileMap, x: i32, y: i32) -> (f32, f32)
 
 /// Whether a cell stops things. A tile is solid when it has the fact `solid`, when its layer has it, or when the editor gave it a shape that
@@ -2728,6 +3007,16 @@ struct Effects {
     size: f32 = 1.0
     /// Make small things clearer, from 0 to 1. It helps a scene with a small `size`.
     sharp: f32 = 0.0
+    /// Screen-space reflections intensity for glossy 3D materials (`0.0` = off, `0.6` = reflective).
+    ssr: f32 = 0.0
+    /// Volumetric light shafts and atmospheric fog scattering strength (`0.0` = off).
+    volumetric: f32 = 0.0
+    /// Density of volumetric scattering (`0.0` to `2.0`).
+    volumetric_density: f32 = 0.5
+    /// Temporal anti-aliasing with neighborhood variance clamping (`true` enables history accumulation).
+    taa: bool = false
+    /// VR foveated peripheral shading falloff (`0.0` = off, up to `1.0` = aggressive peripheral reduction).
+    foveation: f32 = 0.0
 }
 
 /// Use effects for this scene. Call it between `begin_3d` and `end_3d`.
@@ -3951,6 +4240,231 @@ fn Ragdoll.apply(r: Ragdoll, w: World3, m: Model, place: Place3, mut s: Stance, 
 fn Ragdoll.free(mut r: Ragdoll, mut w: World3)
 ```
 
+## 3D: lightmaps, probes, LOD, Draco, streaming and terrain
+
+```text
+/// Baked 2D UV lightmap holding linear HDR RGB radiance per texel.
+struct Lightmap {
+    w: u32
+    h: u32
+    rgb: Vec<f32>
+}
+
+/// Create a blank `Lightmap` of size `w` by `h`.
+fn Lightmap.new(w: u32, h: u32) -> Lightmap
+
+/// Bake direct sunlight, point lamps, hard shadows, hemisphere sky GI, and 1-bounce diffuse radiosity onto `s` vertex colors and return a UV `Lightmap`.
+fn bake_lightmap(mut s: Shape3, w: u32, h: u32, sun: Sun, lamps: [Lamp], bounces: u32) -> Lightmap
+
+/// Convert a `Lightmap` into an RGBA8 GPU `Image`.
+fn Lightmap.to_image(lm: Lightmap, mut g: Game) -> Image
+
+/// 3D irradiance probe volume for baked global illumination on dynamic objects.
+struct LightProbeGrid {
+    bounds: Box3
+    nx: u32
+    ny: u32
+    nz: u32
+    probes: Vec<Color>
+}
+
+/// Create a 3D `LightProbeGrid` over `bounds` with resolution `(nx, ny, nz)` baked from `sun` and `lamps`.
+fn LightProbeGrid.bake(bounds: Box3, nx: u32, ny: u32, nz: u32, sun: Sun, lamps: [Lamp]) -> LightProbeGrid
+
+/// Trilinearly sample baked irradiance from `grid` at world position `pos`.
+fn LightProbeGrid.sample(grid: LightProbeGrid, pos: V3) -> Color
+
+/// A localized cubemap reflection probe with influence volume and priority.
+struct ReflectionProbe {
+    at: V3
+    bounds: Box3
+    priority: i32
+    strength: f32
+    box: Skybox
+}
+
+/// Collection of 3D reflection probes that selects the best probe for any camera or object position.
+struct ProbeVolume {
+    probes: Vec<ReflectionProbe>
+}
+
+/// Create an empty `ProbeVolume`.
+fn ProbeVolume.new() -> ProbeVolume
+
+/// Add a `ReflectionProbe` to the volume.
+fn ProbeVolume.add(mut pv: ProbeVolume, probe: ReflectionProbe)
+
+/// Select the highest-priority reflection probe whose influence box contains `pos`, or the nearest probe if outside all boxes.
+fn ProbeVolume.select(pv: ProbeVolume, pos: V3) -> Option<ReflectionProbe>
+
+/// Generate a procedural 6-face reflection probe cubemap from sky, horizon, and ground colours.
+fn Game.bake_reflection_probe(mut g: Game, at: V3, bounds: Box3, size: u32, top: Color, horizon: Color, ground: Color) -> ReflectionProbe
+
+/// Simplify a `Shape3` to approximately `target_ratio` (`0.05..1.0`) of its vertices using spatial vertex clustering.
+fn Shape3.simplify(s: Shape3, target_ratio: f32) -> Shape3
+
+/// Multi-level LOD mesh chain built automatically from one base `Shape3`.
+struct LodChain {
+    meshes: Vec<Mesh>
+    /// Switch distance in world units for each LOD level (`distances[0] == 0.0`).
+    distances: Vec<f32>
+}
+
+/// Build an automatic LOD chain from `base` using ratios `[1.0, 0.5, 0.25]` at `switch_distances`.
+fn Game.make_lod_chain(mut g: Game, base: Shape3, look: Look, ratios: [f32], switch_distances: [f32]) -> LodChain
+
+/// Select the appropriate LOD `Mesh` for camera-to-object distance `dist`.
+fn LodChain.pick(c: LodChain, dist: f32) -> Option<Mesh>
+
+/// Draw the distance-selected LOD mesh of `chain` at `place`.
+fn Game.mesh_lod(mut g: Game, chain: LodChain, place: Place3)
+
+/// Free all GPU meshes in a `LodChain`.
+fn Game.free_lod_chain(mut g: Game, move chain: LodChain)
+
+/// Decoded mesh geometry extracted from a Draco bitstream (`"DRACO"` header).
+struct DracoMesh {
+    positions: Vec<V3>
+    normals: Vec<V3>
+    uvs: Vec<(f32, f32)>
+    indices: Vec<u32>
+}
+
+/// Encode a `Shape3` into a compact Draco-compatible sequential mesh bitstream (`"DRACO"` magic, version 2.2) with delta-encoded indices and quantized attributes.
+fn encode_draco_mesh(s: Shape3, quant_bits: u8) -> Vec<u8>
+
+/// Decode a Draco mesh bitstream (`"DRACO"` header) into positions, normals, UVs, and triangle indices.
+fn decode_draco_mesh(bytes: [u8]) -> Option<DracoMesh>
+
+/// Convert a decoded `DracoMesh` into a b2d `Shape3`.
+fn DracoMesh.to_shape(dm: DracoMesh) -> Shape3
+
+/// Integer 3D grid coordinate identifying one streamable world region.
+struct RegionCoord {
+    x: i32
+    y: i32
+    z: i32
+}
+
+/// Delta returned by `WorldStreamer.update` listing regions to load (nearest first) and unload.
+struct StreamDiff {
+    to_load: Vec<RegionCoord>
+    to_unload: Vec<RegionCoord>
+}
+
+/// Grid-based 3D world region streamer with load/unload hysteresis around the player.
+struct WorldStreamer {
+    cell_size: f32
+    load_radius: i32
+    unload_radius: i32
+    vertical: bool
+    loaded: Vec<RegionCoord>
+}
+
+/// Create a `WorldStreamer` with `cell_size` world units per region, `load_radius`, and `unload_radius`.
+fn WorldStreamer.new(cell_size: f32, load_radius: i32, unload_radius: i32, vertical: bool) -> WorldStreamer
+
+/// Convert world position `p` into its containing `RegionCoord`.
+fn WorldStreamer.coord_of(ws: WorldStreamer, p: V3) -> RegionCoord
+
+/// Update active regions for `player_pos`, returning newly needed regions (nearest first) and regions to unload.
+fn WorldStreamer.update(mut ws: WorldStreamer, player_pos: V3) -> StreamDiff
+
+/// 64-bit floating origin manager that keeps 32-bit local render/physics coordinates near zero in large worlds.
+struct FloatingOrigin {
+    /// Accumulated double-precision world origin offset.
+    ox: f64
+    oy: f64
+    oz: f64
+    /// Distance threshold from local `(0, 0, 0)` that triggers an origin recenter.
+    threshold: f32
+    /// Number of origin shifts performed so far.
+    shifts: u64
+}
+
+/// Create a `FloatingOrigin` that recenters whenever the player moves further than `threshold` units from origin.
+fn FloatingOrigin.new(threshold: f32) -> FloatingOrigin
+
+/// Check `local_player` distance from origin. When exceeding `threshold`, updates the 64-bit origin and returns the shift vector to add to all local scene/physics positions.
+fn FloatingOrigin.check_shift(mut fo: FloatingOrigin, local_player: V3) -> Option<V3>
+
+/// Convert local 32-bit coordinate `p` to 64-bit global world coordinates `(wx, wy, wz)`.
+fn FloatingOrigin.to_world(fo: FloatingOrigin, p: V3) -> (f64, f64, f64)
+
+/// Convert 64-bit global world coordinates `(wx, wy, wz)` to local 32-bit render coordinates.
+fn FloatingOrigin.to_local(fo: FloatingOrigin, wx: f64, wy: f64, wz: f64) -> V3
+
+/// Rules governing procedural vegetation scatter over `Heights` terrain.
+struct FoliageRule {
+    /// Minimum spacing between instances in world units.
+    spacing: f32 = 3.0
+    /// Minimum and maximum allowed terrain elevation.
+    min_height: f32 = -1000.0
+    max_height: f32 = 1000.0
+    /// Maximum surface slope (`1.0 - normal.y`, so `0.0` = flat, `0.3` = ~45 deg).
+    max_slope: f32 = 0.25
+    /// Minimum and maximum uniform instance scale.
+    min_scale: f32 = 0.8
+    max_scale: f32 = 1.3
+    /// Placement probability in `0.0..1.0`.
+    density: f32 = 0.65
+    /// Align instance up vector partially to terrain normal (`0.0` = upright, `1.0` = surface normal).
+    align_normal: f32 = 0.2
+}
+
+/// Managed collection of vegetation/foliage placements ready for `Game.make_copies` or `Game.meshes`.
+struct FoliageLayer {
+    places: Vec<Place3>
+}
+
+/// Create an empty `FoliageLayer`.
+fn FoliageLayer.new() -> FoliageLayer
+
+/// Scatter vegetation instances across `heights` according to `rule` and RNG `seed`.
+fn FoliageLayer.scatter(heights: Heights, rule: FoliageRule, seed: u64) -> FoliageLayer
+
+/// Erase all foliage instances inside a circle centered at `(cx, cz)` with `radius` (e.g. clearing a road or campsite).
+fn FoliageLayer.erase_circle(mut fl: FoliageLayer, cx: f32, cz: f32, radius: f32) -> u64
+
+/// Voxelized axis-aligned box part generated from visual `Shape3` geometry.
+struct ColliderBox {
+    center: V3
+    half: V3
+}
+
+/// Generate a simplified triangle collision mesh from visual `Shape3` geometry.
+fn Shape3.to_collision_mesh(s: Shape3, target_ratio: f32) -> Shape3
+
+/// Generate a bounding set of convex-friendly box colliders approximating visual `Shape3` geometry on a `res x res x res` grid.
+fn Shape3.to_collision_boxes(s: Shape3, res: u32) -> Vec<ColliderBox>
+
+/// Add a static collision mesh automatically simplified from visual `Shape3` geometry into `World3`.
+fn World3.add_auto_collider(mut w: World3, visual: Shape3, place: Place3, simplify_ratio: f32, how: Solid3) -> Body3
+
+/// 4-layer RGBA terrain splatmap for interactive texture painting and smooth biome blending.
+struct TerrainSplat {
+    w: u32
+    h: u32
+    /// Normalized 4-layer weights per texel (`w * h * 4` floats summing to `1.0`).
+    weights: Vec<f32>
+}
+
+/// Create a `TerrainSplat` of resolution `w` by `h` initialized to 100% layer 0.
+fn TerrainSplat.new(w: u32, h: u32) -> TerrainSplat
+
+/// Paint terrain `layer` (`0..3`) with a soft circular brush at normalized `(u, v)` in `0..1`, `radius` in UV units, and `strength` in `0..1`.
+fn TerrainSplat.paint(mut sp: TerrainSplat, u: f32, v: f32, layer: u32, radius: f32, strength: f32)
+
+/// Automatically assign terrain layer weights from elevation and slope (0=sand/low, 1=grass/flat, 2=rock/steep, 3=snow/high).
+fn TerrainSplat.auto_paint(mut sp: TerrainSplat, h: Heights, sand_below: f32, snow_above: f32, rock_slope: f32)
+
+/// Blend 4 repeating layer textures using this splatmap into a baked RGBA8 terrain albedo `Pixels`.
+fn TerrainSplat.bake_albedo(sp: TerrainSplat, layers: [Pixels; 4], tile_repeat: u32) -> Pixels
+
+/// Apply splatmap layer tint colours directly onto a `Heights` vertex colour grid.
+fn TerrainSplat.apply_to_heights(sp: TerrainSplat, mut h: Heights, colors: [Color; 4])
+```
+
 ## Headsets
 
 ```text
@@ -4072,6 +4586,175 @@ fn Game.vr_fingers(g: Game, side: Side) -> Option<[V3; 26]>
 
 /// Draw both hands of the player in this scene, with their fingers. For a game that has no hands of its own.
 fn Game.vr_hands(mut g: Game, look: Look)
+```
+
+## Headsets: foveation, passthrough, anchors, grab and locomotion
+
+```text
+/// Fixed or gaze-centered foveated rendering level for VR headsets.
+enum FoveationLevel { Off, Low, Medium, High }
+
+/// Mixed-reality camera passthrough compositing mode.
+enum PassthroughMode { Off, AlphaBlend, Additive }
+
+/// Configure VR foveated rendering strength. Pass `g.vr_effects(Effects {})` to apply foveation automatically.
+fn Game.vr_set_foveation(mut g: Game, level: FoveationLevel)
+
+/// Current VR foveation factor in `0.0..1.0`.
+fn Game.vr_foveation(g: Game) -> f32
+
+/// Configure mixed-reality camera passthrough mode on compatible headsets.
+/// Sets transparent clear colour when passthrough is active so real-room video shows behind 3D objects.
+fn Game.vr_set_passthrough(mut g: Game, mode: PassthroughMode)
+
+/// Current mixed-reality passthrough mode.
+fn Game.vr_passthrough(g: Game) -> PassthroughMode
+
+/// Automatic dynamic render resolution scaler that adjusts `Effects.size` to hold target frame rate.
+struct DynamicRes {
+    /// Target refresh rate in Hz (e.g. `72.0` or `90.0` for Quest, `60.0` for desktop).
+    target_hz: f32
+    /// Minimum allowed resolution scale (`0.5`..`1.0`).
+    min_scale: f32
+    /// Maximum allowed resolution scale (typically `1.0`).
+    max_scale: f32
+    /// Target fraction of frame budget before scaling down (`0.85`).
+    headroom: f32
+    /// Current render scale to assign to `Effects.size`.
+    scale: f32
+}
+
+/// Create a `DynamicRes` controller targeting `target_hz` frames per second.
+fn DynamicRes.new(target_hz: f32, min_scale: f32, max_scale: f32) -> DynamicRes
+
+/// Update dynamic resolution from the measured frame `work_ms` and frame delta `dt`, returning the new render scale.
+fn DynamicRes.update(mut d: DynamicRes, work_ms: f32, dt: f32) -> f32
+
+/// Return an `Effects` struct with dynamic resolution scale and current VR foveation applied.
+fn Game.vr_effects(g: Game, base: Effects, dyn_res: DynamicRes) -> Effects
+
+/// Persistent world-space spatial anchor stored relative to the player's room.
+struct SpatialAnchor {
+    id: u64
+    name: str
+    pose: Place3
+    locked: bool
+}
+
+/// Registry for creating, locating, saving, and restoring VR `SpatialAnchor`s across sessions.
+struct AnchorStore {
+    next_id: u64
+    anchors: Vec<SpatialAnchor>
+}
+
+/// Create an empty `AnchorStore`.
+fn AnchorStore.new() -> AnchorStore
+
+/// Create a new spatial anchor at `pose` and return its anchor ID.
+fn AnchorStore.create(mut st: AnchorStore, name: str, pose: Place3) -> u64
+
+/// Look up an anchor by `id`.
+fn AnchorStore.get(st: AnchorStore, id: u64) -> Option<Place3>
+
+/// Remove an anchor by `id`. Returns `true` if found.
+fn AnchorStore.remove(mut st: AnchorStore, id: u64) -> bool
+
+/// Serialize all spatial anchors into a `SaveData` document for cross-session persistence.
+fn AnchorStore.to_save(st: AnchorStore) -> SaveData
+
+/// Restore an `AnchorStore` from a `SaveData` document created by `AnchorStore.to_save`.
+fn AnchorStore.from_save(d: SaveData) -> AnchorStore
+
+/// Eye tracking gaze ray in world coordinates (with head-aim fallback when hardware eye tracking is absent).
+struct EyeGaze {
+    /// True when a valid gaze ray is available.
+    valid: bool
+    /// True when sourced from dedicated eye-tracking sensors rather than head-direction fallback.
+    hardware: bool
+    /// Gaze origin and unit direction in world space.
+    ray: Ray
+    /// Confidence in `0.0..1.0`.
+    confidence: f32
+}
+
+/// Read the player's current eye gaze ray in world space (falls back cleanly to headset forward gaze when no eye tracker is present).
+fn Game.vr_eye_gaze(g: Game) -> EyeGaze
+
+/// One grabbable 3D object registered with `VrGrabber`.
+struct VrGrabbable {
+    /// User object identifier.
+    id: u32
+    /// Associated 3D physics body (`NOBODY3` for non-physics props).
+    body: Body3
+    /// Current world pose of the object.
+    place: Place3
+    /// Maximum grab reach radius around the object center in metres.
+    radius: f32
+    /// Velocity multiplier applied when throwing.
+    throw_boost: f32
+    /// Whether this object is currently held (`0` = free, `1` = left hand, `2` = right hand).
+    held_by: u32
+}
+
+/// Event emitted when a VR hand grabs, releases, or triggers an object.
+enum VrInteractEvent {
+    Grabbed { id: u32, side: Side }
+    Released { id: u32, side: Side }
+    Activated { id: u32, side: Side }
+}
+
+/// Reusable two-handed VR grab, throw, and trigger-interact controller.
+struct VrGrabber {
+    items: Vec<VrGrabbable>
+    /// Grip squeeze threshold (`0.0..1.0`) to grab an object.
+    grab_threshold: f32
+}
+
+/// Create an empty `VrGrabber`.
+fn VrGrabber.new() -> VrGrabber
+
+/// Register a grabbable 3D object or physics body.
+fn VrGrabber.add(mut gr: VrGrabber, id: u32, body: Body3, place: Place3, radius: f32)
+
+/// Update grab, hold, throw, and trigger-activate interactions for both VR hands against `World3`.
+fn VrGrabber.update(mut gr: VrGrabber, mut g: Game, mut w: World3) -> Vec<VrInteractEvent>
+
+/// Parabolic teleportation arc sampled from a VR hand aim ray.
+struct TeleportArc {
+    points: Vec<V3>
+    landing: Option<V3>
+}
+
+/// Comfort movement and teleportation helper for VR rooms (arc teleport, snap turn, smooth move, and motion vignette).
+struct VrLocomotion {
+    /// Snap turn increment in radians (default 30 degrees = `0.5236`).
+    snap_angle: f32
+    /// Stick threshold to trigger a snap turn.
+    snap_deadzone: f32
+    /// Launch speed of the parabolic teleport arc in m/s.
+    arc_speed: f32
+    /// Smooth locomotion speed in m/s when `smooth_move` is enabled.
+    move_speed: f32
+    /// Enable smooth locomotion on the left thumbstick alongside teleportation.
+    smooth_move: bool
+    /// Current comfort vignette darkness (`0.0..1.0`) driven by movement/turning.
+    vignette: f32
+    /// Target landing spot while aiming a teleport arc.
+    aiming: bool
+}
+
+/// Create a `VrLocomotion` helper with comfortable 30-degree snap turns and arc teleportation.
+fn VrLocomotion.new() -> VrLocomotion
+
+/// Sample a parabolic teleport arc from `aim` ray until hitting `floor_y` (or optional `heights` terrain).
+fn VrLocomotion.trace_arc(loc: VrLocomotion, aim: Ray, floor_y: f32, steps: u32) -> TeleportArc
+
+/// Update snap turning, smooth movement, arc teleportation, and comfort vignette from VR controller sticks.
+/// Returns `.Some(target)` on the frame the player completes a teleport.
+fn VrLocomotion.update(mut loc: VrLocomotion, mut g: Game, floor_y: f32, dt: f32) -> Option<V3>
+
+/// Draw a peripheral comfort vignette in 2D to reduce VR motion sickness during movement.
+fn VrLocomotion.draw_comfort_vignette(loc: VrLocomotion, mut g: Game)
 ```
 
 ## Ropes and cloth

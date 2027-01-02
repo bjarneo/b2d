@@ -805,7 +805,31 @@ fn Glb.each(g: Glb, i: u64, parts: [u64], n: u64) -> Lying fails { Flaw } {
 fn Glb.read_piece(g: Glb, p: GltfPart, joint: u32, skin: u32, m: Mat4, key: u32, how: Reading, mut desk: Desk, mut d: Draft) fails { Flaw } {
     let mode = p.mode ?? 4
     if mode < 4 || mode > 6 { return }
-    if p.extensions is .Some(more) { if more.KHR_draco_mesh_compression.is_some() && p.attributes.POSITION.is_none() { fail .Because { why: "it needs KHR_draco_mesh_compression, which b2d does not read${other_way("KHR_draco_mesh_compression")}" } } }
+    if p.extensions is .Some(more) {
+        if more.KHR_draco_mesh_compression is .Some(draco) {
+            if draco.bufferView is .Some(bv) {
+                match try g.view(bv) {
+                    .Ok((file, from, size, _)) => {
+                        if decode_draco_mesh(g.files[file][from..from + size]) is .Some(dm) {
+                            let (surface, _, _) = if p.material is .Some(k) && k < g.materials.len() {
+                                g.surface(g.materials[k], how, desk, mut d)?
+                            } else { (Surface3 {}, [1.0f32, 1.0, 1.0, 1.0], Cut3 {}) }
+                            let sh = dm.to_shape()
+                            let s2 = Shape3 {}
+                            for pt in sh.points {
+                                let _ = s2.point(corner(m.point(pt.at()), m.arrow(pt.normal()).unit(), pt.u, pt.v, pt.color))
+                            }
+                            for idx in sh.order { s2.order.push(idx) }
+                            d.pieces.push(Piece3 { shape: move s2, pulls: [], joint, skin, surface, keys: [], moves: [] })
+                            return
+                        }
+                    }
+                    .Err(_) => {}
+                }
+            }
+            if p.attributes.POSITION.is_none() { fail .Because { why: "it needs KHR_draco_mesh_compression, which b2d could not decode${other_way("KHR_draco_mesh_compression")}" } }
+        }
+    }
     let .Some(i) = p.attributes.POSITION else { return }
     let at = g.find(i, [3])?
     let n = at.n

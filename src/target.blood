@@ -349,7 +349,7 @@ fn Game.use_program(mut g: Game, id: u32) needs { Host } {
     g.tell_view()
 }
 
-/// Built-in 2D post-processing settings for `draw_post`: bloom, vignette, colour grading, chromatic aberration, and CRT scanlines.
+/// Built-in 2D post-processing settings for `draw_post`: bloom, vignette, colour grading, chromatic aberration, scanlines, sepia, pixelation, film grain, blur, tint, and screen transitions.
 @derive(Copy)
 pub struct Post2D {
     /// Soft glow strength around bright pixels (`0.0` disables bloom).
@@ -366,19 +366,51 @@ pub struct Post2D {
     chromatic: f32 = 0.0
     /// Retro CRT horizontal scanline strength (`0.0` = off).
     scanlines: f32 = 0.0
+    /// Warm sepia tone blend (`0.0` = off, `1.0` = full sepia).
+    sepia: f32 = 0.0
+    /// Mosaic pixelation block size in texels (`0.0` = off).
+    pixelate: f32 = 0.0
+    /// Animated film grain noise strength (`0.0` = off).
+    grain: f32 = 0.0
+    /// Soft box blur radius in texels (`0.0` = off).
+    blur: f32 = 0.0
+    /// Time seed in seconds for animated grain.
+    time: f32 = 0.0
+    /// Multiplicative colour grade tint.
+    tint: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// Screen transition cover amount (`0.0` = open, `1.0` = closed).
+    transition: f32 = 0.0
+    /// Transition mode: `0` = fade, `1` = horizontal wipe, `2` = radial iris.
+    transition_kind: u32 = 0
 }
 
 const POST2D_GLSL: str = "
 vec4 pixel(vec4 color, vec2 uv) {
     vec4 p0 = value(0); // bloom, threshold, vignette, saturation
-    vec4 p1 = value(1); // contrast, chromatic, scanlines, inv_h
-    vec4 p2 = value(2); // inv_w, inv_h, 0, 0
+    vec4 p1 = value(1); // contrast, chromatic, scanlines, sepia
+    vec4 p2 = value(2); // inv_w, inv_h, pixelate, grain
+    vec4 p3 = value(3); // blur, time, transition, transition_kind
+    vec4 tint = value(4);
     vec2 px = p2.xy;
-    vec3 c = color.rgb;
+    vec2 suv = uv;
+    if (p2.z >= 1.5) {
+        vec2 step_uv = px * p2.z;
+        suv = (floor(suv / step_uv) + 0.5) * step_uv;
+    }
+    vec3 c = look(clamp(suv, 0.0, 1.0)).rgb;
     if (p1.y > 0.001) {
-        vec2 off = (uv - 0.5) * px * p1.y * 4.0;
-        c.r = look(clamp(uv + off, 0.0, 1.0)).r;
-        c.b = look(clamp(uv - off, 0.0, 1.0)).b;
+        vec2 off = (suv - 0.5) * px * p1.y * 4.0;
+        c.r = look(clamp(suv + off, 0.0, 1.0)).r;
+        c.b = look(clamp(suv - off, 0.0, 1.0)).b;
+    }
+    if (p3.x > 0.25) {
+        float br = p3.x;
+        vec3 acc = c;
+        acc += look(clamp(suv + vec2(br, 0.0) * px, 0.0, 1.0)).rgb;
+        acc += look(clamp(suv - vec2(br, 0.0) * px, 0.0, 1.0)).rgb;
+        acc += look(clamp(suv + vec2(0.0, br) * px, 0.0, 1.0)).rgb;
+        acc += look(clamp(suv - vec2(0.0, br) * px, 0.0, 1.0)).rgb;
+        c = acc * 0.2;
     }
     if (p0.x > 0.001) {
         vec3 glow = vec3(0.0);
@@ -388,7 +420,7 @@ vec4 pixel(vec4 color, vec2 uv) {
             vec2(r2.x, r2.y), vec2(-r2.x, r2.y), vec2(r2.x, -r2.y), vec2(-r2.x, -r2.y)
         );
         for (int i = 0; i < 8; i++) {
-            vec3 s = look(clamp(uv + taps[i], 0.0, 1.0)).rgb;
+            vec3 s = look(clamp(suv + taps[i], 0.0, 1.0)).rgb;
             float l = max(s.r, max(s.g, s.b));
             glow += s * max(l - p0.y, 0.0);
         }
@@ -397,20 +429,40 @@ vec4 pixel(vec4 color, vec2 uv) {
     float lum = dot(c, vec3(0.299, 0.587, 0.114));
     c = mix(vec3(lum), c, p0.w);
     c = (c - 0.5) * p1.x + 0.5;
+    if (p1.w > 0.001) {
+        vec3 sep = vec3(dot(c, vec3(0.393, 0.769, 0.189)), dot(c, vec3(0.349, 0.686, 0.168)), dot(c, vec3(0.272, 0.534, 0.131)));
+        c = mix(c, sep, p1.w);
+    }
+    c *= tint.rgb;
+    if (p2.w > 0.001) {
+        float gn = fract(sin(dot(suv * 1000.0 + p3.y * 37.0, vec2(12.9898, 78.233))) * 43758.5453);
+        c += (gn - 0.5) * p2.w;
+    }
     if (p1.z > 0.001) {
-        float line = 0.5 + 0.5 * sin(uv.y / max(px.y, 1e-5) * 3.14159265);
+        float line = 0.5 + 0.5 * sin(suv.y / max(px.y, 1e-5) * 3.14159265);
         c *= 1.0 - p1.z * (1.0 - line) * 0.45;
     }
     if (p0.z > 0.001) {
-        vec2 d = uv - 0.5;
+        vec2 d = suv - 0.5;
         float v = clamp(1.0 - dot(d, d) * 2.2 * p0.z, 0.0, 1.0);
         c *= v;
+    }
+    if (p3.z > 0.001) {
+        int tk = int(p3.w + 0.5);
+        if (tk == 1) {
+            if (uv.x < p3.z) c = vec3(0.0);
+        } else if (tk == 2) {
+            float rad = (1.0 - p3.z) * 0.75;
+            if (length(uv - 0.5) > rad) c = vec3(0.0);
+        } else {
+            c *= (1.0 - clamp(p3.z, 0.0, 1.0));
+        }
     }
     return vec4(clamp(c, 0.0, 1.0), color.a);
 }
 "
 
-/// Draw a `Canvas` at `(x, y, w, h)` with built-in 2D post-processing (bloom, vignette, colour grading, chromatic aberration, scanlines).
+/// Draw a `Canvas` at `(x, y, w, h)` with built-in 2D post-processing (bloom, vignette, colour grading, chromatic aberration, scanlines, sepia, pixelation, film grain, blur, tint, and transitions).
 pub fn Game.draw_post(mut g: Game, c: Canvas, x: f32, y: f32, w: f32, h: f32, p: Post2D) needs { Host } {
     let sh = match g.post2d {
         .Some(s) => s
@@ -422,8 +474,10 @@ pub fn Game.draw_post(mut g: Game, c: Canvas, x: f32, y: f32, w: f32, h: f32, p:
     let prev = g.program
     g.shader(sh)
     g.shader_value(sh, 0, p.bloom, p.bloom_threshold, p.vignette, p.saturation)
-    g.shader_value(sh, 1, p.contrast, p.chromatic, p.scanlines, 0.0)
-    g.shader_value(sh, 2, 1.0 / std.f32.max(c.image.t.w, 1.0), 1.0 / std.f32.max(c.image.t.h, 1.0), 0.0, 0.0)
+    g.shader_value(sh, 1, p.contrast, p.chromatic, p.scanlines, p.sepia)
+    g.shader_value(sh, 2, 1.0 / std.f32.max(c.image.t.w, 1.0), 1.0 / std.f32.max(c.image.t.h, 1.0), p.pixelate, p.grain)
+    g.shader_value(sh, 3, p.blur, p.time, p.transition, p.transition_kind.to_f32())
+    g.shader_value(sh, 4, p.tint.r, p.tint.g, p.tint.b, p.tint.a)
     g.place(c.image, Place { x, y, sx: w / std.f32.max(c.image.w, 1.0), sy: h / std.f32.max(c.image.h, 1.0) })
     g.use_program(prev)
 }

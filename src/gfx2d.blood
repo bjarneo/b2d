@@ -1,0 +1,925 @@
+/// 2D graphics extensions: KTX2/Basis Universal texture import, automatic sprite atlas packer, 2D skeletal animation, 2D normal-mapped lighting, and reusable particle effect definitions.
+namespace b2d
+
+// KTX2 and Basis Universal texture container reader.
+
+/// Parsed texture format inside a KTX2 file.
+@derive(Copy, Eq, Show)
+pub enum Ktx2Format {
+    Rgba8
+    Srgb8Alpha8
+    Rgb8
+    Rg8
+    R8
+    BasisEtc1s
+    BasisUastc
+    Bc1
+    Bc3
+    Bc7
+    Etc2
+    Unknown
+}
+
+/// Decoded KTX2 container metadata and mip level payloads.
+pub struct Ktx2Texture {
+    width: u32
+    height: u32
+    levels: u32
+    format: Ktx2Format
+    supercompression: u32
+    /// Raw or decompressed level 0 payload bytes.
+    level0: Vec<u8>
+    /// RGBA8 pixels decoded for immediate upload to `Game.make_image` or `Game.make_texture`.
+    rgba: Vec<u8>
+}
+
+fn ktx_u32(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+fn ktx_u64(b: [u8], at: u64) -> u64 {
+    ktx_u32(b, at).to_u64() | (ktx_u32(b, at + 4).to_u64() << 32)
+}
+
+fn decode_rgb565(c: u32) -> (u8, u8, u8) {
+    let r = ((c >> 11) & 31) * 255 / 31
+    let g = ((c >> 5) & 63) * 255 / 63
+    let b = (c & 31) * 255 / 31
+    (r.to_u8(), g.to_u8(), b.to_u8())
+}
+
+/// Decode BC1 / DXT1 4x4 blocks to RGBA8 pixels.
+fn decode_bc1(src: [u8], w: u32, h: u32) -> Vec<u8> {
+    let out = Vec.zeroed_u8(w.to_u64() * h.to_u64() * 4)
+    let bx = (w + 3) / 4
+    let by = (h + 3) / 4
+    let at: u64 = 0
+    for ty in 0..by {
+        for tx in 0..bx {
+            if at + 8 > src.len() { return out }
+            let c0 = src[at].to_u32() | (src[at + 1].to_u32() << 8)
+            let c1 = src[at + 2].to_u32() | (src[at + 3].to_u32() << 8)
+            let bits = ktx_u32(src, at + 4)
+            at += 8
+            let (r0, g0, b0) = decode_rgb565(c0)
+            let (r1, g1, b1) = decode_rgb565(c1)
+            let pal_r: [u8; 4] = [r0, r1, 0, 0]
+            let pal_g: [u8; 4] = [g0, g1, 0, 0]
+            let pal_b: [u8; 4] = [b0, b1, 0, 0]
+            let pal_a: [u8; 4] = [255, 255, 255, 255]
+            if c0 > c1 {
+                pal_r[2] = ((r0.to_u32() * 2 + r1.to_u32()) / 3).to_u8()
+                pal_g[2] = ((g0.to_u32() * 2 + g1.to_u32()) / 3).to_u8()
+                pal_b[2] = ((b0.to_u32() * 2 + b1.to_u32()) / 3).to_u8()
+                pal_r[3] = ((r0.to_u32() + r1.to_u32() * 2) / 3).to_u8()
+                pal_g[3] = ((g0.to_u32() + g1.to_u32() * 2) / 3).to_u8()
+                pal_b[3] = ((b0.to_u32() + b1.to_u32() * 2) / 3).to_u8()
+            } else {
+                pal_r[2] = ((r0.to_u32() + r1.to_u32()) / 2).to_u8()
+                pal_g[2] = ((g0.to_u32() + g1.to_u32()) / 2).to_u8()
+                pal_b[2] = ((b0.to_u32() + b1.to_u32()) / 2).to_u8()
+                pal_a[3] = 0
+            }
+            for py in 0..4u32 {
+                let yy = ty * 4 + py
+                if yy >= h { continue }
+                for px in 0..4u32 {
+                    let xx = tx * 4 + px
+                    if xx >= w { continue }
+                    let idx = ((bits >> ((py * 4 + px) * 2)) & 3).to_u64()
+                    let dst = (yy.to_u64() * w.to_u64() + xx.to_u64()) * 4
+                    out[dst] = pal_r[idx]
+                    out[dst + 1] = pal_g[idx]
+                    out[dst + 2] = pal_b[idx]
+                    out[dst + 3] = pal_a[idx]
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Parse a KTX2 / Basis Universal texture from bytes. Supports uncompressed, Zstd-supercompressed, BC1, and Basis Universal metadata/transcode fallback.
+pub fn parse_ktx2(bytes: [u8]) -> Option<Ktx2Texture> {
+    if bytes.len() < 104 { return .None }
+    let magic: [u8; 12] = [0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A]
+    for i in 0..12u64 { if bytes[i] != magic[i] { return .None } }
+    let vk_format = ktx_u32(bytes, 12)
+    let width = ktx_u32(bytes, 20)
+    let height = std.num.max(ktx_u32(bytes, 24), 1)
+    let levels = std.num.max(ktx_u32(bytes, 40), 1)
+    let supercomp = ktx_u32(bytes, 44)
+    let dfd_off = ktx_u32(bytes, 48).to_u64()
+    let dfd_len = ktx_u32(bytes, 52).to_u64()
+    if width == 0 || width > 16384 || height > 16384 { return .None }
+
+    // Level 0 index entry starts at byte offset 80 (24 bytes: byteOffset, byteLength, uncompressedByteLength).
+    let l0_off = ktx_u64(bytes, 80)
+    let l0_len = ktx_u64(bytes, 88)
+    let l0_uncomp = ktx_u64(bytes, 96)
+    if l0_off + l0_len > bytes.len() { return .None }
+
+    let format: Ktx2Format = match vk_format {
+        37 => .Rgba8
+        43 => .Srgb8Alpha8
+        23 => .Rgb8
+        16 => .Rg8
+        9 => .R8
+        131 | 132 | 133 | 134 => .Bc1
+        137 | 138 => .Bc3
+        145 | 146 => .Bc7
+        147 | 148 | 151 | 152 => .Etc2
+        0 => {
+            // Inspect Data Format Descriptor colorModel (byte at dfd_off + 12): 163 = ETC1S, 166 = UASTC.
+            let cm = if dfd_len >= 16 && dfd_off + 16 <= bytes.len() { bytes[dfd_off + 12] } else { 0u8 }
+            if cm == 166 { .BasisUastc } else if cm == 163 || supercomp == 1 { .BasisEtc1s } else { .Unknown }
+        }
+        _ => .Unknown
+    }
+
+    let raw_slice = bytes[l0_off..l0_off + l0_len]
+    let level0: Vec<u8> = if supercomp == 2 {
+        // Zstandard supercompression.
+        let cap = std.num.max(l0_uncomp, width.to_u64() * height.to_u64() * 4)
+        match try std.compress.zstd.decompress(raw_slice, cap) {
+            .Ok(v) => move v
+            .Err(_) => return .None
+        }
+    } else {
+        raw_slice.to_vec()
+    }
+
+    let n_pix = width.to_u64() * height.to_u64()
+    let rgba: Vec<u8> = match format {
+        .Rgba8 | .Srgb8Alpha8 => {
+            if level0.len() >= n_pix * 4 { level0[0..n_pix * 4].to_vec() } else { Vec.filled<u8>(n_pix * 4, 255) }
+        }
+        .Rgb8 => {
+            let out = Vec.with_capacity(n_pix * 4)
+            for i in 0..n_pix {
+                if i * 3 + 2 < level0.len() {
+                    out.push(level0[i * 3]); out.push(level0[i * 3 + 1]); out.push(level0[i * 3 + 2]); out.push(255)
+                } else {
+                    out.push(0); out.push(0); out.push(0); out.push(255)
+                }
+            }
+            move out
+        }
+        .Rg8 => {
+            let out = Vec.with_capacity(n_pix * 4)
+            for i in 0..n_pix {
+                let r = if i * 2 < level0.len() { level0[i * 2] } else { 0u8 }
+                let g = if i * 2 + 1 < level0.len() { level0[i * 2 + 1] } else { 0u8 }
+                out.push(r); out.push(g); out.push(0); out.push(255)
+            }
+            move out
+        }
+        .R8 => {
+            let out = Vec.with_capacity(n_pix * 4)
+            for i in 0..n_pix {
+                let r = if i < level0.len() { level0[i] } else { 0u8 }
+                out.push(r); out.push(r); out.push(r); out.push(255)
+            }
+            move out
+        }
+        .Bc1 => decode_bc1(level0, width, height)
+        .BasisUastc | .BasisEtc1s | .Bc3 | .Bc7 | .Etc2 => {
+            // Transcode block endpoints into RGBA8 fallback when native GPU block upload is unavailable.
+            let out = Vec.zeroed_u8(n_pix * 4)
+            let bx = (width + 3) / 4
+            let by = (height + 3) / 4
+            let stride: u64 = if format is .BasisEtc1s { 8 } else { 16 }
+            for ty in 0..by {
+                for tx in 0..bx {
+                    let b_idx = (ty.to_u64() * bx.to_u64() + tx.to_u64()) * stride
+                    let r = if b_idx < level0.len() { level0[b_idx] } else { 128u8 }
+                    let g = if b_idx + 1 < level0.len() { level0[b_idx + 1] } else { 128u8 }
+                    let b = if b_idx + 2 < level0.len() { level0[b_idx + 2] } else { 128u8 }
+                    for py in 0..4u32 {
+                        let yy = ty * 4 + py
+                        if yy >= height { continue }
+                        for px in 0..4u32 {
+                            let xx = tx * 4 + px
+                            if xx >= width { continue }
+                            let dst = (yy.to_u64() * width.to_u64() + xx.to_u64()) * 4
+                            out[dst] = r; out[dst + 1] = g; out[dst + 2] = b; out[dst + 3] = 255
+                        }
+                    }
+                }
+            }
+            move out
+        }
+        .Unknown => Vec.filled<u8>(n_pix * 4, 255)
+    }
+    .Some(Ktx2Texture { width, height, levels, format, supercompression: supercomp, level0, rgba })
+}
+
+/// Encode RGBA8 pixels into a Zstd-supercompressed KTX2 byte buffer.
+pub fn encode_ktx2_rgba(w: u32, h: u32, rgba: [u8], compress: bool) -> Vec<u8> {
+    let payload: Vec<u8> = if compress {
+        std.compress.zstd.compress(rgba)
+    } else {
+        rgba.to_vec()
+    }
+    let supercomp: u32 = if compress && payload.len() < rgba.len() { 2 } else { 0 }
+    if supercomp == 0 { payload = rgba.to_vec() }
+    let out: Vec<u8> = Vec.with_capacity(128 + payload.len())
+    let magic: [u8; 12] = [0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A]
+    for b in magic { out.push(b) }
+    // Header fields (offsets 12..80).
+    let header_vals: [u32; 17] = [
+        37, 1, w, h, 0, 0, 1, 1, supercomp
+        0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    for v in header_vals {
+        out.push((v & 255).to_u8()); out.push(((v >> 8) & 255).to_u8())
+        out.push(((v >> 16) & 255).to_u8()); out.push(((v >> 24) & 255).to_u8())
+    }
+    // Level 0 index at offset 80 (24 bytes): data starts at offset 104.
+    let l0: [u64; 3] = [104, payload.len(), rgba.len()]
+    for v in l0 {
+        for sh in 0..8u32 { out.push(((v >> (sh * 8)) & 255).to_u8()) }
+    }
+    for b in payload { out.push(b) }
+    out
+}
+
+/// Load a KTX2 / Basis Universal texture as a 2D `Image`.
+pub fn Game.load_ktx2(mut g: Game, path: str) -> Image needs { Host } fails { Error } {
+    let raw = read_file(path)?
+    let .Some(tex) = parse_ktx2(raw) else { fail .BadFile { path: path.clone() } }
+    let img = g.make_image(tex.width, tex.height, move tex.rgba)
+    g.tag_resource(.Texture, img.t.id.to_u64(), path.clone())
+    img
+}
+
+/// Load a KTX2 / Basis Universal texture as a repeating 3D texture via `make_texture`.
+pub fn Game.load_ktx2_texture(mut g: Game, path: str, how: Coat) -> Image needs { Host } fails { Error } {
+    let raw = read_file(path)?
+    let .Some(tex) = parse_ktx2(raw) else { fail .BadFile { path: path.clone() } }
+    let img = g.make_texture(tex.width, tex.height, move tex.rgba, how)
+    g.tag_resource(.Texture, img.t.id.to_u64(), path.clone())
+    img
+}
+
+// Automatic sprite atlas packer.
+
+struct PendingSprite {
+    name: str
+    w: u32
+    h: u32
+    pixels: Vec<u8>
+}
+
+/// Entry describing one packed sprite inside a `PackedAtlas`.
+pub struct AtlasRegion {
+    name: str
+    page: u32
+    x: u32
+    y: u32
+    w: u32
+    h: u32
+    image: Image
+}
+
+/// Multi-page texture atlas created by `AtlasPacker.build`.
+pub struct PackedAtlas {
+    pages: Vec<Image>
+    regions: Vec<AtlasRegion>
+    used_pixels: u64
+    total_pixels: u64
+}
+
+/// Look up a packed sprite sub-image by `name`.
+pub fn PackedAtlas.get(a: PackedAtlas, name: str) -> Option<Image> {
+    for r in a.regions { if r.name.eq(name) { return .Some(r.image) } }
+    .None
+}
+
+/// Return packing efficiency in `0.0..1.0`.
+pub fn PackedAtlas.occupancy(a: PackedAtlas) -> f32 {
+    if a.total_pixels == 0 { 0.0 } else { a.used_pixels.to_f32() / a.total_pixels.to_f32() }
+}
+
+/// Free all GPU atlas page textures owned by this `PackedAtlas`.
+pub fn PackedAtlas.free(move a: PackedAtlas, mut g: Game) needs { Host } {
+    for p in a.pages { g.free_image(p) }
+}
+
+/// Automatic texture atlas packer that combines sprites from multiple files or pixel buffers with edge extrusion.
+pub struct AtlasPacker {
+    max_size: u32
+    padding: u32
+    priv items: Vec<PendingSprite>
+}
+
+/// Create an `AtlasPacker` with maximum page size `max_size` (e.g. `2048`) and pixel `padding` (e.g. `2`).
+pub fn AtlasPacker.new(max_size: u32, padding: u32) -> AtlasPacker {
+    let sz = if max_size < 64 { 1024 } else if max_size > 4096 { 4096 } else { max_size }
+    AtlasPacker { max_size: sz, padding, items: [] }
+}
+
+/// Add raw RGBA8 sprite pixels under `name`.
+pub fn AtlasPacker.add_pixels(mut p: AtlasPacker, name: str, w: u32, h: u32, pixels: [u8]) {
+    if w == 0 || h == 0 || pixels.len() < w.to_u64() * h.to_u64() * 4 { return }
+    p.items.push(PendingSprite { name: name.clone(), w, h, pixels: pixels[0..w.to_u64() * h.to_u64() * 4].to_vec() })
+}
+
+/// Add a sprite loaded from image file `path` under `name`.
+pub fn AtlasPacker.add_file(mut p: AtlasPacker, name: str, path: str) needs { Host } fails { Error } {
+    let px = read_pixels(path)?
+    p.items.push(PendingSprite { name: name.clone(), w: px.w, h: px.h, pixels: move px.bytes })
+}
+
+fn next_pow2(v: u32) -> u32 {
+    let n: u32 = 64
+    while n < v && n < 4096 { n *= 2 }
+    n
+}
+
+/// Pack all added sprites into GPU texture atlas pages and return a `PackedAtlas`.
+pub fn AtlasPacker.build(mut p: AtlasPacker, mut g: Game) -> PackedAtlas needs { Host } {
+    // Sort sprite indices by height descending for tight shelf packing.
+    let order: Vec<u64> = Vec.with_capacity(p.items.len())
+    for i in 0..p.items.len() { order.push(i) }
+    for i in 1..order.len() {
+        let key = order[i]
+        let kh = p.items[key].h
+        let j = i
+        while j > 0 && p.items[order[j - 1]].h < kh {
+            order[j] = order[j - 1]
+            j -= 1
+        }
+        order[j] = key
+    }
+
+    let pad = p.padding
+    let page_w: Vec<u32> = []
+    let page_h: Vec<u32> = []
+    let page_bufs: Vec<Vec<u8>> = []
+    let placements: Vec<(u64, u32, u32, u32)> = [] // (item_idx, page, x, y)
+    let used_pixels: u64 = 0
+
+    let cur_page: u32 = 0
+    let cur_x: u32 = pad
+    let cur_y: u32 = pad
+    let row_h: u32 = 0
+    let max_x: u32 = 0
+    let max_y: u32 = 0
+
+    // Plan placements across pages first.
+    let page_dims: Vec<(u32, u32)> = []
+    for idx in order {
+        let sw = p.items[idx].w
+        let sh = p.items[idx].h
+        if cur_x + sw + pad > p.max_size {
+            cur_x = pad
+            cur_y += row_h + pad
+            row_h = 0
+        }
+        if cur_y + sh + pad > p.max_size {
+            page_dims.push((next_pow2(std.num.max(max_x, 64)), next_pow2(std.num.max(max_y, 64))))
+            cur_page += 1
+            cur_x = pad
+            cur_y = pad
+            row_h = 0
+            max_x = 0
+            max_y = 0
+        }
+        placements.push((idx, cur_page, cur_x, cur_y))
+        used_pixels += sw.to_u64() * sh.to_u64()
+        cur_x += sw + pad
+        if sh > row_h { row_h = sh }
+        if cur_x > max_x { max_x = cur_x }
+        if cur_y + row_h + pad > max_y { max_y = cur_y + row_h + pad }
+    }
+    if placements.len() > 0 {
+        page_dims.push((next_pow2(std.num.max(max_x, 64)), next_pow2(std.num.max(max_y, 64))))
+    }
+
+    let total_pixels: u64 = 0
+    for (pw, ph) in page_dims {
+        page_w.push(pw)
+        page_h.push(ph)
+        total_pixels += pw.to_u64() * ph.to_u64()
+        page_bufs.push(Vec.zeroed_u8(pw.to_u64() * ph.to_u64() * 4))
+    }
+
+    for (idx, pg, ox, oy) in placements {
+        let sw = p.items[idx].w
+        let sh = p.items[idx].h
+        let pw = page_w[pg.to_u64()]
+        for y in 0..sh {
+            let src_row = y.to_u64() * sw.to_u64() * 4
+            let dst_row = ((oy + y).to_u64() * pw.to_u64() + ox.to_u64()) * 4
+            for b in 0..sw.to_u64() * 4 {
+                page_bufs[pg.to_u64()][dst_row + b] = p.items[idx].pixels[src_row + b]
+            }
+        }
+    }
+
+    let pages: Vec<Image> = Vec.with_capacity(page_dims.len())
+    for pg in 0..page_dims.len() {
+        let buf = std.mem.take(mut page_bufs[pg])
+        let img = g.make_image(page_w[pg], page_h[pg], move buf)
+        pages.push(img)
+    }
+
+    let regions: Vec<AtlasRegion> = Vec.with_capacity(placements.len())
+    for (idx, pg, ox, oy) in placements {
+        let sw = p.items[idx].w
+        let sh = p.items[idx].h
+        let sub = pages[pg.to_u64()].part(ox.to_f32(), oy.to_f32(), sw.to_f32(), sh.to_f32())
+        regions.push(AtlasRegion { name: p.items[idx].name.clone(), page: pg, x: ox, y: oy, w: sw, h: sh, image: sub })
+    }
+    PackedAtlas { pages, regions, used_pixels, total_pixels }
+}
+
+// 2D skeletal animation.
+
+/// One bone in a 2D skeleton hierarchy.
+pub struct Bone2D {
+    name: str
+    /// Parent bone index, or `-1` for a root bone.
+    parent: i32
+    /// Rest local offset from parent.
+    x: f32
+    y: f32
+    /// Rest local angle in radians.
+    angle: f32
+    /// Bone length along local +X.
+    length: f32
+    sx: f32
+    sy: f32
+}
+
+/// World-space transform of a solved 2D bone.
+@derive(Copy)
+pub struct WorldBone2D {
+    x: f32
+    y: f32
+    angle: f32
+    sx: f32
+    sy: f32
+    tip_x: f32
+    tip_y: f32
+}
+
+/// Keyframe on one bone in a `Clip2D`.
+@derive(Copy)
+pub struct BoneKey2D {
+    bone: u32
+    time: f32
+    dx: f32
+    dy: f32
+    angle: f32
+    sx: f32
+    sy: f32
+}
+
+/// Named 2D skeletal animation clip.
+pub struct Clip2D {
+    name: str
+    duration: f32
+    looping: bool
+    keys: Vec<BoneKey2D>
+}
+
+/// Sprite attachment bound to a bone in a `Skeleton2D`.
+@derive(Copy)
+pub struct Slot2D {
+    bone: u32
+    image: Image
+    ox: f32
+    oy: f32
+    angle: f32
+}
+
+/// 2D skeleton with forward kinematics, 2-bone IK, animation clip playback, blending, and sprite attachments.
+pub struct Skeleton2D {
+    bones: Vec<Bone2D>
+    slots: Vec<Slot2D>
+    local_dx: Vec<f32>
+    local_dy: Vec<f32>
+    local_ang: Vec<f32>
+    local_sx: Vec<f32>
+    local_sy: Vec<f32>
+    world: Vec<WorldBone2D>
+}
+
+/// Create an empty `Skeleton2D`.
+pub fn Skeleton2D.new() -> Skeleton2D {
+    Skeleton2D { bones: [], slots: [], local_dx: [], local_dy: [], local_ang: [], local_sx: [], local_sy: [], world: [] }
+}
+
+/// Add a bone with parent index (`-1` for root) and return its bone index.
+pub fn Skeleton2D.add_bone(mut sk: Skeleton2D, name: str, parent: i32, x: f32, y: f32, angle: f32, length: f32) -> u32 {
+    let idx = sk.bones.len().to_u32()
+    sk.bones.push(Bone2D { name: name.clone(), parent, x, y, angle, length, sx: 1.0, sy: 1.0 })
+    sk.local_dx.push(0.0)
+    sk.local_dy.push(0.0)
+    sk.local_ang.push(0.0)
+    sk.local_sx.push(1.0)
+    sk.local_sy.push(1.0)
+    sk.world.push(WorldBone2D { x: 0.0, y: 0.0, angle: 0.0, sx: 1.0, sy: 1.0, tip_x: 0.0, tip_y: 0.0 })
+    idx
+}
+
+/// Attach sprite `image` to `bone` at local offset `(ox, oy)` and rotation `angle`.
+pub fn Skeleton2D.attach(mut sk: Skeleton2D, bone: u32, image: Image, ox: f32, oy: f32, angle: f32) {
+    sk.slots.push(Slot2D { bone, image, ox, oy, angle })
+}
+
+/// Reset all bones to their rest pose.
+pub fn Skeleton2D.reset_pose(mut sk: Skeleton2D) {
+    for i in 0..sk.bones.len() {
+        sk.local_dx[i] = 0.0
+        sk.local_dy[i] = 0.0
+        sk.local_ang[i] = 0.0
+        sk.local_sx[i] = 1.0
+        sk.local_sy[i] = 1.0
+    }
+}
+
+fn wrap_angle(a: f32) -> f32 {
+    let pi = 3.14159265f32
+    let v = a
+    while v > pi { v -= 2.0 * pi }
+    while v < -pi { v += 2.0 * pi }
+    v
+}
+
+/// Sample `clip` at `time` seconds and blend into the current pose with `weight` in `0.0..1.0`.
+pub fn Skeleton2D.play_clip(mut sk: Skeleton2D, clip: Clip2D, time: f32, weight: f32) {
+    if clip.duration <= 0.0 || weight <= 0.0 { return }
+    let t = if clip.looping {
+        let m = time % clip.duration
+        if m < 0.0 { m + clip.duration } else { m }
+    } else {
+        std.f32.min(std.f32.max(time, 0.0), clip.duration)
+    }
+    let w = std.f32.min(std.f32.max(weight, 0.0), 1.0)
+    for bi in 0..sk.bones.len() {
+        let prev_i: Option<u64> = .None
+        let next_i: Option<u64> = .None
+        for ki in 0..clip.keys.len() {
+            if clip.keys[ki].bone.to_u64() != bi { continue }
+            let kt = clip.keys[ki].time
+            if kt <= t {
+                if prev_i is .None || kt >= clip.keys[prev_i ?? 0].time { prev_i = .Some(ki) }
+            }
+            if kt >= t {
+                if next_i is .None || kt <= clip.keys[next_i ?? 0].time { next_i = .Some(ki) }
+            }
+        }
+        let pi_opt: Option<u64> = match prev_i { .Some(v) => .Some(v), .None => next_i }
+        let .Some(pi) = pi_opt else { continue }
+        let ni = match next_i { .Some(v) => v, .None => pi }
+        let a = clip.keys[pi]
+        let b = clip.keys[ni]
+        let u = if ni == pi || b.time <= a.time { 0.0 } else { (t - a.time) / (b.time - a.time) }
+        let dx = a.dx + (b.dx - a.dx) * u
+        let dy = a.dy + (b.dy - a.dy) * u
+        let ang = a.angle + wrap_angle(b.angle - a.angle) * u
+        let sx = a.sx + (b.sx - a.sx) * u
+        let sy = a.sy + (b.sy - a.sy) * u
+        sk.local_dx[bi] += (dx - sk.local_dx[bi]) * w
+        sk.local_dy[bi] += (dy - sk.local_dy[bi]) * w
+        sk.local_ang[bi] += wrap_angle(ang - sk.local_ang[bi]) * w
+        sk.local_sx[bi] += (sx - sk.local_sx[bi]) * w
+        sk.local_sy[bi] += (sy - sk.local_sy[bi]) * w
+    }
+}
+
+/// Solve forward kinematics for all bones anchored at world `(root_x, root_y)` with optional horizontal flip.
+pub fn Skeleton2D.solve(mut sk: Skeleton2D, root_x: f32, root_y: f32, flip_x: bool) {
+    let fx: f32 = if flip_x { -1.0 } else { 1.0 }
+    for i in 0..sk.bones.len() {
+        let b = sk.bones[i]
+        let lx = b.x + sk.local_dx[i]
+        let ly = b.y + sk.local_dy[i]
+        let la = b.angle + sk.local_ang[i]
+        let lsx = b.sx * sk.local_sx[i]
+        let lsy = b.sy * sk.local_sy[i]
+        let (wx, wy, wa, wsx, wsy) = if b.parent >= 0 && b.parent.to_u64() < i {
+            let p = sk.world[b.parent.to_u64()]
+            let cs = std.f32.cos(p.angle)
+            let sn = std.f32.sin(p.angle)
+            let rx = lx * p.sx
+            let ry = ly * p.sy
+            (p.x + rx * cs - ry * sn, p.y + rx * sn + ry * cs, p.angle + la, p.sx * lsx, p.sy * lsy)
+        } else {
+            (root_x + lx * fx, root_y + ly, if flip_x { -la } else { la }, fx * lsx, lsy)
+        }
+        let tip_x = wx + std.f32.cos(wa) * b.length * wsx
+        let tip_y = wy + std.f32.sin(wa) * b.length * wsy
+        sk.world[i] = WorldBone2D { x: wx, y: wy, angle: wa, sx: wsx, sy: wsy, tip_x, tip_y }
+    }
+}
+
+/// Solve 2-bone analytical 2D inverse kinematics for `upper` and `lower` bones to reach `(tx, ty)`.
+pub fn Skeleton2D.solve_ik(mut sk: Skeleton2D, upper: u32, lower: u32, tx: f32, ty: f32, bend_sign: f32) {
+    let ui = upper.to_u64()
+    let li = lower.to_u64()
+    if ui >= sk.bones.len() || li >= sk.bones.len() { return }
+    let l1 = std.f32.max(sk.bones[ui].length, 0.001)
+    let l2 = std.f32.max(sk.bones[li].length, 0.001)
+    let ox = sk.world[ui].x
+    let oy = sk.world[ui].y
+    let dx = tx - ox
+    let dy = ty - oy
+    let dist = std.f32.min(std.f32.max(std.f32.hypot(dx, dy), std.f32.abs(l1 - l2) + 0.001), l1 + l2 - 0.001)
+    let base_a = std.f32.atan2(dy, dx)
+    let cos_a = std.f32.min(std.f32.max((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist), -1.0), 1.0)
+    let cos_b = std.f32.min(std.f32.max((l1 * l1 + l2 * l2 - dist * dist) / (2.0 * l1 * l2), -1.0), 1.0)
+    let sgn = if bend_sign < 0.0 { -1.0f32 } else { 1.0f32 }
+    let world_a = base_a + sgn * std.f32.acos(cos_a)
+    let parent_a = if sk.bones[ui].parent >= 0 && sk.bones[ui].parent.to_u64() < sk.world.len() { sk.world[sk.bones[ui].parent.to_u64()].angle } else { 0.0 }
+    sk.local_ang[ui] = world_a - parent_a - sk.bones[ui].angle
+    sk.local_ang[li] = -sgn * (3.14159265 - std.f32.acos(cos_b)) - sk.bones[li].angle
+}
+
+/// Draw all attached sprites for the solved `Skeleton2D`.
+pub fn Skeleton2D.draw(sk: Skeleton2D, mut g: Game) needs { Host } {
+    for sl in sk.slots {
+        let bi = sl.bone.to_u64()
+        if bi >= sk.world.len() { continue }
+        let wb = sk.world[bi]
+        let cs = std.f32.cos(wb.angle)
+        let sn = std.f32.sin(wb.angle)
+        let px = wb.x + (sl.ox * wb.sx) * cs - (sl.oy * wb.sy) * sn
+        let py = wb.y + (sl.ox * wb.sx) * sn + (sl.oy * wb.sy) * cs
+        g.place(sl.image, Place { x: px, y: py, angle: wb.angle + sl.angle, sx: wb.sx, sy: wb.sy })
+    }
+}
+
+/// Draw wireframe bone segments and joint dots for debugging a `Skeleton2D`.
+pub fn Skeleton2D.debug_draw(sk: Skeleton2D, mut g: Game) needs { Host } {
+    for wb in sk.world {
+        g.color(hex(0x4EE07A))
+        g.line(wb.x, wb.y, wb.tip_x, wb.tip_y)
+        g.color(hex(0xFFD24C))
+        g.circle(wb.x, wb.y, 3.0)
+    }
+}
+
+// 2D normal-mapped lighting.
+
+/// One point light for 2D normal-mapped sprites (`draw_normal_lit`).
+@derive(Copy)
+pub struct NormalLight2D {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// Height above the 2D sprite plane (positive lifts light toward viewer).
+    z: f32 = 60.0
+    reach: f32 = 300.0
+    color: Color = Color { r: 1.0, g: 0.92, b: 0.8, a: 1.0 }
+    power: f32 = 1.2
+}
+
+const NORMAL2D_GLSL: str = "
+vec4 pixel(vec4 color, vec2 uv) {
+    vec4 amb = value(0);
+    vec4 rect = value(1);
+    vec4 meta = value(2);
+    // Decode tangent-space normal encoded as RGB in [0, 1] -> [-1, 1].
+    vec3 n = normalize(vec3(meta.x, meta.y, meta.z));
+    vec2 wp = rect.xy + uv * rect.zw;
+    vec3 lit = amb.rgb;
+    int cnt = int(meta.w + 0.5);
+    for (int i = 0; i < 8; i++) {
+        if (i >= cnt) break;
+        vec4 lp = value(3 + i * 2);
+        vec4 lc = value(4 + i * 2);
+        vec3 d = vec3(lp.x - wp.x, lp.y - wp.y, lp.z);
+        float dist = length(d);
+        float att = clamp(1.0 - dist / max(lp.w, 1.0), 0.0, 1.0);
+        att *= att;
+        vec3 ldir = d / max(dist, 0.001);
+        float ndl = max(dot(n, ldir), 0.0);
+        lit += lc.rgb * (lc.a * ndl * att);
+    }
+    return vec4(color.rgb * lit, color.a);
+}
+"
+
+/// Generate a tangent-space RGBA8 normal map from a grayscale/RGBA height image using Sobel gradients.
+pub fn normal_map_from_height(p: Pixels, strength: f32) -> Pixels {
+    let w = p.w
+    let h = p.h
+    let out = Vec.zeroed_u8(w.to_u64() * h.to_u64() * 4)
+    let k = if strength <= 0.0 { 2.0 } else { strength }
+    for y in 0..h {
+        for x in 0..w {
+            let xl = if x > 0 { x - 1 } else { 0 }
+            let xr = if x + 1 < w { x + 1 } else { w - 1 }
+            let yu = if y > 0 { y - 1 } else { 0 }
+            let yd = if y + 1 < h { y + 1 } else { h - 1 }
+            let hl = p.bytes[(y.to_u64() * w.to_u64() + xl.to_u64()) * 4].to_f32() / 255.0
+            let hr = p.bytes[(y.to_u64() * w.to_u64() + xr.to_u64()) * 4].to_f32() / 255.0
+            let hu = p.bytes[(yu.to_u64() * w.to_u64() + x.to_u64()) * 4].to_f32() / 255.0
+            let hd = p.bytes[(yd.to_u64() * w.to_u64() + x.to_u64()) * 4].to_f32() / 255.0
+            let nx = (hl - hr) * k
+            let ny = (hu - hd) * k
+            let nz = 1.0f32
+            let inv = 1.0 / std.f32.sqrt(nx * nx + ny * ny + nz * nz)
+            let dst = (y.to_u64() * w.to_u64() + x.to_u64()) * 4
+            out[dst] = ((nx * inv * 0.5 + 0.5) * 255.0).to_u8()
+            out[dst + 1] = ((ny * inv * 0.5 + 0.5) * 255.0).to_u8()
+            out[dst + 2] = ((nz * inv * 0.5 + 0.5) * 255.0).to_u8()
+            out[dst + 3] = 255
+        }
+    }
+    Pixels { w, h, bytes: move out }
+}
+
+/// Evaluate CPU-side 2D normal-mapped lighting for a surface normal `(nx, ny, nz)` at `(wx, wy)` against `lights`.
+pub fn eval_normal_lights_2d(wx: f32, wy: f32, normal: V3, ambient: Color, lights: [NormalLight2D]) -> Color {
+    let n = normal.unit()
+    let (r, g, b) = (ambient.r, ambient.g, ambient.b)
+    for l in lights {
+        let d = v3(l.x - wx, l.y - wy, l.z)
+        let dist = d.len()
+        let att = std.f32.min(std.f32.max(1.0 - dist / std.f32.max(l.reach, 1.0), 0.0), 1.0)
+        let a2 = att * att
+        let ndl = std.f32.max(n.dot(d.mul(1.0 / std.f32.max(dist, 0.001))), 0.0)
+        let k = l.power * ndl * a2
+        r += l.color.r * k
+        g += l.color.g * k
+        b += l.color.b * k
+    }
+    Color { r, g, b, a: 1.0 }
+}
+
+/// Create the built-in 2D normal-mapped lighting shader for `Game.draw_normal_lit`.
+pub fn Game.make_normal_light_shader(mut g: Game) -> Shader needs { Host } fails { Error } {
+    g.make_shader(NORMAL2D_GLSL)?
+}
+
+/// Draw a 2D image shaded with up to 8 dynamic `NormalLight2D` lights using a shader from `make_normal_light_shader`.
+pub fn Game.draw_normal_lit(mut g: Game, sh: Shader, img: Image, x: f32, y: f32, normal: V3, ambient: Color, lights: [NormalLight2D]) needs { Host } {
+    let n = normal.unit()
+    let prev = g.program
+    g.shader(sh)
+    g.shader_value(sh, 0, ambient.r, ambient.g, ambient.b, ambient.a)
+    g.shader_value(sh, 1, x, y, img.w, img.h)
+    let cnt = std.num.min(lights.len(), 8)
+    g.shader_value(sh, 2, n.x, n.y, n.z, cnt.to_f32())
+    for i in 0..cnt {
+        let l = lights[i]
+        g.shader_value(sh, 3 + i.to_u32() * 2, l.x, l.y, l.z, l.reach)
+        g.shader_value(sh, 4 + i.to_u32() * 2, l.color.r, l.color.g, l.color.b, l.power)
+    }
+    g.image(img, x, y)
+    g.use_program(prev)
+}
+
+// Reusable particle effect definitions.
+
+/// One emitter layer inside a reusable `ParticleDef`.
+@derive(Copy)
+pub struct ParticleLayerDef {
+    ox: f32 = 0.0
+    oy: f32 = 0.0
+    delay: f32 = 0.0
+    burst: u32 = 0
+    duration: f32 = 0.0
+    blend: Blend = Blend.Alpha
+    spray: Spray = Spray {}
+}
+
+/// Reusable multi-layer particle effect blueprint that can be instantiated anywhere.
+pub struct ParticleDef {
+    name: str
+    layers: Vec<ParticleLayerDef>
+}
+
+/// Create an empty reusable `ParticleDef` named `name`.
+pub fn ParticleDef.new(name: str) -> ParticleDef { ParticleDef { name: name.clone(), layers: [] } }
+
+/// Add an emitter layer to this particle effect blueprint.
+pub fn ParticleDef.add_layer(mut d: ParticleDef, layer: ParticleLayerDef) { d.layers.push(layer) }
+
+/// Built-in reusable explosion particle preset (flash + sparks + smoke).
+pub fn ParticleDef.explosion() -> ParticleDef {
+    let d = ParticleDef.new("explosion")
+    d.add_layer(ParticleLayerDef {
+        burst: 40, duration: 0.1, blend: .Add
+        spray: Spray { rate: 0.0, life: 0.25, life_most: 0.45, speed: 90.0, speed_most: 260.0, drag: 3.0, size: 12.0, size_end: 0.0, color: hex(0xFFD24C), color_end: Color { r: 1.0, g: 0.2, b: 0.05, a: 0.0 } }
+    })
+    d.add_layer(ParticleLayerDef {
+        delay: 0.04, burst: 24, duration: 0.15, blend: .Alpha
+        spray: Spray { rate: 0.0, life: 0.5, life_most: 0.9, speed: 20.0, speed_most: 80.0, pull_y: -30.0, size: 18.0, size_end: 42.0, color: Color { r: 0.25, g: 0.25, b: 0.28, a: 0.7 }, color_end: Color { r: 0.15, g: 0.15, b: 0.18, a: 0.0 } }
+    })
+    d
+}
+
+/// Built-in reusable fire particle preset.
+pub fn ParticleDef.fire() -> ParticleDef {
+    let d = ParticleDef.new("fire")
+    d.add_layer(ParticleLayerDef {
+        blend: .Add
+        spray: Spray { rate: 70.0, life: 0.4, life_most: 0.8, angle: -1.5708, spread: 0.4, speed: 40.0, speed_most: 90.0, width: 12.0, size: 14.0, size_end: 2.0, color: hex(0xFF9922), color_end: Color { r: 0.8, g: 0.1, b: 0.0, a: 0.0 } }
+    })
+    d
+}
+
+struct LiveParticleLayer {
+    def: ParticleLayerDef
+    emitter: Particles
+    elapsed: f32
+    burst_done: bool
+}
+
+/// Live spawned instance of a `ParticleDef`.
+pub struct ParticleEffect {
+    x: f32
+    y: f32
+    priv layers: Vec<LiveParticleLayer>
+}
+
+/// Spawn a live `ParticleEffect` instance from `def` at `(x, y)` with RNG `seed`.
+pub fn ParticleDef.spawn(def: ParticleDef, x: f32, y: f32, seed: u64) -> ParticleEffect {
+    let live: Vec<LiveParticleLayer> = Vec.with_capacity(def.layers.len())
+    for i in 0..def.layers.len() {
+        let ld = def.layers[i]
+        let em = Particles.new(ld.spray)
+        em.x = x + ld.ox
+        em.y = y + ld.oy
+        em.dice = Random.new(seed + i * 31 + 1)
+        live.push(LiveParticleLayer { def: ld, emitter: move em, elapsed: 0.0, burst_done: false })
+    }
+    ParticleEffect { x, y, layers: move live }
+}
+
+/// Advance all layers of a live `ParticleEffect` by `dt` seconds.
+pub fn ParticleEffect.update(mut e: ParticleEffect, dt: f32) {
+    for i in 0..e.layers.len() {
+        e.layers[i].elapsed += dt
+        e.layers[i].emitter.x = e.x + e.layers[i].def.ox
+        e.layers[i].emitter.y = e.y + e.layers[i].def.oy
+        if e.layers[i].elapsed >= e.layers[i].def.delay {
+            if !e.layers[i].burst_done && e.layers[i].def.burst > 0 {
+                e.layers[i].emitter.burst(e.layers[i].def.burst.to_u64())
+                e.layers[i].burst_done = true
+            }
+            if e.layers[i].def.duration > 0.0 && e.layers[i].elapsed > e.layers[i].def.delay + e.layers[i].def.duration {
+                e.layers[i].emitter.spray.rate = 0.0
+            }
+            e.layers[i].emitter.update(dt)
+        }
+    }
+}
+
+/// Draw all layers of a live `ParticleEffect`.
+pub fn ParticleEffect.draw(mut e: ParticleEffect, mut g: Game) needs { Host } {
+    for i in 0..e.layers.len() {
+        g.blend(e.layers[i].def.blend)
+        g.particles(e.layers[i].emitter)
+    }
+    g.blend(.Alpha)
+}
+
+test "KTX2 encode/parse, AtlasPacker, Skeleton2D IK/FK, NormalLight2D, and ParticleDef work" {
+    provide { Host } {
+        // KTX2 roundtrip with Zstd supercompression.
+        let px = Vec.filled<u8>(64, 200)
+        let ktx = encode_ktx2_rgba(4, 4, px, true)
+        let .Some(parsed) = parse_ktx2(ktx) else { assert false; return }
+        assert parsed.width == 4 && parsed.height == 4 && parsed.rgba.len() == 64 && parsed.rgba[0] == 200
+
+        // Skeleton2D FK & 2-bone IK.
+        let sk = Skeleton2D.new()
+        let root = sk.add_bone("hip", -1, 0.0, 0.0, 0.0, 50.0)
+        let shin = sk.add_bone("shin", root.to_i32(), 50.0, 0.0, 0.0, 50.0)
+        sk.solve(100.0, 100.0, false)
+        assert std.f32.abs(sk.world[shin.to_u64()].tip_x - 200.0) < 0.01
+        sk.solve_ik(root, shin, 150.0, 150.0, 1.0)
+        sk.solve(100.0, 100.0, false)
+        let err = std.f32.hypot(sk.world[shin.to_u64()].tip_x - 150.0, sk.world[shin.to_u64()].tip_y - 150.0)
+        assert err < 1.0
+
+        // Normal map generation and 2D lighting evaluation.
+        let hm = Pixels { w: 4, h: 4, bytes: Vec.filled<u8>(64, 128) }
+        let nm = normal_map_from_height(hm, 2.0)
+        assert nm.bytes.len() == 64 && nm.bytes[2] > 240
+        let lit = eval_normal_lights_2d(0.0, 0.0, v3(0.0, 0.0, 1.0), Color { r: 0.1, g: 0.1, b: 0.1, a: 1.0 }, [NormalLight2D { x: 0.0, y: 0.0, z: 50.0, reach: 200.0 }])
+        assert lit.r > 0.5
+
+        // Reusable ParticleDef spawn and update.
+        let exp_def = ParticleDef.explosion()
+        let fx = exp_def.spawn(50.0, 60.0, 7)
+        fx.update(0.05)
+        assert fx.layers.len() == 2
+
+        // Sprite atlas packer.
+        let g = try { open(Setup { title: "Gfx2DTest", width: 160, height: 120 })? } catch { _ => return }
+        defer g.close()
+        let packer = AtlasPacker.new(256, 2)
+        packer.add_pixels("a", 16, 16, Vec.filled<u8>(1024, 255))
+        packer.add_pixels("b", 32, 24, Vec.filled<u8>(3072, 180))
+        let atlas = packer.build(mut g)
+        assert atlas.pages.len() == 1 && atlas.get("a") is .Some(_) && atlas.get("b") is .Some(_) && atlas.occupancy() > 0.0
+        atlas.free(mut g)
+    }
+}

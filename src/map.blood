@@ -69,6 +69,7 @@ pub struct MapObject {
     tile: u32
     visible: bool
     facts: Facts
+    priv template: str
 }
 /// The middle of an object.
 pub fn MapObject.middle(o: MapObject) -> (f32, f32) {
@@ -137,6 +138,10 @@ struct TileInfo {
 }
 struct Film { shots: Vec<(u32, f32)>, long: f32 }
 
+/// Cell grid geometry of a Tiled `TileMap`.
+@derive(Copy, Eq, Show)
+pub enum MapLayout { Orthogonal, Isometric, Staggered, Hexagonal }
+
 /// A map: its layers, its objects and its tiles.
 pub struct TileMap {
     /// How many cells there are. A map without an end has as many as somebody painted.
@@ -150,6 +155,14 @@ pub struct TileMap {
     tile_h: f32
     /// The cells are diamonds.
     diamond: bool
+    /// Full Tiled map orientation (`Orthogonal`, `Isometric`, `Staggered`, or `Hexagonal`).
+    layout: MapLayout
+    /// True when staggered or hexagonal columns shift along X instead of rows along Y.
+    stagger_x: bool
+    /// True when odd rows or columns shift by half a tile (Tiled `staggerindex="odd"`).
+    stagger_odd: bool
+    /// Length of a hexagonal side along the stagger axis (`hexsidelength`).
+    hex_side: f32
     back: Option<Color>
     layers: Vec<MapLayer>
     objects: Vec<MapObject>
@@ -186,7 +199,7 @@ const TILES_MOST: u64 = 1048576
 /// An empty map for a game that makes its own. Add tiles, then layers.
 pub fn TileMap.new(w: u32, h: u32, tile_w: f32, tile_h: f32) -> TileMap {
     TileMap {
-        w: std.num.max(w, 1), h: std.num.max(h, 1), left: 0, top: 0, tile_w: std.f32.max(tile_w, 1.0), tile_h: std.f32.max(tile_h, 1.0), diamond: false, back: .None, layers: [], objects: [], facts: Facts.new()
+        w: std.num.max(w, 1), h: std.num.max(h, 1), left: 0, top: 0, tile_w: std.f32.max(tile_w, 1.0), tile_h: std.f32.max(tile_h, 1.0), diamond: false, layout: .Orthogonal, stagger_x: false, stagger_odd: true, hex_side: 0.0, back: .None, layers: [], objects: [], facts: Facts.new()
         tiles: [no_tile()], films: [], shapes: [], kinds: [""], notes: [Facts.new()], out: [0.0; 4], walls: [], walls_new: true, origin_x: 0.0, origin_y: 0.0, back_rows: false, back_columns: false, spare: [], kept: 0, frame: 0
     }
 }
@@ -295,18 +308,53 @@ fn TileMap.info(m: TileMap, tile: u32) -> TileInfo from { m } {
 
 /// The cell at a point of the map.
 pub fn TileMap.cell_at(m: TileMap, x: f32, y: f32) -> (i32, i32) {
-    if m.diamond {
+    if m.layout is .Isometric || m.diamond {
         let u = x / m.tile_w * 2.0
         let v = y / m.tile_h * 2.0
         return (cell_number((v + u) * 0.5), cell_number((v - u) * 0.5))
     }
+    if m.layout is .Staggered || m.layout is .Hexagonal {
+        let (guess_x, guess_y) = if m.stagger_x {
+            let sx = std.f32.max(if m.layout is .Hexagonal { (m.tile_w + m.hex_side) * 0.5 } else { m.tile_w * 0.5 }, 1.0)
+            (cell_number(x / sx), cell_number(y / m.tile_h))
+        } else {
+            let sy = std.f32.max(if m.layout is .Hexagonal { (m.tile_h + m.hex_side) * 0.5 } else { m.tile_h * 0.5 }, 1.0)
+            (cell_number(x / m.tile_w), cell_number(y / sy))
+        }
+        let (best_x, best_y) = (guess_x, guess_y)
+        let best_d: f32 = 1.0e30
+        for dy in -1..2i32 {
+            for dx in -1..2i32 {
+                let (cx, cy) = (guess_x + dx, guess_y + dy)
+                let (px, py) = m.place_of(cx, cy)
+                let nx = (x - (px + m.tile_w * 0.5)) / m.tile_w
+                let ny = (y - (py + m.tile_h * 0.5)) / m.tile_h
+                let d = nx * nx + ny * ny
+                if d < best_d { best_d = d; best_x = cx; best_y = cy }
+            }
+        }
+        return (best_x, best_y)
+    }
     (cell_number(x / m.tile_w), cell_number(y / m.tile_h))
 }
 fn cell_number(v: f32) -> i32 { if v > -1.0e9 && v < 1.0e9 { std.f32.floor(v).to_i32() } else { -1000000000 } }
-/// The top left of a cell on the map. For diamonds, the top of the box around it.
+/// The top left of a cell on the map. For diamonds, staggered, and hexagonal maps, the top left of the tile bounding box.
 pub fn TileMap.place_of(m: TileMap, x: i32, y: i32) -> (f32, f32) {
     let (cx, cy) = (x.to_f32(), y.to_f32())
-    if m.diamond { ((cx - cy - 1.0) * m.tile_w * 0.5, (cx + cy) * m.tile_h * 0.5) } else { (cx * m.tile_w, cy * m.tile_h) }
+    if m.layout is .Isometric || m.diamond {
+        return ((cx - cy - 1.0) * m.tile_w * 0.5, (cx + cy) * m.tile_h * 0.5)
+    }
+    if m.layout is .Staggered || m.layout is .Hexagonal {
+        if m.stagger_x {
+            let sx = if m.layout is .Hexagonal { (m.tile_w + m.hex_side) * 0.5 } else { m.tile_w * 0.5 }
+            let shifted = ((x & 1) != 0) == m.stagger_odd
+            return (cx * sx, cy * m.tile_h + if shifted { m.tile_h * 0.5 } else { 0.0 })
+        }
+        let sy = if m.layout is .Hexagonal { (m.tile_h + m.hex_side) * 0.5 } else { m.tile_h * 0.5 }
+        let shifted = ((y & 1) != 0) == m.stagger_odd
+        return (cx * m.tile_w + if shifted { m.tile_w * 0.5 } else { 0.0 }, cy * sy)
+    }
+    (cx * m.tile_w, cy * m.tile_h)
 }
 
 // Walls.
@@ -819,7 +867,7 @@ fn Game.draw_cells(mut g: Game, mut m: TileMap, layer: u64, v: Zone) needs { Hos
     let (left, top) = (m.layers[layer].left, m.layers[layer].top)
     // The blocks that can be on the screen.
     let (bx0, bx1, by0, by1) = (0u64, across, 0u64, down)
-    if !m.diamond {
+    if m.layout is .Orthogonal && !m.diamond {
         let wide = m.tile_w * SPAN.to_f32()
         let high = m.tile_h * SPAN.to_f32()
         let (x0, y0) = (left.to_f32() * m.tile_w, top.to_f32() * m.tile_h)
@@ -868,7 +916,7 @@ fn Game.draw_cells(mut g: Game, mut m: TileMap, layer: u64, v: Zone) needs { Hos
     } }
     // In a quiet frame, prepare one block beside the picture. Then the camera finds it ready.
     if busy { m.frame = now }
-    if m.frame != now && !m.diamond && bx1 > bx0 && by1 > by0 {
+    if m.frame != now && m.layout is .Orthogonal && !m.diamond && bx1 > bx0 && by1 > by0 {
         for by in std.num.max(by0, 1) - 1..least(by1 + 1, down) {
             for bx in std.num.max(bx0, 1) - 1..least(bx1 + 1, across) {
                 if busy || m.layers[layer].blocks[by * across + bx].state != NEW { continue }
@@ -906,7 +954,7 @@ fn Game.bake_block(mut g: Game, mut m: TileMap, layer: u64, b: u64, bx: u64, by:
     let (lw, lh) = (m.layers[layer].w.to_u64(), m.layers[layer].h.to_u64())
     let (left, top) = (m.layers[layer].left, m.layers[layer].top)
     // Tiles that stay in their cells can come in any order. Then 256 quads that lie together in memory also lie together on the map.
-    let small = !m.diamond && m.out[0] <= 0.0 && m.out[1] <= 0.0 && m.out[2] <= 0.0 && m.out[3] <= 0.0
+    let small = m.layout is .Orthogonal && !m.diamond && m.out[0] <= 0.0 && m.out[1] <= 0.0 && m.out[2] <= 0.0 && m.out[3] <= 0.0
     for i in 0..SPAN * SPAN {
         let (cx, cy) = if small { ((i / 256 % 4) * 16 + i % 16, (i / 1024) * 16 + i / 16 % 16) } else { (if m.back_columns { SPAN - 1 - i % SPAN } else { i % SPAN }, if m.back_rows { SPAN - 1 - i / SPAN } else { i / SPAN }) }
         let (x, y) = (bx * SPAN + cx, by * SPAN + cy)
@@ -1014,22 +1062,77 @@ pub fn Game.load_map(mut g: Game, path: str) -> TileMap needs { Host } fails { E
         if map.layers[l].picture.len() == 0 { continue }
         map.layers[l].image = .Some(g.load_image(beside(path, map.layers[l].picture))?)
     }
+    map.resolve_templates(path)?
     map.find_objects()
     map
+}
+
+/// Apply a parsed Tiled object template (`.tx` XML or `.tj` JSON) as defaults beneath an instance `MapObject`.
+fn apply_template_tree(mut o: MapObject, tmpl: Tree) {
+    let root = tmpl.kid(0, "template") ?? 0
+    let .Some(tobj) = tmpl.kid(root, "object") else { return }
+    let base = object_of(tmpl, tobj, o.layer)
+    if o.name.len() == 0 { o.name = base.name }
+    if o.kind.len() == 0 { o.kind = base.kind }
+    if o.w == 0.0 { o.w = base.w }
+    if o.h == 0.0 { o.h = base.h }
+    if o.angle == 0.0 { o.angle = base.angle }
+    if o.tile == 0 { o.tile = base.tile }
+    if o.outline is .Box && !(base.outline is .Box) {
+        o.outline = base.outline
+        if o.text.len() == 0 { o.text = base.text }
+        if o.points.len() == 0 && base.points.len() > 0 {
+            let shifted: Vec<f32> = Vec.with_capacity(base.points.len())
+            for p in 0..base.points.len() / 2 {
+                shifted.push(o.x + (base.points[p * 2] - base.x))
+                shifted.push(o.y + (base.points[p * 2 + 1] - base.y))
+            }
+            o.points = move shifted
+        }
+    }
+    // Merge template facts that the instance did not override.
+    for (k, v) in base.facts.all {
+        let has = false
+        for (ek, _) in o.facts.all { if ek.eq(k) { has = true; break } }
+        if !has { o.facts.all.push((k.clone(), v.clone())) }
+    }
+}
+
+fn TileMap.resolve_templates(mut m: TileMap, map_path: str) needs { Host } fails { Error } {
+    for i in 0..m.objects.len() {
+        if m.objects[i].template.len() == 0 { continue }
+        let tpath = beside(map_path, m.objects[i].template)
+        let .Some(tt) = tree_of(read_file(tpath.clone())?) else { fail .BadMap { path: tpath, why: "template is not XML and not JSON" } }
+        apply_template_tree(mut m.objects[i], tt)
+    }
 }
 
 /// All of a map that is not a picture.
 fn map_of(t: Tree, m: u32, path: str) -> TileMap fails { Error } {
     let bad = path.clone()
     let form = t.get(m, "orientation")
-    let diamond = form.eq("isometric")
-    if !diamond && form.len() > 0 && !form.eq("orthogonal") { fail .BadMap { path: bad, why: "b2d has no maps with this form: $form" } }
+    let layout: MapLayout = if form.eq("isometric") {
+        .Isometric
+    } else if form.eq("staggered") {
+        .Staggered
+    } else if form.eq("hexagonal") {
+        .Hexagonal
+    } else if form.len() == 0 || form.eq("orthogonal") {
+        .Orthogonal
+    } else {
+        fail .BadMap { path: bad, why: "b2d has no maps with this form: $form" }
+    }
+    let diamond = layout is .Isometric
     let (w, h) = (t.whole(m, "width", 0), t.whole(m, "height", 0))
     let (tw, th) = (t.number(m, "tilewidth", 0.0), t.number(m, "tileheight", 0.0))
     if !(tw >= 1.0 && th >= 1.0) { fail .BadMap { path: bad, why: "its tiles have no size" } }
     if w.to_u64() * h.to_u64() > CELLS_MOST { fail .BadMap { path: bad, why: "it is too large" } }
     let map = TileMap.new(w, h, tw, th)
     map.diamond = diamond
+    map.layout = layout
+    map.stagger_x = t.get(m, "staggeraxis").eq("x")
+    map.stagger_odd = !t.get(m, "staggerindex").eq("even")
+    map.hex_side = t.number(m, "hexsidelength", 0.0)
     map.back = color_of(t.get(m, "backgroundcolor"))
     map.facts = t.facts(m)
     map.origin_x = t.number(m, "parallaxoriginx", 0.0)
@@ -1196,7 +1299,7 @@ fn points_of(s: str) -> Vec<f32> {
 fn object_of(t: Tree, i: u32, layer: u64) -> MapObject {
     let o = MapObject {
         id: t.whole(i, "id", 0), name: t.get(i, "name"), kind: t.class_of(i), layer, outline: .Box, x: t.number(i, "x", 0.0), y: t.number(i, "y", 0.0), w: std.f32.max(t.number(i, "width", 0.0), 0.0), h: std.f32.max(t.number(i, "height", 0.0), 0.0)
-        angle: t.number(i, "rotation", 0.0) * 0.017453293, points: [], text: "", tile: t.whole(i, "gid", 0), visible: !t.get(i, "visible").eq("0") && !t.get(i, "visible").eq("false"), facts: t.facts(i)
+        angle: t.number(i, "rotation", 0.0) * 0.017453293, points: [], text: "", tile: t.whole(i, "gid", 0), visible: !t.get(i, "visible").eq("0") && !t.get(i, "visible").eq("false"), facts: t.facts(i), template: t.get(i, "template")
     }
     if t.kid(i, "ellipse") is .Some(_) { o.outline = .Round }
     if t.kid(i, "point") is .Some(_) { o.outline = .Point }
@@ -1345,4 +1448,47 @@ fn TileMap.take_tile(mut m: TileMap, t: Tree, k: u32, to: u64, first: u32) {
     }
     let f = m.tiles[to].facts.to_u64()
     if m.notes[f].flag("solid") { m.tiles[to].solid = true } else if m.notes[f].has("solid") { m.tiles[to].solid = false; m.tiles[to].shapes = 0 }
+}
+
+test "TileMap supports staggered and hexagonal coordinates and Tiled object templates" {
+    // Staggered Y-odd map.
+    let stg = TileMap.new(6, 6, 64.0, 32.0)
+    stg.layout = .Staggered
+    stg.stagger_x = false
+    stg.stagger_odd = true
+    let (p0x, p0y) = stg.place_of(1, 0)
+    let (p1x, p1y) = stg.place_of(1, 1)
+    assert std.f32.abs(p0x - 64.0) < 0.01 && std.f32.abs(p0y) < 0.01
+    assert std.f32.abs(p1x - 96.0) < 0.01 && std.f32.abs(p1y - 16.0) < 0.01
+    let (cx, cy) = stg.cell_at(p1x + 32.0, p1y + 16.0)
+    assert cx == 1 && cy == 1
+
+    // Hexagonal pointy-top map.
+    let hexm = TileMap.new(6, 6, 64.0, 64.0)
+    hexm.layout = .Hexagonal
+    hexm.stagger_x = false
+    hexm.stagger_odd = true
+    hexm.hex_side = 32.0
+    let (hx, hy) = hexm.place_of(2, 1)
+    assert std.f32.abs(hx - 160.0) < 0.01 && std.f32.abs(hy - 48.0) < 0.01
+    let (hcx, hcy) = hexm.cell_at(hx + 32.0, hy + 32.0)
+    assert hcx == 2 && hcy == 1
+
+    // Tiled XML object template inheritance.
+    let tmpl_xml = "<template><object name=\"Guard\" class=\"enemy\" width=\"24\" height=\"32\"><properties><property name=\"hp\" value=\"50\"/><property name=\"speed\" value=\"120\"/></properties></object></template>"
+    let map_xml = "<map orientation=\"hexagonal\" staggeraxis=\"y\" staggerindex=\"odd\" hexsidelength=\"20\" width=\"4\" height=\"4\" tilewidth=\"40\" tileheight=\"40\"><objectgroup name=\"ents\"><object id=\"1\" template=\"guard.tx\" x=\"100\" y=\"200\"><properties><property name=\"hp\" value=\"75\"/></properties></object></objectgroup></map>"
+    let map_bytes: Vec<u8> = []
+    for b in std.bytes.of_str(map_xml) { map_bytes.push(b) }
+    let .Some(mt) = tree_of(map_bytes) else { assert false; return }
+    let .Some(mr) = mt.kid(0, "map") else { assert false; return }
+    let .Ok(parsed) = (try map_of(mt, mr, "level.tmx")) else { assert false; return }
+    assert parsed.layout is .Hexagonal && parsed.objects.len() == 1 && parsed.objects[0].template.eq("guard.tx")
+    let tmpl_bytes: Vec<u8> = []
+    for b in std.bytes.of_str(tmpl_xml) { tmpl_bytes.push(b) }
+    let .Some(tt) = tree_of(tmpl_bytes) else { assert false; return }
+    apply_template_tree(mut parsed.objects[0], tt)
+    assert parsed.objects[0].name.eq("Guard") && parsed.objects[0].kind.eq("enemy")
+    assert std.f32.abs(parsed.objects[0].w - 24.0) < 0.01
+    assert parsed.objects[0].facts.text("hp") is .Some(hp) && hp.eq("75")
+    assert parsed.objects[0].facts.text("speed") is .Some(sp) && sp.eq("120")
 }
