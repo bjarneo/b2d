@@ -105,6 +105,7 @@ These work with every game, without a change to its code. Start the program with
 | `40:pad:A 40:stick:1,0` | A button and the left stick of a gamepad. `look:` is the right stick, and `trigger:0,1` has both triggers. |
 | `40:pad2:A 40:stick2:1,0` | The same on the second gamepad. There are four. `+pad2:` only connects it, and `-pad2:` takes it away. |
 | `90:release` | All keys, buttons and sticks go up. |
+| `60:away 90:front` | The player goes to another window in frame 60 and comes back in frame 90. All keys, buttons and sticks go up, and `g.has_focus()` is false in between. |
 | `40:hold 90:go` | Time stands still from frame 40 to frame 90. `step` shows one more frame, and then it stands still again. |
 | `40:tune:Push=900` | Gives a [number of the game](#change-the-game-while-it-runs) another value. `40:tune:Push=` gives it back to the game. |
 
@@ -217,7 +218,8 @@ Your program answers with these:
 - When nobody wants a picture for 50 milliseconds, the game goes on without you. It never stands still.
 - Send `size:1440x900:2` over `B2D_LIVE` when your window gets another size. New buffers come before the next picture.
 - Places of the mouse are in units of the desktop, from the corner of the picture at the top left.
-- Send `release` when your window is not in front any more, because nobody tells you then that a key goes up.
+- Send `away` when your window is not in front any more, and `front` when it is again. A game can pause then, as in a window of its own. No key stays down.
+- Send `release` when your window is still in front but the keys go to another part of it, because nobody tells you then that a key goes up.
 - The game does not read gamepads itself, and it shows nothing in a headset.
 - The game ends when you close your socket.
 

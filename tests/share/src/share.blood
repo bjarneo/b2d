@@ -56,6 +56,7 @@ pub fn main() fails { b2d.Error } {
             g.here("time ${g.time() * 1000.0}", 0.0, 0.0, 1.0, 1.0)
             g.here("chance ${chance}", 0.0, 0.0, 1.0, 1.0)
             g.here("view ${w} ${h}", 0.0, 0.0, 1.0, 1.0)
+            g.here(if g.has_focus() { "player here" } else { "player away" }, 0.0, 0.0, 1.0, 1.0)
             if g.typed() != "" { g.here("typed ${g.typed()}", 0.0, 0.0, 1.0, 1.0) }
             if g.pressed(.F9) { g.type_text(true) }
             if g.pressed(.F10) { g.capture_mouse(true) }

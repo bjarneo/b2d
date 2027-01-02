@@ -118,6 +118,12 @@ same(g.rumbles, ['RUMBLE 2 0.500 0.500 250'])
 g.say('+W +click')
 same(g.say('release +W +S').down(), ['S', 'W'])
 same([g.thing(f'pad {i}') for i in (0, 1, 3)], ['0.0 0.0 0.0 0.0 0.0 0.0'] * 3)
+# The player goes to another window and comes back. The game knows it, and nothing stays down.
+same(g.thing('player'), 'here')
+same([g.say('away').thing('player'), g.down(), g.say('').thing('player')], ['away', [], 'away'])
+same([g.say('front').thing('player'), g.down()], ['here', []])
+same([g.say('+W').down(), g.say('-W +click away front +S').down(), g.thing('player')], [['W'], ['S'], 'here'])
+g.say('release')
 # The second gamepad goes away. Its place is the last one.
 places = sorted(name for name in g.things if name.startswith('pad '))
 same(len(places), 4)

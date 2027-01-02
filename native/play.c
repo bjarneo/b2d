@@ -46,7 +46,7 @@ unsigned b2d_pad_kind(unsigned id) {
    A name alone is down for two frames. `+` holds it, and `-` lets it go. `@` moves the mouse, and `touch@` puts a finger there.
    `docs/tools.md` has all words. */
 typedef struct { unsigned kind, code, down, which; float x, y, dx, dy; unsigned char text[32]; } Event; /* as in shim.c */
-enum { KEY = 2, BUTTON = 3, MOTION = 4, WHEEL = 5, SIZED = 6, PAD = 8, AXIS = 9, PAD_ADDED = 10, PAD_GONE = 11, TEXT = 12, FINGER = 13, TUNE = 100, HOLD = 101, RESIZE = 102, RELEASE = 103 };
+enum { KEY = 2, BUTTON = 3, MOTION = 4, WHEEL = 5, SIZED = 6, FOCUS = 7, PAD = 8, AXIS = 9, PAD_ADDED = 10, PAD_GONE = 11, TEXT = 12, FINGER = 13, TUNE = 100, HOLD = 101, RESIZE = 102, RELEASE = 103 };
 /* The four gamepads of the words have these numbers. */
 enum { PADS = 4, FIRST_PAD = 77 };
 typedef struct { unsigned frame; Event e; } Act;
@@ -227,6 +227,9 @@ static void read_acts(const char *s, int live) {
 		if (!strncmp(w, "tune:", 5)) { read_tune(w + 5, frame); continue; }
 		if (!strcmp(w, "hold") || !strcmp(w, "go") || !strcmp(w, "step")) { act_at(frame, (Event){ HOLD, *w == 'h' ? 1 : *w == 'g' ? 0 : 2 }); continue; }
 		if (!strcmp(w, "release")) { act_at(frame, (Event){ RELEASE }); continue; }
+		/* The player is at another window, or is here again. Nothing stays down without the player. */
+		if (!strcmp(w, "away")) { act_at(frame, (Event){ RELEASE }); act_at(frame, (Event){ FOCUS }); continue; }
+		if (!strcmp(w, "front")) { act_at(frame, (Event){ FOCUS, 0, 1 }); continue; }
 		if (!strncmp(w, "size:", 5)) {
 			int wide = 0, high = 0;
 			float scale = 0;
