@@ -12,6 +12,8 @@ You do not write `mut` before `g`. Put `?` after a call that `fails`.
 struct Setup {
     /// The text on the window.
     title: str = "b2d"
+    /// Stable identifier for saved files. Independent of `title` changes.
+    id: str = ""
     /// The size of the window.
     width: i32 = 1280
     height: i32 = 720
@@ -73,6 +75,10 @@ fn open(move set: Setup) -> Game fails
 
 /// Close the window and give everything back.
 fn Game.close(move g: Game)
+
+/// Returns `true` during the frame after a graphics device reset or render target reset.
+/// Games can re-render canvases or reload custom textures when this is true.
+fn Game.graphics_reset(g: Game) -> bool
 
 /// Show the frame and start the next one. Returns `false` when the player closes the window, or after `quit`.
 fn Game.next(mut g: Game) -> bool
@@ -4721,25 +4727,33 @@ fn noise(x: f32, y: f32, seed: u32) -> f32
 ## Saved files
 
 ```text
-/// Keep text in a file, in the player's folder for games with this title. If the computer stops
+/// Return the stable save folder identifier. Uses `Setup.id` when set, else `Setup.title`.
+fn Game.save_id(g: Game) -> str
+
+/// Keep text in a file, in the player's save folder for this game. If the computer stops
 /// halfway, the old file is still there.
 fn Game.save(mut g: Game, name: str, text: str) fails
 
 /// The text that `save` kept, or `.None` if there is no such file.
 fn Game.load(g: Game, name: str) -> Option<str> fails
 
-/// Keep raw bytes in a file, in the player's folder for games with this title. If the computer stops
+/// Keep raw bytes in a file, in the player's save folder for this game. If the computer stops
 /// halfway, the old file is still there.
 fn Game.save_bytes(mut g: Game, name: str, data: [u8]) fails
 
 /// The bytes that `save_bytes` kept, or `.None` if there is no such file.
+/// Falls back to the `Setup.title` folder when `Setup.id` is set and the file does not exist there yet.
 fn Game.load_bytes(g: Game, name: str) -> Option<Vec<u8>> fails
 
-/// Remove a saved file from the player's folder. Returns `true` if a file was removed.
+/// Remove a saved file from the player's save folder. Returns `true` if a file was removed.
 fn Game.delete_save(mut g: Game, name: str) -> bool fails
 
-/// The names of all saved files in the player's folder.
+/// The names of all saved files in the player's save folder.
 fn Game.list_saves(g: Game) -> Vec<str> fails
+
+/// Copy saved files from a previous title or game identifier into the current save folder.
+/// Skips files that already exist in the current folder. Returns the number of copied files.
+fn Game.migrate_saves(mut g: Game, from_id: str) -> u64 fails
 
 /// Last-modified Unix timestamp (seconds) of a file on disk, or `0` if unavailable.
 /// Compare across frames to hot-reload shaders, levels, or JSON data during development.

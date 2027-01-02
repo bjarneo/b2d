@@ -147,6 +147,24 @@ uint64_t b2d_context(uint64_t window) {
 #endif
 	return context;
 }
+/* Rebind or recreate the OpenGL context after a device reset when the platform permits it. */
+uint64_t b2d_restore_context(uint64_t window, uint64_t old_context) {
+	SDL_Window *w = (SDL_Window *)window;
+	SDL_GLContext c = (SDL_GLContext)old_context;
+	if (w && c && SDL_GL_MakeCurrent(w, c)) {
+#ifdef _WIN32
+		b2d_gl_load();
+#endif
+		return old_context;
+	}
+	if (c) SDL_GL_DestroyContext(c);
+	if (!w) return 0;
+	uint64_t next = (uint64_t)SDL_GL_CreateContext(w);
+#ifdef _WIN32
+	if (next) b2d_gl_load();
+#endif
+	return next;
+}
 /* The game cannot start, and why. Who starts a game on Windows with a double click sees no text, so there it is a small window. */
 void b2d_sorry(const char *why, size_t n) {
 #ifdef _WIN32
@@ -215,7 +233,7 @@ int b2d_file_save(const char *path, size_t n, const char *data, size_t size) {
 
 /* What b2d needs to know of an event. */
 typedef struct { unsigned kind, code, down, which; float x, y, dx, dy; unsigned char text[32]; } Event;
-enum { NOTHING, QUIT, KEY, BUTTON, MOTION, WHEEL, SIZED, FOCUS, PAD, AXIS, PAD_ADDED, PAD_GONE, TEXT, FINGER, LEAVE };
+enum { NOTHING, QUIT, KEY, BUTTON, MOTION, WHEEL, SIZED, FOCUS, PAD, AXIS, PAD_ADDED, PAD_GONE, TEXT, FINGER, LEAVE, RESET };
 
 /* Drag-and-drop file paths received during SDL_PollEvent. */
 #define DROP_CAP 32
@@ -373,8 +391,9 @@ int b2d_poll(Event *to) {
 	case SDL_EVENT_FINGER_MOTION: case SDL_EVENT_FINGER_DOWN: case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED:
 		*to = (Event){ FINGER, e.type == SDL_EVENT_FINGER_MOTION ? 0 : e.type == SDL_EVENT_FINGER_DOWN ? 1 : 2, 0, (unsigned)e.tfinger.fingerID, e.tfinger.x, e.tfinger.y }; break;
 	case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: case SDL_EVENT_WINDOW_SAFE_AREA_CHANGED: to->kind = SIZED; break;
-	/* The system took the graphics card away, and all images with it. The game has to start again. */
-	case SDL_EVENT_RENDER_DEVICE_RESET: SDL_Log("b2d: the system took the graphics away"); to->kind = QUIT; break;
+	/* Notify the engine to restore graphics resources instead of quitting. */
+	case SDL_EVENT_RENDER_DEVICE_RESET: SDL_Log("b2d: graphics device reset, restoring resources"); *to = (Event){ RESET, 1 }; break;
+	case SDL_EVENT_RENDER_TARGETS_RESET: *to = (Event){ RESET, 0 }; break;
 	case SDL_EVENT_WINDOW_FOCUS_GAINED: *to = (Event){ FOCUS, 0, 1 }; break;
 	case SDL_EVENT_WINDOW_FOCUS_LOST: *to = (Event){ FOCUS, 0, 0 }; break;
 	case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
@@ -842,8 +861,38 @@ void b2d_audio_delay(int on, float seconds, float feedback, float mix) {
 }
 
 /* Microphone capture (mono 16-bit PCM via SDL3 default recording device). */
+#ifdef __ANDROID__
+typedef struct { int done, granted; } MicPerm;
+static void SDLCALL mic_perm_cb(void *userdata, const char *permission, bool granted) {
+	MicPerm *p = (MicPerm *)userdata;
+	(void)permission;
+	p->granted = granted ? 1 : 0;
+	p->done = 1;
+}
+#endif
+static int mic_perm_override = 0; /* 0 = system, 1 = force grant, 2 = force deny */
+void b2d_mic_set_permission(int mode) { mic_perm_override = mode; }
 uint64_t b2d_mic_open(int rate) {
 	if (rate < 8000 || rate > 96000) rate = 16000;
+	int mode = mic_perm_override;
+	if (mode == 0) {
+		const char *env = SDL_getenv("B2D_MIC_PERMISSION");
+		if (env && !strcmp(env, "deny")) mode = 2;
+		else if (env && !strcmp(env, "grant")) mode = 1;
+	}
+	if (mode == 2) return 0;
+#ifdef __ANDROID__
+	if (mode == 0) {
+		MicPerm p = { 0, 0 };
+		if (!SDL_RequestAndroidPermission("android.permission.RECORD_AUDIO", mic_perm_cb, &p)) return 0;
+		Uint64 start = SDL_GetTicks();
+		while (!p.done && SDL_GetTicks() - start < 30000) {
+			SDL_PumpEvents();
+			SDL_Delay(10);
+		}
+		if (!p.granted) return 0;
+	}
+#endif
 	if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0;
 	SDL_AudioSpec spec = { SDL_AUDIO_S16, 1, rate };
 	SDL_AudioStream *s = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec, 0, 0);

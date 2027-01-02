@@ -211,18 +211,33 @@ def plain_icon():
     return b'\x89PNG\r\n\x1a\n' + part(b'IHDR', struct.pack('>IIBBBBB', n, n, 8, 6, 0, 0, 0)) + part(b'IDAT', zlib.compress(rows)) + part(b'IEND', b'')
 
 
+def detect_permissions(symbols):
+    """Detect required Android permissions from undefined ELF symbols."""
+    network = bool(re.search(r'\brecvmmsg\b', symbols))
+    internet = network or bool(re.search(r'\bgetaddrinfo\b', symbols))
+    mic = bool(re.search(r'\bSDL_OpenAudioDeviceStream\b', symbols))
+    return {'network': network, 'internet': internet, 'mic': mic}
+
+
 def manifest(a):
     env = ''.join(f'\n    <meta-data android:name={quoteattr("SDL_ENV." + e.split("=", 1)[0])} android:value={quoteattr(e.split("=", 1)[1])} />' for e in a.env)
-    # For a game with `b2d.Net`: the network, and the two locks that keep the Wi-Fi awake while the game uses it. Android asks the player for none of them.
-    wants = ['VIBRATE'] + (['INTERNET', 'CHANGE_WIFI_MULTICAST_STATE', 'WAKE_LOCK'] if a.network else [])
+    # Multiplayer needs multicast and wake locks. HTTP clients need INTERNET independently of multiplayer. Mic needs RECORD_AUDIO.
+    wants = ['VIBRATE']
+    if getattr(a, 'internet', a.network):
+        wants.append('INTERNET')
+    if a.network:
+        wants += ['CHANGE_WIFI_MULTICAST_STATE', 'WAKE_LOCK']
+    if getattr(a, 'mic', False):
+        wants.append('RECORD_AUDIO')
     permissions = '\n  '.join(f'<uses-permission android:name="android.permission.{w}" />' for w in wants)
+    mic_feature = '\n  <uses-feature android:name="android.hardware.microphone" android:required="false" />' if getattr(a, 'mic', False) else ''
     changes = 'layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation'
     return f'''<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package={quoteattr(a.id)}
     android:versionCode="{a.number}" android:versionName={quoteattr(a.version)}>
   <uses-feature android:glEsVersion="0x00030001" android:required="true" />
   <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-  <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+  <uses-feature android:name="android.hardware.gamepad" android:required="false" />{mic_feature}
   {permissions}
   <application android:label={quoteattr(a.name)} android:icon="@mipmap/icon" android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
       android:appCategory="game" android:allowBackup="true" android:extractNativeLibs="false" android:hardwareAccelerated="true">{env}
@@ -242,8 +257,14 @@ def headset_manifest(a):
     """The same for a headset with Android inside. Each maker has a word of its own for an app that fills the room."""
     env = ''.join(f'\n    <meta-data android:name={quoteattr("SDL_ENV." + e.split("=", 1)[0])} android:value={quoteattr(e.split("=", 1)[1])} />' for e in a.env)
     wants = ['android.permission.VIBRATE', 'com.oculus.permission.HAND_TRACKING', 'org.khronos.openxr.permission.OPENXR', 'org.khronos.openxr.permission.OPENXR_SYSTEM']
-    wants += [f'android.permission.{w}' for w in ('INTERNET', 'CHANGE_WIFI_MULTICAST_STATE', 'WAKE_LOCK') if a.network]
+    if getattr(a, 'internet', a.network):
+        wants.append('android.permission.INTERNET')
+    if a.network:
+        wants += ['android.permission.CHANGE_WIFI_MULTICAST_STATE', 'android.permission.WAKE_LOCK']
+    if getattr(a, 'mic', False):
+        wants.append('android.permission.RECORD_AUDIO')
     permissions = '\n  '.join(f'<uses-permission android:name="{w}" />' for w in wants)
+    mic_feature = '\n  <uses-feature android:name="android.hardware.microphone" android:required="false" />' if getattr(a, 'mic', False) else ''
     rooms = '\n        '.join(f'<category android:name="{c}" />' for c in ('com.oculus.intent.category.VR', 'org.khronos.openxr.intent.category.IMMERSIVE_HMD', 'com.picovr.intent.category.VR', 'com.htc.intent.category.VRAPP'))
     return f'''<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package={quoteattr(a.id)}
@@ -253,7 +274,7 @@ def headset_manifest(a):
   <uses-feature android:name="android.software.xr.api.openxr" android:required="false" android:version="0x00010000" />
   <uses-feature android:name="oculus.software.handtracking" android:required="false" />
   <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-  <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+  <uses-feature android:name="android.hardware.gamepad" android:required="false" />{mic_feature}
   {permissions}
   <queries>
     <provider android:authorities="org.khronos.openxr.runtime_broker;org.khronos.openxr.system_runtime_broker" />
@@ -396,8 +417,12 @@ def main():
         game = tmp / 'libmain.so'
         env = {**os.environ, 'BLOOD_CC': str(compiler(tools, lib)), 'BLOOD_CPU': 'generic'}
         if subprocess.run(['blood', 'build', a.entry, '--target', 'android-arm64', '--opt', '3', '--lto', 'full', '-o', str(game)], env=env).returncode: stop('the game does not build')
-        # Code that a game does not use is not in it. So only a game with `b2d.Net` asks the system for this.
-        a.network = ' recvmmsg' in run(tools.bin / 'llvm-nm', '-D', '--undefined-only', game)
+        # Code that a game does not use is not in it. Inspect undefined symbols for permissions.
+        syms = run(tools.bin / 'llvm-nm', '-D', '--undefined-only', game)
+        perms = detect_permissions(syms)
+        a.network = perms['network']
+        a.internet = perms['internet']
+        a.mic = perms['mic']
         pack(tools, lib, game, a, tmp)
     print(f'{a.out}: {a.out.stat().st_size / 1e6:.1f} MB')
     if a.run:
@@ -407,4 +432,5 @@ def main():
         print('it runs. To read what it writes: adb logcat -s b2d')
 
 
-main()
+if __name__ == '__main__':
+    main()

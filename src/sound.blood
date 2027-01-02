@@ -971,3 +971,20 @@ test "IMA-ADPCM compresses voice 4:1 and reconstructs sine wave cleanly" {
     // Steady-state SNR well above 25 dB (signal power > 300x noise power).
     assert sig_sum > err_sum * 300.0
 }
+
+test "Mic.open handles denied and granted microphone permission" {
+    provide { Host } {
+        // Denied permission always returns .None without crashing.
+        Shim.mic_set_permission(2)
+        assert Mic.open(16000) is .None
+        // Granted permission attempts to open the recording device safely.
+        Shim.mic_set_permission(1)
+        let got = Mic.open(16000)
+        if got is .Some(m) {
+            let buf: [i16; 64] = [0; 64]
+            let _ = m.read(mut buf)
+            m.close()
+        }
+        Shim.mic_set_permission(0)
+    }
+}

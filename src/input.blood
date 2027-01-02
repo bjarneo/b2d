@@ -73,6 +73,7 @@ fn Game.listen(mut g: Game) needs { Host } {
     }
     g.glass.turn()
     g.glass.leaves = false
+    g.reset_flag = false
     let e = Event { kind: 0, code: 0, down: 0, which: 0, x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, text: [0; 32] }
     Shim.act_frame()
     while Shim.act(mut e, if g.vr.on { g.vr.win_w } else { g.pw }, if g.vr.on { g.vr.win_h } else { g.ph }) || Shim.poll(mut e) {
@@ -144,6 +145,8 @@ fn Game.listen(mut g: Game) needs { Host } {
                 Shim.no_screen(g.context)
                 break
             }
+            // Graphics device reset or render target reset: restore resources when the platform permits it.
+            15 => g.restore_graphics(e.code != 0)
             _ => {}
         }
     }

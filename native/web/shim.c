@@ -17,6 +17,8 @@ extern const unsigned char *glGetString(GLenum);
 
 extern uint64_t SDL_GL_CreateContext(uint64_t window);
 uint64_t b2d_context(uint64_t window) { return SDL_GL_CreateContext(window); }
+uint64_t b2d_restore_context(uint64_t window, uint64_t old_context) { (void)window; return old_context ? old_context : 1; }
+void b2d_mic_set_permission(int mode) { (void)mode; }
 
 void b2d_sorry(const char *why, size_t n) { (void)why; (void)n; }
 

@@ -98,5 +98,9 @@ jobs:
       - name: Check documentation links and code snippets
         run: python3 tools/check_docs.py
 
-      - name: Verify WebAssembly (wasm32) web build
-        run: python3 tools/web.py hello3d.main --dev -o /tmp/b2d-web-smoke && test -s /tmp/b2d-web-smoke/game.wasm
+      - name: Verify WebAssembly (wasm32) web build in browser
+        run: |
+          python3 tools/web.py hello.main --dev -o /tmp/b2d-web-hello && test -s /tmp/b2d-web-hello/game.wasm
+          node tests/web/browser.mjs /tmp/b2d-web-hello
+          python3 tools/web.py hello3d.main --dev -o /tmp/b2d-web-smoke && test -s /tmp/b2d-web-smoke/game.wasm
+          node tests/web/browser.mjs --no-input-diff /tmp/b2d-web-smoke

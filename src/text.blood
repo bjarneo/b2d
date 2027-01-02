@@ -195,6 +195,21 @@ pub fn Game.font_size(mut g: Game, size: f32) { g.font = Font { face: g.type.mai
 /// The font of titles in this size: `title_font` of the menu style, or else the font of the game.
 pub fn Game.title_font(g: Game, size: f32) -> Font { g.menu.style.title_font.unwrap_or(Font { face: g.type.main, size }).sized(size) }
 
+/// Clear GPU glyph atlas handles so glyphs rasterize again after a device reset.
+fn Type.reset_atlas(mut t: Type) {
+    t.t = Texture { id: 0, w: 1.0, h: 1.0 }
+    t.size = 0
+    t.x = 1
+    t.y = 1
+    t.row = 0
+    t.turns += 1
+    t.strikes.clear()
+    t.written.clear()
+    t.clear_places()
+    t.seen = [0; 1024]
+    t.now = 0
+}
+
 /// Make an empty texture for letters.
 fn Game.make_page(mut g: Game, size: i32) needs { Host } {
     g.s.submit()

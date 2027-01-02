@@ -13,9 +13,56 @@
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
 typedef SOCKET http_sock_t;
 #define HTTP_BAD_SOCK INVALID_SOCKET
 #define http_close(s) closesocket(s)
+
+/* Dynamic WinHTTP loader so HTTPS works on Windows 10 and 11 without OpenSSL. */
+typedef void *HINTERNET;
+typedef uint16_t INTERNET_PORT;
+#define B2D_WINHTTP_ACCESS_TYPE_DEFAULT_PROXY 0
+#define B2D_WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
+#define B2D_WINHTTP_FLAG_SECURE 0x00800000
+#define B2D_WINHTTP_ADDREQ_FLAG_ADD 0x20000000
+#define B2D_WINHTTP_QUERY_STATUS_CODE 19
+#define B2D_WINHTTP_QUERY_FLAG_NUMBER 0x20000000
+typedef HINTERNET (WINAPI *fn_wh_open)(const wchar_t *, DWORD, const wchar_t *, const wchar_t *, DWORD);
+typedef BOOL (WINAPI *fn_wh_timeouts)(HINTERNET, int, int, int, int);
+typedef HINTERNET (WINAPI *fn_wh_connect)(HINTERNET, const wchar_t *, INTERNET_PORT, DWORD);
+typedef HINTERNET (WINAPI *fn_wh_open_req)(HINTERNET, const wchar_t *, const wchar_t *, const wchar_t *, const wchar_t *, const wchar_t **, DWORD);
+typedef BOOL (WINAPI *fn_wh_add_hdr)(HINTERNET, const wchar_t *, DWORD, DWORD);
+typedef BOOL (WINAPI *fn_wh_send)(HINTERNET, const wchar_t *, DWORD, void *, DWORD, DWORD, uintptr_t);
+typedef BOOL (WINAPI *fn_wh_recv_resp)(HINTERNET, void *);
+typedef BOOL (WINAPI *fn_wh_query_hdr)(HINTERNET, DWORD, const wchar_t *, void *, DWORD *, DWORD *);
+typedef BOOL (WINAPI *fn_wh_query_avail)(HINTERNET, DWORD *);
+typedef BOOL (WINAPI *fn_wh_read)(HINTERNET, void *, DWORD, DWORD *);
+typedef BOOL (WINAPI *fn_wh_close)(HINTERNET);
+
+static struct {
+	int tried, ok;
+	fn_wh_open open;
+	fn_wh_timeouts timeouts;
+	fn_wh_connect connect;
+	fn_wh_open_req open_req;
+	fn_wh_add_hdr add_hdr;
+	fn_wh_send send;
+	fn_wh_recv_resp recv_resp;
+	fn_wh_query_hdr query_hdr;
+	fn_wh_query_avail query_avail;
+	fn_wh_read read;
+	fn_wh_close close;
+} wh;
+
+static wchar_t *utf8_to_wide(const char *s) {
+	if (!s) return 0;
+	int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, 0, 0);
+	if (n <= 0) return 0;
+	wchar_t *w = malloc((size_t)n * sizeof(wchar_t));
+	if (!w) return 0;
+	if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n) <= 0) { free(w); return 0; }
+	return w;
+}
 #else
 #include <dlfcn.h>
 #include <errno.h>
@@ -63,7 +110,29 @@ static struct {
 static SDL_Mutex *tls_lock;
 static int load_tls(void) {
 #ifdef _WIN32
-	return 0;
+	if (!tls_lock) tls_lock = SDL_CreateMutex();
+	SDL_LockMutex(tls_lock);
+	if (wh.tried) { int r = wh.ok; SDL_UnlockMutex(tls_lock); return r; }
+	wh.tried = 1;
+	HMODULE h = LoadLibraryA("winhttp.dll");
+	if (h) {
+		wh.open = (fn_wh_open)GetProcAddress(h, "WinHttpOpen");
+		wh.timeouts = (fn_wh_timeouts)GetProcAddress(h, "WinHttpSetTimeouts");
+		wh.connect = (fn_wh_connect)GetProcAddress(h, "WinHttpConnect");
+		wh.open_req = (fn_wh_open_req)GetProcAddress(h, "WinHttpOpenRequest");
+		wh.add_hdr = (fn_wh_add_hdr)GetProcAddress(h, "WinHttpAddRequestHeaders");
+		wh.send = (fn_wh_send)GetProcAddress(h, "WinHttpSendRequest");
+		wh.recv_resp = (fn_wh_recv_resp)GetProcAddress(h, "WinHttpReceiveResponse");
+		wh.query_hdr = (fn_wh_query_hdr)GetProcAddress(h, "WinHttpQueryHeaders");
+		wh.query_avail = (fn_wh_query_avail)GetProcAddress(h, "WinHttpQueryDataAvailable");
+		wh.read = (fn_wh_read)GetProcAddress(h, "WinHttpReadData");
+		wh.close = (fn_wh_close)GetProcAddress(h, "WinHttpCloseHandle");
+		wh.ok = wh.open && wh.connect && wh.open_req && wh.send && wh.recv_resp
+			&& wh.query_hdr && wh.query_avail && wh.read && wh.close;
+	}
+	int r = wh.ok;
+	SDL_UnlockMutex(tls_lock);
+	return r;
 #else
 	if (!tls_lock) tls_lock = SDL_CreateMutex();
 	SDL_LockMutex(tls_lock);
@@ -193,6 +262,83 @@ static unsigned char *decode_chunked(const unsigned char *in, size_t n, size_t *
 	return out;
 }
 
+#ifdef _WIN32
+static void http_winhttp_run(HttpJob *j, const char *host, const char *port, const char *path) {
+	const size_t MAX_RESP = 16u * 1024u * 1024u;
+	if (!load_tls()) {
+		snprintf(j->err, sizeof j->err, "HTTPS unavailable (winhttp.dll not found)");
+		return;
+	}
+	wchar_t *whost = utf8_to_wide(host);
+	wchar_t *wmethod = utf8_to_wide(j->method);
+	wchar_t *wpath = utf8_to_wide(path);
+	wchar_t *whdrs = j->hdrs && j->hdrs[0] ? utf8_to_wide(j->hdrs) : 0;
+	if (!whost || !wmethod || !wpath) {
+		free(whost); free(wmethod); free(wpath); free(whdrs);
+		snprintf(j->err, sizeof j->err, "out of memory");
+		return;
+	}
+	HINTERNET sess = wh.open(L"b2d/0.18", B2D_WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, 0, 0, 0);
+	if (!sess) sess = wh.open(L"b2d/0.18", B2D_WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, 0, 0, 0);
+	if (!sess) {
+		free(whost); free(wmethod); free(wpath); free(whdrs);
+		snprintf(j->err, sizeof j->err, "WinHTTP session failed");
+		return;
+	}
+	if (wh.timeouts) wh.timeouts(sess, 15000, 15000, 15000, 15000);
+	INTERNET_PORT pnum = (INTERNET_PORT)atoi(port);
+	if (!pnum) pnum = 443;
+	HINTERNET conn = wh.connect(sess, whost, pnum, 0);
+	HINTERNET req = conn ? wh.open_req(conn, wmethod, wpath, 0, 0, 0, B2D_WINHTTP_FLAG_SECURE) : 0;
+	if (!req) {
+		if (conn) wh.close(conn);
+		wh.close(sess);
+		free(whost); free(wmethod); free(wpath); free(whdrs);
+		snprintf(j->err, sizeof j->err, "connection failed");
+		return;
+	}
+	if (whdrs && wh.add_hdr) wh.add_hdr(req, whdrs, (DWORD)-1, B2D_WINHTTP_ADDREQ_FLAG_ADD);
+	BOOL ok = wh.send(req, 0, 0, j->req_body, (DWORD)j->req_len, (DWORD)j->req_len, 0);
+	if (ok) ok = wh.recv_resp(req, 0);
+	if (!ok) {
+		snprintf(j->err, sizeof j->err, "TLS request failed");
+	} else {
+		DWORD status = 0, slen = sizeof status;
+		if (wh.query_hdr(req, B2D_WINHTTP_QUERY_STATUS_CODE | B2D_WINHTTP_QUERY_FLAG_NUMBER, 0, &status, &slen, 0)) {
+			j->status = (int)status;
+		}
+		size_t cap = 16384, len = 0;
+		unsigned char *buf = malloc(cap);
+		if (!buf) {
+			snprintf(j->err, sizeof j->err, "out of memory");
+		} else {
+			while (len < MAX_RESP) {
+				DWORD avail = 0;
+				if (!wh.query_avail(req, &avail) || avail == 0) break;
+				if (len + avail > MAX_RESP) avail = (DWORD)(MAX_RESP - len);
+				if (len + avail > cap) {
+					size_t ncap = cap * 2;
+					while (ncap < len + avail) ncap *= 2;
+					if (ncap > MAX_RESP) ncap = MAX_RESP;
+					unsigned char *nb = realloc(buf, ncap);
+					if (!nb) break;
+					buf = nb; cap = ncap;
+				}
+				DWORD got = 0;
+				if (!wh.read(req, buf + len, avail, &got) || got == 0) break;
+				len += got;
+			}
+			j->resp_body = buf;
+			j->resp_len = len;
+		}
+	}
+	wh.close(req);
+	wh.close(conn);
+	wh.close(sess);
+	free(whost); free(wmethod); free(wpath); free(whdrs);
+}
+#endif
+
 static int SDLCALL http_worker(void *arg) {
 	HttpJob *j = (HttpJob *)arg;
 	int is_tls = 0;
@@ -202,6 +348,10 @@ static int SDLCALL http_worker(void *arg) {
 		goto finish;
 	}
 #ifdef _WIN32
+	if (is_tls) {
+		http_winhttp_run(j, host, port, path);
+		goto finish;
+	}
 	{ WSADATA w; WSAStartup(MAKEWORD(2, 2), &w); }
 #endif
 	if (is_tls && !load_tls()) {

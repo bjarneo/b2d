@@ -68,7 +68,7 @@ Windows does not know who made your program. So it can show "Windows protected y
 | Saved files | `%APPDATA%`, in a folder with the title of the game |
 | Network | Games on Windows, Linux and Android play together. Windows asks the player one time if the game can use the network |
 | A laptop with two graphics chips | The game asks for the fast one |
-| `Http` with `https://` | There is no OpenSSL in Windows, so only `http://` works |
+| `Http` with `https://` | Supported through Windows WinHTTP and the system certificate store |
 | `g.touchpad_always` | It does nothing: Windows has its own setting for the touchpad |
 
 ## Work on a Windows computer

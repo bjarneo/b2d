@@ -5,6 +5,8 @@ namespace b2d
 pub struct Setup {
     /// The text on the window.
     title: str = "b2d"
+    /// Stable identifier for saved files. Independent of `title` changes.
+    id: str = ""
     /// The size of the window.
     width: i32 = 1280
     height: i32 = 720
@@ -148,6 +150,8 @@ pub linear struct Game {
     priv vr: Vr
     /// Lazy-compiled built-in 2D post-processing shader (`draw_post`).
     priv post2d: Option<Shader>
+    /// True during the frame after a graphics device reset or render target reset.
+    priv reset_flag: bool
 }
 
 const STILL: Mat = Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: 0.0, y: 0.0, scale: 1.0, angle: 0.0, even: true }
@@ -212,7 +216,7 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let g = Game {
         s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], clouds: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), glass: Glass.new(), set: move set
         window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0, main: true }, resolve_fbo: 0, clipped: false, masking: 0, pad_always: false, focused: true, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
-        work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), vr: Vr.new(), post2d: .None, frames: 0, shot: move shot, shot_frame, film, film_w, film_h, tells, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
+        work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), vr: Vr.new(), post2d: .None, reset_flag: false, frames: 0, shot: move shot, shot_frame, film, film_w, film_h, tells, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
     g.glass.phone = Shim.phone()
     g.glass.used = g.glass.phone
@@ -448,6 +452,50 @@ fn Game.wipe_bars(mut g: Game) needs { Host } {
     }
     Gl.disable(0x0C11)
 }
+
+/// Restore engine graphics resources after a device reset or render target reset.
+fn Game.restore_graphics(mut g: Game, full: bool) needs { Host } {
+    g.reset_flag = true
+    if !full {
+        g.measure()
+        return
+    }
+    let next_ctx = Shim.restore_context(g.window, g.context)
+    if next_ctx == 0 {
+        g.open = false
+        return
+    }
+    g.context = next_ctx
+    let _ = Sdl.vsync(if g.set.vsync { 1 } else { 0 })
+    Shim.forget()
+    g.s.reset()
+    let prog = try { make_program(PIXEL_MAIN, g.s.es)? } catch { _ => 0u32 }
+    if prog == 0 {
+        g.open = false
+        return
+    }
+    g.plain = prog
+    g.program = prog
+    g.programs.clear()
+    g.post2d = .None
+    Gl.use_program(prog)
+    g.s.program = prog
+    if g.s.es {
+        Shim.light(prog, std.bytes.of_str(LIGHT_VERTEX), std.bytes.of_str("${LIGHT_HEAD}${LIGHT_MAIN}"), if g.set.filter is .Sharp { 1 } else { 0 })
+    }
+    g.white = .None
+    if g.s.es { g.white = .Some(g.make_image(1, 1, Vec.filled<u8>(4, 255))) }
+    g.type.reset_atlas()
+    g.stage = Stage.new()
+    g.clipped = false
+    g.masking = 0
+    g.resolve_fbo = 0
+    g.measure()
+}
+
+/// Returns `true` during the frame after a graphics device reset or render target reset.
+/// Games can re-render canvases or reload custom textures when this is true.
+@inline pub fn Game.graphics_reset(g: Game) -> bool { g.reset_flag }
 
 /// Show the frame and start the next one. Returns `false` when the player closes the window, or after `quit`.
 pub fn Game.next(mut g: Game) -> bool needs { Host } {
@@ -743,5 +791,21 @@ fn Game.keep_picture(mut g: Game, path: str) needs { Host } fails { Error } {
     match try image.png_encode(image.Image { w: wide.to_u32(), h: high.to_u32(), pixels: move to }) {
         .Ok(out) => write_file(path, out)?
         .Err(_) => fail .BadFile { path: path.clone() }
+    }
+}
+
+test "graphics device reset restores drawing state without closing the game" {
+    provide { Host } {
+        let g = try { open(Setup { title: "ResetTest", width: 160, height: 120 })? } catch { _ => return }
+        defer g.close()
+        assert !g.graphics_reset()
+        g.restore_graphics(true)
+        assert g.graphics_reset()
+        assert g.open
+        g.color(hex(0xFF3B4E))
+        g.rect(10.0, 10.0, 40.0, 40.0)
+        g.color(hex(0xFFFFFF))
+        g.text("OK", 12.0, 12.0)
+        g.finish()
     }
 }
