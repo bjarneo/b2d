@@ -323,13 +323,24 @@ pub fn TileMap.cell_at(m: TileMap, x: f32, y: f32) -> (i32, i32) {
         }
         let (best_x, best_y) = (guess_x, guess_y)
         let best_d: f32 = 1.0e30
+        let hw = std.f32.max(m.tile_w * 0.5, 0.5)
+        let hh = std.f32.max(m.tile_h * 0.5, 0.5)
         for dy in -1..2i32 {
             for dx in -1..2i32 {
                 let (cx, cy) = (guess_x + dx, guess_y + dy)
                 let (px, py) = m.place_of(cx, cy)
-                let nx = (x - (px + m.tile_w * 0.5)) / m.tile_w
-                let ny = (y - (py + m.tile_h * 0.5)) / m.tile_h
-                let d = nx * nx + ny * ny
+                let ax = std.f32.abs(x - (px + hw)) / hw
+                let ay = std.f32.abs(y - (py + hh)) / hh
+                // Exact polygon boundary distance: L1 diamond for Staggered, exact hex half-plane metric for Hexagonal.
+                let d = if m.layout is .Staggered {
+                    ax + ay
+                } else if m.stagger_x {
+                    let s_ratio = std.f32.min(std.f32.max(m.hex_side / m.tile_w, 0.0), 0.99)
+                    std.f32.max(ay, (ax - s_ratio) / std.f32.max(1.0 - s_ratio, 0.01) + ay)
+                } else {
+                    let s_ratio = std.f32.min(std.f32.max(m.hex_side / m.tile_h, 0.0), 0.99)
+                    std.f32.max(ax, (ay - s_ratio) / std.f32.max(1.0 - s_ratio, 0.01) + ax)
+                }
                 if d < best_d { best_d = d; best_x = cx; best_y = cy }
             }
         }
@@ -575,8 +586,21 @@ pub fn TileMap.boxes(mut m: TileMap) -> Vec<(f32, f32, f32, f32)> {
     let all: Vec<(f32, f32, f32, f32)> = []
     if m.diamond { return all }
     let (w, h) = (m.w.to_u64(), m.h.to_u64())
-    let left = m.walls.clone()
     let (mleft, mtop, tw, th) = (m.left.to_i64(), m.top.to_i64(), m.tile_w, m.tile_h)
+    if m.layout is .Staggered || m.layout is .Hexagonal {
+        for y in 0..h {
+            let row = y * w
+            for x in 0..w {
+                let i = row + x
+                if (m.walls[i >> 6] >> (i & 63)) & 1 != 0 {
+                    let (px, py) = m.place_of((x.to_i64() + mleft).to_i32(), (y.to_i64() + mtop).to_i32())
+                    all.push((px, py, tw, th))
+                }
+            }
+        }
+        return all
+    }
+    let left = m.walls.clone()
     for y in 0..h {
         let row = y * w
         let x: u64 = 0
@@ -642,8 +666,9 @@ pub fn TileMap.add_to(mut m: TileMap, mut world: World, s: Solid) -> Vec<Body> n
             let (from, n, solid) = (m.tiles[q].shape, m.tiles[q].shapes, m.tiles[q].solid)
             if n == 0 || solid { continue }
             let w = m.layers[l].w.to_u64()
-            let x = ((i % w).to_i64() + m.layers[l].left.to_i64()).to_f32() * m.tile_w
-            let y = ((i / w).to_i64() + m.layers[l].top.to_i64()).to_f32() * m.tile_h
+            let cx = ((i % w).to_i64() + m.layers[l].left.to_i64()).to_i32()
+            let cy = ((i / w).to_i64() + m.layers[l].top.to_i64()).to_i32()
+            let (x, y) = m.place_of(cx, cy)
             for k in from - 1..from - 1 + n {
                 let p = m.shapes[k.to_u64()].clone()
                 turn_points(mut p, t, m.tile_w, m.tile_h)
@@ -889,6 +914,20 @@ fn Game.draw_cells(mut g: Game, mut m: TileMap, layer: u64, v: Zone) needs { Hos
             let (w, h) = (m.tile_w * 0.5, m.tile_h * 0.5)
             let z = Zone { x: (cx - cy - n) * w - m.out[0], y: (cx + cy) * h - m.out[1], w: n * 2.0 * w + m.out[0] + m.out[2], h: n * 2.0 * h + m.out[1] + m.out[3] }
             if z.x > v.x + v.w || z.y > v.y + v.h || z.x + z.w < v.x || z.y + z.h < v.y { continue }
+        } else if m.layout is .Staggered || m.layout is .Hexagonal {
+            let c0x = left + (bx * SPAN).to_i32()
+            let c0y = top + (by * SPAN).to_i32()
+            let c1x = c0x + SPAN.to_i32()
+            let c1y = c0y + SPAN.to_i32()
+            let (p0x, p0y) = m.place_of(c0x, c0y)
+            let (p1x, p1y) = m.place_of(c1x, c1y)
+            let z = Zone {
+                x: std.f32.min(p0x, p1x) - m.tile_w - m.out[0]
+                y: std.f32.min(p0y, p1y) - m.tile_h - m.out[1]
+                w: std.f32.abs(p1x - p0x) + m.tile_w * 2.0 + m.out[0] + m.out[2]
+                h: std.f32.abs(p1y - p0y) + m.tile_h * 2.0 + m.out[1] + m.out[3]
+            }
+            if z.x > v.x + v.w || z.y > v.y + v.h || z.x + z.w < v.x || z.y + z.h < v.y { continue }
         }
         let b = by * across + bx
         if m.layers[layer].blocks[b].state == NEW {
@@ -1082,10 +1121,14 @@ fn apply_template_tree(mut o: MapObject, tmpl: Tree) {
         o.outline = base.outline
         if o.text.len() == 0 { o.text = base.text }
         if o.points.len() == 0 && base.points.len() > 0 {
+            let delta_a = o.angle - base.angle
+            let (cs, sn) = (std.f32.cos(delta_a), std.f32.sin(delta_a))
             let shifted: Vec<f32> = Vec.with_capacity(base.points.len())
             for p in 0..base.points.len() / 2 {
-                shifted.push(o.x + (base.points[p * 2] - base.x))
-                shifted.push(o.y + (base.points[p * 2 + 1] - base.y))
+                let lx = base.points[p * 2] - base.x
+                let ly = base.points[p * 2 + 1] - base.y
+                shifted.push(o.x + lx * cs - ly * sn)
+                shifted.push(o.y + lx * sn + ly * cs)
             }
             o.points = move shifted
         }
@@ -1099,11 +1142,25 @@ fn apply_template_tree(mut o: MapObject, tmpl: Tree) {
 }
 
 fn TileMap.resolve_templates(mut m: TileMap, map_path: str) needs { Host } fails { Error } {
+    let cache_paths: Vec<str> = []
+    let cache_trees: Vec<Tree> = []
     for i in 0..m.objects.len() {
         if m.objects[i].template.len() == 0 { continue }
         let tpath = beside(map_path, m.objects[i].template)
-        let .Some(tt) = tree_of(read_file(tpath.clone())?) else { fail .BadMap { path: tpath, why: "template is not XML and not JSON" } }
-        apply_template_tree(mut m.objects[i], tt)
+        let found_i: Option<u64> = .None
+        for ci in 0..cache_paths.len() {
+            if cache_paths[ci].eq(tpath) { found_i = .Some(ci); break }
+        }
+        let idx = match found_i {
+            .Some(ci) => ci
+            .None => {
+                let .Some(tt) = tree_of(read_file(tpath.clone())?) else { fail .BadMap { path: tpath, why: "template is not XML and not JSON" } }
+                cache_paths.push(tpath)
+                cache_trees.push(move tt)
+                cache_trees.len() - 1
+            }
+        }
+        apply_template_tree(mut m.objects[i], cache_trees[idx])
     }
 }
 

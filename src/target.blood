@@ -8,6 +8,8 @@ struct Target {
     h: i32
     /// It is the window, or what stands in for it in a headset. Its first row is at the bottom, and everything else is a canvas.
     main: bool = false
+    /// MSAA sample count of this target (`0` or `1` = non-MSAA).
+    samples: i32 = 0
 }
 
 /// Options for `make_canvas_with`: depth/stencil buffer, MSAA edge smoothing, and 16-bit floating-point HDR colour.
@@ -28,6 +30,7 @@ pub struct Canvas {
     priv msaa_fbo: u32 = 0
     priv msaa_color: u32 = 0
     priv msaa_depth: u32 = 0
+    priv msaa_samples: i32 = 0
     /// What was drawn on it.
     image: Image
 }
@@ -58,36 +61,40 @@ pub fn Game.make_canvas(mut g: Game, w: u32, h: u32) -> Canvas needs { Host } {
 
 /// Make a canvas with optional depth/stencil buffer, MSAA samples, and HDR (`RGBA16F`) colour.
 pub fn Game.make_canvas_with(mut g: Game, w: u32, h: u32, set: CanvasSetup) -> Canvas needs { Host } {
+    assert w > 0 && h > 0 && w <= 16383 && h <= 16383
     let form: u32 = if set.hdr { 0x881A } else { 0x8058 }
-    let i = if set.hdr {
-        // Allocate an RGBA16F texture directly.
-        let id: u32 = 0
+    let id: u32 = 0
+    Gl.new_textures(1, mut id)
+    edit_texture(id)
+    Gl.tex_storage(TEXTURE, 1, form, w.to_i32(), h.to_i32())
+    let filt = if g.set.filter is .Sharp { 0x2600 } else { 0x2601 }
+    Gl.tex_param(TEXTURE, 0x2801, filt)
+    Gl.tex_param(TEXTURE, 0x2800, filt)
+    Gl.tex_param(TEXTURE, 0x2802, 0x812F)
+    Gl.tex_param(TEXTURE, 0x2803, 0x812F)
+
+    let fbo: u32 = 0
+    Gl.new_fbos(1, mut fbo)
+    Gl.bind_fbo(0x8D40, fbo)
+    Gl.fbo_tex(0x8D40, 0x8CE0, TEXTURE, id, 0)
+    if set.hdr && Gl.fbo_state(0x8D40) != 0x8CD5 {
+        Gl.delete_textures(1, [id])
+        form = 0x8058
         Gl.new_textures(1, mut id)
         edit_texture(id)
-        Gl.tex_storage(TEXTURE, 1, 0x881A, w.to_i32(), h.to_i32())
-        let filt = if g.set.filter is .Sharp { 0x2600 } else { 0x2601 }
+        Gl.tex_storage(TEXTURE, 1, form, w.to_i32(), h.to_i32())
         Gl.tex_param(TEXTURE, 0x2801, filt)
         Gl.tex_param(TEXTURE, 0x2800, filt)
         Gl.tex_param(TEXTURE, 0x2802, 0x812F)
         Gl.tex_param(TEXTURE, 0x2803, 0x812F)
-        let t = Texture { id, w: w.to_f32(), h: h.to_f32() }
-        Image { t, q0: 0, q1: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, ox: 0.0, oy: 0.0, anchor: CORNER }.part(0.0, 0.0, t.w, t.h)
-    } else {
-        let img = g.make_image(w, h, Vec.zeroed_u8(w.to_u64() * h.to_u64() * 4))
-        // It has no smaller copies of itself: they would be old after every change.
-        Gl.tex_param(TEXTURE, 0x2801, if g.set.filter is .Sharp { 0x2600 } else { 0x2601 })
-        img
+        Gl.fbo_tex(0x8D40, 0x8CE0, TEXTURE, id, 0)
     }
-    let fbo: u32 = 0
-    Gl.new_fbos(1, mut fbo)
-    Gl.bind_fbo(0x8D40, fbo)
-    Gl.fbo_tex(0x8D40, 0x8CE0, TEXTURE, i.t.id, 0)
-    // Clear HDR textures to transparent black.
-    if set.hdr {
-        Gl.clear_color(0.0, 0.0, 0.0, 0.0)
-        Gl.clear(0x4000)
-    }
-    let (msaa_fbo, msaa_color, msaa_depth) = (0u32, 0u32, 0u32)
+    let t = Texture { id, w: w.to_f32(), h: h.to_f32() }
+    let i = Image { t, q0: 0, q1: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, ox: 0.0, oy: 0.0, anchor: CORNER }.part(0.0, 0.0, t.w, t.h)
+    Gl.clear_color(0.0, 0.0, 0.0, 0.0)
+    Gl.clear(0x4000)
+
+    let (msaa_fbo, msaa_color, msaa_depth, msaa_samples) = (0u32, 0u32, 0u32, 0i32)
     let samples = set.samples
     if samples > 1 {
         let max_s: i32 = 0
@@ -107,7 +114,6 @@ pub fn Game.make_canvas_with(mut g: Game, w: u32, h: u32, set: CanvasSetup) -> C
                 Gl.fbo_depth(0x8D40, 0x821A, 0x8D41, msaa_depth)
             }
             if Gl.fbo_state(0x8D40) != 0x8CD5 {
-                // Driver rejected MSAA format (e.g. RGBA16F MSAA on a small ES chip): fall back gracefully.
                 Gl.delete_fbos(1, [msaa_fbo])
                 Gl.delete_depths(1, [msaa_color])
                 if msaa_depth != 0 { Gl.delete_depths(1, [msaa_depth]) }
@@ -115,6 +121,7 @@ pub fn Game.make_canvas_with(mut g: Game, w: u32, h: u32, set: CanvasSetup) -> C
                 msaa_color = 0
                 msaa_depth = 0
             } else {
+                msaa_samples = samples
                 Gl.clear_color(0.0, 0.0, 0.0, 0.0)
                 Gl.clear(if set.depth { 0x4500 } else { 0x4000 })
                 if set.depth { g.stage.depths.push(Deep { fbo: msaa_fbo, id: msaa_depth }) }
@@ -131,12 +138,11 @@ pub fn Game.make_canvas_with(mut g: Game, w: u32, h: u32, set: CanvasSetup) -> C
         g.stage.depths.push(Deep { fbo, id: d })
     }
     Gl.bind_fbo(0x8D40, g.target.fbo)
-    g.ledger.mark_internal(.Texture, i.t.id.to_u64())
-    let bpp: u64 = if set.hdr { 8 } else { 4 }
-    let mult: u64 = if samples > 1 { samples.to_u64() + 1 } else { 1 }
-    let depth_bpp: u64 = if set.depth { 4 } else { 0 }
+    let bpp: u64 = if form == 0x881A { 8 } else { 4 }
+    let mult: u64 = if msaa_fbo != 0 { msaa_samples.to_u64() + 1 } else { 1 }
+    let depth_bpp: u64 = if set.depth { 4 * (if msaa_fbo != 0 { msaa_samples.to_u64() } else { 1 }) } else { 0 }
     g.ledger.add(.Canvas, fbo.to_u64(), w.to_u64() * h.to_u64() * (bpp * mult + depth_bpp))
-    Canvas { fbo, msaa_fbo, msaa_color, msaa_depth, image: i }
+    Canvas { fbo, msaa_fbo, msaa_color, msaa_depth, msaa_samples, image: i }
 }
 
 /// Give the memory of a canvas back, including its image and any depth/MSAA buffers. Do not draw on it or draw its image after that.
@@ -171,7 +177,7 @@ pub fn Game.begin_canvas(mut g: Game, c: Canvas) needs { Host } {
     g.m = STILL
     g.resolve_fbo = if c.msaa_fbo != 0 { c.fbo } else { 0 }
     let draw_fbo = if c.msaa_fbo != 0 { c.msaa_fbo } else { c.fbo }
-    g.aim(Target { fbo: draw_fbo, w: c.image.t.w.to_i32(), h: c.image.t.h.to_i32() })
+    g.aim(Target { fbo: draw_fbo, w: c.image.t.w.to_i32(), h: c.image.t.h.to_i32(), samples: c.msaa_samples })
 }
 /// Draw on the window again. Resolves multisampling automatically for MSAA canvases.
 pub fn Game.end_canvas(mut g: Game) needs { Host } {
@@ -229,8 +235,12 @@ fn Game.ensure_stencil(mut g: Game) needs { Host } {
     let id: u32 = 0
     Gl.new_depths(1, mut id)
     Gl.bind_depth(0x8D41, id)
-    // GL_DEPTH24_STENCIL8 attached to GL_DEPTH_STENCIL_ATTACHMENT.
-    Gl.depth_size(0x8D41, 0x88F0, g.target.w, g.target.h)
+    // Match canvas MSAA sample count so stencil masks never produce an incomplete multisample FBO.
+    if g.target.samples > 1 {
+        Gl.depth_samples(0x8D41, g.target.samples, 0x88F0, g.target.w, g.target.h)
+    } else {
+        Gl.depth_size(0x8D41, 0x88F0, g.target.w, g.target.h)
+    }
     Gl.fbo_depth(0x8D40, 0x821A, 0x8D41, id)
     g.stage.depths.push(Deep { fbo: g.target.fbo, id })
     g.stage.deep = true
@@ -397,7 +407,9 @@ vec4 pixel(vec4 color, vec2 uv) {
         vec2 step_uv = px * p2.z;
         suv = (floor(suv / step_uv) + 0.5) * step_uv;
     }
-    vec3 c = look(clamp(suv, 0.0, 1.0)).rgb;
+    vec4 base = look(clamp(suv, 0.0, 1.0));
+    vec3 c = base.rgb;
+    float alpha = base.a;
     if (p1.y > 0.001) {
         vec2 off = (suv - 0.5) * px * p1.y * 4.0;
         c.r = look(clamp(suv + off, 0.0, 1.0)).r;
@@ -405,12 +417,13 @@ vec4 pixel(vec4 color, vec2 uv) {
     }
     if (p3.x > 0.25) {
         float br = p3.x;
-        vec3 acc = c;
-        acc += look(clamp(suv + vec2(br, 0.0) * px, 0.0, 1.0)).rgb;
-        acc += look(clamp(suv - vec2(br, 0.0) * px, 0.0, 1.0)).rgb;
-        acc += look(clamp(suv + vec2(0.0, br) * px, 0.0, 1.0)).rgb;
-        acc += look(clamp(suv - vec2(0.0, br) * px, 0.0, 1.0)).rgb;
-        c = acc * 0.2;
+        vec4 acc = vec4(c, alpha);
+        acc += look(clamp(suv + vec2(br, 0.0) * px, 0.0, 1.0));
+        acc += look(clamp(suv - vec2(br, 0.0) * px, 0.0, 1.0));
+        acc += look(clamp(suv + vec2(0.0, br) * px, 0.0, 1.0));
+        acc += look(clamp(suv - vec2(0.0, br) * px, 0.0, 1.0));
+        c = acc.rgb * 0.2;
+        alpha = acc.a * 0.2;
     }
     if (p0.x > 0.001) {
         vec3 glow = vec3(0.0);
@@ -424,7 +437,9 @@ vec4 pixel(vec4 color, vec2 uv) {
             float l = max(s.r, max(s.g, s.b));
             glow += s * max(l - p0.y, 0.0);
         }
-        c += glow * (p0.x * 0.25);
+        vec3 g_add = glow * (p0.x * 0.25);
+        c += g_add;
+        alpha = clamp(alpha + max(g_add.r, max(g_add.g, g_add.b)), 0.0, 1.0);
     }
     float lum = dot(c, vec3(0.299, 0.587, 0.114));
     c = mix(vec3(lum), c, p0.w);
@@ -458,7 +473,7 @@ vec4 pixel(vec4 color, vec2 uv) {
             c *= (1.0 - clamp(p3.z, 0.0, 1.0));
         }
     }
-    return vec4(clamp(c, 0.0, 1.0), color.a);
+    return vec4(clamp(c, 0.0, 1.0), clamp(alpha * tint.a, 0.0, 1.0));
 }
 "
 
@@ -467,7 +482,11 @@ pub fn Game.draw_post(mut g: Game, c: Canvas, x: f32, y: f32, w: f32, h: f32, p:
     let sh = match g.post2d {
         .Some(s) => s
         .None => match try g.make_shader(POST2D_GLSL) {
-            .Ok(s) => { g.post2d = .Some(s); s }
+            .Ok(s) => {
+                g.ledger.mark_internal(.Shader2D, s.id.to_u64())
+                g.post2d = .Some(s)
+                s
+            }
             .Err(_) => { g.place(c.image, Place { x, y, sx: w / std.f32.max(c.image.w, 1.0), sy: h / std.f32.max(c.image.h, 1.0) }); return }
         }
     }

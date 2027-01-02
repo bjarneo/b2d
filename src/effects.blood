@@ -76,9 +76,10 @@ struct Post3 {
     /// The last pass for an eye of a headset. It writes the depth too, so that hands can cover what comes after the scene.
     last_deep: u32 = 0
     vao: u32 = 0
-    /// Temporal anti-aliasing history texture and framebuffer.
-    history: u32 = 0
-    history_fbo: u32 = 0
+    /// Temporal anti-aliasing ping-pong history textures and framebuffers (avoids texture-FBO feedback loops).
+    history: [u32; 2] = [0; 2]
+    history_fbo: [u32; 2] = [0; 2]
+    history_idx: u64 = 0
     history_ready: bool = false
     taa_prog: u32 = 0
 }
@@ -103,13 +104,6 @@ fn make_layer(form: u32, w: i32, h: i32, soft: bool, mut texture: u32, mut fbo: 
 fn Game.post_size(mut g: Game, w: i32, h: i32) needs { Host } {
     if g.stage.post.w == w && g.stage.post.h == h { return }
     g.stage.post.forget()
-    if g.stage.post.history != 0 {
-        Gl.delete_textures(1, [g.stage.post.history])
-        Gl.delete_fbos(1, [g.stage.post.history_fbo])
-        g.stage.post.history = 0
-        g.stage.post.history_fbo = 0
-        g.stage.post.history_ready = false
-    }
     g.stage.post.w = w
     g.stage.post.h = h
     // Numbers above 1 need 16 bits. A chip that cannot draw them gets 8 bits.
@@ -129,10 +123,12 @@ fn Post3.forget(mut p: Post3) needs { Host } {
     Gl.delete_textures(4, [p.scene, p.depth, p.behind, p.behind_depth])
     Gl.delete_textures(2, p.dark)
     Gl.delete_textures(6, p.glow)
+    Gl.delete_textures(2, p.history)
     Gl.delete_fbos(3, [p.fbo, p.behind_fbo, p.flat_fbo])
     Gl.delete_fbos(2, p.dark_fbo)
     Gl.delete_fbos(6, p.glow_fbo)
-    p = Post3 { corner: p.corner, blur: p.blur, darken: p.darken, smaller: p.smaller, larger: p.larger, last: p.last, last_deep: p.last_deep, vao: p.vao }
+    Gl.delete_fbos(2, p.history_fbo)
+    p = Post3 { corner: p.corner, blur: p.blur, darken: p.darken, smaller: p.smaller, larger: p.larger, last: p.last, last_deep: p.last_deep, vao: p.vao, taa_prog: p.taa_prog }
 }
 /// A pass over a whole picture.
 fn Game.pass(mut g: Game, program: u32, fbo: u32, w: i32, h: i32, numbers: [f32; 16]) needs { Host } {
@@ -188,30 +184,44 @@ fn Game.draw_with_effects(mut g: Game, solids: u64, all: u64) needs { Host } {
         for i in solids..all { g.draw_batch(g.stage.batches[i], kinds) }
         g.stop_draws()
     }
-    if g.s.es {
+    let eye = g.stage.pane_n > 1
+    let needs_depth_last = eye || e.ssr > 0.001 || e.volumetric > 0.001
+    if g.s.es && !needs_depth_last {
         Gl.bind_fbo(0x8D40, g.stage.post.fbo)
         Gl.forget(0x8D40, 1, [0x8D00])
     }
     Gl.disable(0x0BE2)
     Gl.bind_vao(g.stage.post.vao)
     if e.halo > 0.0 { g.halo(w, h) }
-    // Temporal anti-aliasing blend with previous frame history and 3x3 neighborhood clamp.
+    // Ensure blending is disabled after halo before TAA pass.
+    Gl.disable(0x0BE2)
+    // Temporal anti-aliasing ping-pong history blend with 3x3 neighborhood clamp (zero feedback loops).
     let use_taa = e.taa && g.stage.pane_n == 1
     if use_taa {
-        if g.stage.post.history == 0 {
-            make_layer(if g.stage.post.small { 0x8058 } else { 0x881A }, w, h, true, mut g.stage.post.history, mut g.stage.post.history_fbo)
+        if g.stage.post.history[0] == 0 {
+            let hform: u32 = if g.stage.post.small { 0x8058 } else { 0x881A }
+            for hi in 0..2u64 {
+                let (ht, hf) = (0u32, 0u32)
+                make_layer(hform, w, h, true, mut ht, mut hf)
+                g.stage.post.history[hi] = ht
+                g.stage.post.history_fbo[hi] = hf
+            }
+            g.stage.post.history_idx = 0
         }
         if g.stage.post.taa_prog == 0 { g.stage.post.taa_prog = post_program(g.s.es, TAA_PASS) }
+        let read_i = g.stage.post.history_idx
+        let write_i = 1 - read_i
         if g.stage.post.history_ready {
             use_texture(27, g.stage.post.scene)
-            use_texture(28, g.stage.post.history)
-            g.pass(g.stage.post.taa_prog, g.stage.post.history_fbo, w, h, [1.0 / w.to_f32(), 1.0 / h.to_f32(), 0.85, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-            Gl.bind_fbo(0x8CA8, g.stage.post.history_fbo)
+            use_texture(28, g.stage.post.history[read_i])
+            g.pass(g.stage.post.taa_prog, g.stage.post.history_fbo[write_i], w, h, [1.0 / w.to_f32(), 1.0 / h.to_f32(), 0.85, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+            Gl.bind_fbo(0x8CA8, g.stage.post.history_fbo[write_i])
             Gl.bind_fbo(0x8CA9, g.stage.post.flat_fbo)
             Gl.blit(0, 0, w, h, 0, 0, w, h, 0x4000, 0x2600)
+            g.stage.post.history_idx = write_i
         } else {
             Gl.bind_fbo(0x8CA8, g.stage.post.flat_fbo)
-            Gl.bind_fbo(0x8CA9, g.stage.post.history_fbo)
+            Gl.bind_fbo(0x8CA9, g.stage.post.history_fbo[read_i])
             Gl.blit(0, 0, w, h, 0, 0, w, h, 0x4000, 0x2600)
             g.stage.post.history_ready = true
         }
@@ -219,7 +229,6 @@ fn Game.draw_with_effects(mut g: Game, solids: u64, all: u64) needs { Host } {
         g.stage.post.history_ready = false
     }
     // The last pass brings the picture to the target.
-    let eye = g.stage.pane_n > 1
     if g.stage.post.last == 0 && !eye { g.stage.post.last = post_program(g.s.es, LAST_PASS) }
     if g.stage.post.last_deep == 0 && eye { g.stage.post.last_deep = post_program(g.s.es, "#define DEEP\n${LAST_PASS}") }
     let last = if eye { g.stage.post.last_deep } else { g.stage.post.last }
@@ -236,14 +245,16 @@ fn Game.draw_with_effects(mut g: Game, solids: u64, all: u64) needs { Host } {
         Gl.depth_func(0x0207)
     }
     let sun_way = g.stage.sun.way.unit()
-    let (sun_clip, _) = g.stage.panes[g.stage.pane].to.project(g.stage.panes[g.stage.pane].eye.add(sun_way.mul(100.0)))
+    let (sun_clip, sun_w) = g.stage.panes[g.stage.pane].to.project(g.stage.panes[g.stage.pane].eye.add(sun_way.mul(100.0)))
     let sun_uv_x = sun_clip.x * 0.5 + 0.5
-    let sun_uv_y = sun_clip.y * 0.5 + 0.5
+    let raw_uv_y = sun_clip.y * 0.5 + 0.5
+    let sun_uv_y = if on_canvas { 1.0 - raw_uv_y } else { raw_uv_y }
+    let vol_eff = if sun_w > 0.0 { e.volumetric } else { 0.0 }
     Gl.use_program(last)
     Gl.uniform4s(last, 0, 4, [
         1.0 / w.to_f32(), 1.0 / h.to_f32(), if e.smooth { 1.0 } else { 0.0 }, e.halo * 0.5
         e.bright, e.contrast, e.vivid, e.frame
-        if on_canvas { -1.0 } else { 1.0 }, e.sharp, e.ssr, e.volumetric
+        if on_canvas { -1.0 } else { 1.0 }, e.sharp, e.ssr, vol_eff
         sun_uv_x, sun_uv_y, e.volumetric_density, e.foveation
     ])
     Gl.draw_many(4, 0, 3, 1)
@@ -304,13 +315,24 @@ fn Game.dark_corners(mut g: Game, e: Effects, w: i32, h: i32) needs { Host } {
 fn Game.halo(mut g: Game, w: i32, h: i32) needs { Host } {
     if g.stage.post.glow[0] == 0 {
         let (a, b) = (w, h)
+        let glow_form: u32 = if g.stage.post.small { 0x8058 } else { 0x8C3A }
         g.stage.post.steps = 0
         for i in 0..HALO_STEPS {
             a = (a + 1) / 2
             b = (b + 1) / 2
             if i > 0 && (a < 4 || b < 4) { break }
             let (t, f) = (0u32, 0u32)
-            make_layer(if g.stage.post.small { 0x8058 } else { 0x8C3A }, a, b, true, mut t, mut f)
+            make_layer(glow_form, a, b, true, mut t, mut f)
+            if i == 0 && glow_form == 0x8C3A && Gl.fbo_state(0x8D40) != 0x8CD5 {
+                Gl.delete_textures(1, [t])
+                glow_form = 0x881A
+                make_layer(glow_form, a, b, true, mut t, mut f)
+                if Gl.fbo_state(0x8D40) != 0x8CD5 {
+                    Gl.delete_textures(1, [t])
+                    glow_form = 0x8058
+                    make_layer(glow_form, a, b, true, mut t, mut f)
+                }
+            }
             g.stage.post.glow[i] = t
             g.stage.post.glow_fbo[i] = f
             g.stage.post.steps += 1
@@ -504,24 +526,28 @@ void main() {
         if (block > 1.5) p = (floor(p / (s * block)) + 0.5) * (s * block);
     }
     vec4 c = look(p);
-    // General-material screen-space reflections along upward/grazing screen rays.
-    if (k[2].z > 0.001 && depth0 < 0.999) {
+    // General-material screen-space reflections along marched depth-space rays (skipping sky and self-hits).
+    if (k[2].z > 0.001 && depth0 < 0.998) {
         float dzx = textureLod(b2d_deep, clamp(p + vec2(s.x, 0.0), 0.0, 1.0), 0.0).r - depth0;
         float dzy = textureLod(b2d_deep, clamp(p + vec2(0.0, s.y), 0.0, 1.0), 0.0).r - depth0;
-        vec2 rdir = normalize(vec2(-dzx, max(abs(dzy), 0.0005)) * 120.0 + vec2(0.0, 1.0));
+        float ysign = k[2].x < 0.0 ? -1.0 : 1.0;
+        vec2 rdir = normalize(vec2(-dzx * 80.0, ysign * max(abs(dzy) * 80.0, 0.35)));
         vec3 refl = vec3(0.0);
         float hit = 0.0;
-        for (int step = 1; step <= 8; step++) {
-            vec2 sp = p + rdir * s * float(step) * 8.0;
-            if (sp.x <= 0.0 || sp.x >= 1.0 || sp.y <= 0.0 || sp.y >= 1.0) break;
+        float ray_d = depth0;
+        float step_d = (1.0 - depth0) * 0.04;
+        for (int step = 1; step <= 10; step++) {
+            vec2 sp = p + rdir * s * float(step) * 6.0;
+            if (sp.x <= 0.002 || sp.x >= 0.998 || sp.y <= 0.002 || sp.y >= 0.998) break;
+            ray_d = min(ray_d + step_d, 0.998);
             float sd = textureLod(b2d_deep, sp, 0.0).r;
-            if (sd >= depth0 - 0.005) {
+            if (sd < 0.998 && sd < ray_d && (ray_d - sd) < max(step_d * 2.5, 0.012)) {
                 refl = look(sp).rgb;
-                hit = 1.0 - float(step) / 9.0;
+                hit = 1.0 - float(step) / 11.0;
                 break;
             }
         }
-        float fresnel = pow(clamp(1.0 - depth0 * 0.5, 0.0, 1.0), 2.0);
+        float fresnel = pow(clamp(1.0 - depth0 * 0.4, 0.0, 1.0), 2.0);
         c.rgb = mix(c.rgb, max(c.rgb, refl), k[2].z * hit * fresnel * 0.55);
     }
     // Screen-space volumetric light shafts and fog scattering.

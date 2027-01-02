@@ -288,7 +288,12 @@ pub fn Game.vr_fingers(g: Game, side: Side) -> Option<[V3; 26]> needs { Host } {
 /// Draw both hands of the player in this scene, with their fingers. For a game that has no hands of its own.
 pub fn Game.vr_hands(mut g: Game, look: Look) needs { Host } {
     if !g.vr.on { return }
-    if g.vr.bone is .None { g.vr.bone = .Some((g.make_mesh(Shape3.ball(1.0, 12), Look {}), g.make_mesh(Shape3.cylinder(1.0, 1.0, 1.0, 12), Look {}))) }
+    if g.vr.bone is .None {
+        g.ledger.internal_depth += 1
+        let pair = (g.make_mesh(Shape3.ball(1.0, 12), Look {}), g.make_mesh(Shape3.cylinder(1.0, 1.0, 1.0, 12), Look {}))
+        g.ledger.internal_depth -= 1
+        g.vr.bone = .Some(pair)
+    }
     let .Some((ball, bone)) = g.vr.bone else { return }
     let k = g.vr.rig.size
     for side in [Side.Left, Side.Right] {
@@ -433,10 +438,11 @@ fn Game.open_eyes(mut g: Game, scene: bool) -> bool needs { Host } {
     Gl.bind_fbo(0x8D40, g.vr.now.fbo)
     if !g.vr.fresh {
         g.vr.fresh = true
-        // A game in 2D is a screen in a dark room.
+        // A game in 2D is a screen in a dark room. Passthrough clears alpha to 0.0 so real room video composites behind 3D geometry.
         let c = if scene { g.vr.back } else { Color { r: g.vr.back.r * 0.25, g: g.vr.back.g * 0.25, b: g.vr.back.b * 0.25, a: 1.0 } }
+        let clear_a: f32 = if g.vr.passthrough != 0 { 0.0 } else { 1.0 }
         Gl.viewport(0, 0, g.vr.now.w, g.vr.now.h)
-        Gl.clear_color(c.r, c.g, c.b, 1.0)
+        Gl.clear_color(c.r * clear_a, c.g * clear_a, c.b * clear_a, clear_a)
         Gl.clear(0x4100)
     } else { Gl.clear(0x100) }
     true
@@ -498,7 +504,7 @@ fn Game.show_eyes(mut g: Game) needs { Host } {
                 0
             }
         }
-        Gl.new_vaos(1, mut g.vr.vao)
+        if g.vr.vao == 0 { Gl.new_vaos(1, mut g.vr.vao) }
     }
     let p = g.vr.program
     let shown = !(g.vr.how.at is .Off) || !g.vr.scene

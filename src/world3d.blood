@@ -46,9 +46,93 @@ fn shape_occluded(s: Shape3, orig: V3, dir: V3, max_t: f32) -> bool {
     false
 }
 
-/// Bake direct sunlight, point lamps, hard shadows, hemisphere sky GI, and 1-bounce diffuse radiosity onto `s` vertex colors and return a UV `Lightmap`.
+/// Uniform 3D spatial grid accelerating ray-triangle occlusion tests in `bake_lightmap`.
+struct TriGrid {
+    lo: V3
+    inv: V3
+    dim: u32
+    starts: Vec<u32>
+    tris: Vec<u32>
+}
+
+fn TriGrid.build(s: Shape3) -> TriGrid {
+    let n_tri = s.order.len() / 3
+    let dim: u32 = if n_tri < 64 { 1 } else if n_tri < 512 { 4 } else { 8 }
+    let box = s.bounds()
+    let lo = box.middle.sub(box.half).sub(v3(0.01, 0.01, 0.01))
+    let sz = box.half.mul(2.0).add(v3(0.02, 0.02, 0.02))
+    let inv = v3(dim.to_f32() / std.f32.max(sz.x, 1.0e-4), dim.to_f32() / std.f32.max(sz.y, 1.0e-4), dim.to_f32() / std.f32.max(sz.z, 1.0e-4))
+    let cells = dim.to_u64() * dim.to_u64() * dim.to_u64()
+    let counts = Vec.filled<u32>(cells, 0)
+    let dm1 = dim - 1
+    for t in 0..n_tri {
+        let a = s.points[s.order[t * 3].to_u64()].at()
+        let b = s.points[s.order[t * 3 + 1].to_u64()].at()
+        let c = s.points[s.order[t * 3 + 2].to_u64()].at()
+        let x0 = std.num.min(std.f32.max((std.f32.min(a.x, std.f32.min(b.x, c.x)) - lo.x) * inv.x, 0.0).to_u32(), dm1)
+        let x1 = std.num.min(std.f32.max((std.f32.max(a.x, std.f32.max(b.x, c.x)) - lo.x) * inv.x, 0.0).to_u32(), dm1)
+        let y0 = std.num.min(std.f32.max((std.f32.min(a.y, std.f32.min(b.y, c.y)) - lo.y) * inv.y, 0.0).to_u32(), dm1)
+        let y1 = std.num.min(std.f32.max((std.f32.max(a.y, std.f32.max(b.y, c.y)) - lo.y) * inv.y, 0.0).to_u32(), dm1)
+        let z0 = std.num.min(std.f32.max((std.f32.min(a.z, std.f32.min(b.z, c.z)) - lo.z) * inv.z, 0.0).to_u32(), dm1)
+        let z1 = std.num.min(std.f32.max((std.f32.max(a.z, std.f32.max(b.z, c.z)) - lo.z) * inv.z, 0.0).to_u32(), dm1)
+        for z in z0..z1 + 1 { for y in y0..y1 + 1 { for x in x0..x1 + 1 {
+            counts[((z * dim + y) * dim + x).to_u64()] += 1
+        } } }
+    }
+    let starts = Vec.filled<u32>(cells + 1, 0)
+    let tot: u32 = 0
+    for c in 0..cells { starts[c] = tot; tot += counts[c] }
+    starts[cells] = tot
+    let tris = Vec.filled<u32>(tot.to_u64(), 0)
+    let cur = starts.clone()
+    for t in 0..n_tri {
+        let a = s.points[s.order[t * 3].to_u64()].at()
+        let b = s.points[s.order[t * 3 + 1].to_u64()].at()
+        let c = s.points[s.order[t * 3 + 2].to_u64()].at()
+        let x0 = std.num.min(std.f32.max((std.f32.min(a.x, std.f32.min(b.x, c.x)) - lo.x) * inv.x, 0.0).to_u32(), dm1)
+        let x1 = std.num.min(std.f32.max((std.f32.max(a.x, std.f32.max(b.x, c.x)) - lo.x) * inv.x, 0.0).to_u32(), dm1)
+        let y0 = std.num.min(std.f32.max((std.f32.min(a.y, std.f32.min(b.y, c.y)) - lo.y) * inv.y, 0.0).to_u32(), dm1)
+        let y1 = std.num.min(std.f32.max((std.f32.max(a.y, std.f32.max(b.y, c.y)) - lo.y) * inv.y, 0.0).to_u32(), dm1)
+        let z0 = std.num.min(std.f32.max((std.f32.min(a.z, std.f32.min(b.z, c.z)) - lo.z) * inv.z, 0.0).to_u32(), dm1)
+        let z1 = std.num.min(std.f32.max((std.f32.max(a.z, std.f32.max(b.z, c.z)) - lo.z) * inv.z, 0.0).to_u32(), dm1)
+        for z in z0..z1 + 1 { for y in y0..y1 + 1 { for x in x0..x1 + 1 {
+            let cid = ((z * dim + y) * dim + x).to_u64()
+            tris[cur[cid].to_u64()] = t.to_u32()
+            cur[cid] += 1
+        } } }
+    }
+    TriGrid { lo, inv, dim, starts, tris }
+}
+
+fn TriGrid.occluded(g: TriGrid, s: Shape3, orig: V3, dir: V3, max_t: f32) -> bool {
+    if g.dim <= 1 { return shape_occluded(s, orig, dir, max_t) }
+    let end = orig.plus(dir, std.f32.min(max_t, 500.0))
+    let dm1 = g.dim - 1
+    let x0 = std.num.min(std.f32.max((std.f32.min(orig.x, end.x) - g.lo.x) * g.inv.x, 0.0).to_u32(), dm1)
+    let x1 = std.num.min(std.f32.max((std.f32.max(orig.x, end.x) - g.lo.x) * g.inv.x, 0.0).to_u32(), dm1)
+    let y0 = std.num.min(std.f32.max((std.f32.min(orig.y, end.y) - g.lo.y) * g.inv.y, 0.0).to_u32(), dm1)
+    let y1 = std.num.min(std.f32.max((std.f32.max(orig.y, end.y) - g.lo.y) * g.inv.y, 0.0).to_u32(), dm1)
+    let z0 = std.num.min(std.f32.max((std.f32.min(orig.z, end.z) - g.lo.z) * g.inv.z, 0.0).to_u32(), dm1)
+    let z1 = std.num.min(std.f32.max((std.f32.max(orig.z, end.z) - g.lo.z) * g.inv.z, 0.0).to_u32(), dm1)
+    for z in z0..z1 + 1 { for y in y0..y1 + 1 { for x in x0..x1 + 1 {
+        let cid = ((z * g.dim + y) * g.dim + x).to_u64()
+        let a = g.starts[cid].to_u64()
+        let b = g.starts[cid + 1].to_u64()
+        for k in a..b {
+            let t = g.tris[k].to_u64()
+            let va = s.points[s.order[t * 3].to_u64()].at()
+            let vb = s.points[s.order[t * 3 + 1].to_u64()].at()
+            let vc = s.points[s.order[t * 3 + 2].to_u64()].at()
+            if ray_tri_hit(orig, dir, va, vb, vc, max_t) { return true }
+        }
+    } } }
+    false
+}
+
+/// Bake direct sunlight, point lamps, grid-accelerated shadows, hemisphere sky GI, and multi-bounce diffuse radiosity onto `s` vertex colors and rasterize into UV `Lightmap`.
 pub fn bake_lightmap(mut s: Shape3, w: u32, h: u32, sun: Sun, lamps: [Lamp], bounces: u32) -> Lightmap {
     let lm = Lightmap.new(w, h)
+    let grid = TriGrid.build(s)
     let sun_dir = sun.way.unit()
     let nv = s.points.len()
     let direct_r = Vec.filled<f32>(nv, 0.0)
@@ -65,7 +149,7 @@ pub fn bake_lightmap(mut s: Shape3, w: u32, h: u32, sun: Sun, lamps: [Lamp], bou
         let b = sun.ground.b + (sun.sky.b - sun.ground.b) * sky_k
 
         let ndl = std.f32.max(n.dot(sun_dir), 0.0)
-        if ndl > 0.0 && !shape_occluded(s, p.plus(n, 0.02), sun_dir, 500.0) {
+        if ndl > 0.0 && !grid.occluded(s, p.plus(n, 0.02), sun_dir, 500.0) {
             r += sun.color.r * ndl
             g += sun.color.g * ndl
             b += sun.color.b * ndl
@@ -76,7 +160,7 @@ pub fn bake_lightmap(mut s: Shape3, w: u32, h: u32, sun: Sun, lamps: [Lamp], bou
             if dist < l.reach && dist > 0.001 {
                 let ldir = d.mul(1.0 / dist)
                 let lndl = std.f32.max(n.dot(ldir), 0.0)
-                if lndl > 0.0 && !shape_occluded(s, p.plus(n, 0.02), ldir, dist - 0.02) {
+                if lndl > 0.0 && !grid.occluded(s, p.plus(n, 0.02), ldir, dist - 0.02) {
                     let att = 1.0 - dist / l.reach
                     let k = lndl * att * att
                     r += l.color.r * k
@@ -90,63 +174,90 @@ pub fn bake_lightmap(mut s: Shape3, w: u32, h: u32, sun: Sun, lamps: [Lamp], bou
         direct_b[i] = b
     }
 
-    // Pass 2: diffuse bounce GI between nearby surface vertices.
-    if bounces > 0 && nv > 0 {
+    // Pass 2: multi-bounce occluded diffuse GI between nearby surface vertices.
+    let n_bounces = std.num.min(bounces, 4)
+    if n_bounces > 0 && nv > 0 {
         let step: u64 = if nv > 128 { nv / 64 } else { 1 }
-        let gi_r = direct_r.clone()
-        let gi_g = direct_g.clone()
-        let gi_b = direct_b.clone()
-        for i in 0..nv {
-            let p = s.points[i].at()
-            let n = s.points[i].normal().unit()
-            let (br, bg, bb, wsum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
-            let j: u64 = 0
-            while j < nv {
-                if j != i {
-                    let d = s.points[j].at().sub(p)
-                    let d2 = d.dot(d)
-                    if d2 > 0.01 && d2 < 250.0 {
-                        let inv = 1.0 / std.f32.sqrt(d2)
-                        let dir = d.mul(inv)
-                        let f = std.f32.max(n.dot(dir), 0.0) * std.f32.max(s.points[j].normal().unit().dot(dir.mul(-1.0)), 0.0) / (1.0 + d2)
-                        if f > 0.001 {
-                            br += direct_r[j] * f
-                            bg += direct_g[j] * f
-                            bb += direct_b[j] * f
-                            wsum += f
+        for _ in 0..n_bounces {
+            let gi_r = direct_r.clone()
+            let gi_g = direct_g.clone()
+            let gi_b = direct_b.clone()
+            for i in 0..nv {
+                let p = s.points[i].at()
+                let n = s.points[i].normal().unit()
+                let (br, bg, bb, wsum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+                let j: u64 = 0
+                while j < nv {
+                    if j != i {
+                        let d = s.points[j].at().sub(p)
+                        let d2 = d.dot(d)
+                        if d2 > 0.01 && d2 < 250.0 {
+                            let dist = std.f32.sqrt(d2)
+                            let dir = d.mul(1.0 / dist)
+                            let f = std.f32.max(n.dot(dir), 0.0) * std.f32.max(s.points[j].normal().unit().dot(dir.mul(-1.0)), 0.0) / (1.0 + d2)
+                            if f > 0.002 && !grid.occluded(s, p.plus(n, 0.02), dir, dist - 0.04) {
+                                br += direct_r[j] * f
+                                bg += direct_g[j] * f
+                                bb += direct_b[j] * f
+                                wsum += f
+                            }
                         }
                     }
+                    j += step
                 }
-                j += step
+                if wsum > 0.0 {
+                    let bounce_gain = 0.25 / wsum
+                    gi_r[i] += br * bounce_gain
+                    gi_g[i] += bg * bounce_gain
+                    gi_b[i] += bb * bounce_gain
+                }
             }
-            if wsum > 0.0 {
-                let bounce_gain = 0.35 / wsum
-                gi_r[i] += br * bounce_gain
-                gi_g[i] += bg * bounce_gain
-                gi_b[i] += bb * bounce_gain
-            }
+            direct_r = move gi_r
+            direct_g = move gi_g
+            direct_b = move gi_b
         }
-        direct_r = move gi_r
-        direct_g = move gi_g
-        direct_b = move gi_b
     }
 
-    // Apply baked radiance to vertex colors and splat into UV lightmap texels.
+    // Apply baked radiance to vertex colors and rasterize triangle UVs into `Lightmap`.
     for i in 0..nv {
         let cr = std.f32.min(std.f32.max(direct_r[i], 0.0), 1.0)
         let cg = std.f32.min(std.f32.max(direct_g[i], 0.0), 1.0)
         let cb = std.f32.min(std.f32.max(direct_b[i], 0.0), 1.0)
         let orig = unpack(s.points[i].color)
         s.points[i].color = pack(Color { r: orig.r * cr, g: orig.g * cg, b: orig.b * cb, a: orig.a })
-        let u = std.f32.min(std.f32.max(s.points[i].u, 0.0), 0.9999)
-        let v = std.f32.min(std.f32.max(s.points[i].v, 0.0), 0.9999)
-        let tx = (u * lm.w.to_f32()).to_u64()
-        let ty = (v * lm.h.to_f32()).to_u64()
-        let idx = (ty * lm.w.to_u64() + tx) * 3
-        if idx + 2 < lm.rgb.len() {
-            lm.rgb[idx] = direct_r[i]
-            lm.rgb[idx + 1] = direct_g[i]
-            lm.rgb[idx + 2] = direct_b[i]
+    }
+    let fw = (lm.w - 1).to_f32()
+    let fh = (lm.h - 1).to_f32()
+    let tris = s.order.len() / 3
+    for t in 0..tris {
+        let ia = s.order[t * 3].to_u64()
+        let ib = s.order[t * 3 + 1].to_u64()
+        let ic = s.order[t * 3 + 2].to_u64()
+        if ia >= nv || ib >= nv || ic >= nv { continue }
+        let (ax, ay) = (std.f32.min(std.f32.max(s.points[ia].u, 0.0), 1.0) * fw, std.f32.min(std.f32.max(s.points[ia].v, 0.0), 1.0) * fh)
+        let (bx, by) = (std.f32.min(std.f32.max(s.points[ib].u, 0.0), 1.0) * fw, std.f32.min(std.f32.max(s.points[ib].v, 0.0), 1.0) * fh)
+        let (cx, cy) = (std.f32.min(std.f32.max(s.points[ic].u, 0.0), 1.0) * fw, std.f32.min(std.f32.max(s.points[ic].v, 0.0), 1.0) * fh)
+        let min_x = std.f32.floor(std.f32.min(ax, std.f32.min(bx, cx))).to_u32()
+        let max_x = std.num.min(std.f32.ceil(std.f32.max(ax, std.f32.max(bx, cx))).to_u32(), lm.w - 1)
+        let min_y = std.f32.floor(std.f32.min(ay, std.f32.min(by, cy))).to_u32()
+        let max_y = std.num.min(std.f32.ceil(std.f32.max(ay, std.f32.max(by, cy))).to_u32(), lm.h - 1)
+        let denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+        if std.f32.abs(denom) < 1.0e-5 { continue }
+        let inv_d = 1.0 / denom
+        for py in min_y..max_y + 1 {
+            let fy = py.to_f32()
+            for px in min_x..max_x + 1 {
+                let fx = px.to_f32()
+                let l0 = ((by - cy) * (fx - cx) + (cx - bx) * (fy - cy)) * inv_d
+                let l1 = ((cy - ay) * (fx - cx) + (ax - cx) * (fy - cy)) * inv_d
+                let l2 = 1.0 - l0 - l1
+                if l0 >= -0.02 && l1 >= -0.02 && l2 >= -0.02 {
+                    let idx = (py.to_u64() * lm.w.to_u64() + px.to_u64()) * 3
+                    lm.rgb[idx] = direct_r[ia] * l0 + direct_r[ib] * l1 + direct_r[ic] * l2
+                    lm.rgb[idx + 1] = direct_g[ia] * l0 + direct_g[ib] * l1 + direct_g[ic] * l2
+                    lm.rgb[idx + 2] = direct_b[ia] * l0 + direct_b[ib] * l1 + direct_b[ic] * l2
+                }
+            }
         }
     }
     lm
@@ -177,7 +288,7 @@ pub struct LightProbeGrid {
 /// Create a 3D `LightProbeGrid` over `bounds` with resolution `(nx, ny, nz)` baked from `sun` and `lamps`.
 pub fn LightProbeGrid.bake(bounds: Box3, nx: u32, ny: u32, nz: u32, sun: Sun, lamps: [Lamp]) -> LightProbeGrid {
     let (ax, ay, az) = (std.num.max(nx, 2), std.num.max(ny, 2), std.num.max(nz, 2))
-    let probes: Vec<Color> = Vec.with_capacity((ax * ay * az).to_u64())
+    let probes: Vec<Color> = Vec.with_capacity(ax.to_u64() * ay.to_u64() * az.to_u64())
     let lo = bounds.middle.sub(bounds.half)
     let sz = bounds.half.mul(2.0)
     for z in 0..az {
@@ -369,14 +480,18 @@ pub fn Shape3.simplify(s: Shape3, target_ratio: f32) -> Shape3 {
     for i in 0..sum_cnt.len() {
         let inv = 1.0 / std.f32.max(sum_cnt[i].to_f32(), 1.0)
         let p = sum_pos[i].mul(inv)
-        let n = sum_nrm[i].unit()
+        let n = if sum_nrm[i].dot(sum_nrm[i]) > 1.0e-8 { sum_nrm[i].unit() } else { UP }
         let _ = out.point(corner(p, n, sum_u[i] * inv, sum_v[i] * inv, col_rep[i]))
     }
     let tris = s.order.len() / 3
     for t in 0..tris {
-        let a = remap[s.order[t * 3].to_u64()]
-        let b = remap[s.order[t * 3 + 1].to_u64()]
-        let c = remap[s.order[t * 3 + 2].to_u64()]
+        let ia = s.order[t * 3].to_u64()
+        let ib = s.order[t * 3 + 1].to_u64()
+        let ic = s.order[t * 3 + 2].to_u64()
+        if ia >= remap.len() || ib >= remap.len() || ic >= remap.len() { continue }
+        let a = remap[ia]
+        let b = remap[ib]
+        let c = remap[ic]
         if a != b && b != c && a != c { out.face(a, b, c) }
     }
     if out.order.len() == 0 { return s.clone() }
@@ -497,32 +612,39 @@ pub fn decode_draco_mesh(bytes: [u8]) -> Option<DracoMesh> {
     if major < 1 || enc_type > 1 { return .None }
 
     if enc_method == 0 && bytes.len() >= 36 {
-        // Sequential Draco encoding with delta-predicted quantized positions and indices.
+        // Sequential Draco encoding with overflow-safe bounds checks and finiteness validation.
         let m = Message.of(bytes[11..bytes.len()])
         let bits = m.u8()
         let nv = m.u32().to_u64()
         let ni = m.u32().to_u64()
         let lx = m.f32(); let ly = m.f32(); let lz = m.f32(); let span = m.f32()
         if !m.ok() || bits == 0 || bits > 24 || nv > 2000000 || ni > 6000000 { return .None }
+        if !v3(lx, ly, lz).is_real() || !(span > 0.0 && span < 1.0e9) { return .None }
+        // Each vertex consumes 32 bytes (3*i32 + 5*f32), each index consumes 4 bytes.
+        let need_bytes = nv * 32 + ni * 4
+        if m.left() < need_bytes { return .None }
         let max_q = ((1u32 << bits.to_u32()) - 1).to_f32()
         let inv_q = span / std.f32.max(max_q, 1.0)
         let positions: Vec<V3> = Vec.with_capacity(nv)
         let normals: Vec<V3> = Vec.with_capacity(nv)
         let uvs: Vec<(f32, f32)> = Vec.with_capacity(nv)
-        let (qx, qy, qz) = (0i32, 0i32, 0i32)
+        let (qx, qy, qz) = (0i64, 0i64, 0i64)
         for _ in 0..nv {
-            qx += m.i32(); qy += m.i32(); qz += m.i32()
+            qx += m.i32().to_i64(); qy += m.i32().to_i64(); qz += m.i32().to_i64()
             let nx = m.f32(); let ny = m.f32(); let nz = m.f32()
             let u = m.f32(); let v = m.f32()
-            if !m.ok() { return .None }
-            positions.push(v3(lx + qx.to_f32() * inv_q, ly + qy.to_f32() * inv_q, lz + qz.to_f32() * inv_q))
-            normals.push(v3(nx, ny, nz).unit())
+            if !m.ok() || !(u > -1.0e6 && u < 1.0e6) || !(v > -1.0e6 && v < 1.0e6) { return .None }
+            let pos = v3(lx + qx.to_f32() * inv_q, ly + qy.to_f32() * inv_q, lz + qz.to_f32() * inv_q)
+            let nrm = v3(nx, ny, nz)
+            if !pos.is_real() || !nrm.is_real() { return .None }
+            positions.push(pos)
+            normals.push(if nrm.dot(nrm) > 1.0e-8 { nrm.unit() } else { UP })
             uvs.push((u, v))
         }
         let indices: Vec<u32> = Vec.with_capacity(ni)
-        let cur: i32 = 0
+        let cur: i64 = 0
         for _ in 0..ni {
-            cur += m.i32()
+            cur += m.i32().to_i64()
             if !m.ok() || cur < 0 || cur.to_u64() >= nv { return .None }
             indices.push(cur.to_u32())
         }
@@ -562,20 +684,27 @@ pub struct StreamDiff {
     to_unload: Vec<RegionCoord>
 }
 
-/// Grid-based 3D world region streamer with load/unload hysteresis around the player.
+fn region_key(r: RegionCoord) -> u64 {
+    ((r.x.to_i64().to_u64() & 0x1FFFFF) << 42) | ((r.y.to_i64().to_u64() & 0x1FFFFF) << 21) | (r.z.to_i64().to_u64() & 0x1FFFFF)
+}
+
+/// Grid-based 3D world region streamer with O(1) steady-state check and load/unload hysteresis around the player.
 pub struct WorldStreamer {
     cell_size: f32
     load_radius: i32
     unload_radius: i32
     vertical: bool
     loaded: Vec<RegionCoord>
+    priv loaded_set: Map<u64, u8>
+    priv has_last: bool
+    priv last_coord: RegionCoord
 }
 
 /// Create a `WorldStreamer` with `cell_size` world units per region, `load_radius`, and `unload_radius`.
 pub fn WorldStreamer.new(cell_size: f32, load_radius: i32, unload_radius: i32, vertical: bool) -> WorldStreamer {
     let lr = if load_radius < 1 { 1 } else { load_radius }
     let ur = if unload_radius < lr { lr + 1 } else { unload_radius }
-    WorldStreamer { cell_size: std.f32.max(cell_size, 1.0), load_radius: lr, unload_radius: ur, vertical, loaded: [] }
+    WorldStreamer { cell_size: std.f32.max(cell_size, 1.0), load_radius: lr, unload_radius: ur, vertical, loaded: [], loaded_set: Map.new(), has_last: false, last_coord: RegionCoord { x: 0, y: 0, z: 0 } }
 }
 
 /// Convert world position `p` into its containing `RegionCoord`.
@@ -591,6 +720,11 @@ pub fn WorldStreamer.coord_of(ws: WorldStreamer, p: V3) -> RegionCoord {
 /// Update active regions for `player_pos`, returning newly needed regions (nearest first) and regions to unload.
 pub fn WorldStreamer.update(mut ws: WorldStreamer, player_pos: V3) -> StreamDiff {
     let c = ws.coord_of(player_pos)
+    if ws.has_last && c == ws.last_coord {
+        return StreamDiff { to_load: [], to_unload: [] }
+    }
+    ws.has_last = true
+    ws.last_coord = c
     let to_unload: Vec<RegionCoord> = []
     let i: u64 = 0
     while i < ws.loaded.len() {
@@ -600,6 +734,7 @@ pub fn WorldStreamer.update(mut ws: WorldStreamer, player_pos: V3) -> StreamDiff
         let dz = r.z - c.z
         if dx * dx + dy * dy + dz * dz > ws.unload_radius * ws.unload_radius {
             to_unload.push(r)
+            let _ = ws.loaded_set.remove(region_key(r))
             let _ = try ws.loaded.swap_remove(i)
         } else {
             i += 1
@@ -613,11 +748,14 @@ pub fn WorldStreamer.update(mut ws: WorldStreamer, player_pos: V3) -> StreamDiff
             for dx in -ws.load_radius..ws.load_radius + 1 {
                 if dx * dx + dy * dy + dz * dz > ws.load_radius * ws.load_radius { continue }
                 let cand = RegionCoord { x: c.x + dx, y: c.y + dy, z: c.z + dz }
-                let exists = false
-                for ex in ws.loaded { if ex == cand { exists = true; break } }
-                if !exists {
-                    ws.loaded.push(cand)
-                    to_load.push(cand)
+                let key = region_key(cand)
+                match try ws.loaded_set.get(key) {
+                    .Ok(_) => {}
+                    .Err(_) => {
+                        let _ = ws.loaded_set.insert(key, 1)
+                        ws.loaded.push(cand)
+                        to_load.push(cand)
+                    }
                 }
             }
         }
@@ -726,7 +864,12 @@ pub fn FoliageLayer.scatter(heights: Heights, rule: FoliageRule, seed: u64) -> F
             if 1.0 - n.y > rule.max_slope { continue }
             let yaw = rng.range(0.0, 6.2831853)
             let sc = rng.range(rule.min_scale, rule.max_scale)
-            let turn = Turn.around(UP, yaw)
+            let yaw_t = Turn.around(UP, yaw)
+            let align = std.f32.min(std.f32.max(rule.align_normal, 0.0), 1.0)
+            let turn = if align > 0.001 {
+                let target_up = UP.mix(n, align).unit()
+                yaw_t.then(Turn.between(UP, target_up))
+            } else { yaw_t }
             places.push(Place3 { at: v3(x, y, z), turn, size: sc })
         }
     }
@@ -774,12 +917,38 @@ pub fn Shape3.to_collision_boxes(s: Shape3, res: u32) -> Vec<ColliderBox> {
     }
     let lo = box.middle.sub(box.half)
     let step = v3(box.half.x * 2.0 / r.to_f32(), box.half.y * 2.0 / r.to_f32(), box.half.z * 2.0 / r.to_f32())
-    let occupied = Vec.filled<bool>((r * r * r).to_u64(), false)
-    for pt in s.points {
-        let gx = std.num.min(std.f32.max((pt.x - lo.x) / std.f32.max(step.x, 1.0e-4), 0.0).to_u32(), r - 1)
-        let gy = std.num.min(std.f32.max((pt.y - lo.y) / std.f32.max(step.y, 1.0e-4), 0.0).to_u32(), r - 1)
-        let gz = std.num.min(std.f32.max((pt.z - lo.z) / std.f32.max(step.z, 1.0e-4), 0.0).to_u32(), r - 1)
-        occupied[((gz * r + gy) * r + gx).to_u64()] = true
+    let occupied = Vec.filled<bool>(r.to_u64() * r.to_u64() * r.to_u64(), false)
+    let tris = s.order.len() / 3
+    let inv_x = 1.0 / std.f32.max(step.x, 1.0e-4)
+    let inv_y = 1.0 / std.f32.max(step.y, 1.0e-4)
+    let inv_z = 1.0 / std.f32.max(step.z, 1.0e-4)
+    if tris > 0 {
+        // Voxelize triangle AABBs so solid faces are covered without hollow gaps between vertices.
+        for t in 0..tris {
+            let ia = s.order[t * 3].to_u64()
+            let ib = s.order[t * 3 + 1].to_u64()
+            let ic = s.order[t * 3 + 2].to_u64()
+            if ia >= s.points.len() || ib >= s.points.len() || ic >= s.points.len() { continue }
+            let a = s.points[ia].at()
+            let b = s.points[ib].at()
+            let c = s.points[ic].at()
+            let x0 = std.num.min(std.f32.max((std.f32.min(a.x, std.f32.min(b.x, c.x)) - lo.x) * inv_x, 0.0).to_u32(), r - 1)
+            let x1 = std.num.min(std.f32.max((std.f32.max(a.x, std.f32.max(b.x, c.x)) - lo.x) * inv_x, 0.0).to_u32(), r - 1)
+            let y0 = std.num.min(std.f32.max((std.f32.min(a.y, std.f32.min(b.y, c.y)) - lo.y) * inv_y, 0.0).to_u32(), r - 1)
+            let y1 = std.num.min(std.f32.max((std.f32.max(a.y, std.f32.max(b.y, c.y)) - lo.y) * inv_y, 0.0).to_u32(), r - 1)
+            let z0 = std.num.min(std.f32.max((std.f32.min(a.z, std.f32.min(b.z, c.z)) - lo.z) * inv_z, 0.0).to_u32(), r - 1)
+            let z1 = std.num.min(std.f32.max((std.f32.max(a.z, std.f32.max(b.z, c.z)) - lo.z) * inv_z, 0.0).to_u32(), r - 1)
+            for gz in z0..z1 + 1 { for gy in y0..y1 + 1 { for gx in x0..x1 + 1 {
+                occupied[((gz * r + gy) * r + gx).to_u64()] = true
+            } } }
+        }
+    } else {
+        for pt in s.points {
+            let gx = std.num.min(std.f32.max((pt.x - lo.x) * inv_x, 0.0).to_u32(), r - 1)
+            let gy = std.num.min(std.f32.max((pt.y - lo.y) * inv_y, 0.0).to_u32(), r - 1)
+            let gz = std.num.min(std.f32.max((pt.z - lo.z) * inv_z, 0.0).to_u32(), r - 1)
+            occupied[((gz * r + gy) * r + gx).to_u64()] = true
+        }
     }
     let out: Vec<ColliderBox> = []
     let half = step.mul(0.5)
@@ -827,17 +996,16 @@ pub fn TerrainSplat.paint(mut sp: TerrainSplat, u: f32, v: f32, layer: u32, radi
     if layer >= 4 || radius <= 0.0 || strength <= 0.0 { return }
     let cx = u * (sp.w - 1).to_f32()
     let cy = v * (sp.h - 1).to_f32()
-    let rx = radius * (sp.w - 1).to_f32()
-    let ry = radius * (sp.h - 1).to_f32()
-    let r = std.f32.max(std.f32.max(rx, ry), 1.0)
-    let x0 = std.f32.max(std.f32.floor(cx - r), 0.0).to_u32()
-    let x1 = std.num.min(std.f32.ceil(cx + r).to_u32(), sp.w - 1)
-    let y0 = std.f32.max(std.f32.floor(cy - r), 0.0).to_u32()
-    let y1 = std.num.min(std.f32.ceil(cy + r).to_u32(), sp.h - 1)
+    let rx = std.f32.max(radius * (sp.w - 1).to_f32(), 1.0)
+    let ry = std.f32.max(radius * (sp.h - 1).to_f32(), 1.0)
+    let x0 = std.f32.max(std.f32.floor(cx - rx), 0.0).to_u32()
+    let x1 = std.num.min(std.f32.ceil(cx + rx).to_u32(), sp.w - 1)
+    let y0 = std.f32.max(std.f32.floor(cy - ry), 0.0).to_u32()
+    let y1 = std.num.min(std.f32.ceil(cy + ry).to_u32(), sp.h - 1)
     for y in y0..y1 + 1 {
         for x in x0..x1 + 1 {
-            let dx = (x.to_f32() - cx) / r
-            let dy = (y.to_f32() - cy) / r
+            let dx = (x.to_f32() - cx) / rx
+            let dy = (y.to_f32() - cy) / ry
             let d = std.f32.sqrt(dx * dx + dy * dy)
             if d >= 1.0 { continue }
             let falloff = (1.0 - d) * (1.0 - d) * std.f32.min(strength, 1.0)
@@ -891,10 +1059,10 @@ pub fn TerrainSplat.bake_albedo(sp: TerrainSplat, layers: [Pixels; 4], tile_repe
                 let wt = sp.weights[base + c]
                 if wt <= 0.001 { continue }
                 let lp = layers[c]
-                if lp.w == 0 || lp.h == 0 { continue }
-                let tx = (x * rep) % lp.w
-                let ty = (y * rep) % lp.h
-                let src = (ty.to_u64() * lp.w.to_u64() + tx.to_u64()) * 4
+                if lp.w == 0 || lp.h == 0 || lp.bytes.len() < lp.w.to_u64() * lp.h.to_u64() * 4 { continue }
+                let tx = ((x.to_u64() * rep.to_u64() * lp.w.to_u64()) / sp.w.to_u64()) % lp.w.to_u64()
+                let ty = ((y.to_u64() * rep.to_u64() * lp.h.to_u64()) / sp.h.to_u64()) % lp.h.to_u64()
+                let src = (ty * lp.w.to_u64() + tx) * 4
                 rr += lp.bytes[src].to_f32() * wt
                 gg += lp.bytes[src + 1].to_f32() * wt
                 bb += lp.bytes[src + 2].to_f32() * wt

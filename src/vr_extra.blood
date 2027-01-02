@@ -127,7 +127,7 @@ pub fn AnchorStore.remove(mut st: AnchorStore, id: u64) -> bool {
 
 /// Serialize all spatial anchors into a `SaveData` document for cross-session persistence.
 pub fn AnchorStore.to_save(st: AnchorStore) -> SaveData {
-    let d = SaveData.new(1)
+    let d = SaveData.new(2)
     d.set_int("count", st.anchors.len().to_i64())
     for i in 0..st.anchors.len() {
         let a = st.anchors[i]
@@ -135,6 +135,7 @@ pub fn AnchorStore.to_save(st: AnchorStore) -> SaveData {
         d.set_floats("p_${i}", [
             a.pose.at.x.to_f64(), a.pose.at.y.to_f64(), a.pose.at.z.to_f64()
             a.pose.turn.x.to_f64(), a.pose.turn.y.to_f64(), a.pose.turn.z.to_f64(), a.pose.turn.w.to_f64()
+            a.pose.size.to_f64(), a.pose.stretch.x.to_f64(), a.pose.stretch.y.to_f64(), a.pose.stretch.z.to_f64()
         ])
     }
     d
@@ -143,13 +144,18 @@ pub fn AnchorStore.to_save(st: AnchorStore) -> SaveData {
 /// Restore an `AnchorStore` from a `SaveData` document created by `AnchorStore.to_save`.
 pub fn AnchorStore.from_save(d: SaveData) -> AnchorStore {
     let st = AnchorStore.new()
-    let count = (d.get_int("count") ?? 0).to_u64()
+    let raw_count = d.get_int("count") ?? 0
+    if raw_count <= 0 || raw_count > 65536 { return st }
+    let count = raw_count.to_u64()
     for i in 0..count {
         let name = d.get_text("n_${i}") ?? ""
         if d.get_floats("p_${i}") is .Some(pf) && pf.len() >= 7 {
+            let sz = if pf.len() >= 8 { pf[7].to_f32() } else { 1.0 }
+            let stretch = if pf.len() >= 11 { v3(pf[8].to_f32(), pf[9].to_f32(), pf[10].to_f32()) } else { v3(1.0, 1.0, 1.0) }
             let pose = Place3 {
                 at: v3(pf[0].to_f32(), pf[1].to_f32(), pf[2].to_f32())
                 turn: Turn { x: pf[3].to_f32(), y: pf[4].to_f32(), z: pf[5].to_f32(), w: pf[6].to_f32() }
+                size: sz, stretch
             }
             let _ = st.create(name, pose)
         }
@@ -234,7 +240,16 @@ pub fn VrGrabber.update(mut gr: VrGrabber, mut g: Game, mut w: World3) -> Vec<Vr
     for si in 0..2u64 {
         let side: Side = if si == 0 { .Left } else { .Right }
         let code: u32 = (si + 1).to_u32()
-        let .Some(h) = g.vr_hand(side) else { continue }
+        let .Some(h) = g.vr_hand(side) else {
+            // Release any item held by a hand whose tracking was lost.
+            for i in 0..gr.items.len() {
+                if gr.items[i].held_by == code {
+                    gr.items[i].held_by = 0
+                    events.push(.Released { id: gr.items[i].id, side })
+                }
+            }
+            continue
+        }
         gr.hand_vel[si] = gr.hand_vel[si].mix(h.speed, 0.55)
         gr.hand_spin[si] = gr.hand_spin[si].mix(h.spin, 0.55)
         let gripping = h.squeeze >= gr.grab_threshold
@@ -258,7 +273,7 @@ pub fn VrGrabber.update(mut gr: VrGrabber, mut g: Game, mut w: World3) -> Vec<Vr
                     }
                     events.push(.Released { id: gr.items[idx].id, side })
                 } else {
-                    gr.items[idx].place = h.grip
+                    gr.items[idx].place = Place3 { at: h.grip.at, turn: h.grip.turn, ..gr.items[idx].place }
                     let b = gr.items[idx].body
                     if w.has(b) {
                         w.move_to(b, h.grip.at, h.grip.turn)
@@ -281,7 +296,7 @@ pub fn VrGrabber.update(mut gr: VrGrabber, mut g: Game, mut w: World3) -> Vec<Vr
                     }
                     if best is .Some(idx) {
                         gr.items[idx].held_by = code
-                        gr.items[idx].place = h.grip
+                        gr.items[idx].place = Place3 { at: h.grip.at, turn: h.grip.turn, ..gr.items[idx].place }
                         g.vr_rumble(side, 0.35, 0.04)
                         events.push(.Grabbed { id: gr.items[idx].id, side })
                     }
@@ -379,12 +394,12 @@ pub fn VrLocomotion.update(mut loc: VrLocomotion, mut g: Game, floor_y: f32, dt:
         if loc.smooth_move {
             let mag = std.f32.hypot(lx, ly)
             if mag > 0.2 {
-                let yaw = heading(g.vr.now.head.turn)
+                let world_head = g.vr.rig.pose(g.vr.now.head)
+                let yaw = heading(world_head.turn)
                 let fwd = v3(-std.f32.sin(yaw), 0.0, -std.f32.cos(yaw))
                 let right = v3(std.f32.cos(yaw), 0.0, -std.f32.sin(yaw))
                 let delta = fwd.mul(ly).add(right.mul(lx)).mul(loc.move_speed * dt)
-                let cur = g.vr.rig.shift
-                g.vr_stand(cur.add(delta))
+                g.vr_stand(g.vr_feet().add(delta))
                 moved_mag = std.f32.min(mag, 1.0)
             }
         } else if ly > 0.5 {

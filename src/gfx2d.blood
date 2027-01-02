@@ -117,7 +117,7 @@ pub fn parse_ktx2(bytes: [u8]) -> Option<Ktx2Texture> {
     let l0_off = ktx_u64(bytes, 80)
     let l0_len = ktx_u64(bytes, 88)
     let l0_uncomp = ktx_u64(bytes, 96)
-    if l0_off + l0_len > bytes.len() { return .None }
+    if l0_off > bytes.len() || l0_len > bytes.len() - l0_off { return .None }
 
     let format: Ktx2Format = match vk_format {
         37 => .Rgba8
@@ -139,8 +139,9 @@ pub fn parse_ktx2(bytes: [u8]) -> Option<Ktx2Texture> {
 
     let raw_slice = bytes[l0_off..l0_off + l0_len]
     let level0: Vec<u8> = if supercomp == 2 {
-        // Zstandard supercompression.
-        let cap = std.num.max(l0_uncomp, width.to_u64() * height.to_u64() * 4)
+        // Zstandard supercompression with hard cap against zip bombs.
+        let max_cap = std.num.min(width.to_u64() * height.to_u64() * 4 + 4096, 67108864)
+        let cap = std.num.min(std.num.max(l0_uncomp, width.to_u64() * height.to_u64() * 4), max_cap)
         match try std.compress.zstd.decompress(raw_slice, cap) {
             .Ok(v) => move v
             .Err(_) => return .None
@@ -209,7 +210,7 @@ pub fn parse_ktx2(bytes: [u8]) -> Option<Ktx2Texture> {
             }
             move out
         }
-        .Unknown => Vec.filled<u8>(n_pix * 4, 255)
+        .Unknown => return .None
     }
     .Some(Ktx2Texture { width, height, levels, format, supercompression: supercomp, level0, rgba })
 }
@@ -286,14 +287,17 @@ pub struct AtlasRegion {
 pub struct PackedAtlas {
     pages: Vec<Image>
     regions: Vec<AtlasRegion>
+    priv index: Map<str, u64>
     used_pixels: u64
     total_pixels: u64
 }
 
-/// Look up a packed sprite sub-image by `name`.
+/// Look up a packed sprite sub-image by `name` in O(1).
 pub fn PackedAtlas.get(a: PackedAtlas, name: str) -> Option<Image> {
-    for r in a.regions { if r.name.eq(name) { return .Some(r.image) } }
-    .None
+    match try a.index.get(name) {
+        .Ok(i) => if i < a.regions.len() { .Some(a.regions[i].image) } else { .None }
+        .Err(_) => .None
+    }
 }
 
 /// Return packing efficiency in `0.0..1.0`.
@@ -319,15 +323,18 @@ pub fn AtlasPacker.new(max_size: u32, padding: u32) -> AtlasPacker {
     AtlasPacker { max_size: sz, padding, items: [] }
 }
 
-/// Add raw RGBA8 sprite pixels under `name`.
+/// Add raw RGBA8 sprite pixels under `name`. Rejects sprites exceeding `max_size - 2 * padding`.
 pub fn AtlasPacker.add_pixels(mut p: AtlasPacker, name: str, w: u32, h: u32, pixels: [u8]) {
-    if w == 0 || h == 0 || pixels.len() < w.to_u64() * h.to_u64() * 4 { return }
+    let limit = if p.max_size > p.padding * 2 { p.max_size - p.padding * 2 } else { 0 }
+    if w == 0 || h == 0 || w > limit || h > limit || pixels.len() < w.to_u64() * h.to_u64() * 4 { return }
     p.items.push(PendingSprite { name: name.clone(), w, h, pixels: pixels[0..w.to_u64() * h.to_u64() * 4].to_vec() })
 }
 
 /// Add a sprite loaded from image file `path` under `name`.
 pub fn AtlasPacker.add_file(mut p: AtlasPacker, name: str, path: str) needs { Host } fails { Error } {
     let px = read_pixels(path)?
+    let limit = if p.max_size > p.padding * 2 { p.max_size - p.padding * 2 } else { 0 }
+    if px.w == 0 || px.h == 0 || px.w > limit || px.h > limit { fail .BadFile { path: path.clone() } }
     p.items.push(PendingSprite { name: name.clone(), w: px.w, h: px.h, pixels: move px.bytes })
 }
 
@@ -342,16 +349,7 @@ pub fn AtlasPacker.build(mut p: AtlasPacker, mut g: Game) -> PackedAtlas needs {
     // Sort sprite indices by height descending for tight shelf packing.
     let order: Vec<u64> = Vec.with_capacity(p.items.len())
     for i in 0..p.items.len() { order.push(i) }
-    for i in 1..order.len() {
-        let key = order[i]
-        let kh = p.items[key].h
-        let j = i
-        while j > 0 && p.items[order[j - 1]].h < kh {
-            order[j] = order[j - 1]
-            j -= 1
-        }
-        order[j] = key
-    }
+    order.sort_by { a, b => p.items[b].h.cmp(p.items[a].h) }
 
     let pad = p.padding
     let page_w: Vec<u32> = []
@@ -409,11 +407,35 @@ pub fn AtlasPacker.build(mut p: AtlasPacker, mut g: Game) -> PackedAtlas needs {
         let sw = p.items[idx].w
         let sh = p.items[idx].h
         let pw = page_w[pg.to_u64()]
+        let ph = page_h[pg.to_u64()]
+        let row_bytes = sw.to_u64() * 4
         for y in 0..sh {
-            let src_row = y.to_u64() * sw.to_u64() * 4
+            let src_row = y.to_u64() * row_bytes
             let dst_row = ((oy + y).to_u64() * pw.to_u64() + ox.to_u64()) * 4
-            for b in 0..sw.to_u64() * 4 {
-                page_bufs[pg.to_u64()][dst_row + b] = p.items[idx].pixels[src_row + b]
+            let _ = std.slice.copy_from(mut page_bufs[pg.to_u64()][dst_row..dst_row + row_bytes], p.items[idx].pixels[src_row..src_row + row_bytes])
+            // Extrude left and right edge pixels by 1 px into padding to prevent linear-filter seams.
+            if pad > 0 {
+                if ox > 0 {
+                    let ldst = ((oy + y).to_u64() * pw.to_u64() + (ox - 1).to_u64()) * 4
+                    let _ = std.slice.copy_from(mut page_bufs[pg.to_u64()][ldst..ldst + 4], p.items[idx].pixels[src_row..src_row + 4])
+                }
+                if ox + sw < pw {
+                    let rdst = ((oy + y).to_u64() * pw.to_u64() + (ox + sw).to_u64()) * 4
+                    let rsrc = src_row + row_bytes - 4
+                    let _ = std.slice.copy_from(mut page_bufs[pg.to_u64()][rdst..rdst + 4], p.items[idx].pixels[rsrc..rsrc + 4])
+                }
+            }
+        }
+        // Extrude top and bottom rows into padding.
+        if pad > 0 {
+            if oy > 0 {
+                let dst = ((oy - 1).to_u64() * pw.to_u64() + ox.to_u64()) * 4
+                let _ = std.slice.copy_from(mut page_bufs[pg.to_u64()][dst..dst + row_bytes], p.items[idx].pixels[0..row_bytes])
+            }
+            if oy + sh < ph {
+                let dst = ((oy + sh).to_u64() * pw.to_u64() + ox.to_u64()) * 4
+                let src = (sh - 1).to_u64() * row_bytes
+                let _ = std.slice.copy_from(mut page_bufs[pg.to_u64()][dst..dst + row_bytes], p.items[idx].pixels[src..src + row_bytes])
             }
         }
     }
@@ -426,13 +448,17 @@ pub fn AtlasPacker.build(mut p: AtlasPacker, mut g: Game) -> PackedAtlas needs {
     }
 
     let regions: Vec<AtlasRegion> = Vec.with_capacity(placements.len())
+    let index: Map<str, u64> = Map.new()
     for (idx, pg, ox, oy) in placements {
         let sw = p.items[idx].w
         let sh = p.items[idx].h
         let sub = pages[pg.to_u64()].part(ox.to_f32(), oy.to_f32(), sw.to_f32(), sh.to_f32())
-        regions.push(AtlasRegion { name: p.items[idx].name.clone(), page: pg, x: ox, y: oy, w: sw, h: sh, image: sub })
+        let r_idx = regions.len()
+        let nm = p.items[idx].name.clone()
+        let _ = index.insert(nm.clone(), r_idx)
+        regions.push(AtlasRegion { name: nm, page: pg, x: ox, y: oy, w: sw, h: sh, image: sub })
     }
-    PackedAtlas { pages, regions, used_pixels, total_pixels }
+    PackedAtlas { pages, regions, index, used_pixels, total_pixels }
 }
 
 // 2D skeletal animation.
@@ -542,10 +568,9 @@ pub fn Skeleton2D.reset_pose(mut sk: Skeleton2D) {
 }
 
 fn wrap_angle(a: f32) -> f32 {
-    let pi = 3.14159265f32
-    let v = a
-    while v > pi { v -= 2.0 * pi }
-    while v < -pi { v += 2.0 * pi }
+    if !(a > -1.0e9 && a < 1.0e9) { return 0.0 }
+    let tau = 6.2831853f32
+    let v = a - std.f32.floor((a + 3.14159265) / tau) * tau
     v
 }
 
@@ -559,22 +584,28 @@ pub fn Skeleton2D.play_clip(mut sk: Skeleton2D, clip: Clip2D, time: f32, weight:
         std.f32.min(std.f32.max(time, 0.0), clip.duration)
     }
     let w = std.f32.min(std.f32.max(weight, 0.0), 1.0)
-    for bi in 0..sk.bones.len() {
-        let prev_i: Option<u64> = .None
-        let next_i: Option<u64> = .None
-        for ki in 0..clip.keys.len() {
-            if clip.keys[ki].bone.to_u64() != bi { continue }
-            let kt = clip.keys[ki].time
-            if kt <= t {
-                if prev_i is .None || kt >= clip.keys[prev_i ?? 0].time { prev_i = .Some(ki) }
-            }
-            if kt >= t {
-                if next_i is .None || kt <= clip.keys[next_i ?? 0].time { next_i = .Some(ki) }
-            }
+    let nb = sk.bones.len()
+    let prev_i = Vec.filled<i64>(nb, -1)
+    let next_i = Vec.filled<i64>(nb, -1)
+    // Single O(K) pass over keyframes instead of O(B * K).
+    for ki in 0..clip.keys.len() {
+        let bi = clip.keys[ki].bone.to_u64()
+        if bi >= nb { continue }
+        let kt = clip.keys[ki].time
+        if kt <= t {
+            let cur = prev_i[bi]
+            if cur < 0 || kt >= clip.keys[cur.to_u64()].time { prev_i[bi] = ki.to_i64() }
         }
-        let pi_opt: Option<u64> = match prev_i { .Some(v) => .Some(v), .None => next_i }
-        let .Some(pi) = pi_opt else { continue }
-        let ni = match next_i { .Some(v) => v, .None => pi }
+        if kt >= t {
+            let cur = next_i[bi]
+            if cur < 0 || kt <= clip.keys[cur.to_u64()].time { next_i[bi] = ki.to_i64() }
+        }
+    }
+    for bi in 0..nb {
+        let pi_raw = if prev_i[bi] >= 0 { prev_i[bi] } else { next_i[bi] }
+        if pi_raw < 0 { continue }
+        let pi = pi_raw.to_u64()
+        let ni = if next_i[bi] >= 0 { next_i[bi].to_u64() } else { pi }
         let a = clip.keys[pi]
         let b = clip.keys[ni]
         let u = if ni == pi || b.time <= a.time { 0.0 } else { (t - a.time) / (b.time - a.time) }
@@ -598,7 +629,7 @@ pub fn Skeleton2D.solve(mut sk: Skeleton2D, root_x: f32, root_y: f32, flip_x: bo
         let b = sk.bones[i]
         let lx = b.x + sk.local_dx[i]
         let ly = b.y + sk.local_dy[i]
-        let la = b.angle + sk.local_ang[i]
+        let la = (b.angle + sk.local_ang[i]) * fx
         let lsx = b.sx * sk.local_sx[i]
         let lsy = b.sy * sk.local_sy[i]
         let (wx, wy, wa, wsx, wsy) = if b.parent >= 0 && b.parent.to_u64() < i {
@@ -609,10 +640,10 @@ pub fn Skeleton2D.solve(mut sk: Skeleton2D, root_x: f32, root_y: f32, flip_x: bo
             let ry = ly * p.sy
             (p.x + rx * cs - ry * sn, p.y + rx * sn + ry * cs, p.angle + la, p.sx * lsx, p.sy * lsy)
         } else {
-            (root_x + lx * fx, root_y + ly, if flip_x { -la } else { la }, fx * lsx, lsy)
+            (root_x + lx * fx, root_y + ly, la, fx * lsx, lsy)
         }
         let tip_x = wx + std.f32.cos(wa) * b.length * wsx
-        let tip_y = wy + std.f32.sin(wa) * b.length * wsy
+        let tip_y = wy + std.f32.sin(wa) * b.length * wsx
         sk.world[i] = WorldBone2D { x: wx, y: wy, angle: wa, sx: wsx, sy: wsy, tip_x, tip_y }
     }
 }
@@ -635,8 +666,14 @@ pub fn Skeleton2D.solve_ik(mut sk: Skeleton2D, upper: u32, lower: u32, tx: f32, 
     let sgn = if bend_sign < 0.0 { -1.0f32 } else { 1.0f32 }
     let world_a = base_a + sgn * std.f32.acos(cos_a)
     let parent_a = if sk.bones[ui].parent >= 0 && sk.bones[ui].parent.to_u64() < sk.world.len() { sk.world[sk.bones[ui].parent.to_u64()].angle } else { 0.0 }
-    sk.local_ang[ui] = world_a - parent_a - sk.bones[ui].angle
-    sk.local_ang[li] = -sgn * (3.14159265 - std.f32.acos(cos_b)) - sk.bones[li].angle
+    if sk.world[ui].sx < 0.0 {
+        let wa_upper = world_a - 3.14159265
+        sk.local_ang[ui] = wrap_angle(-(wa_upper - parent_a) - sk.bones[ui].angle)
+        sk.local_ang[li] = wrap_angle(sgn * (3.14159265 - std.f32.acos(cos_b)) - sk.bones[li].angle)
+    } else {
+        sk.local_ang[ui] = wrap_angle(world_a - parent_a - sk.bones[ui].angle)
+        sk.local_ang[li] = wrap_angle(-sgn * (3.14159265 - std.f32.acos(cos_b)) - sk.bones[li].angle)
+    }
 }
 
 /// Draw all attached sprites for the solved `Skeleton2D`.
@@ -682,9 +719,10 @@ vec4 pixel(vec4 color, vec2 uv) {
     vec4 amb = value(0);
     vec4 rect = value(1);
     vec4 meta = value(2);
-    // Decode tangent-space normal encoded as RGB in [0, 1] -> [-1, 1].
+    vec4 uv_rect = value(19);
     vec3 n = normalize(vec3(meta.x, meta.y, meta.z));
-    vec2 wp = rect.xy + uv * rect.zw;
+    vec2 local_uv = (uv - uv_rect.xy) / max(uv_rect.zw, vec2(1e-5));
+    vec2 wp = rect.xy + local_uv * rect.zw;
     vec3 lit = amb.rgb;
     int cnt = int(meta.w + 0.5);
     for (int i = 0; i < 8; i++) {
@@ -758,13 +796,16 @@ pub fn Game.make_normal_light_shader(mut g: Game) -> Shader needs { Host } fails
 
 /// Draw a 2D image shaded with up to 8 dynamic `NormalLight2D` lights using a shader from `make_normal_light_shader`.
 pub fn Game.draw_normal_lit(mut g: Game, sh: Shader, img: Image, x: f32, y: f32, normal: V3, ambient: Color, lights: [NormalLight2D]) needs { Host } {
-    let n = normal.unit()
+    let n = if normal.dot(normal) > 1.0e-6 { normal.unit() } else { v3(0.0, 0.0, 1.0) }
     let prev = g.program
     g.shader(sh)
     g.shader_value(sh, 0, ambient.r, ambient.g, ambient.b, ambient.a)
     g.shader_value(sh, 1, x, y, img.w, img.h)
     let cnt = std.num.min(lights.len(), 8)
     g.shader_value(sh, 2, n.x, n.y, n.z, cnt.to_f32())
+    let tw = std.f32.max(img.t.w, 1.0)
+    let th = std.f32.max(img.t.h, 1.0)
+    g.shader_value(sh, 19, img.x / tw, img.y / th, img.w / tw, img.h / th)
     for i in 0..cnt {
         let l = lights[i]
         g.shader_value(sh, 3 + i.to_u32() * 2, l.x, l.y, l.z, l.reach)
