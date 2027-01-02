@@ -305,7 +305,7 @@ const LOCAL: u32 = 0x7F000001
 fn no_try() -> Try { Try { ip: 0, port: 0, many: 0, nonce: 0, cookie: 0, known: false, relayed: false, room: "", began: 0.0, next: 0.0, sent: 0.0, why: Why.NoAnswer } }
 const QUIET: Traffic = Traffic { bytes_in: 0, bytes_out: 0, packets_in: 0, packets_out: 0 }
 
-/// Go to the network. It fails only if the system does not let this program use it.
+/// Go to the network. It fails only if the system does not let this program use it, or if `B2D_NET=none` says that there is no network.
 pub fn Net.open(move set: Lan) -> Net needs { Host } fails { Error } {
     set.name = clean(set.name, 32)
     set.patience = std.f32.clamp(if std.f32.is_nan(set.patience) { 8.0 } else { set.patience }, 0.5, 3600.0)

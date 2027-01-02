@@ -192,12 +192,25 @@ static Bad wanted(void) {
 		number(s, "jitter", 10000) / 1000, number(s, "rate", 1e6f) * 1000, here != 0 };
 	return b;
 }
+/* True when the program that starts the game says that there is no network. Then the game goes on alone. */
+static int is_closed(void) {
+	const char *s = SDL_getenv("B2D_NET");
+	return s && !SDL_strcmp(s, "none");
+}
 static int is_bad(const Bad *b) { return b->loss > 0 || b->twice > 0 || b->harm > 0 || b->delay > 0 || b->jitter > 0 || b->rate > 0; }
 
 /* Open a dual-stack IPv6+IPv4 UDP socket (falling back to IPv4-only if IPv6 is disabled). */
 uint64_t b2d_net_open(unsigned port, unsigned many, unsigned *got, int *why) {
 	Bad bad = wanted();
 	int yes = 1, no = 0, room = 4 << 20, done = 0, v6 = 1;
+	if (is_closed()) {
+#ifdef _WIN32
+		*why = WSAENETDOWN;
+#else
+		*why = ENETDOWN;
+#endif
+		return 0;
+	}
 #ifdef _WIN32
 	wsa_init();
 	b2d_sock_t fd = socket(AF_INET6, SOCK_DGRAM, 0);

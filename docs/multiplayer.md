@@ -275,6 +275,7 @@ B2D_NET=loss=5,delay=40,jitter=20 blood run coins.main
 | `double=2`, `harm=1` | 2 of 100 packets arrive two times, and 1 of 100 has a wrong bit. |
 | `rate=500` | The line takes 500 kilobytes in a second. |
 | `here` | Use only this computer: nothing goes to the network. Good for tests. |
+| `none` | There is no network: `b2d.Net.open` fails with `NoNetwork`. A program that starts games without a network says this, so a game can leave out its button. |
 
 `n.pretend(b2d.BadNet { loss: 0.05 })` does the same in the game. `n.ping(who)`, `n.loss(who)` and `n.traffic()` tell how the real network is.
 
