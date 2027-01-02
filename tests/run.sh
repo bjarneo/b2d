@@ -39,15 +39,15 @@ echo 'FRAME XPlain=50,25,100,40 X50%25%20%3D%20%C3%B6=0,0,1,1 XEdge=-10,-10,20,2
 B2D_FILM=1:things.y4m ./things
 test "$(sed -n '2p;2q' things.y4m)" = FRAME
 # Numbers that change while the program runs, and time that stands still: by the frame, from a file, and from a pipe.
-B2D_KEYS="1:tune:Ada%27s%20slime:%20push=900.5 2:+W 3:tune:Size=9 4:hold 6:step 8:go 8:-W 10:tune:Size= 10:tune:Size=x 10:tune:Size=nan 10:tune:Nobody=4" B2D_FILM=12:/dev/null ./tunes 2> said
+B2D_KEYS="1:tune:Ada%27s%20slime:%20push=900.5 2:+W 3:tune:Size=9 4:hold 6:step 8:go 8:-W 10:tune:Size= 10:tune:Size=x 10:tune:Size=nan 10:tune:Nobody=4" B2D_FILM=12:/dev/null ./tunes > said
 cmp "$tunes_said" said
-B2D_THINGS=1 B2D_KEYS="1:tune:Size=1.25" B2D_FILM=1:tunes.y4m ./tunes 2> said
+B2D_THINGS=1 B2D_KEYS="1:tune:Size=1.25" B2D_FILM=1:tunes.y4m ./tunes > said
 test "$(sed -n '2p;2q' tunes.y4m)" = 'FRAME XSize=1.25:0.5:2 XAda%27s%20slime:%20push=820:200:2000'
 printf 'tune:Size=1.5 +W\nhold\nstep\nstep\ntune:Size=2' > words
-B2D_LIVE=words B2D_FILM=4:/dev/null ./tunes 2> said
+B2D_LIVE=words B2D_FILM=4:/dev/null ./tunes > said
 test "$(sed -n '4p' said)" = '4 820.0 1.5 2.0 W'
 mkfifo live
-(exec 3<> live; echo 'tune:Size=1.75' >&3; B2D_LIVE=live B2D_FILM=2:/dev/null ./tunes 2> said)
+(exec 3<> live; echo 'tune:Size=1.75' >&3; B2D_LIVE=live B2D_FILM=2:/dev/null ./tunes > said)
 test "$(sed -n '1p' said)" = '1 820.0 1.75 1.0 -'
 rm -r art
 pids=""

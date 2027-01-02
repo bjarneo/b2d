@@ -14,7 +14,7 @@ pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
             let _ = g.tune("No room", 3.0, 2.0, 1.0)
             moved += g.dt() * 60.0
             let down = if g.down(.W) { "W" } else { "-" }
-            std.sys.Stdio.eprintln("${i} ${push} ${size} ${std.f32.round(moved)} ${down}")
+            std.sys.Stdio.write_out("${i} ${push} ${size} ${std.f32.round(moved)} ${down}\n") catch { _ => {} }
         }
     }
 }
