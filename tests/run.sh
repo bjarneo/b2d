@@ -6,13 +6,14 @@ export SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy
 plays=$PWD/tests/menus/plays.sh
 make_maps=$PWD/tests/maps/make.py
 play_vr=$PWD/tests/vr/play.sh
+tunes_said=$PWD/tests/tunes/said.txt
 rider=$PWD/examples/snow3d/data/rider.glb
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export XDG_DATA_HOME="$out/data"
 python3 tools/check_c.py
 python3 tests/android_manifest.py
 blood test b2d
-for t in pictures crowds shaders space lights sounds world solid3 files things menus maps nights models net vr; do blood build $t.main --lto thin -o "$out/$t"; done
+for t in pictures crowds shaders space lights sounds world solid3 files things tunes menus maps nights models net vr; do blood build $t.main --lto thin -o "$out/$t"; done
 games='hello prowl orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d wreck3d floe cans'
 # A headset for the test of OpenXR.
 cc -shared -fPIC -O1 -Wall -Werror -Ivendor/openxr/include tests/vr/runtime.c -o "$out/headset.so" -lm
@@ -37,6 +38,17 @@ sed -n '2p;2q' things.y4m > said
 echo 'FRAME XPlain=50,25,100,40 X50%25%20%3D%20%C3%B6=0,0,1,1 XEdge=-10,-10,20,20 XCamera=310,170,20,20 XTurned=95,100,5,20 XMirror=80,100,20,5 XCanvas=20,20,40,40 XCanvas%20camera=320,180,40,40 XCanvas%20reset=20,20,40,40' | cmp - said
 B2D_FILM=1:things.y4m ./things
 test "$(sed -n '2p;2q' things.y4m)" = FRAME
+# Numbers that change while the program runs, and time that stands still: by the frame, from a file, and from a pipe.
+B2D_KEYS="1:tune:Ada%27s%20slime:%20push=900.5 2:+W 3:tune:Size=9 4:hold 6:step 8:go 8:-W 10:tune:Size= 10:tune:Size=x 10:tune:Size=nan 10:tune:Nobody=4" B2D_FILM=12:/dev/null ./tunes 2> said
+cmp "$tunes_said" said
+B2D_THINGS=1 B2D_KEYS="1:tune:Size=1.25" B2D_FILM=1:tunes.y4m ./tunes 2> said
+test "$(sed -n '2p;2q' tunes.y4m)" = 'FRAME XSize=1.25:0.5:2 XAda%27s%20slime:%20push=820:200:2000'
+printf 'tune:Size=1.5 +W\nhold\nstep\nstep\ntune:Size=2' > words
+B2D_LIVE=words B2D_FILM=4:/dev/null ./tunes 2> said
+test "$(sed -n '4p' said)" = '4 820.0 1.5 2.0 W'
+mkfifo live
+(exec 3<> live; echo 'tune:Size=1.75' >&3; B2D_LIVE=live B2D_FILM=2:/dev/null ./tunes 2> said)
+test "$(sed -n '1p' said)" = '1 820.0 1.75 1.0 -'
 rm -r art
 pids=""
 bg() { "$@" & pids="$pids $!"; }

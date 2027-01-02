@@ -156,6 +156,8 @@ This saves frame 60 and stops. The time step and the random numbers are the same
 
 `g.here("Pink slime", x, y, w, h)` names the thing in this box for programs that show the game. Call it where you draw a figure. It draws nothing.
 
+`let push = g.tune("Slime: push", 820.0, 200.0, 2000.0)` is a number that a person can change while the game runs: its value, the least and the most. Write the value itself into the call. `B2D_KEYS="60:tune:Slime:%20push=1600 90:hold 120:go"` changes it in a test, and `hold` lets time stand still. To change it by hand, see `B2D_LIVE` in [docs/tools.md](../../docs/tools.md#change-the-game-while-it-runs).
+
 `B2D_FILM` saves every frame, so you can see movement. `B2D_SIZE=640x360` makes it quick. This makes one sheet with every 60th picture of ten seconds:
 
 ```sh

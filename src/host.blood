@@ -277,6 +277,9 @@ pub shareable extern service Shim {
     fn clipboard(mut to: [u8]) -> u64 = "b2d_clipboard"
     fn type_at(window: u64, x: i32, y: i32, w: i32, h: i32) = "b2d_type_at"
     fn act_frame() = "b2d_act_frame"
+    fn tunes() -> bool = "b2d_tunes"
+    fn tune(name: [u8], value: f32, low: f32, high: f32) -> f32 = "b2d_tune"
+    fn held() -> bool = "b2d_held"
     fn key_name(code: u32, mut to: [u8]) -> u64 = "b2d_key_name"
     fn pad_kind(id: u32) -> u32 = "b2d_pad_kind"
     // In `native/night.c`.

@@ -114,6 +114,8 @@ pub linear struct World {
     /// Time that has passed and is not in the world yet.
     priv late: f32
     priv blend: f32
+    /// A program holds the game.
+    priv still: bool
 }
 
 /// The world moves in steps of this time, so that it does the same on every computer.
@@ -127,7 +129,7 @@ pub fn World.open(gravity_x: f32, gravity_y: f32) -> World needs { Host } { Worl
 pub fn World.open_wide(gravity_x: f32, gravity_y: f32, cores: i32) -> World needs { Host } {
     World {
         id: Box.world(gravity_x, gravity_y, cores), poses: [], free: [], moved: [], n_moved: 0, raw: Vec.filled<RawTouch>(1024, RawTouch { a: 0, b: 0, x: 0.0, y: 0.0, speed: 0.0 })
-        touches: [], parted: [], late: 0.0, blend: 1.0
+        touches: [], parted: [], late: 0.0, blend: 1.0, still: false
     }
 }
 /// Give the world and its bodies back.
@@ -250,6 +252,7 @@ pub fn World.tick(mut w: World) needs { Host } {
     w.step_one()
     w.late = 0.0
     w.blend = 1.0
+    w.still = false
 }
 
 /// Let time pass: give it `game.dt()`. Then ask what happened with `touches` and `parted`.
@@ -257,6 +260,7 @@ pub fn World.step(mut w: World, dt: f32) needs { Host } {
     w.touches.clear()
     w.parted.clear()
     w.late += dt
+    w.still = is_held(dt)
     let steps: u32 = 0
     // At most 6 steps at a time, or a slow computer would never catch up.
     while w.late >= STEP && steps < 6 {
@@ -386,7 +390,8 @@ pub fn World.blast(mut w: World, x: f32, y: f32, radius: f32, power: f32, seek: 
 /// Push a body for this step: call it in every frame, as wind and rockets do. The numbers are
 /// what gravity is measured in, so `0, -900` lifts what a gravity of `0, 900` pulls.
 pub fn World.push(mut w: World, b: Body, x: f32, y: f32) needs { Host } {
-    if w.has(b) {
+    // The pushes of a hold would wait for the next step, and come all together.
+    if w.has(b) && !w.still {
         let m = Box.mass(b.id)
         Box.push(b.id, x * m, y * m)
     }
@@ -698,6 +703,29 @@ test "World.snapshot and World.restore reproduce exact 2D simulation state" {
         assert w.state_hash() == h_at_10
         for _ in 0..20u32 { w.tick() }
         assert w.state_hash() == h_at_30_a
+    }
+}
+
+test "a push in each frame stays one push when time stands still" {
+    provide { Host } {
+        // The body gets its push before the step, and in the second world after it.
+        for after in [false, true] {
+            let ends = [0.0f32, 0.0]
+            for hold in [0u32, 100] {
+                let w = World.open(0.0, 0.0)
+                let b = w.add_box(0.0, 0.0, 20.0, 20.0, Solid {})
+                for i in 0..20 + hold {
+                    let dt: f32 = if i >= 10 && i < 10 + hold { HOLD } else { 0.016666668 }
+                    if !after { w.push(b, 600.0, 0.0) }
+                    w.step(dt)
+                    if after { w.push(b, 600.0, 0.0) }
+                }
+                ends[if hold == 0 { 0u64 } else { 1 }] = w.speed(b).0
+                w.close()
+            }
+            assert ends[0] > 50.0
+            assert std.f32.abs(ends[0] - ends[1]) < 0.5
+        }
     }
 }
 

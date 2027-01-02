@@ -210,6 +210,12 @@ fn Game.finish(mut g: Game)
 /// On a canvas, the place counts as if the canvas fills the picture. A canvas of another form says nothing.
 fn Game.here(mut g: Game, name: str, x: f32, y: f32, w: f32, h: f32)
 
+/// A number that a person can change while the game runs: `let push = g.tune("Slime: push", 820.0, 200.0, 2000.0)`.
+/// The numbers are the one of the game, the least and the most. It gives back the first one, until a program such as an editor sends another,
+/// see `B2D_LIVE` in tools.md. In a game that somebody only plays, it costs nothing.
+/// Ask for it again in each frame, and write the number itself into the call. Then an editor finds the place to keep a new one.
+fn Game.tune(g: Game, name: str, value: f32, low: f32, high: f32) -> f32
+
 /// The picture so far, as a PNG file.
 fn Game.screenshot(mut g: Game, path: str) fails
 ```

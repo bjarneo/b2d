@@ -1,0 +1,20 @@
+/// Numbers that change while the program runs, time that stands still, and keys that come from outside. `run.sh` compares what it prints.
+/// Each line has the frame, both numbers, how far something moved at 60 units in a second, and whether `W` is down.
+namespace tunes
+
+pub fn main() needs { std.sys.Stdio } fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Tunes", width: 64, height: 64 })?
+        defer g.close()
+        let moved: f32 = 0.0
+        for i in 1..13u32 {
+            if !g.next() { break }
+            let push = g.tune("Ada's slime: push", 820.0, 200.0, 2000.0)
+            let size = g.tune("Size", 1.0, 0.5, 2.0)
+            let _ = g.tune("No room", 3.0, 2.0, 1.0)
+            moved += g.dt() * 60.0
+            let down = if g.down(.W) { "W" } else { "-" }
+            std.sys.Stdio.eprintln("${i} ${push} ${size} ${std.f32.round(moved)} ${down}")
+        }
+    }
+}

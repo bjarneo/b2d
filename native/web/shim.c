@@ -375,6 +375,9 @@ int b2d_film_add(const unsigned char *from, size_t size, int w, int h) { (void)f
 void b2d_film_end(void) {}
 int b2d_tells(void) { return 0; }
 void b2d_thing(const unsigned char *name, size_t n, float x, float y, float w, float h) { (void)name; (void)n; (void)x; (void)y; (void)w; (void)h; }
+float b2d_tune(const unsigned char *name, size_t n, float value, float low, float high) { (void)name; (void)n; (void)low; (void)high; return value; }
+bool b2d_tunes(void) { return false; }
+bool b2d_held(void) { return false; }
 void b2d_act_frame(void) {}
 int b2d_act(void *e, int w, int h) { (void)e; (void)w; (void)h; return 0; }
 void b2d_no_screen(uint64_t ctx) { (void)ctx; }
