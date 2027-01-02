@@ -155,7 +155,7 @@ tmj('endless2.tmj', 'gzip', chunks=True)
 # Broken ones. Each must give an error, and must not stop the program.
 good = open(f'{out}/zlib.tmx').read()
 bad = {'half': good[:len(good) // 2], 'nothing': '', 'number': '12', 'far': '<map width="9" height="9" tilewidth="16" tileheight="16" infinite="1"><layer><data encoding="csv"><chunk x="-900000" y="0" width="16" height="16">1</chunk><chunk x="900000" y="900000" width="16" height="16">1</chunk></data></layer></map>',
-       'large': '<map width="4000000000" height="4000000000" tilewidth="16" tileheight="16"/>', 'zero': '<map width="4" height="4" tilewidth="0" tileheight="16"/>', 'hex': good.replace('orthogonal', 'hexagonal'), 'text': good.replace('compression="zlib">\n   e', 'compression="zlib">\n   *'),
+       'large': '<map width="4000000000" height="4000000000" tilewidth="16" tileheight="16"/>', 'zero': '<map width="4" height="4" tilewidth="0" tileheight="16"/>', 'hex': good.replace('orthogonal', 'spiral'), 'text': good.replace('compression="zlib">\n   e', 'compression="zlib">\n   *'),
        'wrong': good.replace('compression="zlib"', 'compression="gzip"'), 'lost': good.replace('tiles.tsx', 'none.tsx'), 'first': good.replace('firstgid="1"', 'firstgid="0"')}
 for n, s in bad.items(): open(f'{out}/bad-{n}.tmx', 'w').write(s)
 # Strange ones that still are maps.
