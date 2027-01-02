@@ -199,6 +199,7 @@ fn BehaviorTree.eval(bt: BehaviorTree, id: u32, mut bb: Blackboard, depth: u32) 
 pub fn BehaviorTree.tick(bt: BehaviorTree, mut bb: Blackboard) -> (BtStatus, u32) {
     bb.last_action = 0
     let st = bt.eval(bt.root, mut bb, 0)
+    if st is .Failure { bb.last_action = 0 }
     (st, bb.last_action)
 }
 
@@ -259,6 +260,7 @@ pub fn Perception.update_sight(mut p: Perception, eye: V3, forward: V3, target: 
 /// Deliver a sound event at `sound_pos` with `loudness` (`1.0` = normal footsteps) to an agent at `ear_pos`.
 pub fn Perception.hear(mut p: Perception, ear_pos: V3, sound_pos: V3, loudness: f32, cfg: SenseConfig) -> bool {
     let reach = cfg.hear_range * std.f32.max(loudness, 0.0)
+    if reach <= 0.0 { return false }
     let dist = sound_pos.sub(ear_pos).len()
     if dist > reach { return false }
     let boost = (1.0 - dist / std.f32.max(reach, 0.01)) * 0.65
@@ -357,11 +359,12 @@ pub struct Crowd {
     neighbor_dist: f32
     /// Reciprocal avoidance weight.
     avoid_weight: f32
+    priv next_vel: Vec<V3>
 }
 
 /// Create an empty `Crowd` simulator.
 pub fn Crowd.new() -> Crowd {
-    Crowd { agents: [], neighbor_dist: 4.5, avoid_weight: 2.2 }
+    Crowd { agents: [], neighbor_dist: 4.5, avoid_weight: 2.2, next_vel: [] }
 }
 
 /// Add a `CrowdAgent` to the crowd and return its index.
@@ -370,50 +373,100 @@ pub fn Crowd.add(mut c: Crowd, agent: CrowdAgent) -> u64 {
     c.agents.len() - 1
 }
 
-/// Step all crowd agents by `dt` seconds using reciprocal velocity obstacle separation and optional static `obstacles`.
+@inline
+fn crowd_pair_sep(a: CrowdAgent, b: CrowdAgent, neighbor_dist: f32, avoid_weight: f32) -> V3 {
+    let diff = v3(a.pos.x - b.pos.x, 0.0, a.pos.z - b.pos.z)
+    let dist = diff.len()
+    let min_sep = a.radius + b.radius
+    let r_neigh = std.f32.max(std.f32.max(a.radius, b.radius) * neighbor_dist, min_sep * 1.5)
+    if dist >= r_neigh { return V3 {} }
+    let sep = V3 {}
+    let dir = if dist > 1.0e-4 { diff.mul(1.0 / dist) } else { v3(1.0, 0.0, 0.0) }
+    if dist < min_sep * 1.4 {
+        let overlap = (min_sep * 1.4 - dist) / std.f32.max(min_sep, 0.01)
+        sep = sep.add(dir.mul(a.max_speed * overlap * avoid_weight))
+    }
+    let rel_v = v3(a.vel.x - b.vel.x, 0.0, a.vel.z - b.vel.z)
+    let closing = -rel_v.dot(dir)
+    if closing > 0.05 && dist > 1.0e-3 {
+        let ttc = dist / closing
+        if ttc < 1.5 {
+            // Slide laterally around oncoming agent to avoid deadlock.
+            let side = v3(-dir.z, 0.0, dir.x)
+            let w = (1.5 - ttc) / 1.5
+            sep = sep.add(dir.mul(closing * w * 0.6)).add(side.mul(closing * w * 0.5))
+        }
+    }
+    sep
+}
+
+@inline
+fn crowd_cell_key(cx: i32, cz: i32) -> u64 {
+    ((cx.to_i64().to_u64() & 0xFFFFFFFF) << 32) | (cz.to_i64().to_u64() & 0xFFFFFFFF)
+}
+
+/// Step all crowd agents by `dt` seconds using reciprocal velocity obstacle separation (spatially indexed for large crowds) and optional static `obstacles`.
 pub fn Crowd.step(mut c: Crowd, obstacles: [SteerObstacle], dt: f32) {
     if dt <= 0.0 { return }
     let n = c.agents.len()
-    let next_vel: Vec<V3> = Vec.with_capacity(n)
+    if n == 0 { return }
+    c.next_vel.clear()
+    let use_grid = n >= 32
+    let cell_size: f32 = 1.0
+    let grid: Map<u64, Vec<u64>> = Map.new()
+    if use_grid {
+        let max_r: f32 = 0.5
+        for a in c.agents { if a.radius > max_r { max_r = a.radius } }
+        cell_size = std.f32.max(max_r * std.f32.max(c.neighbor_dist, 3.0), 1.0)
+        let inv = 1.0 / cell_size
+        for i in 0..n {
+            let cx = std.f32.floor(c.agents[i].pos.x * inv).to_i32()
+            let cz = std.f32.floor(c.agents[i].pos.z * inv).to_i32()
+            let key = crowd_cell_key(cx, cz)
+            match try grid.get(key) {
+                .Ok(list) => {
+                    let next = list.clone()
+                    next.push(i)
+                    let _ = grid.insert(key, move next)
+                }
+                .Err(_) => { let _ = grid.insert(key, [i]) }
+            }
+        }
+    }
+    let inv_cell = 1.0 / cell_size
     for i in 0..n {
         let a = c.agents[i]
         let pref = clamp_xz(a.preferred, a.max_speed)
         let sep = V3 {}
-        let r_neigh = std.f32.max(a.radius * c.neighbor_dist, 1.0)
-        for j in 0..n {
-            if i == j { continue }
-            let b = c.agents[j]
-            let diff = v3(a.pos.x - b.pos.x, 0.0, a.pos.z - b.pos.z)
-            let dist = diff.len()
-            let min_sep = a.radius + b.radius
-            if dist < r_neigh {
-                // Reciprocal separation + time-to-collision prediction.
-                let dir = if dist > 1.0e-4 { diff.mul(1.0 / dist) } else { v3(1.0, 0.0, 0.0) }
-                if dist < min_sep * 1.4 {
-                    let overlap = (min_sep * 1.4 - dist) / std.f32.max(min_sep, 0.01)
-                    sep = sep.add(dir.mul(a.max_speed * overlap * c.avoid_weight))
-                }
-                let rel_v = v3(a.vel.x - b.vel.x, 0.0, a.vel.z - b.vel.z)
-                let closing = -rel_v.dot(dir)
-                if closing > 0.05 && dist > 1.0e-3 {
-                    let ttc = dist / closing
-                    if ttc < 1.5 {
-                        // Slide laterally around oncoming agent to avoid deadlock.
-                        let side = v3(-dir.z, 0.0, dir.x)
-                        let w = (1.5 - ttc) / 1.5
-                        sep = sep.add(dir.mul(closing * w * 0.6)).add(side.mul(closing * w * 0.5))
+        if use_grid {
+            let cx = std.f32.floor(a.pos.x * inv_cell).to_i32()
+            let cz = std.f32.floor(a.pos.z * inv_cell).to_i32()
+            for dz in -1..2i32 {
+                for dx in -1..2i32 {
+                    match try grid.get(crowd_cell_key(cx + dx, cz + dz)) {
+                        .Ok(bucket) => {
+                            for j in bucket {
+                                if j != i { sep = sep.add(crowd_pair_sep(a, c.agents[j], c.neighbor_dist, c.avoid_weight)) }
+                            }
+                        }
+                        .Err(_) => {}
                     }
                 }
             }
+        } else {
+            for j in 0..n {
+                if i != j { sep = sep.add(crowd_pair_sep(a, c.agents[j], c.neighbor_dist, c.avoid_weight)) }
+            }
         }
-        let obs_f = steer_avoid(a.pos, pref, a.radius, a.radius * 3.0, obstacles, a.max_speed * 2.0)
-        let goal_v = clamp_xz(pref.add(sep).add(obs_f), a.max_speed)
+        let steered = pref.add(sep)
+        let obs_f = steer_avoid(a.pos, steered, a.radius, a.radius * 3.0, obstacles, a.max_speed * 2.0)
+        let goal_v = clamp_xz(steered.add(obs_f), a.max_speed)
         let blended = a.vel.mix(goal_v, std.f32.min(10.0 * dt, 1.0))
-        next_vel.push(v3(blended.x, 0.0, blended.z))
+        c.next_vel.push(v3(blended.x, 0.0, blended.z))
     }
     for i in 0..n {
-        c.agents[i].vel = next_vel[i]
-        c.agents[i].pos = c.agents[i].pos.add(next_vel[i].mul(dt))
+        c.agents[i].vel = c.next_vel[i]
+        c.agents[i].pos = c.agents[i].pos.add(c.next_vel[i].mul(dt))
     }
 }
 

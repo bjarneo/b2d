@@ -202,6 +202,8 @@ pub fn NavMesh.from_shape(s: Shape3, how: NavBuild) -> NavMesh {
     let vals = Vec.filled<u32>(cap, 0)
     let mask = cap - 1
     let tris: Vec<NavTri> = []
+    let use_ceil = how.agent_height > 0.0
+    let ceil_grid = if use_ceil { TriGrid.build(s) } else { TriGrid { lo: V3 {}, inv: V3 {}, dim: 1, starts: [], tris: [] } }
     let t: u64 = 0
     while t + 2 < s.order.len() {
         let ia = s.order[t].to_u64()
@@ -212,6 +214,7 @@ pub fn NavMesh.from_shape(s: Shape3, how: NavBuild) -> NavMesh {
         let pa = s.points[ia].at()
         let pb = s.points[ib].at()
         let pc = s.points[ic].at()
+        if !pa.is_real() || !pb.is_real() || !pc.is_real() { continue }
         let n = pb.sub(pa).cross(pc.sub(pa))
         if n.y <= 0.0 { continue }
         let len2 = n.dot(n)
@@ -248,8 +251,8 @@ pub fn NavMesh.from_shape(s: Shape3, how: NavBuild) -> NavMesh {
         }
         if ids[0] == ids[1] || ids[1] == ids[2] || ids[2] == ids[0] { continue }
         let mid = verts[ids[0].to_u64()].add(verts[ids[1].to_u64()]).add(verts[ids[2].to_u64()]).mul(0.33333334)
-        // Enforce vertical ceiling clearance when `agent_height > 0.0`.
-        if how.agent_height > 0.0 && shape_occluded(s, mid.plus(UP, 0.05), UP, how.agent_height) { continue }
+        // Enforce vertical ceiling clearance using the spatial grid when `agent_height > 0.0`.
+        if use_ceil && ceil_grid.occluded(s, mid.plus(UP, 0.05), UP, how.agent_height) { continue }
         tris.push(NavTri { a: ids[0], b: ids[1], c: ids[2], adj: [NAV_NONE; 3], mid, part: 0 })
     }
     if tris.len() == 0 {
@@ -281,7 +284,7 @@ pub fn NavMesh.from_shape(s: Shape3, how: NavBuild) -> NavMesh {
             ei += 1
         }
     }
-    // Connect open boundary edges whose XZ endpoints align within `weld` and vertical gap <= `step_height` (stairs/curbs).
+    // Connect open boundary edges whose XZ endpoints align within `weld` and vertical gap <= `step_height` (stairs/curbs), using a 2D spatial grid so large meshes scale cleanly.
     if how.step_height > 0.0 {
         let open: Vec<(u32, u32, V3, V3)> = []
         for i in 0..tris.len() {
@@ -293,9 +296,48 @@ pub fn NavMesh.from_shape(s: Shape3, how: NavBuild) -> NavMesh {
                 }
             }
         }
-        // Only run pairwise step matching on modest boundary counts (keeps large terrain builds instant).
-        if open.len() <= 2048 {
+        if open.len() >= 2 {
             let eps = weld * 2.5
+            let (ox0, ox1, oz0, oz1) = (open[0].2.x, open[0].2.x, open[0].2.z, open[0].2.z)
+            for e in open {
+                ox0 = std.f32.min(ox0, std.f32.min(e.2.x, e.3.x))
+                ox1 = std.f32.max(ox1, std.f32.max(e.2.x, e.3.x))
+                oz0 = std.f32.min(oz0, std.f32.min(e.2.z, e.3.z))
+                oz1 = std.f32.max(oz1, std.f32.max(e.2.z, e.3.z))
+            }
+            let span = std.f32.max(ox1 - ox0, oz1 - oz0)
+            let gside: u64 = 64
+            let cell = std.f32.max(span / gside.to_f32(), std.f32.max(eps * 4.0, 0.5))
+            let inv_c = 1.0 / cell
+            let gw = std.num.min(std.num.max(((ox1 - ox0) * inv_c).to_u64() + 1, 1), gside)
+            let gh = std.num.min(std.num.max(((oz1 - oz0) * inv_c).to_u64() + 1, 1), gside)
+            let b_counts = Vec.filled<u32>(gw * gh, 0)
+            for i in 0..open.len() {
+                let (_, _, a, b) = open[i]
+                let x0 = std.num.min(std.f32.max((std.f32.min(a.x, b.x) - eps - ox0) * inv_c, 0.0).to_u64(), gw - 1)
+                let x1 = std.num.min(std.f32.max((std.f32.max(a.x, b.x) + eps - ox0) * inv_c, 0.0).to_u64(), gw - 1)
+                let z0 = std.num.min(std.f32.max((std.f32.min(a.z, b.z) - eps - oz0) * inv_c, 0.0).to_u64(), gh - 1)
+                let z1 = std.num.min(std.f32.max((std.f32.max(a.z, b.z) + eps - oz0) * inv_c, 0.0).to_u64(), gh - 1)
+                for cz in z0..z1 + 1 { for cx in x0..x1 + 1 { b_counts[cz * gw + cx] += 1 } }
+            }
+            let b_starts = Vec.filled<u32>(gw * gh + 1, 0)
+            let b_tot: u32 = 0
+            for c in 0..gw * gh { b_starts[c] = b_tot; b_tot += b_counts[c] }
+            b_starts[gw * gh] = b_tot
+            let b_items = Vec.filled<u32>(b_tot.to_u64(), 0)
+            let b_cur = b_starts.clone()
+            for i in 0..open.len() {
+                let (_, _, a, b) = open[i]
+                let x0 = std.num.min(std.f32.max((std.f32.min(a.x, b.x) - eps - ox0) * inv_c, 0.0).to_u64(), gw - 1)
+                let x1 = std.num.min(std.f32.max((std.f32.max(a.x, b.x) + eps - ox0) * inv_c, 0.0).to_u64(), gw - 1)
+                let z0 = std.num.min(std.f32.max((std.f32.min(a.z, b.z) - eps - oz0) * inv_c, 0.0).to_u64(), gh - 1)
+                let z1 = std.num.min(std.f32.max((std.f32.max(a.z, b.z) + eps - oz0) * inv_c, 0.0).to_u64(), gh - 1)
+                for cz in z0..z1 + 1 { for cx in x0..x1 + 1 {
+                    let cid = cz * gw + cx
+                    b_items[b_cur[cid].to_u64()] = i.to_u32()
+                    b_cur[cid] += 1
+                } }
+            }
             for i in 0..open.len() {
                 let (t0, s0, a0, b0) = open[i]
                 if tris[t0.to_u64()].adj[s0.to_u64()] != NAV_NONE { continue }
@@ -303,92 +345,157 @@ pub fn NavMesh.from_shape(s: Shape3, how: NavBuild) -> NavMesh {
                 let max_x0 = std.f32.max(a0.x, b0.x) + eps
                 let min_z0 = std.f32.min(a0.z, b0.z) - eps
                 let max_z0 = std.f32.max(a0.z, b0.z) + eps
-                for j in i + 1..open.len() {
-                    let (t1, s1, a1, b1) = open[j]
-                    if t0 == t1 || tris[t1.to_u64()].adj[s1.to_u64()] != NAV_NONE { continue }
-                    if std.f32.max(a1.x, b1.x) < min_x0 || std.f32.min(a1.x, b1.x) > max_x0 || std.f32.max(a1.z, b1.z) < min_z0 || std.f32.min(a1.z, b1.z) > max_z0 { continue }
-                    let direct = std.f32.abs(a0.x - a1.x) <= eps && std.f32.abs(a0.z - a1.z) <= eps
-                        && std.f32.abs(b0.x - b1.x) <= eps && std.f32.abs(b0.z - b1.z) <= eps
-                        && std.f32.abs(a0.y - a1.y) <= how.step_height && std.f32.abs(b0.y - b1.y) <= how.step_height
-                    let flipped = !direct && std.f32.abs(a0.x - b1.x) <= eps && std.f32.abs(a0.z - b1.z) <= eps
-                        && std.f32.abs(b0.x - a1.x) <= eps && std.f32.abs(b0.z - a1.z) <= eps
-                        && std.f32.abs(a0.y - b1.y) <= how.step_height && std.f32.abs(b0.y - a1.y) <= how.step_height
-                    let overlap = direct || flipped
-                    if !overlap {
-                        // Also connect collinear overlapping boundary segments (T-junctions between adjacent meshes).
-                        let dx = b0.x - a0.x
-                        let dz = b0.z - a0.z
-                        let len2 = dx * dx + dz * dz
-                        if len2 > 1.0e-5 {
-                            let inv = 1.0 / std.f32.sqrt(len2)
-                            let d1 = std.f32.abs((a1.x - a0.x) * dz - (a1.z - a0.z) * dx) * inv
-                            let d2 = std.f32.abs((b1.x - a0.x) * dz - (b1.z - a0.z) * dx) * inv
-                            if d1 <= eps && d2 <= eps {
-                                let u1 = ((a1.x - a0.x) * dx + (a1.z - a0.z) * dz) / len2
-                                let u2 = ((b1.x - a0.x) * dx + (b1.z - a0.z) * dz) / len2
-                                let lo = std.f32.max(0.0, std.f32.min(u1, u2))
-                                let hi = std.f32.min(1.0, std.f32.max(u1, u2))
-                                if hi - lo > 0.05 && std.f32.abs((a0.y + b0.y) * 0.5 - (a1.y + b1.y) * 0.5) <= how.step_height {
-                                    overlap = true
+                let x0 = std.num.min(std.f32.max((min_x0 - ox0) * inv_c, 0.0).to_u64(), gw - 1)
+                let x1 = std.num.min(std.f32.max((max_x0 - ox0) * inv_c, 0.0).to_u64(), gw - 1)
+                let z0 = std.num.min(std.f32.max((min_z0 - oz0) * inv_c, 0.0).to_u64(), gh - 1)
+                let z1 = std.num.min(std.f32.max((max_z0 - oz0) * inv_c, 0.0).to_u64(), gh - 1)
+                let matched = false
+                for cz in z0..z1 + 1 {
+                    if matched { break }
+                    for cx in x0..x1 + 1 {
+                        if matched { break }
+                        let cid = cz * gw + cx
+                        for bi in b_starts[cid].to_u64()..b_starts[cid + 1].to_u64() {
+                            let j = b_items[bi].to_u64()
+                            if j <= i { continue }
+                            let (t1, s1, a1, b1) = open[j]
+                            if t0 == t1 || tris[t1.to_u64()].adj[s1.to_u64()] != NAV_NONE { continue }
+                            if std.f32.max(a1.x, b1.x) < min_x0 || std.f32.min(a1.x, b1.x) > max_x0 || std.f32.max(a1.z, b1.z) < min_z0 || std.f32.min(a1.z, b1.z) > max_z0 { continue }
+                            let direct = std.f32.abs(a0.x - a1.x) <= eps && std.f32.abs(a0.z - a1.z) <= eps
+                                && std.f32.abs(b0.x - b1.x) <= eps && std.f32.abs(b0.z - b1.z) <= eps
+                                && std.f32.abs(a0.y - a1.y) <= how.step_height && std.f32.abs(b0.y - b1.y) <= how.step_height
+                            let flipped = !direct && std.f32.abs(a0.x - b1.x) <= eps && std.f32.abs(a0.z - b1.z) <= eps
+                                && std.f32.abs(b0.x - a1.x) <= eps && std.f32.abs(b0.z - a1.z) <= eps
+                                && std.f32.abs(a0.y - b1.y) <= how.step_height && std.f32.abs(b0.y - a1.y) <= how.step_height
+                            let overlap = direct || flipped
+                            if !overlap {
+                                let dx = b0.x - a0.x
+                                let dz = b0.z - a0.z
+                                let len2 = dx * dx + dz * dz
+                                if len2 > 1.0e-5 {
+                                    let inv = 1.0 / std.f32.sqrt(len2)
+                                    let d1 = std.f32.abs((a1.x - a0.x) * dz - (a1.z - a0.z) * dx) * inv
+                                    let d2 = std.f32.abs((b1.x - a0.x) * dz - (b1.z - a0.z) * dx) * inv
+                                    if d1 <= eps && d2 <= eps {
+                                        let u1 = ((a1.x - a0.x) * dx + (a1.z - a0.z) * dz) / len2
+                                        let u2 = ((b1.x - a0.x) * dx + (b1.z - a0.z) * dz) / len2
+                                        let lo = std.f32.max(0.0, std.f32.min(u1, u2))
+                                        let hi = std.f32.min(1.0, std.f32.max(u1, u2))
+                                        if hi - lo > 0.05 && std.f32.abs((a0.y + b0.y) * 0.5 - (a1.y + b1.y) * 0.5) <= how.step_height {
+                                            overlap = true
+                                        }
+                                    }
                                 }
                             }
+                            if overlap {
+                                tris[t0.to_u64()].adj[s0.to_u64()] = t1
+                                tris[t1.to_u64()].adj[s1.to_u64()] = t0
+                                matched = true
+                                break
+                            }
                         }
-                    }
-                    if overlap {
-                        tris[t0.to_u64()].adj[s0.to_u64()] = t1
-                        tris[t1.to_u64()].adj[s1.to_u64()] = t0
-                        break
                     }
                 }
             }
         }
     }
-    // Enforce horizontal agent radius clearance by pruning narrow triangles whose altitude to any boundary edge is smaller than `agent_radius`.
     if how.agent_radius > 0.0 && tris.len() > 0 {
-        let keep = Vec.filled<bool>(tris.len(), true)
-        let kept_n: u64 = 0
-        for i in 0..tris.len() {
-            let tr = tris[i]
-            let va = verts[tr.a.to_u64()]
-            let vb = verts[tr.b.to_u64()]
-            let vc = verts[tr.c.to_u64()]
-            let vs = [va, vb, vc]
-            let ok = true
-            for s in 0..3u64 {
-                if tr.adj[s] != NAV_NONE { continue }
+        erode_agent_radius(verts, mut tris, how.agent_radius)
+    }
+    NavMesh.finish(move verts, move tris)
+}
+
+fn seg_dist2_xz(px: f32, pz: f32, ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
+    let abx = bx - ax
+    let abz = bz - az
+    let len2 = abx * abx + abz * abz
+    let t = if len2 > 1.0e-8 { std.f32.min(std.f32.max(((px - ax) * abx + (pz - az) * abz) / len2, 0.0), 1.0) } else { 0.0 }
+    let dx = px - (ax + abx * t)
+    let dz = pz - (az + abz * t)
+    dx * dx + dz * dz
+}
+
+/// Multi-ring horizontal agent clearance erosion: prunes triangles whose interior or boundary altitude lies closer than `radius` to any open wall edge.
+fn erode_agent_radius(verts: [V3], mut tris: Vec<NavTri>, radius: f32) {
+    if radius <= 0.0 || tris.len() == 0 { return }
+    // Collect original open boundary edges and compute multi-ring clearance via BFS from boundary triangles.
+    let n = tris.len()
+    let b_edges: Vec<(V3, V3)> = []
+    let seed: Vec<u32> = []
+    let seen = Vec.filled<bool>(n, false)
+    let keep = Vec.filled<bool>(n, true)
+    let r2 = radius * radius
+    for i in 0..n {
+        let tr = tris[i]
+        let vs = [verts[tr.a.to_u64()], verts[tr.b.to_u64()], verts[tr.c.to_u64()]]
+        let is_b = false
+        for s in 0..3u64 {
+            if tr.adj[s] == NAV_NONE {
+                is_b = true
                 let e0 = vs[s]
                 let e1 = vs[if s == 2 { 0 } else { s + 1 }]
+                b_edges.push((e0, e1))
                 let opp = vs[if s == 0 { 2 } else if s == 1 { 0 } else { 1 }]
                 let ex = e1.x - e0.x
                 let ez = e1.z - e0.z
                 let elen = std.f32.hypot(ex, ez)
                 if elen > 1.0e-5 {
                     let alt = std.f32.abs((opp.x - e0.x) * ez - (opp.z - e0.z) * ex) / elen
-                    if alt < how.agent_radius { ok = false; break }
+                    if alt < radius { keep[i] = false }
                 }
             }
-            keep[i] = ok
-            if ok { kept_n += 1 }
         }
-        if kept_n < tris.len() {
-            let remap = Vec.filled<u32>(tris.len(), NAV_NONE)
-            let filtered: Vec<NavTri> = Vec.with_capacity(kept_n)
-            for i in 0..tris.len() {
-                if keep[i] {
-                    remap[i] = filtered.len().to_u32()
-                    filtered.push(tris[i])
-                }
-            }
-            for i in 0..filtered.len() {
-                for s in 0..3u64 {
-                    let nb = filtered[i].adj[s]
-                    filtered[i].adj[s] = if nb != NAV_NONE { remap[nb.to_u64()] } else { NAV_NONE }
-                }
-            }
-            tris = move filtered
+        if is_b {
+            seen[i] = true
+            seed.push(i.to_u32())
         }
     }
-    NavMesh.finish(move verts, move tris)
+    if b_edges.len() == 0 { return }
+    // BFS outward from boundary triangles while centroids remain within `radius` of a boundary edge.
+    let head: u64 = 0
+    while head < seed.len() {
+        let cur = seed[head].to_u64()
+        head += 1
+        let m = tris[cur].mid
+        let near = !keep[cur]
+        if !near {
+            for (e0, e1) in b_edges {
+                if seg_dist2_xz(m.x, m.z, e0.x, e0.z, e1.x, e1.z) < r2 {
+                    near = true
+                    break
+                }
+            }
+        }
+        if near {
+            keep[cur] = false
+            for s in 0..3u64 {
+                let nb = tris[cur].adj[s]
+                if nb != NAV_NONE && !seen[nb.to_u64()] {
+                    seen[nb.to_u64()] = true
+                    seed.push(nb)
+                }
+            }
+        }
+    }
+    let kept_n: u64 = 0
+    for k in keep { if k { kept_n += 1 } }
+    if kept_n < n {
+        let remap = Vec.filled<u32>(n, NAV_NONE)
+        let filtered: Vec<NavTri> = Vec.with_capacity(kept_n)
+        for i in 0..n {
+            if keep[i] {
+                remap[i] = filtered.len().to_u32()
+                filtered.push(tris[i])
+            }
+        }
+        for i in 0..filtered.len() {
+            for s in 0..3u64 {
+                let nb = filtered[i].adj[s]
+                filtered[i].adj[s] = if nb != NAV_NONE { remap[nb.to_u64()] } else { NAV_NONE }
+            }
+        }
+        tris = move filtered
+    }
 }
 
 /// Finalize connected components and uniform XZ spatial grid for a built navmesh.
@@ -538,6 +645,9 @@ pub fn NavMesh.from_heights(h: Heights, how: NavBuild) -> NavMesh {
             }
         }
     }
+    if how.agent_radius > 0.0 && tris.len() > 0 {
+        erode_agent_radius(verts, mut tris, how.agent_radius)
+    }
     NavMesh.finish(move verts, move tris)
 }
 
@@ -600,11 +710,39 @@ pub fn NavMesh.nearest(m: NavMesh, at: V3) -> Option<V3> {
     match m.closest(at) { .Some((_, p)) => .Some(p), .None => .None }
 }
 
-/// Whether `a` and `b` lie on the same connected walkable region (O(1) query).
+/// Whether `a` and `b` lie on the same connected walkable region (including across off-mesh links).
 pub fn NavMesh.joined(m: NavMesh, a: V3, b: V3) -> bool {
     let .Some((ta, _)) = m.closest(a) else { return false }
     let .Some((tb, _)) = m.closest(b) else { return false }
-    m.tris[ta.to_u64()].part == m.tris[tb.to_u64()].part
+    let pa = m.tris[ta.to_u64()].part
+    let pb = m.tris[tb.to_u64()].part
+    if pa == pb { return true }
+    if m.links.len() == 0 { return false }
+    // BFS over connected component IDs linked by off-mesh links.
+    let queue: Vec<u32> = [pa]
+    let visited: Map<u32, u8> = Map.new()
+    let _ = visited.insert(pa, 1)
+    let head: u64 = 0
+    while head < queue.len() {
+        let cur = queue[head]
+        head += 1
+        for lk in m.links {
+            let pf = m.tris[lk.from_tri.to_u64()].part
+            let pt = m.tris[lk.to_tri.to_u64()].part
+            let next_p: Option<u32> = if pf == cur { .Some(pt) } else if lk.bidirectional && pt == cur { .Some(pf) } else { .None }
+            if next_p is .Some(np) {
+                if np == pb { return true }
+                match try visited.get(np) {
+                    .Ok(_) => {}
+                    .Err(_) => {
+                        let _ = visited.insert(np, 1)
+                        queue.push(np)
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Shared portal edge `(left, right)` when crossing from `from_t` to `to_t`, viewed from `from_t` toward `to_t`.
@@ -736,6 +874,7 @@ fn NavMesh.walk_straight(m: NavMesh, t0: u32, start: V3, t1: u32, to: V3) -> boo
             let cb = m.cell_starts[cid + 1].to_u64()
             for k in ca..cb {
                 let ti = m.cell_tris[k].to_u64()
+                if m.blocked[ti] != 0 { continue }
                 let tr = m.tris[ti]
                 if tr.part != tr0.part { continue }
                 let (va, vb, vc) = (m.verts[tr.a.to_u64()], m.verts[tr.b.to_u64()], m.verts[tr.c.to_u64()])
@@ -826,12 +965,33 @@ pub fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> boo
     }
     let nt = m.tris.len()
     let has_obs = m.obs_ids.len() > 0
+    // Index outgoing off-mesh links by triangle ID for O(1) expansion in both small and large A* paths.
+    let link_map: Map<u32, Vec<u64>> = Map.new()
+    if has_links {
+        for li in 0..m.links.len() {
+            let lk = m.links[li]
+            match try link_map.get(lk.from_tri) {
+                .Ok(v) => { let nv = v.clone(); nv.push(li); let _ = link_map.insert(lk.from_tri, move nv) }
+                .Err(_) => { let _ = link_map.insert(lk.from_tri, [li]) }
+            }
+            if lk.bidirectional && lk.to_tri != lk.from_tri {
+                match try link_map.get(lk.to_tri) {
+                    .Ok(v) => { let nv = v.clone(); nv.push(li); let _ = link_map.insert(lk.to_tri, move nv) }
+                    .Err(_) => { let _ = link_map.insert(lk.to_tri, [li]) }
+                }
+            }
+        }
+    }
     let rev: Vec<u32> = []
+    let rev_links: Vec<u64> = []
+    let NO_LINK: u64 = 0xFFFFFFFFFFFFFFFF
     let reached = false
     if nt <= 32768 {
         let g_cost = Vec.filled<f32>(nt, 1.0e30)
         let came = Vec.filled<u32>(nt, NAV_NONE)
-        // Low bits (0..2) = entry edge side of this triangle (3 = start `p0`), bit 7 (0x80) = closed.
+        let came_link = Vec.filled<u64>(nt, NO_LINK)
+        let link_enter: Map<u32, V3> = Map.new()
+        // Low bits (0..2) = entry edge side of this triangle (3 = start `p0` or off-mesh link entry), bit 7 (0x80) = closed.
         let state = Vec.filled<u8>(nt, 3)
         let open: Vec<(f32, u32)> = Vec.with_capacity(256)
         g_cost[t0.to_u64()] = 0.0
@@ -849,7 +1009,9 @@ pub fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> boo
             let vb = m.verts[tr.b.to_u64()]
             let vc = m.verts[tr.c.to_u64()]
             let es = st & 3
-            let from_p = if es == 0 { va.add(vb).mul(0.5) } else if es == 1 { vb.add(vc).mul(0.5) } else if es == 2 { vc.add(va).mul(0.5) } else { p0 }
+            let from_p = if es == 0 { va.add(vb).mul(0.5) } else if es == 1 { vb.add(vc).mul(0.5) } else if es == 2 { vc.add(va).mul(0.5) } else if has_links {
+                match try link_enter.get(cur) { .Ok(ep) => ep, .Err(_) => p0 }
+            } else { p0 }
             for s in 0..3u64 {
                 let nb = tr.adj[s]
                 if nb == NAV_NONE { continue }
@@ -860,6 +1022,7 @@ pub fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> boo
                 if ng < g_cost[nbi] {
                     g_cost[nbi] = ng
                     came[nbi] = cur
+                    came_link[nbi] = NO_LINK
                     let ntr = m.tris[nbi]
                     let nside: u8 = if ntr.adj[0] == cur { 0 } else if ntr.adj[1] == cur { 1 } else if ntr.adj[2] == cur { 2 } else { 3 }
                     state[nbi] = nside
@@ -867,24 +1030,25 @@ pub fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> boo
                 }
             }
             if has_links {
-                for lk in m.links {
-                    let (match_from, nb, exit_p, enter_p) = if lk.from_tri == cur {
-                        (true, lk.to_tri, lk.from, lk.to)
-                    } else if lk.bidirectional && lk.to_tri == cur {
-                        (true, lk.from_tri, lk.to, lk.from)
-                    } else {
-                        (false, NAV_NONE, V3 {}, V3 {})
+                match try link_map.get(cur) {
+                    .Ok(l_indices) => {
+                        for li in l_indices {
+                            let lk = m.links[li]
+                            let (nb, exit_p, enter_p) = if lk.from_tri == cur { (lk.to_tri, lk.from, lk.to) } else { (lk.from_tri, lk.to, lk.from) }
+                            let nbi = nb.to_u64()
+                            if state[nbi] & 0x80 != 0 || (has_obs && m.blocked[nbi] != 0) { continue }
+                            let ng = cur_g + from_p.far(exit_p) + lk.cost
+                            if ng < g_cost[nbi] {
+                                g_cost[nbi] = ng
+                                came[nbi] = cur
+                                came_link[nbi] = li
+                                state[nbi] = 3
+                                let _ = link_enter.insert(nb, enter_p)
+                                heap_push(mut open, ng + enter_p.far(p1) * 1.001, nb)
+                            }
+                        }
                     }
-                    if !match_from { continue }
-                    let nbi = nb.to_u64()
-                    if state[nbi] & 0x80 != 0 || (has_obs && m.blocked[nbi] != 0) { continue }
-                    let ng = cur_g + from_p.far(exit_p) + lk.cost
-                    if ng < g_cost[nbi] {
-                        g_cost[nbi] = ng
-                        came[nbi] = cur
-                        state[nbi] = 3
-                        heap_push(mut open, ng + enter_p.far(p1) * 1.001, nb)
-                    }
+                    .Err(_) => {}
                 }
             }
         }
@@ -892,11 +1056,13 @@ pub fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> boo
         let u = t1
         while u != NAV_NONE {
             rev.push(u)
+            rev_links.push(came_link[u.to_u64()])
             if u == t0 { break }
             u = came[u.to_u64()]
         }
     } else {
         let tab = NavTable.new(512)
+        let tab_link: Map<u32, u64> = Map.new()
         let open: Vec<(f32, u32)> = Vec.with_capacity(256)
         let s0 = tab.get_or_put(t0)
         tab.slots[s0].g = 0.0
@@ -923,7 +1089,30 @@ pub fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> boo
                     tab.slots[nbi].g = ng
                     tab.slots[nbi].came = cur
                     tab.slots[nbi].enter = em
+                    if has_links { let _ = tab_link.remove(nb) }
                     heap_push(mut open, ng + em.far(p1) * 1.001, nb)
+                }
+            }
+            if has_links {
+                match try link_map.get(cur) {
+                    .Ok(l_indices) => {
+                        for li in l_indices {
+                            let lk = m.links[li]
+                            let (nb, exit_p, enter_p) = if lk.from_tri == cur { (lk.to_tri, lk.from, lk.to) } else { (lk.from_tri, lk.to, lk.from) }
+                            if m.blocked[nb.to_u64()] != 0 { continue }
+                            let nbi = tab.get_or_put(nb)
+                            if tab.slots[nbi].closed != 0 { continue }
+                            let ng = cur_g + from_p.far(exit_p) + lk.cost
+                            if ng < tab.slots[nbi].g {
+                                tab.slots[nbi].g = ng
+                                tab.slots[nbi].came = cur
+                                tab.slots[nbi].enter = enter_p
+                                let _ = tab_link.insert(nb, li)
+                                heap_push(mut open, ng + enter_p.far(p1) * 1.001, nb)
+                            }
+                        }
+                    }
+                    .Err(_) => {}
                 }
             }
         }
@@ -931,6 +1120,8 @@ pub fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> boo
         let u = t1
         while u != NAV_NONE {
             rev.push(u)
+            let lk_id = if has_links { match try tab_link.get(u) { .Ok(v) => v, .Err(_) => NO_LINK } } else { NO_LINK }
+            rev_links.push(lk_id)
             if u == t0 { break }
             let si = tab.find(u)
             if si >= tab.slots.len() { break }
@@ -946,23 +1137,17 @@ pub fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> boo
     while k > 0 {
         let a_tri = rev[k]
         let b_tri = rev[k - 1]
-        let used_link = false
-        if has_links {
-            for lk in m.links {
-                if lk.from_tri == a_tri && lk.to_tri == b_tri {
-                    lefts.push(lk.from); rights.push(lk.from)
-                    lefts.push(lk.to); rights.push(lk.to)
-                    used_link = true
-                    break
-                } else if lk.bidirectional && lk.to_tri == a_tri && lk.from_tri == b_tri {
-                    lefts.push(lk.to); rights.push(lk.to)
-                    lefts.push(lk.from); rights.push(lk.from)
-                    used_link = true
-                    break
-                }
+        let lk_idx = rev_links[k - 1]
+        if lk_idx != NO_LINK && lk_idx < m.links.len() {
+            let lk = m.links[lk_idx]
+            if lk.from_tri == a_tri && lk.to_tri == b_tri {
+                lefts.push(lk.from); rights.push(lk.from)
+                lefts.push(lk.to); rights.push(lk.to)
+            } else {
+                lefts.push(lk.to); rights.push(lk.to)
+                lefts.push(lk.from); rights.push(lk.from)
             }
-        }
-        if !used_link {
+        } else {
             let (l, r) = m.portal(a_tri, b_tri)
             lefts.push(l)
             rights.push(r)

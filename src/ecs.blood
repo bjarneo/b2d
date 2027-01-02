@@ -65,11 +65,12 @@ pub fn EntityRegistry.count(r: EntityRegistry) -> u64 { r.live_count }
 
 const NO_DENSE: u32 = 0xFFFFFFFF
 
-/// O(1) sparse-set component storage for any `Copy` component type `T`.
+/// O(1) sparse-set component storage for any component type `T`.
 pub struct ComponentStore<T> {
     priv sparse: Vec<u32>
     priv entities: Vec<EntityId>
-    priv data: Vec<T>
+    /// Dense component array indexed by `ComponentStore.slot(e)`.
+    data: Vec<T>
 }
 
 /// Create an empty `ComponentStore`.
@@ -77,12 +78,16 @@ pub fn ComponentStore.new<T>() -> ComponentStore<T> {
     ComponentStore { sparse: [], entities: [], data: [] }
 }
 
-/// Attach or overwrite component `value` on entity `e`.
+/// Attach or overwrite component `value` on entity `e`. Ignores `NO_ENTITY`, zero generation, or stale handles older than the occupant.
 pub fn ComponentStore.set<T>(mut s: ComponentStore<T>, e: EntityId, move value: T) {
+    if e.index == 0xFFFFFFFF || e.gen == 0 { return }
     let idx = e.index.to_u64()
     while s.sparse.len() <= idx { s.sparse.push(NO_DENSE) }
     let di = s.sparse[idx]
     if di != NO_DENSE && di.to_u64() < s.entities.len() {
+        let cur = s.entities[di.to_u64()]
+        // Refuse stale handles from an older generation than the current occupant.
+        if cur != e && e.gen < cur.gen { return }
         s.entities[di.to_u64()] = e
         s.data[di.to_u64()] = move value
         return
@@ -145,11 +150,18 @@ pub fn query2<A, B>(a: ComponentStore<A>, b: ComponentStore<B>) -> Vec<EntityId>
     out
 }
 
-/// Query all entities present in all three component stores `a`, `b`, and `c`.
+/// Query all entities present in all three component stores `a`, `b`, and `c` (iterates the smallest store).
 pub fn query3<A, B, C>(a: ComponentStore<A>, b: ComponentStore<B>, c: ComponentStore<C>) -> Vec<EntityId> {
     let out: Vec<EntityId> = []
-    for e in a.entities {
-        if b.has(e) && c.has(e) { out.push(e) }
+    let la = a.entities.len()
+    let lb = b.entities.len()
+    let lc = c.entities.len()
+    if la <= lb && la <= lc {
+        for e in a.entities { if b.has(e) && c.has(e) { out.push(e) } }
+    } else if lb <= lc {
+        for e in b.entities { if a.has(e) && c.has(e) { out.push(e) } }
+    } else {
+        for e in c.entities { if a.has(e) && b.has(e) { out.push(e) } }
     }
     out
 }
@@ -165,7 +177,8 @@ pub struct PoolHandle {
 
 /// Zero-churn generational free-list object pool for projectiles, enemies, and temporary game objects.
 pub struct ObjectPool<T> {
-    priv items: Vec<T>
+    /// Backing storage indexed by `ObjectPool.slot(h)`.
+    items: Vec<T>
     priv gens: Vec<u32>
     priv active: Vec<bool>
     priv free_list: Vec<u32>
@@ -212,6 +225,18 @@ pub fn ObjectPool.alive<T>(p: ObjectPool<T>, h: PoolHandle) -> bool {
     i < p.gens.len() && p.active[i] && p.gens[i] == h.gen
 }
 
+/// Return the storage slot index for an active `PoolHandle`, or `.None` if stale or released.
+pub fn ObjectPool.slot<T>(p: ObjectPool<T>, h: PoolHandle) -> Option<u64> {
+    if p.alive(h) { .Some(h.index.to_u64()) } else { .None }
+}
+
+/// Replace the item stored at active handle `h`. Returns `false` if `h` is stale or released.
+pub fn ObjectPool.set<T>(mut p: ObjectPool<T>, h: PoolHandle, move value: T) -> bool {
+    if !p.alive(h) { return false }
+    p.items[h.index.to_u64()] = move value
+    true
+}
+
 /// Number of currently active objects in the pool.
 pub fn ObjectPool.live_count<T>(p: ObjectPool<T>) -> u64 { p.live }
 
@@ -237,13 +262,21 @@ struct TransformNode {
 /// Optional parent-child 3D/2D transform hierarchy computing world `Place3` transforms from local transforms.
 pub struct TransformTree {
     priv nodes: Vec<TransformNode>
+    priv free_list: Vec<u32>
+    priv computed: Vec<bool>
+    priv chain: Vec<u64>
 }
 
 /// Create an empty `TransformTree`.
-pub fn TransformTree.new() -> TransformTree { TransformTree { nodes: [] } }
+pub fn TransformTree.new() -> TransformTree { TransformTree { nodes: [], free_list: [], computed: [], chain: [] } }
 
-/// Add a node under `parent` (pass `NO_PARENT` for a root node) with initial `local` transform.
+/// Add a node under `parent` (pass `NO_PARENT` for a root node) with initial `local` transform, recycling removed slots.
 pub fn TransformTree.add(mut t: TransformTree, parent: NodeId, local: Place3) -> NodeId {
+    if t.free_list.len() > 0 {
+        let idx = try { t.free_list.pop()? } catch { _ => 0u32 }
+        t.nodes[idx.to_u64()] = TransformNode { parent: parent.index, alive: true, local, world: local }
+        return NodeId { index: idx }
+    }
     let id = NodeId { index: t.nodes.len().to_u32() }
     t.nodes.push(TransformNode { parent: parent.index, alive: true, local, world: local })
     id
@@ -272,10 +305,14 @@ pub fn TransformTree.set_parent(mut t: TransformTree, node: NodeId, parent: Node
     t.nodes[ni].parent = parent.index
 }
 
-/// Mark `node` as removed.
+/// Mark `node` as removed and recycle its slot for future `add` calls.
 pub fn TransformTree.remove(mut t: TransformTree, node: NodeId) {
     let i = node.index.to_u64()
-    if i < t.nodes.len() { t.nodes[i].alive = false }
+    if i < t.nodes.len() && t.nodes[i].alive {
+        t.nodes[i].alive = false
+        t.nodes[i].parent = 0xFFFFFFFF
+        t.free_list.push(node.index)
+    }
 }
 
 fn combine_place(parent: Place3, child: Place3) -> Place3 {
@@ -287,34 +324,35 @@ fn combine_place(parent: Place3, child: Place3) -> Place3 {
     Place3 { at, turn, size: parent.size * child.size, stretch, tint: child.tint }
 }
 
-/// Recompute world transforms for all nodes in the hierarchy.
+/// Recompute world transforms for all nodes in the hierarchy without per-frame allocations.
 pub fn TransformTree.update_world(mut t: TransformTree) {
     let n = t.nodes.len()
-    let computed = Vec.filled<bool>(n, false)
+    while t.computed.len() < n { t.computed.push(false) }
+    for i in 0..n { t.computed[i] = false }
     for i in 0..n {
-        if !t.nodes[i].alive || computed[i] { continue }
+        if !t.nodes[i].alive || t.computed[i] { continue }
         // Walk ancestor chain up to root, then resolve downward.
-        let chain: Vec<u64> = []
+        t.chain.clear()
         let cur = i
         let depth: u32 = 0
-        while cur < n && !computed[cur] && depth < 1024 {
-            chain.push(cur)
+        while cur < n && !t.computed[cur] && depth < 1024 {
+            t.chain.push(cur)
             let p = t.nodes[cur].parent
             if p == 0xFFFFFFFF || p.to_u64() >= n || !t.nodes[p.to_u64()].alive { break }
             cur = p.to_u64()
             depth += 1
         }
-        let k = chain.len()
+        let k = t.chain.len()
         while k > 0 {
             k -= 1
-            let idx = chain[k]
+            let idx = t.chain[k]
             let p = t.nodes[idx].parent
             if p == 0xFFFFFFFF || p.to_u64() >= n || !t.nodes[p.to_u64()].alive {
                 t.nodes[idx].world = t.nodes[idx].local
             } else {
                 t.nodes[idx].world = combine_place(t.nodes[p.to_u64()].world, t.nodes[idx].local)
             }
-            computed[idx] = true
+            t.computed[idx] = true
         }
     }
 }

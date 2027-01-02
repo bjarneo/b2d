@@ -33,21 +33,36 @@ pub struct ItemDef {
 /// Registry of all item definitions in a game.
 pub struct ItemCatalog {
     items: Vec<ItemDef>
+    priv index: Map<u32, u64>
 }
 
 /// Create an empty `ItemCatalog`.
-pub fn ItemCatalog.new() -> ItemCatalog { ItemCatalog { items: [] } }
+pub fn ItemCatalog.new() -> ItemCatalog { ItemCatalog { items: [], index: Map.new() } }
 
-/// Register a new item definition in the catalog.
+/// Register a new item definition in the catalog (updates existing entry if `id` is already present).
 pub fn ItemCatalog.add(mut cat: ItemCatalog, id: u32, name: str, max_stack: u32, weight: f32, slot: EquipSlot, stats: Stats, value: u32) {
     let ms = if max_stack == 0 { 1 } else { max_stack }
-    cat.items.push(ItemDef { id, name: name.clone(), max_stack: ms, weight, slot, stats, value })
+    let w = if weight < 0.0 { 0.0 } else { weight }
+    match try cat.index.get(id) {
+        .Ok(i) => {
+            if i < cat.items.len() {
+                cat.items[i] = ItemDef { id, name: name.clone(), max_stack: ms, weight: w, slot, stats, value }
+                return
+            }
+        }
+        .Err(_) => {}
+    }
+    let idx = cat.items.len()
+    cat.items.push(ItemDef { id, name: name.clone(), max_stack: ms, weight: w, slot, stats, value })
+    let _ = cat.index.insert(id, idx)
 }
 
-/// Look up an item definition index by `id`.
+/// Look up an item definition index by `id` in O(1).
 pub fn ItemCatalog.find(cat: ItemCatalog, id: u32) -> Option<u64> {
-    for i in 0..cat.items.len() { if cat.items[i].id == id { return .Some(i) } }
-    .None
+    match try cat.index.get(id) {
+        .Ok(i) => if i < cat.items.len() && cat.items[i].id == id { .Some(i) } else { .None }
+        .Err(_) => .None
+    }
 }
 
 /// One stack inside an `Inventory`.
@@ -100,7 +115,9 @@ pub fn Inventory.add(mut inv: Inventory, cat: ItemCatalog, item_id: u32, qty: u3
             let room = def.max_stack - inv.slots[i].count
             let take = if left < room { left } else { room }
             if inv.max_weight > 0.0 && def.weight > 0.0 {
-                let can_w = ((inv.max_weight - cur_w) / def.weight).to_u32()
+                let rem_w = inv.max_weight - cur_w
+                if rem_w <= 0.0 { break }
+                let can_w = (rem_w / def.weight).to_u32()
                 if take > can_w { take = can_w }
             }
             if take == 0 { break }
@@ -113,7 +130,9 @@ pub fn Inventory.add(mut inv: Inventory, cat: ItemCatalog, item_id: u32, qty: u3
     while left > 0 && inv.slots.len() < inv.capacity {
         let take = if left < def.max_stack { left } else { def.max_stack }
         if inv.max_weight > 0.0 && def.weight > 0.0 {
-            let can_w = ((inv.max_weight - cur_w) / def.weight).to_u32()
+            let rem_w = inv.max_weight - cur_w
+            if rem_w <= 0.0 { break }
+            let can_w = (rem_w / def.weight).to_u32()
             if take > can_w { take = can_w }
         }
         if take == 0 { break }
@@ -162,22 +181,32 @@ pub struct Recipe {
     output_count: u32
 }
 
-/// Check whether `inv` contains all ingredients required by `recipe`.
+/// Check whether `inv` contains all ingredients required by `recipe` (aggregating duplicate ingredient entries).
 pub fn can_craft(inv: Inventory, recipe: Recipe) -> bool {
+    let req: Map<u32, u64> = Map.new()
     for ing in recipe.inputs {
-        if inv.count_of(ing.item_id) < ing.count { return false }
+        let prev = match try req.get(ing.item_id) { .Ok(v) => v, .Err(_) => 0 }
+        let _ = req.insert(ing.item_id, prev + ing.count.to_u64())
+    }
+    for ing in recipe.inputs {
+        let need = match try req.get(ing.item_id) { .Ok(v) => v, .Err(_) => 0 }
+        if inv.count_of(ing.item_id).to_u64() < need { return false }
     }
     true
 }
 
-/// Consume ingredients from `inv` and add crafted output items. Returns `true` on success.
+/// Atomically consume ingredients from `inv` and add crafted output items.
+/// Leaves `inv` unchanged and returns `false` if ingredients are missing or output cannot fit.
 pub fn craft(mut inv: Inventory, cat: ItemCatalog, recipe: Recipe) -> bool {
     if !can_craft(inv, recipe) { return false }
+    let scratch = Inventory { capacity: inv.capacity, max_weight: inv.max_weight, slots: inv.slots.clone() }
     for ing in recipe.inputs {
-        if !inv.remove(ing.item_id, ing.count) { return false }
+        if !scratch.remove(ing.item_id, ing.count) { return false }
     }
-    let added = inv.add(cat, recipe.output_id, recipe.output_count)
-    added == recipe.output_count
+    let added = scratch.add(cat, recipe.output_id, recipe.output_count)
+    if added != recipe.output_count { return false }
+    inv.slots = move scratch.slots
+    true
 }
 
 // Equipment slots and aggregated stats.
@@ -195,21 +224,24 @@ pub struct Equipment {
 /// Create an empty `Equipment` loadout.
 pub fn Equipment.new() -> Equipment { Equipment { gear: [] } }
 
-/// Equip `item_id` from `inv` into its defined `EquipSlot`, returning any previously equipped item back to `inv`.
+/// Equip `item_id` from `inv` into its defined `EquipSlot`, atomically returning any previously equipped item back to `inv`.
 pub fn Equipment.equip(mut eq: Equipment, mut inv: Inventory, cat: ItemCatalog, item_id: u32) -> bool {
     let .Some(ci) = cat.find(item_id) else { return false }
     let slot = cat.items[ci].slot
     if slot is .None { return false }
-    if !inv.remove(item_id, 1) { return false }
+    let scratch = Inventory { capacity: inv.capacity, max_weight: inv.max_weight, slots: inv.slots.clone() }
+    if !scratch.remove(item_id, 1) { return false }
     for i in 0..eq.gear.len() {
         if eq.gear[i].slot == slot {
             let prev = eq.gear[i].item_id
+            if scratch.add(cat, prev, 1) != 1 { return false }
             eq.gear[i].item_id = item_id
-            let _ = inv.add(cat, prev, 1)
+            inv.slots = move scratch.slots
             return true
         }
     }
     eq.gear.push(EquippedItem { slot, item_id })
+    inv.slots = move scratch.slots
     true
 }
 

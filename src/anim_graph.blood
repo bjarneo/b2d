@@ -26,25 +26,41 @@ pub fn AnimEventTrack.add(mut tr: AnimEventTrack, clip: u32, time: f32, name: st
     tr.events.push(AnimEvent3 { clip, time, name: name.clone() })
 }
 
-/// Return all event names triggered on `clip` as time advances from `prev_time` to `cur_time` (handling loop wrap-around over `clip_duration`).
-pub fn AnimEventTrack.poll(tr: AnimEventTrack, clip: u32, prev_time: f32, cur_time: f32, clip_duration: f32) -> Vec<str> {
+fn AnimEventTrack.poll_mode(tr: AnimEventTrack, clip: u32, prev_time: f32, cur_time: f32, clip_duration: f32, looping: bool) -> Vec<str> {
     let out: Vec<str> = []
     if clip_duration <= 0.0 || prev_time == cur_time { return out }
+    if !looping {
+        let lo = std.f32.min(prev_time, cur_time)
+        let hi = std.f32.max(prev_time, cur_time)
+        let start_edge = prev_time == 0.0 && cur_time > 0.0
+        for ev in tr.events {
+            if ev.clip != clip { continue }
+            let hit = (start_edge && ev.time == 0.0) || (ev.time > lo && ev.time <= hi)
+            if hit { out.push(ev.name.clone()) }
+        }
+        return out
+    }
     let p = prev_time % clip_duration
-    let c = cur_time % clip_duration
+    let c = if cur_time == clip_duration { clip_duration } else { cur_time % clip_duration }
     if p < 0.0 { p += clip_duration }
     if c < 0.0 { c += clip_duration }
     let wrapped = c < p
+    let start_edge = prev_time == 0.0 && cur_time > 0.0
     for ev in tr.events {
         if ev.clip != clip { continue }
         let hit = if !wrapped {
-            ev.time > p && ev.time <= c
+            (start_edge && ev.time == 0.0) || (ev.time > p && ev.time <= c)
         } else {
             ev.time > p || ev.time <= c
         }
         if hit { out.push(ev.name.clone()) }
     }
     out
+}
+
+/// Return all event names triggered on `clip` as time advances from `prev_time` to `cur_time` (handling loop wrap-around over `clip_duration`, `t == 0`, and non-wrapping end-of-clip boundaries).
+pub fn AnimEventTrack.poll(tr: AnimEventTrack, clip: u32, prev_time: f32, cur_time: f32, clip_duration: f32) -> Vec<str> {
+    tr.poll_mode(clip, prev_time, cur_time, clip_duration, true)
 }
 
 // Animation State Machine, Transition Conditions, and Animation Layers.
@@ -184,19 +200,29 @@ pub fn AnimMachine.update(mut m: AnimMachine, dt: f32) -> Vec<str> {
         let st = m.layers[li].states[cur_idx]
         let prev_t = m.layers[li].time
         let next_t = prev_t + dt * st.speed
-        let finished = !st.looping && next_t >= st.duration
+        let finished = !st.looping && ((st.speed >= 0.0 && next_t >= st.duration) || (st.speed < 0.0 && next_t <= 0.0))
         if st.looping {
             next_t = next_t % st.duration
+            if next_t < 0.0 { next_t += st.duration }
         } else {
-            next_t = std.f32.min(next_t, st.duration)
+            next_t = std.f32.min(std.f32.max(next_t, 0.0), st.duration)
         }
         m.layers[li].time = next_t
         if m.layers[li].fade_left > 0.0 {
             m.layers[li].fade_left = std.f32.max(m.layers[li].fade_left - dt, 0.0)
-            m.layers[li].prev_time += dt
+            if m.layers[li].prev_state is .Some(ps) && ps.to_u64() < m.layers[li].states.len() {
+                let pst = m.layers[li].states[ps.to_u64()]
+                let pt = m.layers[li].prev_time + dt * pst.speed
+                m.layers[li].prev_time = if pst.looping {
+                    let rem = pt % pst.duration
+                    if rem < 0.0 { rem + pst.duration } else { rem }
+                } else {
+                    std.f32.min(std.f32.max(pt, 0.0), pst.duration)
+                }
+            }
             if m.layers[li].fade_left <= 0.0 { m.layers[li].prev_state = .None }
         }
-        for ev in m.events.poll(st.clip, prev_t, next_t, st.duration) { fired.push(ev.clone()) }
+        for ev in m.events.poll_mode(st.clip, prev_t, next_t, st.duration, st.looping) { fired.push(ev.clone()) }
 
         // Evaluate outgoing transitions from current state.
         for tr in m.layers[li].transitions {
@@ -241,9 +267,12 @@ pub fn AnimMachine.apply(m: AnimMachine, model: Model, mut stance: Stance) {
         if l.bone_mask.len() == 0 {
             if l.prev_state is .Some(ps) && l.fade_left > 0.0 && l.fade_total > 0.0001 && ps.to_u64() < l.states.len() {
                 let pst = l.states[ps.to_u64()]
-                let w_cur = 1.0 - (l.fade_left / l.fade_total)
-                stance.play(model, Clip { at: pst.clip, length: pst.duration }, l.prev_time, blend_k)
-                stance.play(model, cur_clip, l.time, blend_k * w_cur)
+                let w_cur = std.f32.min(std.f32.max(1.0 - (l.fade_left / l.fade_total), 0.0), 1.0)
+                // Exact two-step lerp weights so `(1-k2)*(1-k1) = 1-L`, `(1-k2)*k1 = L*(1-w)`, `k2 = L*w`.
+                let k2 = blend_k * w_cur
+                let k1 = std.f32.min((blend_k * (1.0 - w_cur)) / std.f32.max(1.0 - k2, 1.0e-5), 1.0)
+                if k1 > 0.0001 { stance.play(model, Clip { at: pst.clip, length: pst.duration }, l.prev_time, k1) }
+                if k2 > 0.0001 { stance.play(model, cur_clip, l.time, k2) }
             } else {
                 stance.play(model, cur_clip, l.time, blend_k)
             }
@@ -251,9 +280,11 @@ pub fn AnimMachine.apply(m: AnimMachine, model: Model, mut stance: Stance) {
             for bone in l.bone_mask {
                 if l.prev_state is .Some(ps) && l.fade_left > 0.0 && l.fade_total > 0.0001 && ps.to_u64() < l.states.len() {
                     let pst = l.states[ps.to_u64()]
-                    let w_cur = 1.0 - (l.fade_left / l.fade_total)
-                    stance.play_on(model, bone, Clip { at: pst.clip, length: pst.duration }, l.prev_time, blend_k)
-                    stance.play_on(model, bone, cur_clip, l.time, blend_k * w_cur)
+                    let w_cur = std.f32.min(std.f32.max(1.0 - (l.fade_left / l.fade_total), 0.0), 1.0)
+                    let k2 = blend_k * w_cur
+                    let k1 = std.f32.min((blend_k * (1.0 - w_cur)) / std.f32.max(1.0 - k2, 1.0e-5), 1.0)
+                    if k1 > 0.0001 { stance.play_on(model, bone, Clip { at: pst.clip, length: pst.duration }, l.prev_time, k1) }
+                    if k2 > 0.0001 { stance.play_on(model, bone, cur_clip, l.time, k2) }
                 } else {
                     stance.play_on(model, bone, cur_clip, l.time, blend_k)
                 }

@@ -72,9 +72,7 @@ pub fn DialogueState.var(s: DialogueState, key: str) -> i32 {
 
 /// Take and clear emitted dialogue events.
 pub fn DialogueState.take_events(mut s: DialogueState) -> Vec<str> {
-    let out = s.events.clone()
-    s.events.clear()
-    out
+    std.mem.take(mut s.events)
 }
 
 /// Evaluate whether all `conds` pass against `state`.
@@ -109,8 +107,16 @@ pub struct DialogueGraph {
 /// Create an empty `DialogueGraph`.
 pub fn DialogueGraph.new() -> DialogueGraph { DialogueGraph { nodes: [], current: 0 } }
 
-/// Add a dialogue node with unique non-zero `id`, speaker translation key, and body translation key.
+/// Add or update a dialogue node with unique non-zero `id`, speaker translation key, and body translation key.
 pub fn DialogueGraph.add_node(mut g: DialogueGraph, id: u32, speaker_key: str, text_key: str) {
+    if id == 0 { return }
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].id == id {
+            g.nodes[i].speaker_key = speaker_key.clone()
+            g.nodes[i].text_key = text_key.clone()
+            return
+        }
+    }
     g.nodes.push(DialogueNode { id, speaker_key: speaker_key.clone(), text_key: text_key.clone(), choices: [] })
 }
 
@@ -163,7 +169,11 @@ pub fn DialogueGraph.pick(mut g: DialogueGraph, mut state: DialogueState, choice
             for eff in ch.effects {
                 match eff {
                     .SetFlag { key, value } => state.set_flag(key, value)
-                    .AddVar { key, delta } => state.set_var(key, state.var(key) + delta)
+                    .AddVar { key, delta } => {
+                        let sum = state.var(key).to_i64() + delta.to_i64()
+                        let clamped = if sum > 2147483647 { 2147483647i32 } else if sum < -2147483648 { -2147483648i32 } else { sum.to_i32() }
+                        state.set_var(key, clamped)
+                    }
                     .SetVar { key, value } => state.set_var(key, value)
                     .EmitEvent { name } => state.events.push(name.clone())
                 }

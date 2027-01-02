@@ -40,7 +40,7 @@ pub fn generate_dungeon(w: u32, h: u32, max_rooms: u32, min_size: u32, max_size:
     let hh = std.num.max(h, 12)
     let lo = std.num.max(min_size, 3)
     let hi = std.num.max(max_size, lo + 1)
-    let tiles = Vec.filled<Tile>((ww * hh).to_u64(), .Wall)
+    let tiles = Vec.filled<Tile>(ww.to_u64() * hh.to_u64(), .Wall)
     let rooms: Vec<RoomRect> = []
     let rng = b2d.Random.new(seed)
 
@@ -85,51 +85,59 @@ pub fn generate_dungeon(w: u32, h: u32, max_rooms: u32, min_size: u32, max_size:
 pub fn generate_cave(w: u32, h: u32, fill_prob: f32, steps: u32, seed: u64) -> Vec<bool> {
     let ww = std.num.max(w, 8)
     let hh = std.num.max(h, 8)
-    let n = (ww * hh).to_u64()
+    let n = ww.to_u64() * hh.to_u64()
     let grid = Vec.filled<bool>(n, true)
+    let next = Vec.filled<bool>(n, true)
     let rng = b2d.Random.new(seed)
     for y in 1..hh - 1 {
         for x in 1..ww - 1 {
-            grid[(y * ww + x).to_u64()] = rng.chance(fill_prob)
+            grid[y.to_u64() * ww.to_u64() + x.to_u64()] = rng.chance(fill_prob)
         }
     }
     for _ in 0..steps {
-        let next = Vec.filled<bool>(n, true)
         for y in 1..hh - 1 {
             for x in 1..ww - 1 {
                 let walls: u32 = 0
                 for dy in 0..3u32 {
                     for dx in 0..3u32 {
                         if dx == 1 && dy == 1 { continue }
-                        if grid[((y + dy - 1) * ww + (x + dx - 1)).to_u64()] { walls += 1 }
+                        if grid[(y + dy - 1).to_u64() * ww.to_u64() + (x + dx - 1).to_u64()] { walls += 1 }
                     }
                 }
-                next[(y * ww + x).to_u64()] = if walls > 4 { true } else if walls < 4 { false } else { grid[(y * ww + x).to_u64()] }
+                let idx = y.to_u64() * ww.to_u64() + x.to_u64()
+                next[idx] = if walls > 4 { true } else if walls < 4 { false } else { grid[idx] }
             }
         }
+        let tmp = move grid
         grid = move next
+        next = move tmp
     }
     grid
 }
 
 // Terrain thermal and hydraulic erosion operating directly on `b2d.Heights`.
 
-/// Apply `iterations` passes of thermal talus erosion to `heights` so steep cliffs collapse into natural slopes.
+const HOLE_CUTOFF: f32 = -5.0e8
+
+/// Apply `iterations` passes of thermal talus erosion to `heights` so steep cliffs collapse into natural slopes (preserving `NO_GROUND` holes).
 pub fn erode_thermal(mut h: b2d.Heights, iterations: u32, talus: f32, rate: f32) {
     let w = h.w.to_u64()
     let d = h.d.to_u64()
     if w < 3 || d < 3 { return }
     let r = std.f32.min(std.f32.max(rate, 0.01), 0.5)
+    let delta = Vec.filled<f32>(w * d, 0.0)
     for _ in 0..iterations {
-        let delta = Vec.filled<f32>(w * d, 0.0)
+        for i in 0..w * d { delta[i] = 0.0 }
         for z in 1..d - 1 {
             for x in 1..w - 1 {
                 let i = z * w + x
                 let cur = h.at[i]
+                if cur <= HOLE_CUTOFF { continue }
                 let nbs: [u64; 4] = [i - 1, i + 1, i - w, i + w]
                 let max_diff: f32 = 0.0
                 let sum_diff: f32 = 0.0
                 for nb in nbs {
+                    if h.at[nb] <= HOLE_CUTOFF { continue }
                     let df = cur - h.at[nb]
                     if df > talus {
                         sum_diff += df
@@ -140,17 +148,20 @@ pub fn erode_thermal(mut h: b2d.Heights, iterations: u32, talus: f32, rate: f32)
                     let transfer = r * (max_diff - talus)
                     delta[i] -= transfer
                     for nb in nbs {
+                        if h.at[nb] <= HOLE_CUTOFF { continue }
                         let df = cur - h.at[nb]
                         if df > talus { delta[nb] += transfer * (df / sum_diff) }
                     }
                 }
             }
         }
-        for i in 0..w * d { h.at[i] += delta[i] }
+        for i in 0..w * d {
+            if h.at[i] > HOLE_CUTOFF { h.at[i] += delta[i] }
+        }
     }
 }
 
-/// Apply droplet-based hydraulic erosion to `heights` carving realistic valleys and sediment fans.
+/// Apply droplet-based hydraulic erosion to `heights` carving realistic valleys and sediment fans (preserving `NO_GROUND` holes).
 pub fn erode_hydraulic(mut h: b2d.Heights, droplets: u32, seed: u64) {
     let w = h.w
     let d = h.d
@@ -167,10 +178,11 @@ pub fn erode_hydraulic(mut h: b2d.Heights, droplets: u32, seed: u64) {
             let ix = px.to_u32()
             let iz = pz.to_u32()
             if ix < 1 || iz < 1 || ix >= w - 2 || iz >= d - 2 { break }
-            let idx = (iz * w + ix).to_u64()
+            let idx = iz.to_u64() * w.to_u64() + ix.to_u64()
             let h00 = h.at[idx]
             let h10 = h.at[idx + 1]
             let h01 = h.at[idx + w.to_u64()]
+            if h00 <= HOLE_CUTOFF || h10 <= HOLE_CUTOFF || h01 <= HOLE_CUTOFF { break }
             let gx = h10 - h00
             let gz = h01 - h00
             dx = dx * 0.5 - gx * 0.5
@@ -183,7 +195,8 @@ pub fn erode_hydraulic(mut h: b2d.Heights, droplets: u32, seed: u64) {
             let nix = nx.to_u32()
             let niz = nz.to_u32()
             if nix < 1 || niz < 1 || nix >= w - 2 || niz >= d - 2 { break }
-            let h_new = h.at[(niz * w + nix).to_u64()]
+            let h_new = h.at[niz.to_u64() * w.to_u64() + nix.to_u64()]
+            if h_new <= HOLE_CUTOFF { break }
             let dh = h_new - h00
             let cap = std.f32.max(-dh * speed * water * 4.0, 0.01)
             if sediment > cap || dh > 0.0 {
@@ -236,7 +249,7 @@ fn fbm_noise(x: f32, y: f32, octaves: u32, seed: u64) -> f32 {
 pub fn generate_world(w: u32, h: u32, scale: f32, seed: u64) -> WorldMap {
     let ww = std.num.max(w, 4)
     let hh = std.num.max(h, 4)
-    let n = (ww * hh).to_u64()
+    let n = ww.to_u64() * hh.to_u64()
     let sc = if scale <= 0.0 { 0.04 } else { scale }
     let elev: Vec<f32> = Vec.with_capacity(n)
     let moist: Vec<f32> = Vec.with_capacity(n)
@@ -247,9 +260,10 @@ pub fn generate_world(w: u32, h: u32, scale: f32, seed: u64) -> WorldMap {
         for x in 0..ww {
             let fx = x.to_f32() * sc
             let fy = y.to_f32() * sc
-            let e = fbm_noise(fx, fy, 4, seed) * 0.5 + 0.5
-            let m = fbm_noise(fx * 0.8 + 31.0, fy * 0.8 - 17.0, 3, seed + 101) * 0.5 + 0.5
-            let t = std.f32.min(std.f32.max((1.0 - lat) * 0.85 + b2d.noise(fx * 0.5, fy * 0.5, (seed + 211).to_u32()) * 0.2 - e * 0.25, 0.0), 1.0)
+            // `b2d.noise` returns [0, 1]; stretch slightly around 0.5 so biomes span the full [0, 1] spectrum.
+            let e = std.f32.min(std.f32.max((fbm_noise(fx, fy, 4, seed) - 0.5) * 1.45 + 0.5, 0.0), 1.0)
+            let m = std.f32.min(std.f32.max((fbm_noise(fx * 0.8 + 31.0, fy * 0.8 - 17.0, 3, seed + 101) - 0.5) * 1.45 + 0.5, 0.0), 1.0)
+            let t = std.f32.min(std.f32.max((1.0 - lat) * 0.85 + (b2d.noise(fx * 0.5, fy * 0.5, (seed + 211).to_u32()) - 0.5) * 0.4 - e * 0.25, 0.0), 1.0)
             let b: Biome = if e < 0.36 {
                 .Ocean
             } else if e < 0.42 {

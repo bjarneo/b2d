@@ -44,17 +44,25 @@ pub fn AndroidBilling.register_product(mut b: AndroidBilling, sku: str, title: s
 }
 
 /// Start a purchase for `sku` and return the resulting `PurchaseReceipt`.
+/// Production Play Billing (`sandbox == false`) fails until a native Play Billing bridge confirms the purchase.
 pub fn AndroidBilling.purchase(mut b: AndroidBilling, sku: str) -> PurchaseReceipt {
-    if !b.enabled {
+    if !b.enabled || !b.sandbox {
         return PurchaseReceipt { sku: sku.clone(), order_id: "", token: "", state: .Failed }
     }
-    let known = false
-    for p in b.catalog { if p.sku.eq(sku) { known = true; break } }
-    if !known {
+    let found_kind: Option<ProductKind> = .None
+    for p in b.catalog { if p.sku.eq(sku) { found_kind = .Some(p.kind); break } }
+    let .Some(kind) = found_kind else {
         return PurchaseReceipt { sku: sku.clone(), order_id: "", token: "", state: .Failed }
+    }
+    if kind is .NonConsumable && b.owns(sku) {
+        for r in b.receipts {
+            if r.sku.eq(sku) && (r.state is .Purchased || r.state is .Restored) {
+                return PurchaseReceipt { sku: r.sku.clone(), order_id: r.order_id.clone(), token: r.token.clone(), state: .Restored }
+            }
+        }
     }
     let ord = "ord_${b.receipts.len() + 1}"
-    let tok = if b.sandbox { "sandbox_${sku}" } else { "play_${sku}" }
+    let tok = "sandbox_${sku}"
     let rec = PurchaseReceipt { sku: sku.clone(), order_id: ord, token: tok, state: .Purchased }
     b.receipts.push(PurchaseReceipt { sku: rec.sku.clone(), order_id: rec.order_id.clone(), token: rec.token.clone(), state: rec.state })
     rec
@@ -154,12 +162,7 @@ pub fn AndroidMessages.deliver(mut m: AndroidMessages, title: str, body: str, pa
 
 /// Take and clear all unread incoming messages from the inbox.
 pub fn AndroidMessages.poll_inbox(mut m: AndroidMessages) -> Vec<PushMessage> {
-    let out: Vec<PushMessage> = []
-    for msg in m.inbox {
-        out.push(PushMessage { id: msg.id, title: msg.title.clone(), body: msg.body.clone(), payload: msg.payload.clone(), delay_seconds: msg.delay_seconds })
-    }
-    m.inbox.clear()
-    out
+    std.mem.take(mut m.inbox)
 }
 
 test "Optional Android services handle billing, rewarded ads, and push/local messages" {
