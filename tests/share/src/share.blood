@@ -35,6 +35,10 @@ pub fn main() fails { b2d.Error } {
             g.color(b2d.hex(0xFFFFFF).with_alpha(0.5))
             g.rect(w - 20.0, h - 10.0, 20.0, 10.0)
             g.blend(.Alpha)
+            if g.down(.Space) {
+                g.color(b2d.hex(0xFFFF00))
+                g.rect(w / 2.0 - 5.0, h / 2.0 - 5.0, 10.0, 10.0)
+            }
             g.here("Green", w - 20.0, 0.0, 20.0, 10.0)
             let _ = g.tune("Size", 1.0, 0.5, 2.0)
             let down = "down"

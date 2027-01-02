@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Show a game without a window of its own, as `docs/tools.md` says: play.py PROGRAM. It looks at the pictures and plays with all keys.
 A computer without a graphics card cannot do it. Then the game must say so and end, and the test says it too."""
-import array, mmap, os, re, select, socket, struct, subprocess, sys, time
+import array, mmap, os, re, select, shutil, socket, struct, subprocess, sys, tempfile, time
 from urllib.parse import unquote
 
 program = os.path.abspath(sys.argv[1])
@@ -10,15 +10,17 @@ WIDE, HIGH, SCALE = 330, 250, 2
 
 
 class Game:
-    def __init__(self, **more):
+    def __init__(self, through=(), room=0, said=None, **more):
+        """`through` is a program that starts the game, `room` is the place for messages that nobody read, and `said` is a file for its log."""
         self.socket, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        if room: theirs.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, room)
         heard, self.words = os.pipe()
         env = dict(os.environ, B2D_SHARE=str(theirs.fileno()), B2D_SIZE=f'{WIDE}x{HIGH}', B2D_SCALE=str(SCALE), B2D_LIVE=f'/dev/fd/{heard}', B2D_THINGS='1', **more)
         # No driver has a name here. The game must find the way without a window itself.
         env.pop('SDL_VIDEO_DRIVER', None)
-        self.program = subprocess.Popen([program], env=env, pass_fds=(theirs.fileno(), heard))
+        self.program = subprocess.Popen([*through, program], env=env, pass_fds=(theirs.fileno(), heard), stderr=said)
         theirs.close(); os.close(heard)
-        self.lines, self.buffers, self.rumbles, self.shown = 0, None, [], None
+        self.lines, self.sizes, self.buffers, self.rumbles, self.shown = 0, 0, None, [], None
 
     def hear(self, wait=5):
         assert select.select([self.socket], [], [], wait)[0], 'the game says nothing'
@@ -33,6 +35,7 @@ class Game:
         while True:
             text, files = self.hear()
             if text.startswith('BUFFERS'):
+                self.sizes += 1
                 number, wide, high, stride, offset, form = re.fullmatch(r'BUFFERS (\d+) (\d+)x(\d+) stride=(\d+) offset=(\d+) format=(\d+)', text).groups()
                 assert int(form) == struct.unpack('<I', b'AR24')[0] and len(files) == 3
                 if self.buffers:
@@ -70,9 +73,22 @@ class Game:
 def same(a, b): assert a == b, f'{a} is not {b}'
 
 
+def cannot(why, **how):
+    """The game says why it does not work, and it ends."""
+    g = Game(**how)
+    text = g.hear(20)[0]
+    assert text.startswith('NO ') and why in text, text
+    same(g.program.wait(20), 3)
+
+
 # A number that is no socket, and a file that is none: the game ends and does not play where nobody sees it.
 for way in ('77', '1', 'x'):
     same(subprocess.run([program], env=dict(os.environ, B2D_SHARE=way), stderr=subprocess.DEVNULL, timeout=20).returncode, 3)
+
+# A computer without a graphics card, and a driver that draws without it.
+if shutil.which('bwrap'): cannot('/dev/dri', through=('bwrap', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc'))
+else: print('without bwrap, nobody tests a computer without a graphics card')
+if os.path.exists('/dev/dri'): cannot('no graphics card does', LIBGL_ALWAYS_SOFTWARE='1')
 
 g = Game()
 text, files = g.hear()
@@ -145,6 +161,33 @@ g.say('size:500x300:1.25')
 same([g.buffers['wide'], g.buffers['high'], g.thing('view')], [500, 300, '400.0 240.0'])
 same([g.colour(5, 5), g.colour(495, 5), g.colour(5, 295)], ['FF0000 255', '00FF00 255', '0000FF 255'])
 same(g.say('size:0x9 size:40000x2 size:x').thing('view'), '400.0 240.0')
+# Nobody reads the messages, so the new size does not work. The game still draws in the last size, and it tries the new one again. The
+# first size is the one that needs care, because the window that nobody sees has its surface.
+for size, (wide, high) in ((None, (WIDE, HIGH)), ('size:500x300:1.25', (500, 300))):
+    with tempfile.TemporaryFile() as said:
+        f = Game(room=4608, said=said)
+        for _ in range(3): f.next()
+        if size: f.say(size)
+        sizes = f.sizes
+        # Each gamepad shakes in each frame, until the socket is full.
+        for _ in range(12):
+            os.write(f.words, b' '.join(b'+pad%d:B -pad%d:B' % (p, p) for p in range(1, 5)) + b'\n')
+            f.lines += 1
+            time.sleep(0.06)
+        os.write(f.words, b'size:640x360:1 +Space\n')
+        f.lines += 1
+        time.sleep(0.4)
+        while int(f.next().says['heard']) < f.lines: pass
+        said.seek(0)
+        assert b'no pictures of 640x360 yet: nobody takes the pictures' in said.read()
+        # This picture is from before the next try, or from after it on a slow computer.
+        if f.sizes == sizes: same([f.buffers['wide'], f.buffers['high'], f.colour(wide // 2, high // 2)], [wide, high, 'FFFF00 255'])
+        until = time.monotonic() + 9
+        while f.sizes == sizes and time.monotonic() < until: f.next()
+        same([f.sizes, f.buffers['wide'], f.buffers['high'], f.thing('view')], [sizes + 1, 640, 360, '640.0 360.0'])
+        same([f.colour(320, 180), f.colour(635, 5)], ['FFFF00 255', '00FF00 255'])
+        same(f.say('-Space').colour(320, 180), '000000 255')
+        f.program.kill(); f.program.wait()
 # Numbers and the hold.
 same(g.say('tune:Size=1.5').things['Size'], '1.5:0.5:2')
 now = lambda: float(g.thing('time'))

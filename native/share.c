@@ -43,7 +43,7 @@ extern void glGetIntegerv(GLenum, int *);
 extern unsigned char glIsEnabled(GLenum);
 extern void glRenderbufferStorage(GLenum, GLenum, int, int);
 enum { READ = 0x8CA8, DRAW = 0x8CA9, TEXTURE = 0x0DE1, TEXTURE_NOW = 0x8069, STORE = 0x8D41, STORE_NOW = 0x8CA7, SCISSOR = 0x0C11, WHOLE = 0x8CD5 };
-enum { EGL_WIDTH = 0x3057, EGL_HEIGHT = 0x3056, EGL_NONE = 0x3038, EGL_DEVICE = 0x322C, EGL_CARD = 0x3233, EGL_NODE = 0x3377 };
+enum { EGL_WIDTH = 0x3057, EGL_HEIGHT = 0x3056, EGL_NONE = 0x3038, EGL_DEVICE = 0x322C, EGL_CARD = 0x3233, EGL_NODE = 0x3377, EGL_EXTENSIONS = 0x3055, EGL_DRAW = 0x3059 };
 enum { ARGB8888 = 0x34325241, GBM_RENDERING = 4, GBM_LINEAR = 16 };
 
 static struct {
@@ -54,7 +54,7 @@ static struct {
 	void *(*create_surface)(void *, void *, const int *);
 	unsigned (*destroy_surface)(void *, void *);
 	unsigned (*make_current)(void *, void *, void *, void *);
-	void *(*context)(void);
+	void *(*context)(void), *(*surface)(int);
 	unsigned (*device)(void *, int, intptr_t *);
 	const char *(*device_says)(void *, int);
 	void *(*gbm)(int);
@@ -78,6 +78,10 @@ static struct {
 	void *display, *config, *card;
 	float scale;
 	Set now;
+	/* The surface of the window that nobody sees. The game draws into it until the first new size. */
+	void *first;
+	/* A size that did not work. The game tries it again at `again`, and each time it waits longer. */
+	struct { int w, h; float scale; uint64_t again, wait; } wants;
 	/* Each new size gives the buffers another number. */
 	unsigned number;
 	/* A chip with OpenGL ES turns a picture with smooth edges only from a plain one. */
@@ -169,6 +173,8 @@ static const char *make_buffer(Set *set, Buffer *b) {
 	glFramebufferTexture2D(DRAW, 0x8CE0, TEXTURE, b->texture, 0);
 	return glCheckFramebufferStatus(DRAW) == WHOLE ? 0 : "the driver does not draw into shared memory";
 }
+/* Draw into this surface from now on. */
+static int draw_on(void *surface) { return (int)call.make_current(s.display, surface, surface, call.context()); }
 /* Take pictures of this size from now on. Returns why it does not work, and then the last size stays. */
 static const char *take_size(int w, int h) {
 	Set set = { .w = w, .h = h };
@@ -187,15 +193,19 @@ static const char *take_size(int w, int h) {
 	if (!why && s.now.w) {
 		const int size[] = { EGL_WIDTH, w, EGL_HEIGHT, h, EGL_NONE };
 		set.surface = call.create_surface(s.display, s.config, size);
-		if (!set.surface || !call.make_current(s.display, set.surface, set.surface, call.context())) why = "the driver gives no picture of this size";
+		if (!set.surface || !draw_on(set.surface)) why = "the driver gives no picture of this size";
 	}
 	if (!why) {
 		int n = SDL_snprintf(text, sizeof text, "BUFFERS %u %dx%d stride=%u offset=%u format=%u", s.number + 1, w, h, set.stride, set.offset, ARGB8888);
 		/* These few bytes find no room only when the other program stands still. */
 		if (tell(text, (size_t)n, files, BUFFERS) != 1) why = "nobody takes the pictures";
-		if (why && s.now.w) call.make_current(s.display, s.now.surface, s.now.surface, call.context());
 	}
-	if (why) { drop_set(&set); return why; }
+	if (why) {
+		/* The first size has the surface of the window, and not one of its own. */
+		if (set.surface) draw_on(s.now.surface ? s.now.surface : s.first);
+		drop_set(&set);
+		return why;
+	}
 	s.number++;
 	/* The other program keeps the memory of the last size as long as it shows it. */
 	drop_set(&s.now);
@@ -259,6 +269,7 @@ void b2d_share_start(uint64_t window) {
 	EGL(destroy_surface, "eglDestroySurface");
 	EGL(make_current, "eglMakeCurrent");
 	EGL(context, "eglGetCurrentContext");
+	EGL(surface, "eglGetCurrentSurface");
 	GBM(gbm, "gbm_create_device");
 	GBM(bo, "gbm_bo_create");
 	GBM(bo_done, "gbm_bo_destroy");
@@ -280,6 +291,13 @@ void b2d_share_start(uint64_t window) {
 		else if (!(s.card = call.gbm(file))) why = "libgbm does not know the graphics card";
 	}
 	if (!why) {
+		/* A driver that draws without a graphics card gives each picture late, and a window of the game itself is better then. */
+		const char *more = device ? call.device_says((void *)device, EGL_EXTENSIONS) : 0;
+		const char *name = (const char *)((const unsigned char *(*)(GLenum))SDL_GL_GetProcAddress("glGetString"))(0x1F01);
+		if ((more && strstr(more, "EGL_MESA_device_software")) || (name && (strstr(name, "llvmpipe") || strstr(name, "softpipe")))) why = "the processor draws here, and no graphics card does";
+	}
+	if (!why) {
+		s.first = call.surface(EGL_DRAW);
 		SDL_GetWindowSizeInPixels(s.window, &w, &h);
 		why = take_size(w, h);
 	}
@@ -296,12 +314,27 @@ void b2d_share_view(int *w, int *h) { *w = s.now.w; *h = s.now.h; }
 float b2d_share_scale(void) { return s.scale; }
 /* Another size, between two frames. 1 when the game must look at its window again. */
 int b2d_share_resize(int w, int h, float scale) {
-	const char *why;
+	const char *why = 0;
+	int tries = s.wants.w == w && s.wants.h == h;
 	if (!s.on || w < 16 || h < 16 || w > 16384 || h > 16384) return 0;
-	if (scale >= 0.25f && scale <= 8.0f) s.scale = scale;
-	if (w == s.now.w && h == s.now.h) return 1;
-	if ((why = take_size(w, h))) SDL_Log("b2d: no pictures of %dx%d: %s", w, h, why);
+	if (!(scale >= 0.25f && scale <= 8.0f)) scale = s.scale;
+	if ((w != s.now.w || h != s.now.h) && (why = take_size(w, h))) {
+		if (!tries) SDL_Log("b2d: no pictures of %dx%d yet: %s", w, h, why);
+		s.wants.w = w;
+		s.wants.h = h;
+		s.wants.scale = scale;
+		/* A graphics card without memory must not get the same question in each frame. */
+		s.wants.wait = tries ? SDL_min(s.wants.wait * 2, 4 * SDL_NS_PER_SECOND) : SDL_NS_PER_SECOND / 20;
+		s.wants.again = SDL_GetTicksNS() + s.wants.wait;
+		return 0;
+	}
+	s.wants.w = 0;
+	s.scale = scale;
 	return 1;
+}
+/* Try the size again that did not work. 1 when it works now, and then the game must look at its window again. */
+int b2d_share_again(void) {
+	return s.wants.w && SDL_GetTicksNS() >= s.wants.again && b2d_share_resize(s.wants.w, s.wants.h, s.wants.scale);
 }
 /* Whether the game wants the text that the player writes. A game with a window gets none without this. */
 int b2d_share_types(void) { return !s.on || SDL_TextInputActive(s.window); }
@@ -403,6 +436,7 @@ int b2d_share_on(void) { return 0; }
 void b2d_share_view(int *w, int *h) { (void)w; (void)h; }
 float b2d_share_scale(void) { return 1.0f; }
 int b2d_share_resize(int w, int h, float scale) { (void)w; (void)h; (void)scale; return 0; }
+int b2d_share_again(void) { return 0; }
 int b2d_share_types(void) { return 1; }
 int b2d_share_rumble(unsigned pad, float low, float high, unsigned ms) { (void)pad; (void)low; (void)high; (void)ms; return 0; }
 void b2d_share_catch(_Bool on) { (void)on; }

@@ -374,11 +374,15 @@ static void let_go(void) {
 	for (int i = 0; i < n; i++) room[play.at + i] = (Act){ play.frame, all[i] };
 	play.n += n;
 }
-extern int b2d_share_resize(int w, int h, float scale), b2d_share_types(void);
+extern int b2d_share_resize(int w, int h, float scale), b2d_share_again(void), b2d_share_types(void);
 /* What happens in this frame, one after another. The place of a finger is in the pixels of a window of this size. */
 int b2d_act(Event *to, int w, int h) {
 	for (;;) {
-		if (play.at >= play.n || play.all[play.at].frame > play.frame) return 0;
+		if (play.at >= play.n || play.all[play.at].frame > play.frame) {
+			if (!b2d_share_again()) return 0;
+			*to = (Event){ SIZED };
+			return 1;
+		}
 		*to = play.all[play.at++].e;
 		if (to->kind == TUNE) {
 			tunes[to->code]->set = (int)to->down;

@@ -187,7 +187,7 @@ The name of a thing, a colon and a space at the start say that the number belong
 
 A film is for looking. Its time has even steps, its chance is always the same, and the processor copies each picture. With `B2D_SHARE`, another program shows the game in its own window while somebody plays it. The game has its clock, its chance and its sound, and it opens no window. Both programs see the same memory of the graphics card, so nobody copies the pictures.
 
-This works on Linux, with a graphics card. Make a pair of sockets of the kind `SOCK_SEQPACKET`, keep one, and start the game with the number of the other one:
+This works on Linux, with a graphics card. A driver that draws with the processor does not count. Make a pair of sockets of the kind `SOCK_SEQPACKET`, keep one, and start the game with the number of the other one:
 
 | Setting | What it does |
 |---|---|
@@ -216,7 +216,7 @@ Your program answers with these:
 | `next` | You want another picture. The game waits for this before it reads the keys, as it waits for the display in a window. Send it each time your window draws. |
 
 - When nobody wants a picture for 50 milliseconds, the game goes on without you. It never stands still.
-- Send `size:1440x900:2` over `B2D_LIVE` when your window gets another size. New buffers come before the next picture.
+- Send `size:1440x900:2` over `B2D_LIVE` when your window gets another size. New buffers come before the next picture. When the new size does not work, such as without memory, the pictures keep the last size. The game tries the new one again a little later.
 - Places of the mouse are in units of the desktop, from the corner of the picture at the top left.
 - Send `away` when your window is not in front any more, and `front` when it is again. A game can pause then, as in a window of its own. No key stays down.
 - Send `release` when your window is still in front but the keys go to another part of it, because nobody tells you then that a key goes up.
