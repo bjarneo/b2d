@@ -1299,3 +1299,81 @@ int b2d_solid_debug(unsigned w, DebugBox3 *to, size_t cap) {
 	}
 	return out;
 }
+
+/* 3D physics world state snapshot and restore for rollback, checkpoints, and replays. */
+typedef struct {
+	unsigned at, serial, awake;
+	float px, py, pz;
+	float qx, qy, qz, qw;
+	float vx, vy, vz;
+	float wx, wy, wz;
+} SnapBody3;
+
+int b2d_solid_snap_size(unsigned w) {
+	Space *s = b2d_space(w);
+	if (!s) return 0;
+	int count = 0;
+	for (int i = 0; i < s->n_things; i++) if (s->things[i].serial) count++;
+	return (int)(sizeof(uint32_t) * 2 + (size_t)count * sizeof(SnapBody3));
+}
+
+int b2d_solid_snap_save(unsigned w, unsigned char *to, size_t cap) {
+	Space *s = b2d_space(w);
+	if (!s) return 0;
+	int need = b2d_solid_snap_size(w);
+	if (need <= 0 || (size_t)need > cap) return 0;
+	uint32_t magic = 0x33505342u; /* 'BSP3' */
+	uint32_t count = (uint32_t)(((size_t)need - sizeof(uint32_t) * 2) / sizeof(SnapBody3));
+	memcpy(to, &magic, 4);
+	memcpy(to + 4, &count, 4);
+	size_t off = 8;
+	for (int i = 0; i < s->n_things; i++) {
+		Thing *t = s->things + i;
+		if (!t->serial) continue;
+		b3Transform xf = b3Body_GetTransform(t->id);
+		b3Vec3 v = b3Body_GetLinearVelocity(t->id);
+		b3Vec3 av = b3Body_GetAngularVelocity(t->id);
+		SnapBody3 rec = {
+			(unsigned)i, t->serial, b3Body_IsAwake(t->id) ? 1u : 0u,
+			xf.p.x, xf.p.y, xf.p.z,
+			xf.q.v.x, xf.q.v.y, xf.q.v.z, xf.q.s,
+			v.x, v.y, v.z,
+			av.x, av.y, av.z
+		};
+		memcpy(to + off, &rec, sizeof rec);
+		off += sizeof rec;
+	}
+	return need;
+}
+
+bool b2d_solid_snap_load(unsigned w, const unsigned char *from, size_t n, Pose *poses, size_t n_poses) {
+	Space *s = b2d_space(w);
+	if (!s || n < 8) return false;
+	uint32_t magic = 0, count = 0;
+	memcpy(&magic, from, 4);
+	memcpy(&count, from + 4, 4);
+	if (magic != 0x33505342u || 8 + (size_t)count * sizeof(SnapBody3) != n) return false;
+	size_t off = 8;
+	for (uint32_t k = 0; k < count; k++) {
+		SnapBody3 rec;
+		memcpy(&rec, from + off, sizeof rec);
+		off += sizeof rec;
+		Thing *t = thing(s, rec.at);
+		if (!t || t->serial != rec.serial) continue;
+		b3Pos pos = { rec.px, rec.py, rec.pz };
+		b3Quat rot = { { rec.qx, rec.qy, rec.qz }, rec.qw };
+		b3Body_SetTransform(t->id, pos, rot);
+		if (t->kind == FREE3) {
+			b3Body_SetLinearVelocity(t->id, (b3Vec3){ rec.vx, rec.vy, rec.vz });
+			b3Body_SetAngularVelocity(t->id, (b3Vec3){ rec.wx, rec.wy, rec.wz });
+			b3Body_SetAwake(t->id, rec.awake != 0);
+		}
+		if (rec.at < n_poses) {
+			Place st = { { rec.px, rec.py, rec.pz }, { { rec.qx, rec.qy, rec.qz }, rec.qw } };
+			poses[rec.at].now = st;
+			poses[rec.at].was = st;
+		}
+	}
+	s->n_moved = 0;
+	return true;
+}

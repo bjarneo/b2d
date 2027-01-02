@@ -413,3 +413,24 @@ int b2d_body_shapes(uint64_t b, DebugShape2 *to, size_t cap) {
 	}
 	return out;
 }
+
+/* World snapshots via Box2D's native binary snapshot API. */
+int b2d_snapshot_size(unsigned w) {
+	return b2World_GetSnapshot(world_of(w), 0, 0);
+}
+int b2d_snapshot_save(unsigned w, unsigned char *to, size_t cap) {
+	return b2World_GetSnapshot(world_of(w), to, (int)cap);
+}
+bool b2d_snapshot_load(unsigned w, const unsigned char *from, size_t n) {
+	return b2World_RestoreFromSnapshot(world_of(w), from, (int)n);
+}
+void b2d_body_rebind(uint64_t b, unsigned at, float *x, float *y, float *angle) {
+	b2BodyId body = b2LoadBodyId(b);
+	if (!b2Body_IsValid(body)) return;
+	b2Body_SetUserData(body, (void *)(uintptr_t)at);
+	b2Pos p = b2Body_GetPosition(body);
+	b2Rot r = b2Body_GetRotation(body);
+	*x = p.x;
+	*y = p.y;
+	*angle = b2Rot_GetAngle(r);
+}

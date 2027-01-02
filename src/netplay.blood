@@ -1,0 +1,753 @@
+/// Multiplayer simulation helpers: client-side prediction, reconciliation, rollback, entity delta replication, interest management, session recovery, and server monitoring.
+namespace b2d
+
+// Client-side prediction and authoritative server reconciliation.
+
+/// One local input frame stored in a `Predictor` history buffer.
+@derive(Copy, Eq)
+pub struct PredInput {
+    tick: u64
+    input: ReplayInput
+}
+
+/// Kinematic state snapshot used for client prediction and reconciliation.
+@derive(Copy)
+pub struct PredState {
+    pos: V3 = V3 {}
+    vel: V3 = V3 {}
+    yaw: f32 = 0.0
+    flags: u32 = 0
+}
+
+@derive(Copy)
+struct PredRecord {
+    tick: u64
+    input: ReplayInput
+    state: PredState
+}
+
+/// Result of comparing local prediction against authoritative server state.
+pub struct ReconcilePlan {
+    /// True when the local prediction diverged beyond `threshold` and the game must re-simulate `replay`.
+    needs_replay: bool
+    /// Authoritative server state to reset to before replaying.
+    authoritative: PredState
+    /// Position error distance in world units before correction.
+    error: f32
+    /// Unacknowledged local inputs after `server_tick` to re-apply in order.
+    replay: Vec<PredInput>
+}
+
+/// Client-side prediction buffer for immediate local movement and server reconciliation.
+pub struct Predictor {
+    priv records: Vec<PredRecord>
+    priv max_history: u64
+}
+
+/// Create a `Predictor` retaining up to `max_history` ticks of unacknowledged inputs.
+pub fn Predictor.new(max_history: u64) -> Predictor {
+    Predictor { records: [], max_history: if max_history < 8 { 128 } else { max_history } }
+}
+
+/// Record the input applied and resulting predicted state for `tick`.
+pub fn Predictor.push(mut p: Predictor, tick: u64, input: ReplayInput, state: PredState) {
+    p.records.push(PredRecord { tick, input, state })
+    while p.records.len() > p.max_history {
+        let _ = try p.records.remove(0)
+    }
+}
+
+/// Return the number of unacknowledged predicted ticks buffered.
+pub fn Predictor.pending(p: Predictor) -> u64 { p.records.len() }
+
+/// Compare authoritative `server_state` at `server_tick` against local history.
+/// Discards acknowledged ticks `<= server_tick` and returns a `ReconcilePlan` with inputs to replay if error exceeds `threshold`.
+pub fn Predictor.reconcile(mut p: Predictor, server_tick: u64, server_state: PredState, threshold: f32) -> ReconcilePlan {
+    let err: f32 = 0.0
+    let matched = false
+    for r in p.records {
+        if r.tick == server_tick {
+            err = r.state.pos.sub(server_state.pos).len()
+            if r.state.flags != server_state.flags { err += threshold + 1.0 }
+            matched = true
+            break
+        }
+    }
+    let kept: Vec<PredRecord> = []
+    let replay: Vec<PredInput> = []
+    for r in p.records {
+        if r.tick > server_tick {
+            kept.push(r)
+            replay.push(PredInput { tick: r.tick, input: r.input })
+        }
+    }
+    p.records = move kept
+    let needs_replay = (!matched && replay.len() > 0) || err > threshold
+    ReconcilePlan { needs_replay, authoritative: server_state, error: err, replay }
+}
+
+// Rollback and re-simulation.
+
+struct RollbackSnap {
+    tick: u64
+    hash: u64
+    data: Vec<u8>
+}
+
+struct RollbackSlot {
+    tick: u64
+    player: u32
+    input: ReplayInput
+    confirmed: bool
+}
+
+/// Plan returned by `Rollback.poll` when a late input invalidates prior predicted ticks.
+pub struct RollbackPlan {
+    /// Tick of the snapshot to restore.
+    restore_tick: u64
+    /// Serialized simulation snapshot bytes captured at `restore_tick`.
+    restore_state: Vec<u8>
+    /// First tick to re-simulate (`restore_tick + 1`).
+    resim_from: u64
+    /// Last tick to re-simulate (the current simulation tick).
+    resim_to: u64
+}
+
+/// Rollback coordinator storing per-tick simulation snapshots and per-player confirmed or predicted inputs.
+pub struct Rollback {
+    priv players: u32
+    priv max_window: u64
+    priv current_tick: u64
+    priv dirty_tick: Option<u64>
+    priv snaps: Vec<RollbackSnap>
+    priv inputs: Vec<RollbackSlot>
+}
+
+/// Create a `Rollback` coordinator for `players` participants with a snapshot window of `max_window` ticks.
+pub fn Rollback.new(players: u32, max_window: u64) -> Rollback {
+    Rollback {
+        players: if players == 0 { 2 } else { players }
+        max_window: if max_window < 4 { 60 } else { max_window }
+        current_tick: 0
+        dirty_tick: .None
+        snaps: []
+        inputs: []
+    }
+}
+
+/// Save a simulation snapshot at `tick` before advancing to `tick + 1`.
+pub fn Rollback.save_state(mut rb: Rollback, tick: u64, hash: u64, data: [u8]) {
+    if tick > rb.current_tick { rb.current_tick = tick }
+    for i in 0..rb.snaps.len() {
+        if rb.snaps[i].tick == tick {
+            rb.snaps[i] = RollbackSnap { tick, hash, data: data.to_vec() }
+            return
+        }
+    }
+    rb.snaps.push(RollbackSnap { tick, hash, data: data.to_vec() })
+    rb.trim()
+}
+
+/// Record confirmed local input for `player` at `tick`.
+pub fn Rollback.set_local_input(mut rb: Rollback, tick: u64, player: u32, input: ReplayInput) {
+    if tick > rb.current_tick { rb.current_tick = tick }
+    rb.store_input(tick, player, input, true)
+}
+
+/// Record an arriving remote input for `player` at `tick`.
+/// Flags a rollback if `tick <= current_tick` and the input differs from what was predicted.
+pub fn Rollback.receive_remote_input(mut rb: Rollback, tick: u64, player: u32, input: ReplayInput) {
+    let prev = rb.input_for(tick, player)
+    rb.store_input(tick, player, input, true)
+    if tick <= rb.current_tick && prev != input {
+        match rb.dirty_tick {
+            .Some(dt) => { if tick < dt { rb.dirty_tick = .Some(tick) } }
+            .None => rb.dirty_tick = .Some(tick)
+        }
+    }
+}
+
+fn Rollback.store_input(mut rb: Rollback, tick: u64, player: u32, input: ReplayInput, confirmed: bool) {
+    for i in 0..rb.inputs.len() {
+        if rb.inputs[i].tick == tick && rb.inputs[i].player == player {
+            rb.inputs[i].input = input
+            rb.inputs[i].confirmed = confirmed
+            return
+        }
+    }
+    rb.inputs.push(RollbackSlot { tick, player, input, confirmed })
+}
+
+/// Read the input for `player` at `tick`, predicting from the most recent earlier input if not yet received.
+pub fn Rollback.input_for(rb: Rollback, tick: u64, player: u32) -> ReplayInput {
+    let best_t: u64 = 0
+    let found = false
+    let out = ReplayInput {}
+    for s in rb.inputs {
+        if s.player == player && s.tick == tick { return s.input }
+        if s.player == player && s.tick < tick && (!found || s.tick >= best_t) {
+            best_t = s.tick
+            out = s.input
+            found = true
+        }
+    }
+    out
+}
+
+/// Check if a late input requires rolling back and re-simulating. Clears the pending rollback flag when returned.
+pub fn Rollback.poll(mut rb: Rollback) -> Option<RollbackPlan> {
+    let .Some(dirty) = rb.dirty_tick else { return .None }
+    rb.dirty_tick = .None
+    let target = if dirty > 0 { dirty - 1 } else { 0 }
+    // Find latest snapshot at or before `target`.
+    let best_i: u64 = 0
+    let best_t: u64 = 0
+    let found = false
+    for i in 0..rb.snaps.len() {
+        let t = rb.snaps[i].tick
+        if t <= target && (!found || t >= best_t) {
+            best_i = i
+            best_t = t
+            found = true
+        }
+    }
+    if !found { return .None }
+    let snap = rb.snaps[best_i]
+    .Some(RollbackPlan {
+        restore_tick: snap.tick
+        restore_state: snap.data.clone()
+        resim_from: snap.tick + 1
+        resim_to: rb.current_tick
+    })
+}
+
+fn Rollback.trim(mut rb: Rollback) {
+    if rb.current_tick <= rb.max_window { return }
+    let keep_from = rb.current_tick - rb.max_window
+    let i: u64 = 0
+    while i < rb.snaps.len() {
+        if rb.snaps[i].tick < keep_from { let _ = try rb.snaps.swap_remove(i) } else { i += 1 }
+    }
+    i = 0
+    while i < rb.inputs.len() {
+        if rb.inputs[i].tick < keep_from { let _ = try rb.inputs.swap_remove(i) } else { i += 1 }
+    }
+}
+
+// Automatic entity & property replication with delta compression and interest management.
+
+/// Replicated property value on a networked entity.
+@derive(Copy, Eq)
+pub enum RepValue {
+    Int { v: i32 }
+    Float { v: f32 }
+    Bool { v: bool }
+    Vec3 { v: V3 }
+}
+
+/// Networked entity managed by `Replicator`.
+pub struct RepEntity {
+    id: u32
+    kind: u16
+    owner: u32
+    pos: V3
+    always_relevant: bool
+    props: Vec<RepValue>
+}
+
+/// Event emitted on a client when `Replicator.apply_delta` processes a server delta packet.
+@derive(Copy, Eq)
+pub enum RepEvent {
+    Spawned { id: u32, kind: u16 }
+    Updated { id: u32, mask: u32 }
+    Despawned { id: u32 }
+}
+
+struct PeerBaseline {
+    entity_id: u32
+    props: Vec<RepValue>
+    pos: V3
+    sent_seq: u32
+}
+
+struct PeerInterest {
+    peer: u32
+    pos: V3
+    radius: f32
+    max_entities: u32
+    acked_seq: u32
+    known: Vec<PeerBaseline>
+}
+
+/// Entity and property replicator supporting delta compression and spatial interest management.
+pub struct Replicator {
+    entities: Vec<RepEntity>
+    priv peers: Vec<PeerInterest>
+}
+
+/// Create an empty `Replicator`.
+pub fn Replicator.new() -> Replicator { Replicator { entities: [], peers: [] } }
+
+fn Replicator.find_entity(r: Replicator, id: u32) -> Option<u64> {
+    for i in 0..r.entities.len() { if r.entities[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Register or update a replicated entity with `id`, `kind`, `owner`, `pos`, and `always_relevant`.
+pub fn Replicator.upsert(mut r: Replicator, id: u32, kind: u16, owner: u32, pos: V3, always_relevant: bool) {
+    if r.find_entity(id) is .Some(i) {
+        r.entities[i].kind = kind
+        r.entities[i].owner = owner
+        r.entities[i].pos = pos
+        r.entities[i].always_relevant = always_relevant
+        return
+    }
+    r.entities.push(RepEntity { id, kind, owner, pos, always_relevant, props: [] })
+}
+
+/// Remove a replicated entity by `id`.
+pub fn Replicator.despawn(mut r: Replicator, id: u32) -> bool {
+    if r.find_entity(id) is .Some(i) {
+        let _ = try r.entities.swap_remove(i)
+        return true
+    }
+    false
+}
+
+/// Set property slot `slot` (up to 32 properties per entity) on entity `id`.
+pub fn Replicator.set_prop(mut r: Replicator, id: u32, slot: u32, val: RepValue) {
+    if slot >= 32 { return }
+    let .Some(i) = r.find_entity(id) else { return }
+    let idx = slot.to_u64()
+    while r.entities[i].props.len() <= idx { r.entities[i].props.push(.Int { v: 0 }) }
+    r.entities[i].props[idx] = val
+}
+
+/// Read property slot `slot` on entity `id`, or `.None` if absent.
+pub fn Replicator.get_prop(r: Replicator, id: u32, slot: u32) -> Option<RepValue> {
+    let .Some(i) = r.find_entity(id) else { return .None }
+    let idx = slot.to_u64()
+    if idx < r.entities[i].props.len() { .Some(r.entities[i].props[idx]) } else { .None }
+}
+
+/// Configure interest management for `peer`: only entities within `radius` of `pos` (or `always_relevant`) are sent, capped at `max_entities`.
+pub fn Replicator.set_viewer(mut r: Replicator, peer: u32, pos: V3, radius: f32, max_entities: u32) {
+    for i in 0..r.peers.len() {
+        if r.peers[i].peer == peer {
+            r.peers[i].pos = pos
+            r.peers[i].radius = radius
+            r.peers[i].max_entities = max_entities
+            return
+        }
+    }
+    r.peers.push(PeerInterest { peer, pos, radius, max_entities, acked_seq: 0, known: [] })
+}
+
+/// Remove interest tracking state when `peer` disconnects.
+pub fn Replicator.remove_viewer(mut r: Replicator, peer: u32) {
+    for i in 0..r.peers.len() {
+        if r.peers[i].peer == peer { let _ = try r.peers.swap_remove(i); return }
+    }
+}
+
+/// Acknowledge receipt of delta sequence `seq` from `peer` so unchanged properties are omitted from future packets.
+pub fn Replicator.ack_peer(mut r: Replicator, peer: u32, seq: u32) {
+    for i in 0..r.peers.len() {
+        if r.peers[i].peer == peer {
+            if seq > r.peers[i].acked_seq { r.peers[i].acked_seq = seq }
+            return
+        }
+    }
+}
+
+fn put_rep_value(mut m: Message, v: RepValue) {
+    match v {
+        .Int { v } => { m.put_u8(1); m.put_i32(v) }
+        .Float { v } => { m.put_u8(2); m.put_f32(v) }
+        .Bool { v } => { m.put_u8(3); m.put_bool(v) }
+        .Vec3 { v } => { m.put_u8(4); m.put_point(v) }
+    }
+}
+
+fn read_rep_value(mut m: Message) -> Option<RepValue> {
+    let tag = m.u8()
+    if !m.ok() { return .None }
+    match tag {
+        1 => .Some(.Int { v: m.i32() })
+        2 => .Some(.Float { v: m.f32() })
+        3 => .Some(.Bool { v: m.bool() })
+        4 => .Some(.Vec3 { v: m.point() })
+        _ => .None
+    }
+}
+
+fn rep_val_eq(a: RepValue, b: RepValue) -> bool {
+    match a {
+        .Int { v } => if b is .Int { v: vb } { v == vb } else { false }
+        .Float { v } => if b is .Float { v: vb } { v.to_bits() == vb.to_bits() } else { false }
+        .Bool { v } => if b is .Bool { v: vb } { v == vb } else { false }
+        .Vec3 { v } => if b is .Vec3 { v: vb } { v.x.to_bits() == vb.x.to_bits() && v.y.to_bits() == vb.y.to_bits() && v.z.to_bits() == vb.z.to_bits() } else { false }
+    }
+}
+
+/// Build a delta-compressed replication packet for `peer` at sequence `seq`, filtered by interest management.
+pub fn Replicator.build_delta(mut r: Replicator, peer: u32, seq: u32) -> Vec<u8> {
+    let p_idx: u64 = r.peers.len()
+    for i in 0..r.peers.len() { if r.peers[i].peer == peer { p_idx = i; break } }
+    if p_idx == r.peers.len() {
+        r.peers.push(PeerInterest { peer, pos: V3 {}, radius: 0.0, max_entities: 0, acked_seq: 0, known: [] })
+    }
+    let viewer = r.peers[p_idx]
+    let rad2 = viewer.radius * viewer.radius
+
+    // Select relevant entities.
+    let relevant: Vec<u64> = []
+    for ei in 0..r.entities.len() {
+        let e = r.entities[ei]
+        let dv = e.pos.sub(viewer.pos)
+        let ok = e.always_relevant || viewer.radius <= 0.0 || dv.dot(dv) <= rad2
+        if ok { relevant.push(ei) }
+    }
+    if viewer.max_entities > 0 && relevant.len() > viewer.max_entities.to_u64() {
+        // Keep nearest entities (selection sort prefix).
+        let cap = viewer.max_entities.to_u64()
+        for a in 0..cap {
+            let best = a
+            let da = r.entities[relevant[a]].pos.sub(viewer.pos)
+            let best_d = if r.entities[relevant[a]].always_relevant { -1.0f32 } else { da.dot(da) }
+            for b in a + 1..relevant.len() {
+                let db = r.entities[relevant[b]].pos.sub(viewer.pos)
+                let d = if r.entities[relevant[b]].always_relevant { -1.0f32 } else { db.dot(db) }
+                if d < best_d { best = b; best_d = d }
+            }
+            if best != a {
+                let tmp = relevant[a]
+                relevant[a] = relevant[best]
+                relevant[best] = tmp
+            }
+        }
+        relevant.truncate(cap)
+    }
+
+    let m = Message.new()
+    m.put_u32(0x50455242) // 'BREP'
+    m.put_u32(seq)
+
+    // Despawns: previously known entities no longer relevant or no longer alive.
+    let despawns: Vec<u32> = []
+    let ki: u64 = 0
+    while ki < r.peers[p_idx].known.len() {
+        let eid = r.peers[p_idx].known[ki].entity_id
+        let still = false
+        for ri in relevant { if r.entities[ri].id == eid { still = true; break } }
+        if !still {
+            despawns.push(eid)
+            let _ = try r.peers[p_idx].known.swap_remove(ki)
+        } else {
+            ki += 1
+        }
+    }
+    m.put_u32(despawns.len().to_u32())
+    for eid in despawns { m.put_u32(eid) }
+
+    // Spawns and delta updates.
+    let updates: Vec<(u64, bool, u32, bool)> = []
+    for ri in relevant {
+        let e = r.entities[ri]
+        let found_k: Option<u64> = .None
+        for k in 0..r.peers[p_idx].known.len() {
+            if r.peers[p_idx].known[k].entity_id == e.id { found_k = .Some(k); break }
+        }
+        match found_k {
+            .None => {
+                let mask: u32 = 0
+                for s in 0..e.props.len() { mask |= 1u32 << s.to_u32() }
+                updates.push((ri, true, mask, true))
+                r.peers[p_idx].known.push(PeerBaseline { entity_id: e.id, props: e.props.clone(), pos: e.pos, sent_seq: seq })
+            }
+            .Some(k) => {
+                let base = r.peers[p_idx].known[k]
+                let acked = r.peers[p_idx].acked_seq >= base.sent_seq
+                let pos_changed = !acked || e.pos.x.to_bits() != base.pos.x.to_bits() || e.pos.y.to_bits() != base.pos.y.to_bits() || e.pos.z.to_bits() != base.pos.z.to_bits()
+                let mask: u32 = 0
+                for s in 0..e.props.len() {
+                    let changed = !acked || s >= base.props.len() || !rep_val_eq(e.props[s], base.props[s])
+                    if changed { mask |= 1u32 << s.to_u32() }
+                }
+                if pos_changed || mask != 0 {
+                    updates.push((ri, false, mask, pos_changed))
+                    r.peers[p_idx].known[k].props = e.props.clone()
+                    r.peers[p_idx].known[k].pos = e.pos
+                    r.peers[p_idx].known[k].sent_seq = seq
+                }
+            }
+        }
+    }
+    m.put_u32(updates.len().to_u32())
+    for (ri, is_spawn, mask, pos_changed) in updates {
+        let e = r.entities[ri]
+        m.put_u32(e.id)
+        let flags: u8 = (if is_spawn { 1u8 } else { 0u8 }) | (if pos_changed { 2u8 } else { 0u8 })
+        m.put_u8(flags)
+        if is_spawn {
+            m.put_u16(e.kind)
+            m.put_u32(e.owner)
+        }
+        if pos_changed { m.put_point(e.pos) }
+        m.put_u32(mask)
+        for s in 0..e.props.len() {
+            if (mask & (1u32 << s.to_u32())) != 0 { put_rep_value(mut m, e.props[s]) }
+        }
+    }
+    m.bytes().to_vec()
+}
+
+/// Apply a delta replication packet received from the server and return the sequence number plus applied events.
+pub fn Replicator.apply_delta(mut r: Replicator, bytes: [u8]) -> (u32, Vec<RepEvent>) {
+    let events: Vec<RepEvent> = []
+    let m = Message.of(bytes)
+    let magic = m.u32()
+    if !m.ok() || magic != 0x50455242 { return (0, events) }
+    let seq = m.u32()
+    let n_desp = m.u32()
+    if !m.ok() || n_desp > 65536 { return (0, events) }
+    for _ in 0..n_desp {
+        let eid = m.u32()
+        if r.despawn(eid) { events.push(.Despawned { id: eid }) }
+    }
+    let n_upd = m.u32()
+    if !m.ok() || n_upd > 65536 { return (seq, events) }
+    for _ in 0..n_upd {
+        let eid = m.u32()
+        let flags = m.u8()
+        let is_spawn = (flags & 1) != 0
+        let pos_changed = (flags & 2) != 0
+        let kind: u16 = if is_spawn { m.u16() } else { 0 }
+        let owner: u32 = if is_spawn { m.u32() } else { 0 }
+        let pos = if pos_changed { m.point() } else { V3 {} }
+        let mask = m.u32()
+        if !m.ok() { return (seq, events) }
+        if is_spawn {
+            r.upsert(eid, kind, owner, pos, false)
+            events.push(.Spawned { id: eid, kind })
+        } else if pos_changed {
+            if r.find_entity(eid) is .Some(idx) { r.entities[idx].pos = pos }
+        }
+        for s in 0..32u32 {
+            if (mask & (1u32 << s)) != 0 {
+                if read_rep_value(mut m) is .Some(val) { r.set_prop(eid, s, val) }
+            }
+        }
+        if !is_spawn { events.push(.Updated { id: eid, mask }) }
+    }
+    (seq, events)
+}
+
+// Session recovery after temporary disconnects.
+
+/// 128-bit session token issued to a player for reconnecting after a temporary disconnect.
+@derive(Copy, Eq)
+pub struct SessionToken {
+    hi: u64
+    lo: u64
+}
+
+/// Restored player session returned by `SessionVault.resume`.
+pub struct ResumedSession {
+    player_id: u32
+    entity_id: u32
+    peer_id: u32
+    state: Vec<u8>
+}
+
+struct StoredSession {
+    token: SessionToken
+    player_id: u32
+    entity_id: u32
+    peer_id: u32
+    disconnected: bool
+    disconnect_at: f64
+    state: Vec<u8>
+}
+
+/// Holds player sessions across temporary disconnects so players keep their identity and world state on reconnect.
+pub struct SessionVault {
+    grace_seconds: f64
+    priv rng: Random
+    priv sessions: Vec<StoredSession>
+}
+
+/// Create a `SessionVault` holding disconnected players for `grace_seconds` (e.g. `60.0`).
+pub fn SessionVault.new(seed: u64, grace_seconds: f64) -> SessionVault {
+    SessionVault { grace_seconds: if grace_seconds <= 0.0 { 60.0 } else { grace_seconds }, rng: Random.new(seed), sessions: [] }
+}
+
+/// Issue a new `SessionToken` bound to `player_id`, `entity_id`, and active `peer_id`.
+pub fn SessionVault.issue(mut v: SessionVault, player_id: u32, entity_id: u32, peer_id: u32) -> SessionToken {
+    let hi = (v.rng.next().to_u64() << 32) | v.rng.next().to_u64()
+    let lo = (v.rng.next().to_u64() << 32) | v.rng.next().to_u64()
+    let tok = SessionToken { hi, lo }
+    v.sessions.push(StoredSession { token: tok, player_id, entity_id, peer_id, disconnected: false, disconnect_at: 0.0, state: [] })
+    tok
+}
+
+/// Save opaque gameplay state bytes (inventory, score, loadouts) alongside a player session.
+pub fn SessionVault.set_state(mut v: SessionVault, player_id: u32, state: [u8]) {
+    for i in 0..v.sessions.len() {
+        if v.sessions[i].player_id == player_id {
+            v.sessions[i].state = state.to_vec()
+            return
+        }
+    }
+}
+
+/// Mark a player as temporarily disconnected at timestamp `now` seconds instead of removing them immediately.
+pub fn SessionVault.mark_disconnected(mut v: SessionVault, player_id: u32, now: f64) -> bool {
+    for i in 0..v.sessions.len() {
+        if v.sessions[i].player_id == player_id {
+            v.sessions[i].disconnected = true
+            v.sessions[i].disconnect_at = now
+            return true
+        }
+    }
+    false
+}
+
+/// Resume a player session using `token` on `new_peer_id` if still within the grace window at `now`.
+pub fn SessionVault.resume(mut v: SessionVault, token: SessionToken, new_peer_id: u32, now: f64) -> Option<ResumedSession> {
+    for i in 0..v.sessions.len() {
+        if v.sessions[i].token == token {
+            if v.sessions[i].disconnected && now - v.sessions[i].disconnect_at > v.grace_seconds {
+                return .None
+            }
+            v.sessions[i].disconnected = false
+            v.sessions[i].peer_id = new_peer_id
+            return .Some(ResumedSession {
+                player_id: v.sessions[i].player_id
+                entity_id: v.sessions[i].entity_id
+                peer_id: new_peer_id
+                state: v.sessions[i].state.clone()
+            })
+        }
+    }
+    .None
+}
+
+/// Expire disconnected sessions whose grace window elapsed by `now` and return their `player_id` list.
+pub fn SessionVault.expire(mut v: SessionVault, now: f64) -> Vec<u32> {
+    let gone: Vec<u32> = []
+    let i: u64 = 0
+    while i < v.sessions.len() {
+        if v.sessions[i].disconnected && now - v.sessions[i].disconnect_at > v.grace_seconds {
+            gone.push(v.sessions[i].player_id)
+            let _ = try v.sessions.swap_remove(i)
+        } else {
+            i += 1
+        }
+    }
+    gone
+}
+
+// Dedicated headless server monitor.
+
+/// Runtime telemetry tracker for headless dedicated servers (`tools/server.py`).
+pub struct ServerMonitor {
+    tick_rate: u32
+    ticks: u64
+    overruns: u64
+    peers: u32
+    bytes_in: u64
+    bytes_out: u64
+    avg_tick_ms: f32
+    max_tick_ms: f32
+}
+
+/// Create a `ServerMonitor` targeting `tick_rate` Hz.
+pub fn ServerMonitor.new(tick_rate: u32) -> ServerMonitor {
+    ServerMonitor { tick_rate: if tick_rate == 0 { 60 } else { tick_rate }, ticks: 0, overruns: 0, peers: 0, bytes_in: 0, bytes_out: 0, avg_tick_ms: 0.0, max_tick_ms: 0.0 }
+}
+
+/// Record one dedicated server simulation tick with its duration in milliseconds, peer count, and traffic counters.
+pub fn ServerMonitor.record_tick(mut m: ServerMonitor, tick_ms: f32, peers: u32, rx_bytes: u64, tx_bytes: u64) {
+    let budget = 1000.0 / m.tick_rate.to_f32()
+    m.ticks += 1
+    if tick_ms > budget { m.overruns += 1 }
+    m.peers = peers
+    m.bytes_in += rx_bytes
+    m.bytes_out += tx_bytes
+    m.avg_tick_ms = if m.ticks == 1 { tick_ms } else { m.avg_tick_ms * 0.95 + tick_ms * 0.05 }
+    if tick_ms > m.max_tick_ms { m.max_tick_ms = tick_ms }
+}
+
+/// Format server telemetry as a JSON status string suitable for health checks and log scrapes.
+pub fn ServerMonitor.status_json(m: ServerMonitor) -> str {
+    let avg10 = (m.avg_tick_ms * 10.0 + 0.5).to_u32()
+    let max10 = (m.max_tick_ms * 10.0 + 0.5).to_u32()
+    "{\"tick_rate\":${m.tick_rate},\"ticks\":${m.ticks},\"overruns\":${m.overruns},\"peers\":${m.peers},\"avg_tick_ms\":${avg10 / 10}.${avg10 % 10},\"max_tick_ms\":${max10 / 10}.${max10 % 10},\"bytes_in\":${m.bytes_in},\"bytes_out\":${m.bytes_out}}"
+}
+
+test "Predictor reconciles diverged client predictions and returns unacknowledged inputs" {
+    let p = Predictor.new(64)
+    p.push(1, ReplayInput { bits: 1 }, PredState { pos: v3(1.0, 0.0, 0.0) })
+    p.push(2, ReplayInput { bits: 1 }, PredState { pos: v3(2.0, 0.0, 0.0) })
+    p.push(3, ReplayInput { bits: 2 }, PredState { pos: v3(3.0, 0.0, 0.0) })
+    let plan = p.reconcile(1, PredState { pos: v3(1.5, 0.0, 0.0) }, 0.1)
+    assert plan.needs_replay && plan.replay.len() == 2 && plan.replay[0].tick == 2 && plan.replay[1].tick == 3
+    assert p.pending() == 2
+}
+
+test "Rollback detects late remote input mismatch and produces a restore plan" {
+    let rb = Rollback.new(2, 32)
+    rb.save_state(0, 100, [1u8, 2, 3])
+    rb.set_local_input(1, 0, ReplayInput { bits: 1 })
+    rb.save_state(1, 101, [4u8, 5, 6])
+    rb.set_local_input(2, 0, ReplayInput { bits: 1 })
+    rb.save_state(2, 102, [7u8, 8, 9])
+    assert rb.poll() is .None
+    // Late input for player 1 at tick 1 differs from predicted idle input.
+    rb.receive_remote_input(1, 1, ReplayInput { bits: 4 })
+    let .Some(plan) = rb.poll() else { assert false; return }
+    assert plan.restore_tick == 0 && plan.resim_from == 1 && plan.resim_to == 2 && plan.restore_state.len() == 3
+    assert rb.input_for(1, 1).bits == 4
+}
+
+test "Replicator performs delta compression and spatial interest management" {
+    let srv = Replicator.new()
+    srv.upsert(1, 10, 1, v3(0.0, 0.0, 0.0), false)
+    srv.set_prop(1, 0, .Int { v: 100 })
+    srv.set_prop(1, 1, .Float { v: 2.5 })
+    srv.upsert(2, 20, 2, v3(500.0, 0.0, 0.0), false) // outside interest radius
+    srv.upsert(3, 30, 0, v3(999.0, 0.0, 0.0), true)  // always relevant
+    srv.set_viewer(7, v3(0.0, 0.0, 0.0), 100.0, 16)
+
+    let cli = Replicator.new()
+    let pkt1 = srv.build_delta(7, 1)
+    let (seq1, ev1) = cli.apply_delta(pkt1)
+    assert seq1 == 1 && ev1.len() == 2
+    assert cli.get_prop(1, 0) is .Some(.Int { v: hp }) && hp == 100
+    assert cli.find_entity(2) is .None && cli.find_entity(3) is .Some(_)
+
+    // After ack, an unchanged tick sends minimal delta; changing prop 0 sends only prop 0.
+    srv.ack_peer(7, 1)
+    let pkt_empty = srv.build_delta(7, 2)
+    srv.set_prop(1, 0, .Int { v: 85 })
+    let pkt_delta = srv.build_delta(7, 3)
+    assert pkt_delta.len() < pkt1.len()
+    let (_, ev3) = cli.apply_delta(pkt_delta)
+    assert ev3.len() == 1 && cli.get_prop(1, 0) is .Some(.Int { v: hp2 }) && hp2 == 85 && pkt_empty.len() < pkt_delta.len()
+}
+
+test "SessionVault preserves disconnected players within grace period and expires stale sessions" {
+    let vault = SessionVault.new(999, 30.0)
+    let tok = vault.issue(10, 55, 1)
+    vault.set_state(10, [42u8, 7])
+    assert vault.mark_disconnected(10, 100.0)
+    // Reconnect within grace period succeeds.
+    let .Some(res) = vault.resume(tok, 9, 120.0) else { assert false; return }
+    assert res.player_id == 10 && res.entity_id == 55 && res.peer_id == 9 && res.state.len() == 2
+    // Disconnect again and let grace window expire.
+    assert vault.mark_disconnected(10, 200.0)
+    let expired = vault.expire(240.0)
+    assert expired.len() == 1 && expired[0] == 10
+    assert vault.resume(tok, 12, 241.0) is .None
+}

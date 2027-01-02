@@ -499,3 +499,61 @@ pub fn World3.motor(mut w: World3, l: Link3, speed: f32, strength: f32) needs { 
 pub fn World3.bend(w: World3, l: Link3) -> f32 needs { Host } { Rock.bend(l.id) }
 /// How hard a joint is pulled now, in newton. Break it with `unjoin` when that is too much.
 pub fn World3.strain(w: World3, l: Link3) -> f32 needs { Host } { Rock.strain(l.id) }
+
+/// Capture a binary snapshot of all 3D physics body transforms, velocities, and sleep states.
+pub fn World3.snapshot(w: World3) -> Vec<u8> needs { Host } {
+    let sz = Rock.snap_size(w.id)
+    if sz <= 0 { return [] }
+    let raw = Vec.zeroed_u8(sz.to_u64())
+    let wrote = Rock.snap_save(w.id, mut raw)
+    if wrote <= 0 { return [] }
+    raw.truncate(wrote.to_u64())
+    raw
+}
+
+/// Restore 3D physics body transforms and velocities from a snapshot produced by `World3.snapshot`.
+pub fn World3.restore(mut w: World3, data: [u8]) -> bool needs { Host } {
+    if !Rock.snap_load(w.id, data, mut w.poses) { return false }
+    w.late = 0.0
+    w.blend = 1.0
+    w.touches.clear()
+    w.parted.clear()
+    true
+}
+
+/// Deterministic 64-bit FNV-1a hash of all live 3D body transforms and velocities for replay verification.
+pub fn World3.state_hash(w: World3) -> u64 needs { Host } {
+    let h: u64 = 14695981039346656037
+    for i in 0..w.poses.len() {
+        let p = w.poses[i]
+        if p.serial == 0 { continue }
+        let v = V3 {}
+        let spin = V3 {}
+        Rock.speed(w.id, i.to_u32(), mut v, mut spin)
+        let st = p.now
+        for val in [st.at.x, st.at.y, st.at.z, st.turn.x, st.turn.y, st.turn.z, st.turn.w, v.x, v.y, v.z, spin.x, spin.y, spin.z] {
+            h = (h ^ val.to_bits().to_u64()).wrapping_mul(1099511628211)
+        }
+    }
+    h
+}
+
+test "World3.snapshot and World3.restore restore exact 3D body transforms and velocities" {
+    provide { Host } {
+        let w = World3.open(v3(0.0, -9.81, 0.0))
+        defer w.close()
+        let _ = w.add_box(v3(0.0, -1.0, 0.0), v3(10.0, 1.0, 10.0), Solid3 { motion: .Fixed })
+        let b = w.add_box(v3(0.0, 4.0, 0.0), v3(0.5, 0.5, 0.5), Solid3 { motion: .Free })
+        w.set_speed(b, v3(2.0, 0.0, -1.0))
+        for _ in 0..10u32 { w.tick() }
+        let snap = w.snapshot()
+        assert snap.len() >= 8
+        let h10 = w.state_hash()
+        let pos10 = w.at(b)
+        for _ in 0..15u32 { w.tick() }
+        assert w.state_hash() != h10
+        assert w.restore(snap)
+        assert w.state_hash() == h10
+        assert w.at(b).sub(pos10).len() < 0.0001
+    }
+}

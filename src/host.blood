@@ -332,6 +332,10 @@ pub shareable extern service Box {
     fn bend(id: u64) -> f32 = "b2d_bend"
     fn strain(id: u64) -> f32 = "b2d_strain"
     fn body_shapes(b: u64, mut to: [RawDebug2]) -> i32 = "b2d_body_shapes"
+    fn snap_size(w: u32) -> i32 = "b2d_snapshot_size"
+    fn snap_save(w: u32, mut to: [u8]) -> i32 = "b2d_snapshot_save"
+    fn snap_load(w: u32, from: [u8]) -> bool = "b2d_snapshot_load"
+    fn body_rebind(b: u64, at: u32, mut x: f32, mut y: f32, mut angle: f32) = "b2d_body_rebind"
 }
 
 /// Box3D, in `native/solid3.c`, `native/walker3.c` and `native/car3.c`.
@@ -397,6 +401,9 @@ pub shareable extern service Rock {
     fn car_wheel(w: u32, at: u32, how: Wheel3) -> i32 = "b2d_car_wheel"
     fn car_drive(w: u32, at: u32, gas: f32, steer: f32, brake: f32, hand: f32) = "b2d_car_drive"
     fn car_wheel_at(w: u32, at: u32, i: i32, mut to: Stand3, mut floor: Body3) -> i32 = "b2d_car_wheel_at"
+    fn snap_size(w: u32) -> i32 = "b2d_solid_snap_size"
+    fn snap_save(w: u32, mut to: [u8]) -> i32 = "b2d_solid_snap_save"
+    fn snap_load(w: u32, from: [u8], mut poses: [Pose3]) -> bool = "b2d_solid_snap_load"
 }
 
 

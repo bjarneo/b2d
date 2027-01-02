@@ -11,7 +11,7 @@ PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('batch', 'Drawing: 
          ('draft', '3D: files'), ('tidy', '3D: the order of triangles'), ('model', '3D: models and figures'),
          ('shadow', '3D: shadows'), ('weather', '3D: sky, snow and shaders'), ('trail', '3D: trails'), ('solid3', '3D: physics'), ('walker', '3D: walkers'), ('car', '3D: cars'),
          ('ragdoll', '3D: ragdolls'), ('vr', 'Headsets'), ('soft', 'Ropes and cloth'), ('debug', 'Debug visualizers and profiler'), ('devtools', 'Developer tools'), ('replay', 'Input replay'), ('http', 'HTTP client'),
-         ('net', 'Network play'), ('message', 'Messages'), ('glide', 'Smooth movement of others'),
+         ('net', 'Network play'), ('netplay', 'Multiplayer simulation and replication'), ('voice', 'Voice chat'), ('message', 'Messages'), ('glide', 'Smooth movement of others'),
          ('jobs', 'Background jobs'), ('resources', 'Resource lifetime'), ('assets', 'Asset management'),
          ('state', 'Game states, fixed timestep and timers'), ('camera', 'Cameras and split-screen'),
          ('random', 'Random numbers'), ('save', 'Saved files'), ('host', 'Files and errors')]

@@ -599,6 +599,108 @@ pub fn Mover2.step(mut m: Mover2, mut w: World, dt: f32, move_x: f32, jump_down:
     jumped
 }
 
+/// Capture a full binary snapshot of the 2D physics world for rollback, checkpoints, and replays.
+/// Call between `step` or `tick` calls.
+pub fn World.snapshot(w: World) -> Vec<u8> needs { Host } {
+    let sz = Box.snap_size(w.id)
+    if sz <= 0 { return [] }
+    let raw = Vec.zeroed_u8(sz.to_u64())
+    let wrote = Box.snap_save(w.id, mut raw)
+    if wrote <= 0 { return [] }
+    raw.truncate(wrote.to_u64())
+    let m = Message.new()
+    for b in std.bytes.of_str("B2DPH2S1") { m.put_u8(b) }
+    m.put_f32(w.late)
+    m.put_f32(w.blend)
+    m.put_u32(w.poses.len().to_u32())
+    for p in w.poses {
+        m.put_u64(p.id)
+        m.put_f32(p.x); m.put_f32(p.y); m.put_f32(p.angle)
+        m.put_f32(p.was_x); m.put_f32(p.was_y); m.put_f32(p.was_angle)
+    }
+    m.put_u32(raw.len().to_u32())
+    m.put_bytes(raw)
+    m.bytes().to_vec()
+}
+
+/// Restore the 2D physics world in place from a snapshot produced by `World.snapshot`.
+/// Existing `Body` and `Joint` handles that existed at snapshot time stay valid.
+pub fn World.restore(mut w: World, data: [u8]) -> bool needs { Host } {
+    if data.len() < 24 { return false }
+    let magic = std.bytes.of_str("B2DPH2S1")
+    for i in 0..8u64 { if data[i] != magic[i] { return false } }
+    let m = Message.of(data[8..data.len()])
+    let late = m.f32()
+    let blend = m.f32()
+    let np = m.u32().to_u64()
+    if !m.ok() || np > 1048576 { return false }
+    let poses: Vec<Pose> = Vec.with_capacity(np)
+    for _ in 0..np {
+        let id = m.u64()
+        let x = m.f32(); let y = m.f32(); let angle = m.f32()
+        let was_x = m.f32(); let was_y = m.f32(); let was_angle = m.f32()
+        poses.push(Pose { id, x, y, angle, was_x, was_y, was_angle })
+    }
+    let raw_len = m.u32().to_u64()
+    if !m.ok() || raw_len == 0 || m.left() < raw_len { return false }
+    let raw = m.take(raw_len)
+    if !Box.snap_load(w.id, raw) { return false }
+    w.poses = move poses
+    w.late = late
+    w.blend = blend
+    w.n_moved = 0
+    w.touches.clear()
+    w.parted.clear()
+    // Box2D clears body user data on snapshot restore, so rebind each body index and sync poses.
+    for i in 0..w.poses.len() {
+        let id = w.poses[i].id
+        if id == 0 { continue }
+        let (x, y, a) = (w.poses[i].x, w.poses[i].y, w.poses[i].angle)
+        Box.body_rebind(id, i.to_u32(), mut x, mut y, mut a)
+        w.poses[i].x = x
+        w.poses[i].y = y
+        w.poses[i].angle = a
+    }
+    true
+}
+
+/// Deterministic 64-bit FNV-1a hash of all live 2D body transforms and velocities for replay divergence detection.
+pub fn World.state_hash(w: World) -> u64 needs { Host } {
+    let h: u64 = 14695981039346656037
+    for i in 0..w.poses.len() {
+        let p = w.poses[i]
+        if p.id == 0 { continue }
+        let (vx, vy, spin) = (0.0f32, 0.0f32, 0.0f32)
+        Box.speed(p.id, mut vx, mut vy, mut spin)
+        for v in [p.x, p.y, p.angle, vx, vy, spin] {
+            let bits = v.to_bits()
+            h = (h ^ bits.to_u64()).wrapping_mul(1099511628211)
+        }
+    }
+    h
+}
+
+test "World.snapshot and World.restore reproduce exact 2D simulation state" {
+    provide { Host } {
+        let w = World.open(0.0, 900.0)
+        defer w.close()
+        let _ = w.add_box(0.0, 200.0, 400.0, 20.0, Solid { motion: .Fixed })
+        let ball = w.add_circle(0.0, 0.0, 12.0, Solid { motion: .Free, bounce: 0.6 })
+        w.set_speed(ball, 75.0, -40.0)
+        for _ in 0..10u32 { w.tick() }
+        let snap = w.snapshot()
+        assert snap.len() > 32
+        let h_at_10 = w.state_hash()
+        for _ in 0..20u32 { w.tick() }
+        let h_at_30_a = w.state_hash()
+        assert h_at_30_a != h_at_10
+        assert w.restore(snap)
+        assert w.state_hash() == h_at_10
+        for _ in 0..20u32 { w.tick() }
+        assert w.state_hash() == h_at_30_a
+    }
+}
+
 test "Mover2 walks, lands on ground, uses coyote time, and jumps" {
     provide { Host } {
         let w = World.open(0.0, 900.0)

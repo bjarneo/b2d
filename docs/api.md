@@ -2308,6 +2308,17 @@ fn World.add_mover(mut w: World, x: f32, y: f32, width: f32, height: f32, setup:
 /// Step the 2D character controller: `move_x` in `-1..1`, `jump_down` while jump key/button is held, `drop_through` to drop through one-way platforms.
 /// Returns `true` on the frame a jump starts.
 fn Mover2.step(mut m: Mover2, mut w: World, dt: f32, move_x: f32, jump_down: bool, drop_through: bool) -> bool
+
+/// Capture a full binary snapshot of the 2D physics world for rollback, checkpoints, and replays.
+/// Call between `step` or `tick` calls.
+fn World.snapshot(w: World) -> Vec<u8>
+
+/// Restore the 2D physics world in place from a snapshot produced by `World.snapshot`.
+/// Existing `Body` and `Joint` handles that existed at snapshot time stay valid.
+fn World.restore(mut w: World, data: [u8]) -> bool
+
+/// Deterministic 64-bit FNV-1a hash of all live 2D body transforms and velocities for replay divergence detection.
+fn World.state_hash(w: World) -> u64
 ```
 
 ## Particles
@@ -3767,6 +3778,15 @@ fn World3.bend(w: World3, l: Link3) -> f32
 
 /// How hard a joint is pulled now, in newton. Break it with `unjoin` when that is too much.
 fn World3.strain(w: World3, l: Link3) -> f32
+
+/// Capture a binary snapshot of all 3D physics body transforms, velocities, and sleep states.
+fn World3.snapshot(w: World3) -> Vec<u8>
+
+/// Restore 3D physics body transforms and velocities from a snapshot produced by `World3.snapshot`.
+fn World3.restore(mut w: World3, data: [u8]) -> bool
+
+/// Deterministic 64-bit FNV-1a hash of all live 3D body transforms and velocities for replay verification.
+fn World3.state_hash(w: World3) -> u64
 ```
 
 ## 3D: walkers
@@ -4389,7 +4409,31 @@ struct ReplayInput {
     ry: f32 = 0.0
 }
 
-/// Deterministic input replay stream storing RNG seed, tick rate, game version, and quantized per-frame inputs.
+/// Stored full simulation checkpoint inside a `Replay` for seeking and rollback.
+struct ReplayCheckpoint {
+    /// Simulation tick index where this checkpoint was captured.
+    tick: u64
+    /// Deterministic state hash at `tick`.
+    state_hash: u64
+    /// Serialized physics and game state snapshot bytes.
+    data: Vec<u8>
+}
+
+/// Recorded expected simulation state hash at a specific tick.
+struct TickHash {
+    tick: u64
+    state_hash: u64
+}
+
+/// Divergence mismatch returned by `Replay.verify_tick`.
+struct Divergence {
+    tick: u64
+    expected_hash: u64
+    actual_hash: u64
+}
+
+/// Deterministic input replay stream storing RNG seed, tick rate, game version, quantized per-frame inputs,
+/// optional simulation checkpoints, and tick state hashes for divergence detection.
 struct Replay {
     /// Deterministic RNG seed (pass to `Random.new(replay.seed)`).
     seed: u64
@@ -4401,6 +4445,28 @@ struct Replay {
 
 /// Start a new empty replay with RNG `seed`, tick `rate` (Hz), and `version`.
 fn Replay.new(seed: u64, rate: u32, version: u32) -> Replay
+
+/// Store a complete game-state checkpoint at `tick` with its `state_hash`.
+fn Replay.add_checkpoint(mut r: Replay, tick: u64, state_hash: u64, data: [u8])
+
+/// Record the expected simulation `state_hash` at `tick` for replay divergence detection.
+fn Replay.add_state_hash(mut r: Replay, tick: u64, state_hash: u64)
+
+/// Number of stored simulation checkpoints.
+fn Replay.checkpoint_count(r: Replay) -> u64
+
+/// Number of recorded tick state hashes.
+fn Replay.hash_count(r: Replay) -> u64
+
+/// Return the latest checkpoint at or before `tick`, or `.None` if no checkpoint precedes `tick`.
+fn Replay.checkpoint_before(r: Replay, tick: u64) -> Option<ReplayCheckpoint>
+
+/// Seek the playback cursor to `frame` (typically right after restoring a checkpoint at `frame`).
+fn Replay.seek(mut r: Replay, frame: u64)
+
+/// Compare `actual_hash` against the recorded state hash at `tick`.
+/// Returns `.Some(Divergence)` if the simulation diverged, or `.None` when matching or unchecked.
+fn Replay.verify_tick(r: Replay, tick: u64, actual_hash: u64) -> Option<Divergence>
 
 /// Append one tick of player input.
 fn Replay.record(mut r: Replay, input: ReplayInput)
@@ -4420,7 +4486,7 @@ fn Replay.next(mut r: Replay) -> Option<ReplayInput>
 /// Deterministic 64-bit FNV-1a checksum covering seed, rate, version, and all recorded frames.
 fn Replay.checksum(r: Replay) -> u64
 
-/// Serialize the replay to compact RLE-compressed bytes (`"B2DRPL01"` header + runs + FNV-1a checksum).
+/// Serialize the replay to compact RLE-compressed bytes (`"B2DRPL01"`, or `"B2DRPL02"` when checkpoints or state hashes exist).
 fn Replay.save_bytes(r: Replay) -> Vec<u8>
 
 /// Deserialize and checksum-verify a replay saved by `Replay.save_bytes`. Returns `.None` if corrupt or truncated.
@@ -4766,6 +4832,311 @@ fn Net.update(mut n: Net)
 /// Send what waits now. `update` does it too, one frame later: call this at the end of a frame, and the others get your
 /// messages sooner.
 fn Net.flush(mut n: Net)
+```
+
+## Multiplayer simulation and replication
+
+```text
+/// One local input frame stored in a `Predictor` history buffer.
+struct PredInput {
+    tick: u64
+    input: ReplayInput
+}
+
+/// Kinematic state snapshot used for client prediction and reconciliation.
+struct PredState {
+    pos: V3 = V3 {}
+    vel: V3 = V3 {}
+    yaw: f32 = 0.0
+    flags: u32 = 0
+}
+
+/// Result of comparing local prediction against authoritative server state.
+struct ReconcilePlan {
+    /// True when the local prediction diverged beyond `threshold` and the game must re-simulate `replay`.
+    needs_replay: bool
+    /// Authoritative server state to reset to before replaying.
+    authoritative: PredState
+    /// Position error distance in world units before correction.
+    error: f32
+    /// Unacknowledged local inputs after `server_tick` to re-apply in order.
+    replay: Vec<PredInput>
+}
+
+/// Client-side prediction buffer for immediate local movement and server reconciliation.
+struct Predictor { .. }
+
+/// Create a `Predictor` retaining up to `max_history` ticks of unacknowledged inputs.
+fn Predictor.new(max_history: u64) -> Predictor
+
+/// Record the input applied and resulting predicted state for `tick`.
+fn Predictor.push(mut p: Predictor, tick: u64, input: ReplayInput, state: PredState)
+
+/// Return the number of unacknowledged predicted ticks buffered.
+fn Predictor.pending(p: Predictor) -> u64
+
+/// Compare authoritative `server_state` at `server_tick` against local history.
+/// Discards acknowledged ticks `<= server_tick` and returns a `ReconcilePlan` with inputs to replay if error exceeds `threshold`.
+fn Predictor.reconcile(mut p: Predictor, server_tick: u64, server_state: PredState, threshold: f32) -> ReconcilePlan
+
+/// Plan returned by `Rollback.poll` when a late input invalidates prior predicted ticks.
+struct RollbackPlan {
+    /// Tick of the snapshot to restore.
+    restore_tick: u64
+    /// Serialized simulation snapshot bytes captured at `restore_tick`.
+    restore_state: Vec<u8>
+    /// First tick to re-simulate (`restore_tick + 1`).
+    resim_from: u64
+    /// Last tick to re-simulate (the current simulation tick).
+    resim_to: u64
+}
+
+/// Rollback coordinator storing per-tick simulation snapshots and per-player confirmed or predicted inputs.
+struct Rollback { .. }
+
+/// Create a `Rollback` coordinator for `players` participants with a snapshot window of `max_window` ticks.
+fn Rollback.new(players: u32, max_window: u64) -> Rollback
+
+/// Save a simulation snapshot at `tick` before advancing to `tick + 1`.
+fn Rollback.save_state(mut rb: Rollback, tick: u64, hash: u64, data: [u8])
+
+/// Record confirmed local input for `player` at `tick`.
+fn Rollback.set_local_input(mut rb: Rollback, tick: u64, player: u32, input: ReplayInput)
+
+/// Record an arriving remote input for `player` at `tick`.
+/// Flags a rollback if `tick <= current_tick` and the input differs from what was predicted.
+fn Rollback.receive_remote_input(mut rb: Rollback, tick: u64, player: u32, input: ReplayInput)
+
+/// Read the input for `player` at `tick`, predicting from the most recent earlier input if not yet received.
+fn Rollback.input_for(rb: Rollback, tick: u64, player: u32) -> ReplayInput
+
+/// Check if a late input requires rolling back and re-simulating. Clears the pending rollback flag when returned.
+fn Rollback.poll(mut rb: Rollback) -> Option<RollbackPlan>
+
+/// Replicated property value on a networked entity.
+enum RepValue {
+    Int { v: i32 }
+    Float { v: f32 }
+    Bool { v: bool }
+    Vec3 { v: V3 }
+}
+
+/// Networked entity managed by `Replicator`.
+struct RepEntity {
+    id: u32
+    kind: u16
+    owner: u32
+    pos: V3
+    always_relevant: bool
+    props: Vec<RepValue>
+}
+
+/// Event emitted on a client when `Replicator.apply_delta` processes a server delta packet.
+enum RepEvent {
+    Spawned { id: u32, kind: u16 }
+    Updated { id: u32, mask: u32 }
+    Despawned { id: u32 }
+}
+
+/// Entity and property replicator supporting delta compression and spatial interest management.
+struct Replicator {
+    entities: Vec<RepEntity>
+}
+
+/// Create an empty `Replicator`.
+fn Replicator.new() -> Replicator
+
+/// Register or update a replicated entity with `id`, `kind`, `owner`, `pos`, and `always_relevant`.
+fn Replicator.upsert(mut r: Replicator, id: u32, kind: u16, owner: u32, pos: V3, always_relevant: bool)
+
+/// Remove a replicated entity by `id`.
+fn Replicator.despawn(mut r: Replicator, id: u32) -> bool
+
+/// Set property slot `slot` (up to 32 properties per entity) on entity `id`.
+fn Replicator.set_prop(mut r: Replicator, id: u32, slot: u32, val: RepValue)
+
+/// Read property slot `slot` on entity `id`, or `.None` if absent.
+fn Replicator.get_prop(r: Replicator, id: u32, slot: u32) -> Option<RepValue>
+
+/// Configure interest management for `peer`: only entities within `radius` of `pos` (or `always_relevant`) are sent, capped at `max_entities`.
+fn Replicator.set_viewer(mut r: Replicator, peer: u32, pos: V3, radius: f32, max_entities: u32)
+
+/// Remove interest tracking state when `peer` disconnects.
+fn Replicator.remove_viewer(mut r: Replicator, peer: u32)
+
+/// Acknowledge receipt of delta sequence `seq` from `peer` so unchanged properties are omitted from future packets.
+fn Replicator.ack_peer(mut r: Replicator, peer: u32, seq: u32)
+
+/// Build a delta-compressed replication packet for `peer` at sequence `seq`, filtered by interest management.
+fn Replicator.build_delta(mut r: Replicator, peer: u32, seq: u32) -> Vec<u8>
+
+/// Apply a delta replication packet received from the server and return the sequence number plus applied events.
+fn Replicator.apply_delta(mut r: Replicator, bytes: [u8]) -> (u32, Vec<RepEvent>)
+
+/// 128-bit session token issued to a player for reconnecting after a temporary disconnect.
+struct SessionToken {
+    hi: u64
+    lo: u64
+}
+
+/// Restored player session returned by `SessionVault.resume`.
+struct ResumedSession {
+    player_id: u32
+    entity_id: u32
+    peer_id: u32
+    state: Vec<u8>
+}
+
+/// Holds player sessions across temporary disconnects so players keep their identity and world state on reconnect.
+struct SessionVault {
+    grace_seconds: f64
+}
+
+/// Create a `SessionVault` holding disconnected players for `grace_seconds` (e.g. `60.0`).
+fn SessionVault.new(seed: u64, grace_seconds: f64) -> SessionVault
+
+/// Issue a new `SessionToken` bound to `player_id`, `entity_id`, and active `peer_id`.
+fn SessionVault.issue(mut v: SessionVault, player_id: u32, entity_id: u32, peer_id: u32) -> SessionToken
+
+/// Save opaque gameplay state bytes (inventory, score, loadouts) alongside a player session.
+fn SessionVault.set_state(mut v: SessionVault, player_id: u32, state: [u8])
+
+/// Mark a player as temporarily disconnected at timestamp `now` seconds instead of removing them immediately.
+fn SessionVault.mark_disconnected(mut v: SessionVault, player_id: u32, now: f64) -> bool
+
+/// Resume a player session using `token` on `new_peer_id` if still within the grace window at `now`.
+fn SessionVault.resume(mut v: SessionVault, token: SessionToken, new_peer_id: u32, now: f64) -> Option<ResumedSession>
+
+/// Expire disconnected sessions whose grace window elapsed by `now` and return their `player_id` list.
+fn SessionVault.expire(mut v: SessionVault, now: f64) -> Vec<u32>
+
+/// Runtime telemetry tracker for headless dedicated servers (`tools/server.py`).
+struct ServerMonitor {
+    tick_rate: u32
+    ticks: u64
+    overruns: u64
+    peers: u32
+    bytes_in: u64
+    bytes_out: u64
+    avg_tick_ms: f32
+    max_tick_ms: f32
+}
+
+/// Create a `ServerMonitor` targeting `tick_rate` Hz.
+fn ServerMonitor.new(tick_rate: u32) -> ServerMonitor
+
+/// Record one dedicated server simulation tick with its duration in milliseconds, peer count, and traffic counters.
+fn ServerMonitor.record_tick(mut m: ServerMonitor, tick_ms: f32, peers: u32, rx_bytes: u64, tx_bytes: u64)
+
+/// Format server telemetry as a JSON status string suitable for health checks and log scrapes.
+fn ServerMonitor.status_json(m: ServerMonitor) -> str
+```
+
+## Voice chat
+
+```text
+/// One compressed voice packet carrying IMA-ADPCM audio for a speaker on a channel.
+struct VoicePacket {
+    /// Logical voice channel ID (e.g. team channel, global channel, proximity channel).
+    channel: u16
+    /// Unique speaker / player ID.
+    speaker: u32
+    /// Monotonically increasing sequence number per speaker.
+    seq: u32
+    /// Sample rate in Hz (typically `16000`).
+    rate: u16
+    /// ADPCM decoder state at start of this packet so single lost packets never corrupt later packets.
+    predictor: i16
+    index: u8
+    /// Compressed IMA-ADPCM payload bytes (2 samples per byte).
+    data: Vec<u8>
+}
+
+/// Encode a `VoicePacket` into compact wire bytes ready to send with `Net.quick` or `Net.quick_all`.
+fn VoicePacket.encode(p: VoicePacket) -> Vec<u8>
+
+/// Decode wire bytes into a `VoicePacket`, or `.None` if malformed.
+fn VoicePacket.decode(bytes: [u8]) -> Option<VoicePacket>
+
+/// Per-speaker reorder and jitter buffer with packet-loss concealment.
+struct JitterBuffer {
+    speaker: u32
+    /// Number of queued packets to buffer before starting playback.
+    target_delay: u32
+    /// Maximum packets held in the reorder queue.
+    max_packets: u32
+    /// Number of packets received out of order or late.
+    late_drops: u64
+    /// Number of missing frames concealed.
+    concealed: u64
+}
+
+/// Create a `JitterBuffer` for `speaker` with initial delay `target_delay` packets (e.g. `2` or `3`).
+fn JitterBuffer.new(speaker: u32, target_delay: u32) -> JitterBuffer
+
+/// Push an arriving `VoicePacket` into the jitter buffer, keeping packets ordered by sequence number.
+fn JitterBuffer.push(mut jb: JitterBuffer, move pkt: VoicePacket)
+
+/// Number of buffered packets currently awaiting playback.
+fn JitterBuffer.queued(jb: JitterBuffer) -> u64
+
+/// Pop and decode the next PCM voice frame (mono 16-bit samples), or `.None` while priming or idle.
+/// Conceals single lost packets by decaying the last sample smoothly to zero.
+fn JitterBuffer.pop_pcm(mut jb: JitterBuffer, frame_samples: u64) -> Option<Vec<i16>>
+
+/// Complete voice chat manager: microphone capture with VAD/push-to-talk, ADPCM packetization,
+/// multi-channel routing, per-speaker jitter buffers, and 2D or 3D positional playback.
+struct VoiceChat {
+    /// Local player ID stamped on outgoing packets.
+    local_id: u32
+    /// Active transmit channel.
+    channel: u16
+    /// Voice capture sample rate in Hz (default `16000`).
+    rate: i32
+    /// Samples per transmitted voice packet (default `320` = 20 ms at 16 kHz).
+    frame_samples: u64
+    /// Voice activity detection RMS threshold (`0.0` disables VAD).
+    vad_threshold: f32
+    /// When true, outgoing microphone capture is muted.
+    muted: bool
+    /// When true, all incoming remote voice playback is silenced.
+    deafened: bool
+}
+
+/// Create a `VoiceChat` manager for `local_id` on `channel` at `rate` Hz (typically `16000`).
+fn VoiceChat.new(local_id: u32, channel: u16, rate: i32) -> VoiceChat
+
+/// Open the default microphone for voice capture. Returns `true` if opened.
+fn VoiceChat.start_mic(mut vc: VoiceChat) -> bool
+
+/// Close the microphone stream.
+fn VoiceChat.stop_mic(mut vc: VoiceChat)
+
+/// Compute normalized RMS loudness in `0.0..1.0` for a PCM frame.
+fn pcm_rms(samples: [i16]) -> f32
+
+/// Read newly captured microphone audio and return encoded `VoicePacket`s ready for transmission.
+/// Set `talk_active` to `true` for push-to-talk or open-mic with VAD gating.
+fn VoiceChat.capture(mut vc: VoiceChat, talk_active: bool) -> Vec<VoicePacket>
+
+/// Feed external PCM samples directly into the encoder (useful for testing or custom capture sources).
+fn VoiceChat.encode_pcm(mut vc: VoiceChat, samples: [i16]) -> Vec<VoicePacket>
+
+/// Set 3D world position and hearing distance `reach` for a remote speaker to enable positional proximity voice.
+fn VoiceChat.set_speaker_position(mut vc: VoiceChat, speaker: u32, pos: V3, reach: f32)
+
+/// Switch a remote speaker back to non-spatial channel playback.
+fn VoiceChat.clear_speaker_position(mut vc: VoiceChat, speaker: u32)
+
+/// Mute or unmute one remote speaker, and adjust their playback gain.
+fn VoiceChat.set_speaker_gain(mut vc: VoiceChat, speaker: u32, gain: f32, muted: bool)
+
+/// Receive an encoded remote voice packet into that speaker's jitter buffer.
+fn VoiceChat.receive(mut vc: VoiceChat, move pkt: VoicePacket)
+
+/// Decode and play buffered voice frames from all remote speakers through `Game` audio (non-spatial or 3D positional).
+/// Returns the number of voice frames played this tick.
+fn VoiceChat.play(mut vc: VoiceChat, mut g: Game) -> u32
 ```
 
 ## Messages
