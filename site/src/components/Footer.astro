@@ -4,15 +4,15 @@ import { repo, docs, base } from '../data/links';
 const links = [
   ['Documentation', `${docs}/README.md`],
   ['All functions', `${docs}/api.md`],
+  ['Compatibility policy', `${docs}/compatibility.md`],
   ['All games', `${base}/games/`],
   ['Releases', `${repo}/releases`],
-  ['Problems and questions', `${repo}/issues`],
   ['Work on b2d', `${docs}/contributing.md`],
 ];
 ---
 <footer class="relative z-40 overflow-hidden bg-ink pt-16 text-white md:pt-24">
   <div class="gutter flex flex-wrap items-start justify-between gap-x-16 gap-y-10">
-    <p class="max-w-[34ch] text-xl leading-snug font-medium">b2d is free and open source, with the <a href={`${repo}/blob/master/LICENSE`} class="underline decoration-2 underline-offset-4 hover:text-red">MIT licence</a>. It is young: names can still change.</p>
+    <p class="max-w-[34ch] text-xl leading-snug font-medium">b2d v1.0 is free and open source under the <a href={`${repo}/blob/master/LICENSE`} class="underline decoration-2 underline-offset-4 hover:text-red">MIT licence</a>, with semantic versioning and a published <a href={`${docs}/compatibility.md`} class="underline decoration-2 underline-offset-4 hover:text-red">compatibility policy</a>.</p>
     <ul class="grid grid-cols-2 gap-x-12 gap-y-3 font-semibold md:grid-cols-3">
       {links.map(([name, href]) => <li><a href={href} class="hover:text-red">{name}</a></li>)}
     </ul>

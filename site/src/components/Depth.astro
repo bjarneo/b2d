@@ -13,6 +13,7 @@ const links = [
   ['Make a scene in 3D', `${docs}/3d.md`],
   ['Load a model', `${docs}/models.md`],
   ['Physics in 3D', `${docs}/physics-3d.md`],
+  ['Virtual reality', `${docs}/vr.md`],
 ];
 ---
 <section id="depth" class="chamfer relative z-12 bg-ink pt-28 pb-36 text-white md:pt-40 md:pb-56">
@@ -30,9 +31,9 @@ const links = [
       ))}
     </ul>
     <div class="mt-20 grid gap-x-16 gap-y-10 md:mt-28 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
-      <h2 class="display max-w-[9ch] text-huge">The same loop, now in 3D</h2>
+      <h2 class="display max-w-[9ch] text-huge">The same loop, now in 3D and VR</h2>
       <div class="min-w-0 lg:pt-3">
-        <p class="max-w-[46ch] text-xl leading-snug font-medium">Sun, shadows, MSAA + HDR bloom, skyboxes, decals, fog and water. Sculptable terrain, glTF models with IK, root motion, 2D blend spaces, ragdolls, cloth, cars, walkers, and dynamic 3D NavMesh obstacles. A 2D game pays nothing for it.</p>
+        <p class="max-w-[46ch] text-xl leading-snug font-medium">Sun, shadows, HDR bloom, SSR, volumetric fog, TAA, baked lightmaps, reflection probes, skyboxes, decals, and water. Automatic LODs, Draco and meshopt glTF, world streaming, floating origin, terrain splatting, 3D physics snapshots, and OpenXR or WebXR headsets. A 2D game pays nothing for it.</p>
         <pre class="mt-8 overflow-x-auto bg-coal px-5 py-5 text-[0.8125rem] leading-[1.9] [scrollbar-width:thin]"><code>g.begin_3d(b2d.Camera3 &#123; eye: b2d.v3(0.0, 2.0, 5.0) &#125;)
 g.mesh(ball, b2d.Place3 &#123;&#125;)
 g.end_3d()</code></pre>
