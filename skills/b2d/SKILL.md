@@ -111,6 +111,8 @@ B2D_KEYS="30:Return 60:+D 120:-D 130:click" B2D_SHOT=150:frame.png SDL_VIDEO_DRI
 
 Label on-screen entities for external inspection tools with `g.here("Hero", x, y, w, h)` and `B2D_THINGS=1`.
 
+Show and play a game inside another program on Linux with `B2D_SHARE`: dmabufs over a socket, with the real clock and the real sound. `docs/tools.md` has the messages.
+
 Test VR without hardware using `B2D_VR=fake` or `B2D_VR=both`. Test multiplayer on one machine using `B2D_NET=here` or `B2D_NET=here,loss=5,delay=40,jitter=20`.
 
 Verify an engine change before committing:

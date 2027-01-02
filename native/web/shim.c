@@ -386,7 +386,8 @@ int b2d_share_want(void) { return 0; }
 void b2d_share_start(uint64_t window) { (void)window; }
 void b2d_share_view(int *w, int *h) { (void)w; (void)h; }
 float b2d_share_scale(void) { return 1.0f; }
-_Bool b2d_share_give(void) { return 0; }
+void b2d_share_catch(bool on) { (void)on; }
+bool b2d_share_give(void) { return 0; }
 void b2d_share_end(void) {}
 void b2d_thing(const unsigned char *name, size_t n, float x, float y, float w, float h) { (void)name; (void)n; (void)x; (void)y; (void)w; (void)h; }
 float b2d_tune(const unsigned char *name, size_t n, float value, float low, float high) { (void)name; (void)n; (void)low; (void)high; return value; }

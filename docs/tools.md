@@ -89,18 +89,22 @@ These work with every game, without a change to its code. Start the program with
 | `B2D_SIZE=1920x1080` | Opens the window in this size. |
 | `B2D_LIVE=words` | Reads what happens from a file or a pipe, while the game runs. See [below](#change-the-game-while-it-runs). |
 | `B2D_KEYS="30:Down 40:Return"` | Plays the game: what happens in which frame. |
+| `B2D_SHARE=3` | Gives the pictures to another program, which shows and plays the game. See [below](#play-the-game-in-another-program). |
 | `B2D_VR=fake` | Shows the game in a [simulated headset](vr.md#try-it-without-a-headset). |
 
-`B2D_KEYS` takes the names of keys, and these words:
+`B2D_KEYS` takes the names of keys, as in `b2d.Key` or in SDL, and these words:
 
 | Word | What it does |
 |---|---|
 | `40:Return` | A key goes down in frame 40, and up two frames later. |
 | `40:+W 90:-W` | It stays down from frame 40 to frame 90. |
-| `40:'Ada'` | The player writes text. |
-| `40:@640,360 45:click` | The mouse moves there and clicks. `second` is the other button, and `wheel-1` turns the wheel. |
+| `40:'Ada'` | The player writes text. `40:text:It%27s%20me` is for a text with a sign that has another use here. |
+| `40:@640,360 45:click` | The mouse moves there and clicks. The other buttons are `second`, `middle`, `back` and `forward`. `wheel-1` turns the wheel, and `wheel:1,0` turns it to the side. |
+| `40:by@12,-3` | The mouse moves by this way and stays in its place, for a game that catches the mouse. |
 | `40:touch@640,360` | A finger taps there. `+touch@`, `move@` and `-touch@` pull it. |
-| `40:pad:A 40:stick:1,0` | A button and the left stick of a gamepad. |
+| `40:pad:A 40:stick:1,0` | A button and the left stick of a gamepad. `look:` is the right stick, and `trigger:0,1` has both triggers. |
+| `40:pad2:A 40:stick2:1,0` | The same on the second gamepad. There are four. `+pad2:` only connects it, and `-pad2:` takes it away. |
+| `90:release` | All keys, buttons and sticks go up. |
 | `40:hold 90:go` | Time stands still from frame 40 to frame 90. `step` shows one more frame, and then it stands still again. |
 | `40:tune:Push=900` | Gives a [number of the game](#change-the-game-while-it-runs) another value. `40:tune:Push=` gives it back to the game. |
 
@@ -177,6 +181,47 @@ FRAME XPink%20slime=410,220,96,88 XSlime:%20push=1600:200:2000
 The name of a thing, a colon and a space at the start say that the number belongs to this thing. Write the value itself into the call, and not a name for it. Then such a program finds the place where it can keep a new one.
 
 `hold` is not a pause of the game. `g.dt()` is then a millionth of a second, and never 0, because games divide by it. The game still draws, so a new size, place or colour shows at once. A speed or a force shows only when time goes on, with `step` or `go`. Sounds go on. Ask for the number in a part of the code that runs in each frame. A game that counts frames goes on.
+
+## Play the game in another program
+
+A film is for looking. Its time has even steps, its chance is always the same, and the processor copies each picture. With `B2D_SHARE`, another program shows the game in its own window while somebody plays it. The game has its clock, its chance and its sound, and it opens no window. Both programs see the same memory of the graphics card, so nobody copies the pictures.
+
+This works on Linux, with a graphics card. Make a pair of sockets of the kind `SOCK_SEQPACKET`, keep one, and start the game with the number of the other one:
+
+| Setting | What it does |
+|---|---|
+| `B2D_SHARE=3` | The number of the open socket. |
+| `B2D_SIZE=2880x1800` | The size of the pictures, in pixels. |
+| `B2D_SCALE=2` | How many pixels one unit of the desktop has. |
+| `B2D_LIVE=/dev/fd/4` | The [words](#change-the-game-while-it-runs) for the keys, the mouse, the gamepads and the time. |
+| `B2D_THINGS=1` | Each picture also says what is where. |
+
+The game sends one message for each of these:
+
+| Message | What it says |
+|---|---|
+| `BUFFERS 1 2880x1800 stride=11520 offset=0 format=875713089` | Three files come with it. Each one is a dmabuf with one picture in `ARGB8888` and plain rows, `DRM_FORMAT_MOD_LINEAR`. The first number counts the sizes. |
+| `PICTURE 1:2 heard=17 XTree=40,12,60,130` | The third buffer of the first size has a new picture, and the graphics card is done with it. The game read 17 lines of `B2D_LIVE` before it drew this picture. The words with `X` are the same as in a film. |
+| `RUMBLE 1 0.500 0.500 250` | The first gamepad shakes, with the slow and the fast motor, for 250 milliseconds. |
+| `NO there is no graphics card in /dev/dri` | It does not work on this computer, and why. The game ends with the code 3. Show a film then. |
+
+A picture can also say `mouse=hidden`, `mouse=caught` for a game that wants only the way of the mouse, `cursor=1` for the shape of the pointer in the order of `b2d.Cursor`, and `types=1` while the game takes text.
+
+Your program answers with these:
+
+| Message | What it does |
+|---|---|
+| `free 1:2` | You do not read this buffer any more, so the game can draw into it. |
+| `next` | You want another picture. The game waits for this before it reads the keys, as it waits for the display in a window. Send it each time your window draws. |
+
+- When nobody wants a picture for 50 milliseconds, the game goes on without you. It never stands still.
+- Send `size:1440x900:2` over `B2D_LIVE` when your window gets another size. New buffers come before the next picture.
+- Places of the mouse are in units of the desktop, from the corner of the picture at the top left.
+- Send `release` when your window is not in front any more, because nobody tells you then that a key goes up.
+- The game does not read gamepads itself, and it shows nothing in a headset.
+- The game ends when you close your socket.
+
+In a sandbox, the game needs `/dev/dri` and what its sound needs, such as the socket of PipeWire. The two files come from your program, so the sandbox needs no other way in. `tests/share/play.py` is a small program that does all of this.
 
 ## Profiler HUD, replays, hot-reload & HTTP
 

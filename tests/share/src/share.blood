@@ -1,0 +1,66 @@
+/// A game that another program shows and plays. `play.py` is that program. What the game sees of its player is the name of a thing,
+/// so it arrives together with the picture of the same frame.
+namespace share
+
+const KEYS: [(str, b2d.Key); 80] = [
+    ("A", .A), ("B", .B), ("C", .C), ("D", .D), ("E", .E), ("F", .F), ("G", .G), ("H", .H), ("I", .I), ("J", .J), ("K", .K), ("L", .L), ("M", .M)
+    ("N", .N), ("O", .O), ("P", .P), ("Q", .Q), ("R", .R), ("S", .S), ("T", .T), ("U", .U), ("V", .V), ("W", .W), ("X", .X), ("Y", .Y), ("Z", .Z)
+    ("N1", .N1), ("N2", .N2), ("N3", .N3), ("N4", .N4), ("N5", .N5), ("N6", .N6), ("N7", .N7), ("N8", .N8), ("N9", .N9), ("N0", .N0)
+    ("Enter", .Enter), ("Escape", .Escape), ("Backspace", .Backspace), ("Tab", .Tab), ("Space", .Space), ("Minus", .Minus), ("Equals", .Equals)
+    ("LeftBracket", .LeftBracket), ("RightBracket", .RightBracket), ("Backslash", .Backslash), ("Semicolon", .Semicolon), ("Quote", .Quote)
+    ("Backquote", .Backquote), ("Comma", .Comma), ("Period", .Period), ("Slash", .Slash), ("F1", .F1), ("F2", .F2), ("F3", .F3), ("F4", .F4), ("F5", .F5)
+    ("F6", .F6), ("F7", .F7), ("F8", .F8), ("F9", .F9), ("F10", .F10), ("F11", .F11), ("F12", .F12), ("Insert", .Insert), ("Home", .Home)
+    ("PageUp", .PageUp), ("Delete", .Delete), ("End", .End), ("PageDown", .PageDown), ("Right", .Right), ("Left", .Left), ("Down", .Down), ("Up", .Up)
+    ("LeftCtrl", .LeftCtrl), ("LeftShift", .LeftShift), ("LeftAlt", .LeftAlt), ("RightCtrl", .RightCtrl), ("RightShift", .RightShift), ("RightAlt", .RightAlt)
+]
+const BUTTONS: [(str, b2d.Button); 5] = [("left", .Left), ("middle", .Middle), ("right", .Right), ("back", .Back), ("forward", .Forward)]
+
+fn one(x: f32) -> str { "${std.f32.round(x * 10.0) / 10.0}" }
+
+pub fn main() fails { b2d.Error } {
+    provide { b2d.Host } {
+        let g = b2d.open(b2d.Setup { title: "Share", width: 160, height: 120, background: b2d.hex(0x000000) })?
+        defer g.close()
+        let chance = g.random(0.0, 1000000.0)
+        while g.next() {
+            let (w, h) = (g.width(), g.height())
+            g.color(b2d.hex(0xFF0000))
+            g.rect(0.0, 0.0, 20.0, 10.0)
+            g.color(b2d.hex(0x00FF00))
+            g.rect(w - 20.0, 0.0, 20.0, 10.0)
+            g.color(b2d.hex(0x0000FF))
+            g.rect(0.0, h - 10.0, 20.0, 10.0)
+            // A window has no holes, also where the game leaves one.
+            g.blend(.Replace)
+            g.color(b2d.hex(0xFFFFFF).with_alpha(0.5))
+            g.rect(w - 20.0, h - 10.0, 20.0, 10.0)
+            g.blend(.Alpha)
+            g.here("Green", w - 20.0, 0.0, 20.0, 10.0)
+            let _ = g.tune("Size", 1.0, 0.5, 2.0)
+            let down = "down"
+            for (name, k) in KEYS { if g.down(k) { down = "${down} ${name}" } }
+            for (name, b) in BUTTONS { if g.mouse_down(b) { down = "${down} ${name}" } }
+            g.here(down, 0.0, 0.0, 1.0, 1.0)
+            for p in 0..4u64 {
+                if !g.has_pad(p) { continue }
+                let pad = "pad ${p}"
+                if g.pad_down(p, .A) { pad = "${pad} A" }
+                if g.pad_down(p, .Start) { pad = "${pad} Start" }
+                let (x, y) = g.stick(p, .Left)
+                let (u, v) = g.stick(p, .Right)
+                g.here("${pad} ${one(x)} ${one(y)} ${one(u)} ${one(v)} ${one(g.trigger(p, .Left))} ${one(g.trigger(p, .Right))}", 0.0, 0.0, 1.0, 1.0)
+                if g.pad_pressed(p, .B) { g.rumble(p, 0.5, 0.25) }
+            }
+            let m = g.mouse()
+            g.here("mouse ${one(m.x)} ${one(m.y)} ${one(m.dx)} ${one(m.dy)} ${one(m.wheel_x)} ${one(m.wheel)}", 0.0, 0.0, 1.0, 1.0)
+            g.here("time ${g.time() * 1000.0}", 0.0, 0.0, 1.0, 1.0)
+            g.here("chance ${chance}", 0.0, 0.0, 1.0, 1.0)
+            g.here("view ${w} ${h}", 0.0, 0.0, 1.0, 1.0)
+            if g.typed() != "" { g.here("typed ${g.typed()}", 0.0, 0.0, 1.0, 1.0) }
+            if g.pressed(.F9) { g.type_text(true) }
+            if g.pressed(.F10) { g.capture_mouse(true) }
+            if g.pressed(.F11) { g.show_mouse(false); g.set_cursor(.Hand) }
+            if g.pressed(.F12) { g.quit() }
+        }
+    }
+}

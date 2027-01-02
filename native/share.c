@@ -73,7 +73,7 @@ enum { BUFFERS = 3 };
 typedef struct { void *bo, *image; unsigned texture, fbo; int fd, used; } Buffer;
 typedef struct { Buffer all[BUFFERS]; void *surface; int w, h; unsigned stride, offset; } Set;
 static struct {
-	int looked, socket, on, gone, turn;
+	int looked, socket, on, gone, turn, caught;
 	SDL_Window *window;
 	void *display, *config, *card;
 	float scale;
@@ -305,6 +305,8 @@ int b2d_share_resize(int w, int h, float scale) {
 }
 /* Whether the game wants the text that the player writes. A game with a window gets none without this. */
 int b2d_share_types(void) { return !s.on || SDL_TextInputActive(s.window); }
+/* The game wants only the way of the mouse. Nobody can catch a mouse without a window, so the other program does it. */
+void b2d_share_catch(_Bool on) { s.caught = on; }
 /* Shake the gamepad that the other program reads. */
 int b2d_share_rumble(unsigned pad, float low, float high, unsigned ms) {
 	char text[80];
@@ -348,7 +350,7 @@ extern int b2d_tunes_to(SDL_IOStream *to);
 extern unsigned b2d_heard(void);
 extern unsigned b2d_cursor(void);
 static void send_picture(int i) {
-	const char *mouse = SDL_GetWindowRelativeMouseMode(s.window) ? " mouse=caught" : SDL_CursorVisible() ? "" : " mouse=hidden";
+	const char *mouse = s.caught ? " mouse=caught" : SDL_CursorVisible() ? "" : " mouse=hidden";
 	size_t head, all;
 	const char *text;
 	int sent;
@@ -403,6 +405,7 @@ float b2d_share_scale(void) { return 1.0f; }
 int b2d_share_resize(int w, int h, float scale) { (void)w; (void)h; (void)scale; return 0; }
 int b2d_share_types(void) { return 1; }
 int b2d_share_rumble(unsigned pad, float low, float high, unsigned ms) { (void)pad; (void)low; (void)high; (void)ms; return 0; }
+void b2d_share_catch(_Bool on) { (void)on; }
 _Bool b2d_share_give(void) { return 0; }
 void b2d_share_end(void) {}
 #endif

@@ -54,13 +54,14 @@ sh tests/run.sh
 | `src/link.blood` | One connection: safe and quick messages, zero-copy packet parsing, loss and rate control |
 | `src/message.blood`, `src/glide.blood` | Numbers and text as bytes, and smooth places from states that arrive |
 | `src/host.blood` | The system functions that b2d calls |
-| `native/shim.c`, `files.c`, `play.c`, `android.c`, `windows.c` | Platform glue: SDL3, OpenGL streaming, FreeType, audio decode/pan/DSP (AVX2/SSE2), asset packs, scripted input, Android, and Windows |
+| `native/shim.c`, `files.c`, `play.c`, `share.c`, `android.c`, `windows.c` | Platform glue: SDL3, OpenGL streaming, FreeType, audio decode/pan/DSP (AVX2/SSE2), asset packs, scripted input, pictures for another program, Android, and Windows |
 | `native/web/` | WebAssembly platform shim, weak libc fallbacks, and minimal headers for `wasm32-unknown` |
 | `native/space.c`, `many.c`, `many.h`, `light.c`, `hide.c`, `grains.c` | 3D C kernels: mesh upload, AVX2 frustum culling and 12-bit active-range radix sort, clustered lamps, AVX2 software occlusion, and AVX2 3D particles |
 | `native/physics.c`, `solid3.c`, `grid3.c`, `walker3.c`, `car3.c` | Physics wrappers around Box2D and Box3D: bodies, chunked block worlds, ground, walkers, and cars |
 | `native/night.c`, `net.c` | AVX2 2D shadow raycasting, and dual-stack IPv6/IPv4 batched UDP sockets (`recvmmsg`/`sendmmsg`) with SipHash seals, X25519, and AVX2/SSE2 ChaCha20 + 128-bit Poly1305 AEAD |
 | `bench/src/` | Performance benchmarks for every subsystem (14 binaries) |
 | `tests/tunes/` | Numbers that change while the game runs, `hold`, and `B2D_LIVE` |
+| `tests/share/` | A game that another program shows and plays, with `B2D_SHARE` |
 | `tests/vr/` | Headsets: pictures in the simulator, and two strict stand-ins, `runtime.c` for OpenXR and `browser.mjs` for WebXR |
 | `tools/` | `api.py`, `check_docs.py`, `speed.py`, `android.py`, `windows.py`, `check_c.py`, `web.py` + `web/b2d.js`, and `relay.py` |
 | `vendor/box3d/`, `vendor/box2d/` | Box3D 0.1 and Box2D 3.2, with the small changes listed in `NOTICE` |

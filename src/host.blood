@@ -216,6 +216,7 @@ pub shareable extern service Shim {
     fn share_start(window: u64) = "b2d_share_start"
     fn share_view(mut w: i32, mut h: i32) = "b2d_share_view"
     fn share_scale() -> f32 = "b2d_share_scale"
+    fn share_catch(on: bool) = "b2d_share_catch"
     fn share_give() -> bool = "b2d_share_give"
     fn share_end() = "b2d_share_end"
     fn thing(name: [u8], x: f32, y: f32, w: f32, h: f32) = "b2d_thing"

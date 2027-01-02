@@ -7,13 +7,14 @@ plays=$PWD/tests/menus/plays.sh
 make_maps=$PWD/tests/maps/make.py
 play_vr=$PWD/tests/vr/play.sh
 tunes_said=$PWD/tests/tunes/said.txt
+play_shared=$PWD/tests/share/play.py
 rider=$PWD/examples/snow3d/data/rider.glb
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export XDG_DATA_HOME="$out/data"
 python3 tools/check_c.py
 python3 tests/android_manifest.py
 blood test b2d b2d_rpg b2d_dialogue b2d_procgen
-for t in pictures crowds shaders space lights sounds world solid3 files things tunes menus maps nights models net vr; do blood build $t.main --lto thin -o "$out/$t"; done
+for t in pictures crowds shaders space lights sounds world solid3 files things tunes menus maps nights models net vr share; do blood build $t.main --lto thin -o "$out/$t"; done
 games='hello prowl orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d wreck3d floe cans'
 # A headset for the test of OpenXR.
 cc -shared -fPIC -O1 -Wall -Werror -Ivendor/openxr/include tests/vr/runtime.c -o "$out/headset.so" -lm
@@ -49,6 +50,9 @@ test "$(sed -n '4p' said)" = '4 820.0 1.5 2.0 W'
 mkfifo live
 (exec 3<> live; echo 'tune:Size=1.75' >&3; B2D_LIVE=live B2D_FILM=2:/dev/null ./tunes > said)
 test "$(sed -n '1p' said)" = '1 820.0 1.75 1.0 -'
+# A game that another program shows and plays.
+python3 "$play_shared" ./share
+B2D_GL=es python3 "$play_shared" ./share
 rm -r art
 pids=""
 bg() { "$@" & pids="$pids $!"; }

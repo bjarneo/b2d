@@ -1,0 +1,7 @@
+Package {
+    name: "share"
+    src: "src"
+    entry: "share.main"
+    caps: []
+    deps: [Dep { name: "b2d", allow_ffi: true, caps: [] }]
+}

@@ -239,7 +239,9 @@ pub fn Game.mouse_released(g: Game, b: Button) -> bool { g.in.buttons[b.code()] 
 /// Hide the arrow over the window, or show it again.
 pub fn Game.show_mouse(mut g: Game, on: bool) needs { Host } { let _ = if on { Sdl.show_cursor() } else { Sdl.hide_cursor() } }
 /// Keep the mouse inside the window and hidden, for games that only use its movement.
-pub fn Game.capture_mouse(mut g: Game, on: bool) needs { Host } { let _ = Sdl.relative(g.window, on) }
+pub fn Game.capture_mouse(mut g: Game, on: bool) needs { Host } {
+    if g.shared { Shim.share_catch(on) } else { let _ = Sdl.relative(g.window, on) }
+}
 
 /// Whether the player types text now. Then `typed` has what they typed since the last frame.
 pub fn Game.type_text(mut g: Game, on: bool) needs { Host } { let _ = if on { Sdl.start_text(g.window) } else { Sdl.stop_text(g.window) } }
