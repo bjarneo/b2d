@@ -4120,14 +4120,258 @@ fn World3.debug_draw(w: World3, mut g: Game)
 /// Draw a translucent overlay of all walkable `NavMesh` triangles inside `begin_3d`/`end_3d` (for debugging).
 fn NavMesh.debug_draw(m: NavMesh, mut g: Game, lift: f32)
 
-/// Rolling 120-frame performance profiler HUD (frame-time graph, FPS, 2D quads/draws, 3D triangles/draws).
+/// Frame-time percentiles over the rolling profiler window, in milliseconds.
+struct FramePercentiles {
+    avg_ms: f32
+    p50_ms: f32
+    p95_ms: f32
+    p99_ms: f32
+    max_ms: f32
+    samples: u64
+}
+
+/// CPU timing record for one named engine or game system.
+struct SystemTiming {
+    name: str
+    last_ms: f32
+    avg_ms: f32
+    max_ms: f32
+    calls: u64
+}
+
+/// GPU timing record for one named render pass.
+struct PassTiming {
+    name: str
+    slot: u32
+    ms: f32
+}
+
+/// Process memory and engine resource allocation counters.
+struct MemoryStats {
+    /// OS resident memory in bytes.
+    rss_bytes: u64
+    /// OS C heap live bytes where available.
+    heap_bytes: u64
+    /// OS heap allocation block count where available.
+    os_allocs: u64
+    /// Estimated live GPU and audio resource bytes tracked by b2d.
+    resource_bytes: u64
+    /// Number of currently live user resources.
+    resource_count: u64
+    /// Cumulative user resource allocations since game start.
+    total_allocs: u64
+    /// Cumulative user resource frees since game start.
+    total_frees: u64
+}
+
+/// Return current OS memory use and engine resource allocation counts.
+fn Game.memory_stats(g: Game) -> MemoryStats
+
+/// Rolling 120-frame performance profiler HUD with percentiles, per-system CPU timings, GPU pass timings, and memory use.
 struct Profiler { .. }
 
-/// Create a new frame-time `Profiler` HUD. Keep one and call `prof.draw(mut g, x, y)` in your loop.
+/// Create a new frame-time `Profiler` HUD. Call `prof.record(g)` or `prof.draw(mut g, x, y)` in your loop.
 fn Profiler.new() -> Profiler
+
+/// Record the last frame's statistics without drawing the HUD. Safe to call alongside `draw` in the same frame.
+fn Profiler.record(mut p: Profiler, g: Game)
+
+/// Record a synthetic frame sample in milliseconds (useful for headless analysis and tests).
+fn Profiler.push_sample(mut p: Profiler, work_ms: f32, took_ms: f32)
+
+/// Compute average, p50, p95, p99, and maximum frame work times across recorded samples.
+fn Profiler.percentiles(p: Profiler) -> FramePercentiles
+
+/// Start timing a named CPU system (e.g. `"physics"`, `"ai"`, `"audio"`). Pair with `Profiler.end_cpu`.
+fn Profiler.begin_cpu(mut p: Profiler, name: str)
+
+/// Stop timing a named CPU system and update its moving average and peak milliseconds.
+fn Profiler.end_cpu(mut p: Profiler, name: str)
+
+/// Return recorded CPU timings for all profiled systems.
+fn Profiler.cpu_systems(p: Profiler) -> Vec<SystemTiming>
+
+/// Start timing a named GPU render pass (up to 16 distinct passes). Pair with `Profiler.end_gpu_pass`.
+fn Profiler.begin_gpu_pass(mut p: Profiler, name: str)
+
+/// Stop timing a named GPU render pass.
+fn Profiler.end_gpu_pass(mut p: Profiler, name: str)
+
+/// Return measured GPU times in milliseconds for all registered render passes.
+fn Profiler.gpu_passes(p: Profiler) -> Vec<PassTiming>
 
 /// Record the last frame's stats and draw a compact performance overlay at screen coordinates `(x, y)`.
 fn Profiler.draw(mut p: Profiler, mut g: Game, x: f32, y: f32)
+```
+
+## Developer tools
+
+```text
+/// Pause and single-frame stepping controller for debugging game loops.
+struct FrameStepper {
+    /// True when simulation is paused.
+    paused: bool = false
+    /// Fixed delta time used when stepping one frame while paused.
+    step_dt: f32 = 0.016666668
+    /// Time scale multiplier when running normally.
+    scale: f32 = 1.0
+    /// Number of queued single-frame steps while paused.
+    pending_steps: u32 = 0
+    /// Total stepped or simulated frames counted by this controller.
+    frame: u64 = 0
+}
+
+/// Create a running `FrameStepper` with a 1/60 s single-step delta.
+fn FrameStepper.new() -> FrameStepper
+
+/// Pause the game simulation.
+fn FrameStepper.pause(mut s: FrameStepper)
+
+/// Resume normal simulation.
+fn FrameStepper.resume(mut s: FrameStepper)
+
+/// Toggle pause state.
+fn FrameStepper.toggle_pause(mut s: FrameStepper)
+
+/// Advance the paused simulation by exactly one frame.
+fn FrameStepper.step_once(mut s: FrameStepper)
+
+/// Advance the paused simulation by `n` frames.
+fn FrameStepper.step_many(mut s: FrameStepper, n: u32)
+
+/// Handle keyboard shortcuts for pause and single-frame stepping.
+fn FrameStepper.handle_keys(mut s: FrameStepper, g: Game, pause_key: Key, step_key: Key)
+
+/// Compute the simulation delta time for this frame. Returns `0.0` when paused without a pending step.
+fn FrameStepper.dt(mut s: FrameStepper, raw_dt: f32) -> f32
+
+/// Return `true` when the game should execute simulation logic this frame.
+fn FrameStepper.should_step(s: FrameStepper) -> bool
+
+/// Kind and current value of a live editable variable.
+enum LiveValue {
+    Float { value: f32, lo: f32, hi: f32 }
+    Int { value: i64, lo: i64, hi: i64 }
+    Bool { value: bool }
+    Text { value: str }
+}
+
+/// One entry in a `LiveVars` table.
+struct LiveVar {
+    name: str
+    val: LiveValue
+}
+
+/// Live variable registry editable from code, the debug console, or the runtime inspector UI.
+struct LiveVars {
+    vars: Vec<LiveVar>
+}
+
+/// Create an empty `LiveVars` table.
+fn LiveVars.new() -> LiveVars
+
+/// Register a bounded float variable if not already present and return its current value.
+fn LiveVars.float(mut v: LiveVars, name: str, default_val: f32, lo: f32, hi: f32) -> f32
+
+/// Register a bounded integer variable if not already present and return its current value.
+fn LiveVars.int(mut v: LiveVars, name: str, default_val: i64, lo: i64, hi: i64) -> i64
+
+/// Register a boolean variable if not already present and return its current value.
+fn LiveVars.bool(mut v: LiveVars, name: str, default_val: bool) -> bool
+
+/// Register a string variable if not already present and return its current value.
+fn LiveVars.text(mut v: LiveVars, name: str, default_val: str) -> str
+
+/// Read a float variable, or `fallback` if missing.
+fn LiveVars.get_float(v: LiveVars, name: str, fallback: f32) -> f32
+
+/// Read an integer variable, or `fallback` if missing.
+fn LiveVars.get_int(v: LiveVars, name: str, fallback: i64) -> i64
+
+/// Read a boolean variable, or `fallback` if missing.
+fn LiveVars.get_bool(v: LiveVars, name: str, fallback: bool) -> bool
+
+/// Read a text variable, or `fallback` if missing.
+fn LiveVars.get_text(v: LiveVars, name: str, fallback: str) -> str
+
+/// Set a registered variable from a parsed string value. Returns `true` on success.
+fn LiveVars.set_str(mut v: LiveVars, name: str, raw: str) -> bool
+
+/// Format the current value of variable `name`, or `.None` if absent.
+fn LiveVars.format(v: LiveVars, name: str) -> Option<str>
+
+/// One colored output line in `DebugConsole`.
+struct ConsoleLine {
+    text: str
+    color: Color
+}
+
+/// Interactive developer debug console with built-in commands, live variable access, and custom command forwarding.
+struct DebugConsole {
+    open: bool
+    input: str
+    lines: Vec<ConsoleLine>
+    history: Vec<str>
+    custom_queue: Vec<str>
+    max_lines: u64
+}
+
+/// Create a closed `DebugConsole`.
+fn DebugConsole.new() -> DebugConsole
+
+/// Append a log line with `color`.
+fn DebugConsole.print(mut c: DebugConsole, text: str, color: Color)
+
+/// Append a neutral info line.
+fn DebugConsole.log(mut c: DebugConsole, text: str)
+
+/// Append a yellow warning line.
+fn DebugConsole.warn(mut c: DebugConsole, text: str)
+
+/// Append a red error line.
+fn DebugConsole.error(mut c: DebugConsole, text: str)
+
+/// Clear all console output lines.
+fn DebugConsole.clear(mut c: DebugConsole)
+
+/// Take and clear all unrecognized commands so game code can execute custom commands.
+fn DebugConsole.take_custom(mut c: DebugConsole) -> Vec<str>
+
+/// Execute a command line against built-in tools (`help`, `vars`, `get`, `set`, `pause`, `resume`, `step`, `stats`, `resources`, `mem`, `clear`).
+fn DebugConsole.exec(mut c: DebugConsole, line: str, mut vars: LiveVars, mut stepper: FrameStepper, g: Game)
+
+/// Draw the interactive debug console overlay when `c.open` is true.
+fn DebugConsole.draw(mut c: DebugConsole, mut g: Game, mut vars: LiveVars, mut stepper: FrameStepper)
+
+/// One watched key-value entry in the runtime inspector.
+struct InspectRow {
+    group: str
+    key: str
+    value: str
+}
+
+/// Runtime inspector overlay displaying game state, live variables, resource counts, profiler summary, and frame controls.
+struct Inspector {
+    open: bool
+    /// Active tab: `0` = State, `1` = Vars, `2` = Resources, `3` = Profiler.
+    tab: u32
+    rows: Vec<InspectRow>
+}
+
+/// Create a closed `Inspector`.
+fn Inspector.new() -> Inspector
+
+/// Toggle inspector visibility with `key` (for example `Key.F3`).
+fn Inspector.handle_toggle(mut ins: Inspector, g: Game, key: Key)
+
+/// Clear per-frame watched state entries at the start of each frame.
+fn Inspector.clear(mut ins: Inspector)
+
+/// Push a watched state key-value row under `group` for display in the State tab.
+fn Inspector.watch(mut ins: Inspector, group: str, key: str, value: str)
+
+/// Draw the runtime inspector panel when `ins.open` is true.
+fn Inspector.draw(mut ins: Inspector, mut g: Game, mut vars: LiveVars, mut stepper: FrameStepper, prof: Profiler)
 ```
 
 ## Input replay
