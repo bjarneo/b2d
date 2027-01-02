@@ -29,6 +29,26 @@ export async function startB2D(canvas, wasmUrl = 'game.wasm', assetsUrl = 'asset
     }
   };
 
+  const decodeAudioBytes = async (name, data) => {
+    if (!/\.(ogg|mp3)$/i.test(name) || !(window.AudioContext || window.webkitAudioContext)) return;
+    try {
+      const tmpCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const ab = await tmpCtx.decodeAudioData(data.slice().buffer);
+      const ch = Math.min(ab.numberOfChannels, 2);
+      const len = ab.length;
+      const pcm = new Int16Array(len * ch);
+      const c0 = ab.getChannelData(0);
+      const c1 = ch > 1 ? ab.getChannelData(1) : c0;
+      for (let i = 0; i < len; i++) {
+        pcm[i * ch] = Math.max(-32768, Math.min(32767, (c0[i] * 32767) | 0));
+        if (ch > 1) pcm[i * ch + 1] = Math.max(-32768, Math.min(32767, (c1[i] * 32767) | 0));
+      }
+      const sig = `${data.length}:${Array.from(data.subarray(0, 16)).join(',')}`;
+      decodedAudio.set(sig, { rate: ab.sampleRate, channels: ch, pcm });
+      tmpCtx.close().catch(() => {});
+    } catch (_) {}
+  };
+
   // Start incremental manifest or background streaming pack download without blocking game startup when manifest exists.
   const assetsReady = (async () => {
     try {
@@ -52,6 +72,7 @@ export async function startB2D(canvas, wasmUrl = 'game.wasm', assetsUrl = 'asset
                 assetFiles.set(it.path, b);
                 assetStatus.loaded++;
                 assetStatus.bytesLoaded += b.length;
+                await decodeAudioBytes(it.path, b);
               }
             } catch (_) {}
           }
@@ -142,6 +163,9 @@ export async function startB2D(canvas, wasmUrl = 'game.wasm', assetsUrl = 'asset
     progMeta.clear();
     boundBufByTarget.clear();
     fboColorTex.clear();
+    vaoStates.clear();
+    boundArrayBuffer = 0;
+    activeTexUnit = 0;
     wantedTex2D.fill(0);
     actualTex2D.fill(0);
     currentProgram = 0;
@@ -151,14 +175,30 @@ export async function startB2D(canvas, wasmUrl = 'game.wasm', assetsUrl = 'asset
     // Emit b2d RESET (kind 15, code 1) so Game.restore_graphics rebuilds all GPU resources.
     pushEv(15, 1, 0, 0, 0, 0, 0, 0, '');
   }, false);
-  // IME pre-edit composition events (kind 16 = TEXT_EDIT).
-  canvas.addEventListener('compositionupdate', (ev) => {
-    if (textInputOn && ev.data) pushEv(16, 0, ev.data.length, 0, 0, 0, 0, 0, ev.data);
+  // Hidden IME input helper so browsers dispatch compositionupdate/compositionend cleanly.
+  const imeInput = document.createElement('textarea');
+  imeInput.setAttribute('aria-hidden', 'true');
+  imeInput.tabIndex = -1;
+  imeInput.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;';
+  document.body.append(imeInput);
+  const clampUtf8 = (str, maxBytes) => {
+    const b = enc.encode(str);
+    if (b.length <= maxBytes) return str;
+    let k = maxBytes;
+    while (k > 0 && (b[k] & 0xC0) === 0x80) k--;
+    return dec.decode(b.subarray(0, k));
+  };
+  imeInput.addEventListener('compositionupdate', (ev) => {
+    if (textInputOn && ev.data) {
+      const s = clampUtf8(ev.data, 32);
+      pushEv(16, 0, s.length, 0, 0, 0, 0, 0, s);
+    }
   });
-  canvas.addEventListener('compositionend', (ev) => {
+  imeInput.addEventListener('compositionend', (ev) => {
     if (textInputOn) {
       pushEv(16, 0, 0, 0, 0, 0, 0, 0, '');
-      if (ev.data) pushEv(12, 0, 0, 0, 0, 0, 0, 0, ev.data);
+      if (ev.data) pushEv(12, 0, 0, 0, 0, 0, 0, 0, clampUtf8(ev.data, 32));
+      imeInput.value = '';
     }
   });
   function syncFeedbackTextures() {
@@ -332,6 +372,7 @@ int findLSB(uint v) {
   }
 
   window.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     const sc = CODE_TO_SDL[e.code];
     if (sc && !e.repeat) {
       pushEv(2, sc, 1);
@@ -822,25 +863,52 @@ int findLSB(uint v) {
       return 1;
     },
 
-    // Files & localStorage saves
-    js_file: (pathPtr, n, sizePtr) => {
-      const path = readStr(pathPtr, n);
-      let bytes = assetFiles.get(path);
-      if (!bytes && path.startsWith('b2d:')) {
-        try {
-          const b64 = localStorage.getItem(path);
-          if (b64 !== null) {
-            const bin = atob(b64);
-            bytes = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    // Files & localStorage saves (on-demand JSPI fetch when incremental manifest is active)
+    js_file: (typeof WebAssembly.Suspending === 'function')
+      ? new WebAssembly.Suspending(async (pathPtr, n, sizePtr) => {
+          const path = readStr(pathPtr, n);
+          let bytes = assetFiles.get(path);
+          if (!bytes && assetStatus.manifest.has(path)) {
+            try {
+              const r = await fetch(assetStatus.manifest.get(path));
+              if (r.ok) {
+                bytes = new Uint8Array(await r.arrayBuffer());
+                assetFiles.set(path, bytes);
+                assetStatus.loaded++;
+                assetStatus.bytesLoaded += bytes.length;
+                await decodeAudioBytes(path, bytes);
+              }
+            } catch (_) {}
           }
-        } catch (_) {}
-      }
-      if (!bytes) { u32()[(sizePtr >>> 2)] = 0; return 0n; }
-      const p = allocCopy(bytes);
-      u32()[(sizePtr >>> 2)] = bytes.length;
-      return BigInt(p);
-    },
+          if (!bytes && path.startsWith('b2d:')) {
+            try {
+              const b64 = localStorage.getItem(path);
+              if (b64 !== null) {
+                const bin = atob(b64);
+                bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+              }
+            } catch (_) {}
+          }
+          const sBase = sizePtr >>> 2;
+          if (!bytes) { u32()[sBase] = 0; u32()[sBase + 1] = 0; return 0n; }
+          const p = allocCopy(bytes);
+          if (!p) { u32()[sBase] = 0; u32()[sBase + 1] = 0; return 0n; }
+          u32()[sBase] = bytes.length >>> 0;
+          u32()[sBase + 1] = Math.floor(bytes.length / 4294967296) >>> 0;
+          return BigInt(p);
+        })
+      : (pathPtr, n, sizePtr) => {
+          const path = readStr(pathPtr, n);
+          let bytes = assetFiles.get(path);
+          const sBase = sizePtr >>> 2;
+          if (!bytes) { u32()[sBase] = 0; u32()[sBase + 1] = 0; return 0n; }
+          const p = allocCopy(bytes);
+          if (!p) { u32()[sBase] = 0; u32()[sBase + 1] = 0; return 0n; }
+          u32()[sBase] = bytes.length >>> 0;
+          u32()[sBase + 1] = Math.floor(bytes.length / 4294967296) >>> 0;
+          return BigInt(p);
+        },
     js_save: (pathPtr, n, dataPtr, size) => {
       try {
         const key = readStr(pathPtr, n);
@@ -1131,8 +1199,8 @@ int findLSB(uint v) {
       else if (document.pointerLockElement) document.exitPointerLock?.();
       return 1;
     },
-    SDL_StartTextInput: () => { textInputOn = true; return 1; },
-    SDL_StopTextInput: () => { textInputOn = false; return 1; },
+    SDL_StartTextInput: () => { textInputOn = true; imeInput.focus({ preventScroll: true }); return 1; },
+    SDL_StopTextInput: () => { textInputOn = false; canvas.focus(); return 1; },
     SDL_GetTicksNS: () => BigInt(Math.round(performance.now() * 1e6)),
     SDL_DelayPrecise: () => {},
 
@@ -1291,8 +1359,9 @@ int findLSB(uint v) {
     },
     b2d_mic_open: (rate) => {
       if (!navigator.mediaDevices?.getUserMedia || !ensureAudio()) return 0n;
+      const hz = (rate >= 8000 && rate <= 96000) ? rate : 16000;
       const id = nextMicId++;
-      const state = { ring: new Int16Array(Math.max(rate, 16000) * 2), r: 0, w: 0, rate: rate || 16000, stream: null, node: null, src: null };
+      const state = { ring: new Int16Array(Math.max(hz, 16000) * 2), r: 0, w: 0, rate: hz, stream: null, node: null, src: null };
       mics.set(id, state);
       navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
         if (!mics.has(id)) { stream.getTracks().forEach((t) => t.stop()); return; }
@@ -1708,6 +1777,11 @@ int findLSB(uint v) {
           return 1;
         }
         frameCount++;
+        if (shotFrame > 0 && frameCount === shotFrame) {
+          window.__B2D_SHOT = canvas.toDataURL('image/png');
+          window.__B2D_DONE = true;
+          pushEv(1);
+        }
         asyncState = 1;
         exports.asyncify_start_unwind(asyncBufPtr);
         return 1;
@@ -1719,6 +1793,7 @@ int findLSB(uint v) {
     memory = exports.memory;
     if (typeof exports.__wasm_call_ctors === 'function') exports.__wasm_call_ctors();
     asyncBufPtr = exports.malloc(65536) >>> 0;
+    if (!asyncBufPtr) throw new Error('Out of memory allocating Asyncify stack buffer');
     u32()[asyncBufPtr >>> 2] = asyncBufPtr + 8;
     u32()[(asyncBufPtr + 4) >>> 2] = asyncBufPtr + 65536;
     const hud = document.getElementById('b2d-loading');

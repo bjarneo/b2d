@@ -64,9 +64,11 @@ static wchar_t *utf8_to_wide(const char *s) {
 	return w;
 }
 #else
+#include <arpa/inet.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <netdb.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -85,6 +87,9 @@ typedef void *(*fn_ssl_new)(void *);
 typedef void (*fn_ssl_free)(void *);
 typedef int (*fn_ssl_set_fd)(void *, int);
 typedef long (*fn_ssl_ctrl)(void *, int, long, void *);
+typedef int (*fn_ssl_set1_host)(void *, const char *);
+typedef void *(*fn_ssl_get0_param)(void *);
+typedef int (*fn_x509_set1_ip_asc)(void *, const char *);
 typedef int (*fn_ssl_connect)(void *);
 typedef int (*fn_ssl_read)(void *, void *, int);
 typedef int (*fn_ssl_write)(void *, const void *, int);
@@ -101,66 +106,70 @@ static struct {
 	fn_ssl_free ssl_free;
 	fn_ssl_set_fd ssl_set_fd;
 	fn_ssl_ctrl ssl_ctrl;
+	fn_ssl_set1_host ssl_set1_host;
+	fn_ssl_get0_param ssl_get0_param;
+	fn_x509_set1_ip_asc x509_set1_ip_asc;
 	fn_ssl_connect ssl_connect;
 	fn_ssl_read ssl_read;
 	fn_ssl_write ssl_write;
 	fn_ssl_shutdown ssl_shutdown;
 } tls;
 
-static SDL_Mutex *tls_lock;
+static SDL_InitState tls_init_state;
 static int load_tls(void) {
 #ifdef _WIN32
-	if (!tls_lock) tls_lock = SDL_CreateMutex();
-	SDL_LockMutex(tls_lock);
-	if (wh.tried) { int r = wh.ok; SDL_UnlockMutex(tls_lock); return r; }
-	wh.tried = 1;
-	HMODULE h = LoadLibraryA("winhttp.dll");
-	if (h) {
-		wh.open = (fn_wh_open)GetProcAddress(h, "WinHttpOpen");
-		wh.timeouts = (fn_wh_timeouts)GetProcAddress(h, "WinHttpSetTimeouts");
-		wh.connect = (fn_wh_connect)GetProcAddress(h, "WinHttpConnect");
-		wh.open_req = (fn_wh_open_req)GetProcAddress(h, "WinHttpOpenRequest");
-		wh.add_hdr = (fn_wh_add_hdr)GetProcAddress(h, "WinHttpAddRequestHeaders");
-		wh.send = (fn_wh_send)GetProcAddress(h, "WinHttpSendRequest");
-		wh.recv_resp = (fn_wh_recv_resp)GetProcAddress(h, "WinHttpReceiveResponse");
-		wh.query_hdr = (fn_wh_query_hdr)GetProcAddress(h, "WinHttpQueryHeaders");
-		wh.query_avail = (fn_wh_query_avail)GetProcAddress(h, "WinHttpQueryDataAvailable");
-		wh.read = (fn_wh_read)GetProcAddress(h, "WinHttpReadData");
-		wh.close = (fn_wh_close)GetProcAddress(h, "WinHttpCloseHandle");
-		wh.ok = wh.open && wh.connect && wh.open_req && wh.send && wh.recv_resp
-			&& wh.query_hdr && wh.query_avail && wh.read && wh.close;
+	if (SDL_ShouldInit(&tls_init_state)) {
+		wh.tried = 1;
+		HMODULE h = LoadLibraryA("winhttp.dll");
+		if (h) {
+			wh.open = (fn_wh_open)GetProcAddress(h, "WinHttpOpen");
+			wh.timeouts = (fn_wh_timeouts)GetProcAddress(h, "WinHttpSetTimeouts");
+			wh.connect = (fn_wh_connect)GetProcAddress(h, "WinHttpConnect");
+			wh.open_req = (fn_wh_open_req)GetProcAddress(h, "WinHttpOpenRequest");
+			wh.add_hdr = (fn_wh_add_hdr)GetProcAddress(h, "WinHttpAddRequestHeaders");
+			wh.send = (fn_wh_send)GetProcAddress(h, "WinHttpSendRequest");
+			wh.recv_resp = (fn_wh_recv_resp)GetProcAddress(h, "WinHttpReceiveResponse");
+			wh.query_hdr = (fn_wh_query_hdr)GetProcAddress(h, "WinHttpQueryHeaders");
+			wh.query_avail = (fn_wh_query_avail)GetProcAddress(h, "WinHttpQueryDataAvailable");
+			wh.read = (fn_wh_read)GetProcAddress(h, "WinHttpReadData");
+			wh.close = (fn_wh_close)GetProcAddress(h, "WinHttpCloseHandle");
+			wh.ok = wh.open && wh.connect && wh.open_req && wh.send && wh.recv_resp
+				&& wh.query_hdr && wh.query_avail && wh.read && wh.close;
+		}
+		SDL_SetInitialized(&tls_init_state, true);
 	}
-	int r = wh.ok;
-	SDL_UnlockMutex(tls_lock);
-	return r;
+	return wh.ok;
 #else
-	if (!tls_lock) tls_lock = SDL_CreateMutex();
-	SDL_LockMutex(tls_lock);
-	if (tls.tried) { int r = tls.ok; SDL_UnlockMutex(tls_lock); return r; }
-	tls.tried = 1;
-	static const char *names[] = { "libssl.so.3", "libssl.so", "libssl.so.1.1" };
-	void *h = 0;
-	for (int i = 0; i < 3 && !h; i++) h = dlopen(names[i], RTLD_LAZY | RTLD_LOCAL);
-	if (h) {
-		tls.tls_client = (fn_tls_method)dlsym(h, "TLS_client_method");
-		tls.ctx_new = (fn_ctx_new)dlsym(h, "SSL_CTX_new");
-		tls.ctx_free = (fn_ctx_free)dlsym(h, "SSL_CTX_free");
-		tls.ctx_paths = (fn_ctx_def_paths)dlsym(h, "SSL_CTX_set_default_verify_paths");
-		tls.ctx_verify = (fn_ctx_verify)dlsym(h, "SSL_CTX_set_verify");
-		tls.ssl_new = (fn_ssl_new)dlsym(h, "SSL_new");
-		tls.ssl_free = (fn_ssl_free)dlsym(h, "SSL_free");
-		tls.ssl_set_fd = (fn_ssl_set_fd)dlsym(h, "SSL_set_fd");
-		tls.ssl_ctrl = (fn_ssl_ctrl)dlsym(h, "SSL_ctrl");
-		tls.ssl_connect = (fn_ssl_connect)dlsym(h, "SSL_connect");
-		tls.ssl_read = (fn_ssl_read)dlsym(h, "SSL_read");
-		tls.ssl_write = (fn_ssl_write)dlsym(h, "SSL_write");
-		tls.ssl_shutdown = (fn_ssl_shutdown)dlsym(h, "SSL_shutdown");
-		tls.ok = tls.tls_client && tls.ctx_new && tls.ctx_free && tls.ssl_new && tls.ssl_free
-			&& tls.ssl_set_fd && tls.ssl_connect && tls.ssl_read && tls.ssl_write;
+	if (SDL_ShouldInit(&tls_init_state)) {
+		signal(SIGPIPE, SIG_IGN);
+		tls.tried = 1;
+		static const char *names[] = { "libssl.so.3", "libssl.so", "libssl.so.1.1" };
+		void *h = 0;
+		for (int i = 0; i < 3 && !h; i++) h = dlopen(names[i], RTLD_LAZY | RTLD_LOCAL);
+		if (h) {
+			tls.tls_client = (fn_tls_method)dlsym(h, "TLS_client_method");
+			tls.ctx_new = (fn_ctx_new)dlsym(h, "SSL_CTX_new");
+			tls.ctx_free = (fn_ctx_free)dlsym(h, "SSL_CTX_free");
+			tls.ctx_paths = (fn_ctx_def_paths)dlsym(h, "SSL_CTX_set_default_verify_paths");
+			tls.ctx_verify = (fn_ctx_verify)dlsym(h, "SSL_CTX_set_verify");
+			tls.ssl_new = (fn_ssl_new)dlsym(h, "SSL_new");
+			tls.ssl_free = (fn_ssl_free)dlsym(h, "SSL_free");
+			tls.ssl_set_fd = (fn_ssl_set_fd)dlsym(h, "SSL_set_fd");
+			tls.ssl_ctrl = (fn_ssl_ctrl)dlsym(h, "SSL_ctrl");
+			tls.ssl_set1_host = (fn_ssl_set1_host)dlsym(h, "SSL_set1_host");
+			tls.ssl_get0_param = (fn_ssl_get0_param)dlsym(h, "SSL_get0_param");
+			tls.x509_set1_ip_asc = (fn_x509_set1_ip_asc)dlsym(h, "X509_VERIFY_PARAM_set1_ip_asc");
+			tls.ssl_connect = (fn_ssl_connect)dlsym(h, "SSL_connect");
+			tls.ssl_read = (fn_ssl_read)dlsym(h, "SSL_read");
+			tls.ssl_write = (fn_ssl_write)dlsym(h, "SSL_write");
+			tls.ssl_shutdown = (fn_ssl_shutdown)dlsym(h, "SSL_shutdown");
+			tls.ok = tls.tls_client && tls.ctx_new && tls.ctx_free && tls.ctx_paths && tls.ctx_verify
+				&& tls.ssl_new && tls.ssl_free && tls.ssl_set_fd && tls.ssl_set1_host
+				&& tls.ssl_connect && tls.ssl_read && tls.ssl_write;
+		}
+		SDL_SetInitialized(&tls_init_state, true);
 	}
-	int r = tls.ok;
-	SDL_UnlockMutex(tls_lock);
-	return r;
+	return tls.ok;
 #endif
 }
 
@@ -192,9 +201,8 @@ static int parse_url(const char *url, int *is_tls, char *host, size_t hcap, char
 	if (strncmp(p, "https://", 8) == 0) { *is_tls = 1; p += 8; snprintf(port, pcap, "443"); }
 	else if (strncmp(p, "http://", 7) == 0) { *is_tls = 0; p += 7; snprintf(port, pcap, "80"); }
 	else return 0;
-	const char *slash = strchr(p, '/');
-	const char *q = strchr(p, '?');
-	const char *end = slash ? slash : (q ? q : p + strlen(p));
+	const char *end = p;
+	while (*end && *end != '/' && *end != '?' && *end != '#') end++;
 	if (end == p) return 0;
 	if (*p == '[') {
 		const char *rb = memchr(p, ']', (size_t)(end - p));
@@ -218,9 +226,21 @@ static int parse_url(const char *url, int *is_tls, char *host, size_t hcap, char
 			memcpy(port, col + 1, pl); port[pl] = 0;
 		}
 	}
-	if (!*end) snprintf(path, pathcap, "/");
-	else if (*end == '?') snprintf(path, pathcap, "/%s", end);
-	else snprintf(path, pathcap, "%s", end);
+	const char *frag = strchr(end, '#');
+	size_t rest_len = frag ? (size_t)(frag - end) : strlen(end);
+	if (rest_len == 0) {
+		if (pathcap < 2) return 0;
+		path[0] = '/'; path[1] = 0;
+	} else if (*end == '?') {
+		if (rest_len + 2 > pathcap) return 0;
+		path[0] = '/';
+		memcpy(path + 1, end, rest_len);
+		path[rest_len + 1] = 0;
+	} else {
+		if (rest_len + 1 > pathcap) return 0;
+		memcpy(path, end, rest_len);
+		path[rest_len] = 0;
+	}
 	return 1;
 }
 
@@ -249,10 +269,14 @@ static unsigned char *decode_chunked(const unsigned char *in, size_t n, size_t *
 		memcpy(hex, in + pos, hl); hex[hl] = 0;
 		char *semi = strchr(hex, ';');
 		if (semi) *semi = 0;
-		unsigned long chunk = strtoul(hex, 0, 16);
+		char *endptr = 0;
+		errno = 0;
+		unsigned long chunk_ul = strtoul(hex, &endptr, 16);
+		if (endptr == hex || errno == ERANGE) break;
+		size_t chunk = (size_t)chunk_ul;
 		pos = line_end + 2;
 		if (chunk == 0) break;
-		if (pos + chunk > n) chunk = n - pos;
+		if (chunk > n - pos) chunk = n - pos;
 		memcpy(out + w, in + pos, chunk);
 		w += chunk;
 		pos += chunk;
@@ -395,7 +419,24 @@ static int SDLCALL http_worker(void *arg) {
 		if (tls.ctx_verify) tls.ctx_verify(ctx, 1 /* SSL_VERIFY_PEER */, 0);
 		ssl = tls.ssl_new(ctx);
 		if (!ssl) { tls.ctx_free(ctx); http_close(fd); snprintf(j->err, sizeof j->err, "TLS alloc error"); goto finish; }
-		if (tls.ssl_ctrl) tls.ssl_ctrl(ssl, 55 /* SSL_CTRL_SET_TLSEXT_HOSTNAME */, 0 /* TLSEXT_NAMETYPE_host_name */, host);
+		/* Verify peer certificate against hostname or IP literal (RFC 6125). */
+		int host_ok = 0;
+#ifndef _WIN32
+		unsigned char ip_tmp[16];
+		int is_ip = (inet_pton(AF_INET, host, ip_tmp) == 1 || inet_pton(AF_INET6, host, ip_tmp) == 1);
+		if (is_ip && tls.ssl_get0_param && tls.x509_set1_ip_asc) {
+			void *param = tls.ssl_get0_param(ssl);
+			host_ok = param && tls.x509_set1_ip_asc(param, host) == 1;
+		} else {
+			if (tls.ssl_ctrl) tls.ssl_ctrl(ssl, 55 /* SSL_CTRL_SET_TLSEXT_HOSTNAME */, 0 /* TLSEXT_NAMETYPE_host_name */, host);
+			host_ok = tls.ssl_set1_host && tls.ssl_set1_host(ssl, host) == 1;
+		}
+#endif
+		if (!host_ok) {
+			tls.ssl_free(ssl); tls.ctx_free(ctx); http_close(fd);
+			snprintf(j->err, sizeof j->err, "TLS hostname setup failed");
+			goto finish;
+		}
 		tls.ssl_set_fd(ssl, (int)fd);
 		if (tls.ssl_connect(ssl) <= 0) {
 			tls.ssl_free(ssl); tls.ctx_free(ctx); http_close(fd);
@@ -404,8 +445,16 @@ static int SDLCALL http_worker(void *arg) {
 		}
 	}
 
-	/* Format HTTP/1.1 request */
-	size_t hcap = 512 + strlen(j->method) + strlen(path) + strlen(host) + strlen(j->hdrs);
+	/* Format HTTP/1.1 request including non-default port in Host header. */
+	int default_port = (is_tls && strcmp(port, "443") == 0) || (!is_tls && strcmp(port, "80") == 0);
+	int ipv6_host = strchr(host, ':') != 0;
+	char host_hdr[300];
+	if (default_port) {
+		snprintf(host_hdr, sizeof host_hdr, ipv6_host ? "[%s]" : "%s", host);
+	} else {
+		snprintf(host_hdr, sizeof host_hdr, ipv6_host ? "[%s]:%s" : "%s:%s", host, port);
+	}
+	size_t hcap = 512 + strlen(j->method) + strlen(path) + strlen(host_hdr) + strlen(j->hdrs);
 	char *req = malloc(hcap);
 	if (!req) {
 		if (ssl) { tls.ssl_free(ssl); tls.ctx_free(ctx); }
@@ -414,17 +463,22 @@ static int SDLCALL http_worker(void *arg) {
 		goto finish;
 	}
 	int rn = snprintf(req, hcap,
-		"%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: b2d/0.14\r\nConnection: close\r\n%s%s",
-		j->method, path, host, j->hdrs, j->req_len > 0 ? "" : "\r\n");
+		"%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: b2d/1.0\r\nConnection: close\r\n%s%s",
+		j->method, path, host_hdr, j->hdrs, j->req_len > 0 ? "" : "\r\n");
 	if (j->req_len > 0) {
 		rn += snprintf(req + rn, hcap - (size_t)rn, "Content-Length: %zu\r\n\r\n", j->req_len);
 	}
-	/* Send request headers + body */
+	/* Send request headers + body with MSG_NOSIGNAL on POSIX to prevent SIGPIPE termination. */
+#ifdef MSG_NOSIGNAL
+	const int send_flags = MSG_NOSIGNAL;
+#else
+	const int send_flags = 0;
+#endif
 	size_t sent = 0;
 	int send_ok = 1;
 	while (sent < (size_t)rn) {
 		int n = ssl ? tls.ssl_write(ssl, req + sent, (int)((size_t)rn - sent))
-			: (int)send(fd, req + sent, (int)((size_t)rn - sent), 0);
+			: (int)send(fd, req + sent, (int)((size_t)rn - sent), send_flags);
 		if (n <= 0) { send_ok = 0; break; }
 		sent += (size_t)n;
 	}
@@ -432,7 +486,7 @@ static int SDLCALL http_worker(void *arg) {
 	sent = 0;
 	while (send_ok && sent < j->req_len) {
 		int n = ssl ? tls.ssl_write(ssl, j->req_body + sent, (int)(j->req_len - sent))
-			: (int)send(fd, (const char *)(j->req_body + sent), (int)(j->req_len - sent), 0);
+			: (int)send(fd, (const char *)(j->req_body + sent), (int)(j->req_len - sent), send_flags);
 		if (n <= 0) { send_ok = 0; break; }
 		sent += (size_t)n;
 	}

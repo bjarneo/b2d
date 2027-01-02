@@ -136,7 +136,13 @@ void b2d_light(unsigned full, const char *v, size_t nv, const char *p, size_t np
 void b2d_light_done(unsigned full) { (void)full; }
 void b2d_light_view(float x, float y, float z, float w) { (void)x; (void)y; (void)z; (void)w; }
 void b2d_light_value(unsigned full, int i, float x, float y, float z, float w) { (void)full; (void)i; (void)x; (void)y; (void)z; (void)w; }
-void b2d_forget(void) {}
+void b2d_forget(void) {
+	for (int i = 0; i < MAP_SLOTS; i++) {
+		map_slots[i].id = 0;
+		map_slots[i].active = 0;
+		map_slots[i].flushed = 0;
+	}
+}
 void b2d_crates_frame(void) {}
 void b2d_put_all(void) {}
 void b2d_put(unsigned tex, int x, int y, int w, int h, int bytes, const unsigned char *p) {
@@ -242,7 +248,7 @@ static WebSong *parse_wav(const unsigned char *data, size_t n) {
 	size_t pcm_bytes = 0, pos = 12;
 	while (pos + 8 <= n) {
 		unsigned sz = u32le(data + pos + 4);
-		if (pos + 8 + sz > n) break;
+		if (sz > n - pos - 8) break;
 		if (!memcmp(data + pos, "fmt ", 4) && sz >= 16) {
 			fmt = (int)u16le(data + pos + 8);
 			ch = (int)u16le(data + pos + 10);
@@ -252,9 +258,11 @@ static WebSong *parse_wav(const unsigned char *data, size_t n) {
 			pcm = data + pos + 8;
 			pcm_bytes = sz;
 		}
-		pos += 8 + sz + (sz & 1);
+		size_t step = 8 + (size_t)sz + (size_t)(sz & 1);
+		if (step < 8 || step > n - pos) break;
+		pos += step;
 	}
-	if (!pcm || (ch != 1 && ch != 2) || rate <= 0) return 0;
+	if (!pcm || (ch != 1 && ch != 2) || rate <= 0 || pcm_bytes > (256u * 1024u * 1024u)) return 0;
 	WebSong *s = calloc(1, sizeof *s);
 	if (!s) return 0;
 	s->rate = rate; s->channels = ch;
@@ -472,7 +480,7 @@ uint64_t b2d_net_show(uint64_t net, unsigned ip, unsigned port, char *to, size_t
 	}
 	if (port) {
 		tmp[pos++] = ':';
-		char pbuf[8]; int pn = 0;
+		char pbuf[16]; int pn = 0;
 		unsigned pv = port;
 		do { pbuf[pn++] = (char)('0' + pv % 10); pv /= 10; } while (pv);
 		while (pn > 0) tmp[pos++] = pbuf[--pn];

@@ -44,6 +44,8 @@ def collect_libs(binary):
     out = run('ldd', str(binary))
     libs = []
     for line in out.splitlines():
+        if '=> not found' in line:
+            stop(f'unresolved shared library in ldd output: {line.strip()}')
         m = re.search(r'^\s*(\S+)\s+=>\s+(\S+)\s+\(0x', line)
         if not m:
             continue
@@ -80,7 +82,7 @@ def make_flatpak_manifest(app_id, name, exe_name):
 runtime: org.freedesktop.Platform
 runtime-version: '24.08'
 sdk: org.freedesktop.Sdk
-command: {exe_name}
+command: {exe_name}-run
 finish-args:
   - --share=ipc
   - --socket=wayland
@@ -93,9 +95,13 @@ modules:
     buildsystem: simple
     build-commands:
       - install -Dm755 usr/bin/{exe_name} /app/bin/{exe_name}
+      - printf '#!/bin/sh\\ncd /app/share/game && exec /app/bin/{exe_name} "$@"\\n' > /app/bin/{exe_name}-run
+      - chmod 755 /app/bin/{exe_name}-run
       - cp -a usr/lib/. /app/lib/ || true
-      - mkdir -p /app/share/applications /app/share/icons/hicolor/256x256/apps
-      - install -Dm644 {exe_name}.desktop /app/share/applications/{app_id}.desktop
+      - mkdir -p /app/share/game /app/share/applications /app/share/icons/hicolor/256x256/apps
+      - cp -a usr/share/game/. /app/share/game/ || true
+      - sed 's/^Exec=.*/Exec={exe_name}-run/; s/^Icon=.*/Icon={app_id}/' {exe_name}.desktop > /app/share/applications/{app_id}.desktop
+      - test ! -f {exe_name}.png || install -Dm644 {exe_name}.png /app/share/icons/hicolor/256x256/apps/{app_id}.png
     sources:
       - type: dir
         path: AppDir
@@ -115,16 +121,20 @@ def build_appdir(binary, appdir, args):
     shutil.copy2(binary, dst_bin)
     dst_bin.chmod(dst_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-    # Pack assets directly into binary when --files is provided so single-file distribution works everywhere.
+    # Preserve relative asset paths so `g.load_image("assets/hero.png")` resolves identically.
     if args.files:
         for f in args.files:
             src = Path(f)
+            if src.is_absolute() or '..' in src.parts:
+                stop(f'{src}: asset paths must be relative to the project folder')
             if not src.exists():
                 stop(f'asset path does not exist: {src}')
+            dst = data_dir / src
             if src.is_dir():
-                shutil.copytree(src, data_dir / src.name, dirs_exist_ok=True)
+                shutil.copytree(src, dst, dirs_exist_ok=True)
             else:
-                shutil.copy2(src, data_dir / src.name)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
 
     libs = collect_libs(dst_bin)
     for soname, real_path in libs:

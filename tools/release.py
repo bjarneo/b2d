@@ -7,6 +7,7 @@
 import argparse
 import hashlib
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -16,9 +17,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def run(cmd, env=None):
+def run(cmd, env=None, cwd=None):
     print('+', ' '.join(str(c) for c in cmd))
-    r = subprocess.run([str(c) for c in cmd], cwd=ROOT, env=env)
+    r = subprocess.run([str(c) for c in cmd], cwd=cwd or ROOT, env=env)
     if r.returncode != 0:
         sys.exit(r.returncode)
 
@@ -53,26 +54,28 @@ def cmd_package(args):
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     short = args.entry.split('.')[0]
+    arch = platform.machine() or 'unknown'
+    caller_cwd = Path.cwd()
     checksums = []
 
     # 1. Portable Linux bundle.
-    linux_tar = out / f'{short}-linux-x86_64.tar.gz'
-    cmd = ['python3', 'tools/linux_bundle.py', args.entry, '--format', 'tar', '-o', str(linux_tar)]
+    linux_tar = out / f'{short}-linux-{arch}.tar.gz'
+    cmd = ['python3', str(ROOT / 'tools' / 'linux_bundle.py'), args.entry, '--format', 'tar', '-o', str(linux_tar)]
     if args.dev:
         cmd.append('--dev')
     for f in args.files:
         cmd += ['--files', f]
-    run(cmd)
+    run(cmd, cwd=caller_cwd)
     checksums.append((linux_tar.name, sha256_file(linux_tar)))
 
     # 2. WebAssembly bundle.
     web_dir = out / f'{short}-web'
-    cmd = ['python3', 'tools/web.py', args.entry, '-o', str(web_dir)]
+    cmd = ['python3', str(ROOT / 'tools' / 'web.py'), args.entry, '-o', str(web_dir)]
     if args.dev:
         cmd.append('--dev')
     for f in args.files:
         cmd += ['--files', f]
-    run(cmd)
+    run(cmd, cwd=caller_cwd)
     web_zip = shutil.make_archive(str(out / f'{short}-web'), 'zip', web_dir)
     checksums.append((Path(web_zip).name, sha256_file(web_zip)))
 

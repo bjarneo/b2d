@@ -6,7 +6,7 @@
 Run it in the folder of the game (or the b2d workspace). Needs `blood`, `clang`, and `wasm-ld`.
 Produces `index.html`, `b2d.js`, `game.wasm`, and (when `--files` is given) `assets.pack`.
 """
-import argparse, hashlib, http.server, os, shutil, socketserver, struct, subprocess, sys, tempfile
+import argparse, hashlib, html, http.server, os, shutil, socketserver, struct, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -119,12 +119,13 @@ def pack_assets(paths, out_file):
 
 
 def index_html(title):
+    safe = html.escape(title)
     return f'''<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-  <title>{title} — b2d</title>
+  <title>{safe} — b2d</title>
   <style>
     html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0e0d12; color: #f4f2ee; font: 600 14px/1.4 system-ui, -apple-system, sans-serif; }}
     canvas {{ display: block; width: 100vw; height: 100vh; touch-action: none; outline: none; }}
@@ -140,8 +141,8 @@ def index_html(title):
 </head>
 <body>
   <canvas id="b2d" tabindex="0"></canvas>
-  <div id="b2d-loading">Loading {title}…</div>
-  <div id="b2d-err"><div><strong>Could not start {title} in this browser</strong><p id="b2d-err-msg"></p><a href="../../games/">Back to games</a></div></div>
+  <div id="b2d-loading">Loading {safe}…</div>
+  <div id="b2d-err"><div><strong>Could not start {safe} in this browser</strong><p id="b2d-err-msg"></p><a href="../../games/">Back to games</a></div></div>
   <div id="b2d-bar">
     <a href="../../games/">All games</a>
     <button type="button" id="b2d-fs">Fullscreen</button>
@@ -223,6 +224,8 @@ def main():
             for p_in in a.files:
                 if p_in.is_absolute() or '..' in p_in.parts:
                     stop(f'{p_in}: name asset paths relative to the project folder')
+                if not p_in.exists():
+                    stop(f'there is no {p_in}')
                 files_list = sorted(p_in.rglob('*')) if p_in.is_dir() else [p_in]
                 for f in files_list:
                     if not f.is_file():
@@ -239,8 +242,14 @@ def main():
             pack_assets(a.files, a.out / 'assets.pack')
             if (a.out / 'assets.manifest.json').exists():
                 (a.out / 'assets.manifest.json').unlink()
-    elif (a.out / 'assets.pack').exists():
-        (a.out / 'assets.pack').unlink()
+            if (a.out / 'assets').is_dir():
+                shutil.rmtree(a.out / 'assets')
+    else:
+        for stale in ('assets.pack', 'assets.manifest.json'):
+            if (a.out / stale).exists():
+                (a.out / stale).unlink()
+        if (a.out / 'assets').is_dir():
+            shutil.rmtree(a.out / 'assets')
 
     print(f'{a.out}/game.wasm: {wasm_out.stat().st_size / 1e6:.2f} MB')
     if a.serve:

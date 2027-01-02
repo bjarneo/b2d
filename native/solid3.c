@@ -1331,7 +1331,7 @@ int b2d_solid_snap_save(unsigned w, unsigned char *to, size_t cap) {
 		Thing *t = s->things + i;
 		if (!t->serial) continue;
 		b3Transform xf = b3Body_GetTransform(t->id);
-		b3Vec3 v = b3Body_GetLinearVelocity(t->id);
+		b3Vec3 v = t->walker >= 0 ? b2d_walker_speed(s, t->walker) : b3Body_GetLinearVelocity(t->id);
 		b3Vec3 av = b3Body_GetAngularVelocity(t->id);
 		SnapBody3 rec = {
 			(unsigned)i, t->serial, b3Body_IsAwake(t->id) ? 1u : 0u,
@@ -1348,11 +1348,12 @@ int b2d_solid_snap_save(unsigned w, unsigned char *to, size_t cap) {
 
 bool b2d_solid_snap_load(unsigned w, const unsigned char *from, size_t n, Pose *poses, size_t n_poses) {
 	Space *s = b2d_space(w);
-	if (!s || n < 8) return false;
+	if (!s || !from || n < 8) return false;
 	uint32_t magic = 0, count = 0;
 	memcpy(&magic, from, 4);
 	memcpy(&count, from + 4, 4);
-	if (magic != 0x33505342u || 8 + (size_t)count * sizeof(SnapBody3) != n) return false;
+	/* Overflow-safe bounds check for 32-bit wasm32 and 64-bit targets. */
+	if (magic != 0x33505342u || (size_t)count > (n - 8) / sizeof(SnapBody3) || 8 + (size_t)count * sizeof(SnapBody3) != n) return false;
 	size_t off = 8;
 	for (uint32_t k = 0; k < count; k++) {
 		SnapBody3 rec;
@@ -1361,19 +1362,29 @@ bool b2d_solid_snap_load(unsigned w, const unsigned char *from, size_t n, Pose *
 		Thing *t = thing(s, rec.at);
 		if (!t || t->serial != rec.serial) continue;
 		b3Pos pos = { rec.px, rec.py, rec.pz };
-		b3Quat rot = { { rec.qx, rec.qy, rec.qz }, rec.qw };
-		b3Body_SetTransform(t->id, pos, rot);
-		if (t->kind == FREE3) {
-			b3Body_SetLinearVelocity(t->id, (b3Vec3){ rec.vx, rec.vy, rec.vz });
-			b3Body_SetAngularVelocity(t->id, (b3Vec3){ rec.wx, rec.wy, rec.wz });
-			b3Body_SetAwake(t->id, rec.awake != 0);
+		b3Quat raw_q = { { rec.qx, rec.qy, rec.qz }, rec.qw };
+		b3Vec3 vel = { rec.vx, rec.vy, rec.vz };
+		b3Vec3 avel = { rec.wx, rec.wy, rec.wz };
+		if (!fine3(pos) || !fine3(vel) || !fine3(avel) || !fine(raw_q.v.x) || !fine(raw_q.v.y) || !fine(raw_q.v.z) || !fine(raw_q.s)) continue;
+		b3Quat rot = turn_of(raw_q);
+		if (t->walker >= 0) {
+			b2d_walker_to(s, t->walker, (Place){ pos, rot });
+			b2d_walker_set_speed(s, t->walker, vel);
+		} else {
+			b3Body_SetTransform(t->id, pos, rot);
+			if (t->kind == FREE3 || t->kind == DRIVEN3) {
+				b3Body_SetLinearVelocity(t->id, vel);
+				b3Body_SetAngularVelocity(t->id, avel);
+				if (t->kind == FREE3) b3Body_SetAwake(t->id, rec.awake != 0);
+			}
 		}
 		if (rec.at < n_poses) {
-			Place st = { { rec.px, rec.py, rec.pz }, { { rec.qx, rec.qy, rec.qz }, rec.qw } };
+			Place st = { pos, rot };
 			poses[rec.at].now = st;
 			poses[rec.at].was = st;
 		}
 	}
 	s->n_moved = 0;
+	s->n_glides = 0;
 	return true;
 }

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -99,6 +100,10 @@ def cmd_run(args):
         p = proc_holder['proc']
         if p and p.poll() is None:
             p.terminate()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
 
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
@@ -138,6 +143,13 @@ def cmd_status(args):
             data = json.loads(resp.read().decode('utf-8'))
             print(json.dumps(data, indent=2))
             sys.exit(0 if data.get('running') else 1)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode('utf-8', errors='replace')
+        try:
+            print(json.dumps(json.loads(raw), indent=2))
+        except Exception:
+            print(f'status failed ({url}): HTTP {e.code}', file=sys.stderr)
+        sys.exit(1)
     except Exception as e:
         print(f'status failed ({url}): {e}', file=sys.stderr)
         sys.exit(1)

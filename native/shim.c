@@ -193,7 +193,7 @@ void b2d_resize(uint64_t window, int w, int h) {
 int b2d_set_icon(uint64_t window, int w, int h, const unsigned char *rgba, size_t n) {
 	SDL_Surface *surf;
 	int ok;
-	if (w <= 0 || h <= 0 || n < (uint64_t)w * (uint64_t)h * 4) return 0;
+	if (!rgba || w <= 0 || h <= 0 || w > 16384 || h > 16384 || n < (uint64_t)w * (uint64_t)h * 4) return 0;
 	surf = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, (void *)rgba, w * 4);
 	if (!surf) return 0;
 	ok = SDL_SetWindowIcon((SDL_Window *)window, surf);
@@ -329,12 +329,25 @@ void b2d_sensors(float *accel3, float *gyro3) {
 	if (gyro_dev) SDL_GetSensorData(gyro_dev, gyro3, 3);
 }
 
-typedef struct { int done; char path[4096]; } PickRes;
+/* Heap-allocated dialog result so a late callback after timeout never touches a freed stack frame. */
+typedef struct {
+	SDL_Mutex *mu;
+	int done;
+	int abandoned;
+	char path[4096];
+} PickRes;
 static void SDLCALL pick_cb(void *userdata, const char *const *filelist, int filter) {
 	PickRes *r = (PickRes *)userdata;
 	(void)filter;
+	SDL_LockMutex(r->mu);
 	if (filelist && filelist[0]) SDL_strlcpy(r->path, filelist[0], sizeof r->path);
 	r->done = 1;
+	int drop = r->abandoned;
+	SDL_UnlockMutex(r->mu);
+	if (drop) {
+		SDL_DestroyMutex(r->mu);
+		SDL_free(r);
+	}
 }
 uint64_t b2d_pick_file(uint64_t window, int save, const char *fname, size_t fn_len, const char *fext, size_t fe_len, char *to, size_t cap) {
 	if (!to || cap == 0) return 0;
@@ -351,19 +364,46 @@ uint64_t b2d_pick_file(uint64_t window, int save, const char *fname, size_t fn_l
 		flt.name = nbuf; flt.pattern = ebuf;
 		nflt = 1;
 	}
-	PickRes res = { 0 };
-	if (save) SDL_ShowSaveFileDialog(pick_cb, &res, (SDL_Window *)(uintptr_t)window, nflt ? &flt : 0, nflt, 0);
-	else SDL_ShowOpenFileDialog(pick_cb, &res, (SDL_Window *)(uintptr_t)window, nflt ? &flt : 0, nflt, 0, false);
+	PickRes *res = SDL_calloc(1, sizeof *res);
+	if (!res) return 0;
+	res->mu = SDL_CreateMutex();
+	if (!res->mu) { SDL_free(res); return 0; }
+	if (save) SDL_ShowSaveFileDialog(pick_cb, res, (SDL_Window *)(uintptr_t)window, nflt ? &flt : 0, nflt, 0);
+	else SDL_ShowOpenFileDialog(pick_cb, res, (SDL_Window *)(uintptr_t)window, nflt ? &flt : 0, nflt, 0, false);
 	Uint64 start = SDL_GetTicks();
-	while (!res.done && SDL_GetTicks() - start < 120000) {
+	int finished = 0;
+	for (;;) {
+		SDL_LockMutex(res->mu);
+		finished = res->done;
+		SDL_UnlockMutex(res->mu);
+		if (finished || SDL_GetTicks() - start >= 120000) break;
 		SDL_PumpEvents();
 		SDL_Delay(10);
 	}
-	size_t len = strlen(res.path);
-	if (len == 0) return 0;
-	if (len > cap) len = cap;
-	memcpy(to, res.path, len);
+	size_t len = 0;
+	SDL_LockMutex(res->mu);
+	if (res->done) {
+		len = strlen(res->path);
+		if (len > cap) len = cap;
+		if (len) memcpy(to, res->path, len);
+		SDL_UnlockMutex(res->mu);
+		SDL_DestroyMutex(res->mu);
+		SDL_free(res);
+	} else {
+		res->abandoned = 1;
+		SDL_UnlockMutex(res->mu);
+	}
 	return (uint64_t)len;
+}
+
+/* Clamp UTF-8 string length to at most `max_bytes` without splitting a multi-byte codepoint. */
+static unsigned utf8_clamp(const char *s, unsigned max_bytes) {
+	if (!s) return 0;
+	size_t n = strlen(s);
+	if (n <= max_bytes) return (unsigned)n;
+	unsigned k = max_bytes;
+	while (k > 0 && ((unsigned char)s[k] & 0xC0u) == 0x80u) k--;
+	return k;
 }
 
 int b2d_left(void);
@@ -402,14 +442,12 @@ int b2d_poll(Event *to) {
 		*to = (Event){ AXIS, e.gaxis.axis, 0, e.gaxis.which, e.gaxis.value / 32767.0f }; break;
 	case SDL_EVENT_TEXT_INPUT:
 		to->kind = TEXT;
-		to->code = (unsigned)strlen(e.text.text);
-		if (to->code > 32) to->code = 0;
-		memcpy(to->text, e.text.text, to->code);
+		to->code = utf8_clamp(e.text.text, 32);
+		if (to->code && e.text.text) memcpy(to->text, e.text.text, to->code);
 		break;
 	case SDL_EVENT_TEXT_EDITING:
 		to->kind = TEXT_EDIT;
-		to->code = e.edit.text ? (unsigned)strlen(e.edit.text) : 0;
-		if (to->code > 32) to->code = 32;
+		to->code = utf8_clamp(e.edit.text, 32);
 		to->down = e.edit.start > 0 ? (unsigned)e.edit.start : 0;
 		to->which = e.edit.length > 0 ? (unsigned)e.edit.length : 0;
 		if (to->code && e.edit.text) memcpy(to->text, e.edit.text, to->code);
@@ -432,6 +470,7 @@ uint64_t b2d_face(const unsigned char *data, size_t n) {
 	if (!type && FT_Init_FreeType(&type)) return 0;
 	if (!n) { data = b2d_vera; n = b2d_vera_size; }
 	own = SDL_malloc(n);
+	if (!own) return 0;
 	memcpy(own, data, n);
 	if (FT_New_Memory_Face(type, own, (FT_Long)n, 0, &face)) { SDL_free(own); return 0; }
 	face->generic.data = own;
@@ -870,12 +909,16 @@ void b2d_audio_delay(int on, float seconds, float feedback, float mix) {
 
 /* Microphone capture (mono 16-bit PCM via SDL3 default recording device). */
 #ifdef __ANDROID__
-typedef struct { int done, granted; } MicPerm;
+typedef struct { SDL_Mutex *mu; int done, granted, abandoned; } MicPerm;
 static void SDLCALL mic_perm_cb(void *userdata, const char *permission, bool granted) {
 	MicPerm *p = (MicPerm *)userdata;
 	(void)permission;
+	SDL_LockMutex(p->mu);
 	p->granted = granted ? 1 : 0;
 	p->done = 1;
+	int drop = p->abandoned;
+	SDL_UnlockMutex(p->mu);
+	if (drop) { SDL_DestroyMutex(p->mu); SDL_free(p); }
 }
 #endif
 static int mic_perm_override = 0; /* 0 = system, 1 = force grant, 2 = force deny */
@@ -891,14 +934,35 @@ uint64_t b2d_mic_open(int rate) {
 	if (mode == 2) return 0;
 #ifdef __ANDROID__
 	if (mode == 0) {
-		MicPerm p = { 0, 0 };
-		if (!SDL_RequestAndroidPermission("android.permission.RECORD_AUDIO", mic_perm_cb, &p)) return 0;
+		MicPerm *p = SDL_calloc(1, sizeof *p);
+		if (!p) return 0;
+		p->mu = SDL_CreateMutex();
+		if (!p->mu) { SDL_free(p); return 0; }
+		if (!SDL_RequestAndroidPermission("android.permission.RECORD_AUDIO", mic_perm_cb, p)) {
+			SDL_DestroyMutex(p->mu); SDL_free(p); return 0;
+		}
 		Uint64 start = SDL_GetTicks();
-		while (!p.done && SDL_GetTicks() - start < 30000) {
+		int finished = 0;
+		for (;;) {
+			SDL_LockMutex(p->mu);
+			finished = p->done;
+			SDL_UnlockMutex(p->mu);
+			if (finished || SDL_GetTicks() - start >= 30000) break;
 			SDL_PumpEvents();
 			SDL_Delay(10);
 		}
-		if (!p.granted) return 0;
+		int ok = 0;
+		SDL_LockMutex(p->mu);
+		if (p->done) {
+			ok = p->granted;
+			SDL_UnlockMutex(p->mu);
+			SDL_DestroyMutex(p->mu);
+			SDL_free(p);
+		} else {
+			p->abandoned = 1;
+			SDL_UnlockMutex(p->mu);
+		}
+		if (!ok) return 0;
 	}
 #endif
 	if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0;
@@ -912,9 +976,12 @@ uint64_t b2d_mic_read(uint64_t h, short *to, size_t cap) {
 	SDL_AudioStream *s = (SDL_AudioStream *)(uintptr_t)h;
 	if (!s || !to || cap == 0) return 0;
 	int avail = SDL_GetAudioStreamAvailable(s);
-	if (avail <= 0) return 0;
-	int want = (int)(cap * sizeof(short));
+	if (avail < (int)sizeof(short)) return 0;
+	size_t max_bytes = cap > (size_t)0x3FFFFFFFu ? (size_t)0x7FFFFFFEu : cap * sizeof(short);
+	int want = (int)max_bytes;
 	if (want > avail) want = avail;
+	want &= ~(int)1;
+	if (want <= 0) return 0;
 	int got = SDL_GetAudioStreamData(s, to, want);
 	return got > 0 ? (uint64_t)(got / (int)sizeof(short)) : 0;
 }
@@ -1245,7 +1312,9 @@ void b2d_hold(uint64_t v, int on) {
 }
 
 int b2d_rumble(unsigned which, float low, float high, unsigned ms) {
-	return SDL_RumbleGamepad(SDL_GetGamepadFromID(which), (Uint16)(low * 65535), (Uint16)(high * 65535), ms);
+	if (!(low > 0.0f)) low = 0.0f; else if (low > 1.0f) low = 1.0f;
+	if (!(high > 0.0f)) high = 0.0f; else if (high > 1.0f) high = 1.0f;
+	return SDL_RumbleGamepad(SDL_GetGamepadFromID(which), (Uint16)(low * 65535.0f), (Uint16)(high * 65535.0f), ms);
 }
 
 /* The folder for a game's own files, which this makes. */
@@ -1290,11 +1359,12 @@ uint64_t b2d_file_list(const char *dir, size_t n, char *to, size_t cap) {
 	folder[n] = 0;
 	all = SDL_GlobDirectory(folder, "*", 0, &count);
 	if (!all) return 0;
+	int has_sep = n > 0 && (folder[n - 1] == '/' || folder[n - 1] == '\\');
 	for (int i = 0; i < count; i++) {
 		SDL_PathInfo info;
 		size_t len = strlen(all[i]);
-		if (len == 0 || strchr(all[i], '/') || (len > 4 && !strcmp(all[i] + len - 4, ".new"))) continue;
-		SDL_snprintf(full, sizeof full, "%s%s", folder, all[i]);
+		if (len == 0 || strchr(all[i], '/') || strchr(all[i], '\\') || (len > 4 && !strcmp(all[i] + len - 4, ".new"))) continue;
+		SDL_snprintf(full, sizeof full, has_sep ? "%s%s" : "%s/%s", folder, all[i]);
 		if (!SDL_GetPathInfo(full, &info) || info.type != SDL_PATHTYPE_FILE) continue;
 		if (out + len + 1 > cap) break;
 		memcpy(to + out, all[i], len);
@@ -1305,31 +1375,50 @@ uint64_t b2d_file_list(const char *dir, size_t n, char *to, size_t cap) {
 	return out;
 }
 
-/* GPU pass timer queries (double-buffered GL_TIME_ELAPSED with wall-clock fallback) and OS memory stats. */
+/* GPU pass timer queries (4-deep ring-buffered GL_TIME_ELAPSED with wall-clock fallback) and OS memory stats. */
 #define MAX_GPU_PASSES 16
-typedef void (*fn_gl_gen_queries)(int, unsigned *);
-typedef void (*fn_gl_begin_query)(unsigned, unsigned);
-typedef void (*fn_gl_end_query)(unsigned);
-typedef void (*fn_gl_get_query_iv)(unsigned, unsigned, int *);
-typedef void (*fn_gl_get_query_ui64v)(unsigned, unsigned, uint64_t *);
+#define GPU_QUERY_RING 4
+#ifdef _WIN32
+#define B2D_GL_CALL __stdcall
+#else
+#define B2D_GL_CALL
+#endif
+typedef void (B2D_GL_CALL *fn_gl_gen_queries)(int, unsigned *);
+typedef void (B2D_GL_CALL *fn_gl_begin_query)(unsigned, unsigned);
+typedef void (B2D_GL_CALL *fn_gl_end_query)(unsigned);
+typedef void (B2D_GL_CALL *fn_gl_get_query_iv)(unsigned, unsigned, int *);
+typedef void (B2D_GL_CALL *fn_gl_get_query_ui64v)(unsigned, unsigned, uint64_t *);
 
 static struct {
-	int tried, has_gl;
+	int tried, has_gl, active_slot;
 	fn_gl_gen_queries gen;
 	fn_gl_begin_query begin;
 	fn_gl_end_query end;
 	fn_gl_get_query_iv get_iv;
 	fn_gl_get_query_ui64v get_ui64v;
-	unsigned q[MAX_GPU_PASSES][2];
-	int parity[MAX_GPU_PASSES];
-	int started[MAX_GPU_PASSES];
+	unsigned q[MAX_GPU_PASSES][GPU_QUERY_RING];
+	int head[MAX_GPU_PASSES];
+	int issued[MAX_GPU_PASSES][GPU_QUERY_RING];
+	int gl_active[MAX_GPU_PASSES];
 	uint64_t cpu_start[MAX_GPU_PASSES];
 	float last_ms[MAX_GPU_PASSES];
 } gpu_timer;
 
+static void gpu_timer_reset(void) {
+	memset(&gpu_timer, 0, sizeof gpu_timer);
+	gpu_timer.active_slot = -1;
+}
+
 static void gpu_timer_init(void) {
 	if (gpu_timer.tried) return;
 	gpu_timer.tried = 1;
+	gpu_timer.active_slot = -1;
+	const char *ver = (const char *)glGetString(0x1F02 /* GL_VERSION */);
+	int is_es = ver && strstr(ver, "OpenGL ES") != 0;
+	if (is_es && !SDL_GL_ExtensionSupported("GL_EXT_disjoint_timer_query")) {
+		gpu_timer.has_gl = 0;
+		return;
+	}
 	gpu_timer.gen = (fn_gl_gen_queries)SDL_GL_GetProcAddress("glGenQueries");
 	gpu_timer.begin = (fn_gl_begin_query)SDL_GL_GetProcAddress("glBeginQuery");
 	gpu_timer.end = (fn_gl_end_query)SDL_GL_GetProcAddress("glEndQuery");
@@ -1343,20 +1432,25 @@ void b2d_gpu_pass_begin(int slot) {
 	if (slot < 0 || slot >= MAX_GPU_PASSES) return;
 	gpu_timer_init();
 	gpu_timer.cpu_start[slot] = SDL_GetTicksNS();
-	if (gpu_timer.has_gl) {
-		if (!gpu_timer.q[slot][0]) gpu_timer.gen(2, gpu_timer.q[slot]);
-		int prev = gpu_timer.parity[slot] ^ 1;
-		if (gpu_timer.started[slot] && gpu_timer.q[slot][prev]) {
+	gpu_timer.gl_active[slot] = 0;
+	if (gpu_timer.has_gl && gpu_timer.active_slot < 0) {
+		if (!gpu_timer.q[slot][0]) gpu_timer.gen(GPU_QUERY_RING, gpu_timer.q[slot]);
+		int h = gpu_timer.head[slot];
+		int oldest = (h + 1) % GPU_QUERY_RING;
+		if (gpu_timer.issued[slot][oldest] && gpu_timer.q[slot][oldest]) {
 			int avail = 0;
-			gpu_timer.get_iv(gpu_timer.q[slot][prev], 0x8867 /* GL_QUERY_RESULT_AVAILABLE */, &avail);
+			gpu_timer.get_iv(gpu_timer.q[slot][oldest], 0x8867 /* GL_QUERY_RESULT_AVAILABLE */, &avail);
 			if (avail) {
 				uint64_t ns = 0;
-				gpu_timer.get_ui64v(gpu_timer.q[slot][prev], 0x8866 /* GL_QUERY_RESULT */, &ns);
+				gpu_timer.get_ui64v(gpu_timer.q[slot][oldest], 0x8866 /* GL_QUERY_RESULT */, &ns);
 				gpu_timer.last_ms[slot] = (float)((double)ns / 1000000.0);
+				gpu_timer.issued[slot][oldest] = 0;
 			}
 		}
-		if (gpu_timer.q[slot][gpu_timer.parity[slot]]) {
-			gpu_timer.begin(0x88BF /* GL_TIME_ELAPSED */, gpu_timer.q[slot][gpu_timer.parity[slot]]);
+		if (gpu_timer.q[slot][h]) {
+			gpu_timer.begin(0x88BF /* GL_TIME_ELAPSED */, gpu_timer.q[slot][h]);
+			gpu_timer.active_slot = slot;
+			gpu_timer.gl_active[slot] = 1;
 		}
 	}
 }
@@ -1364,10 +1458,13 @@ void b2d_gpu_pass_begin(int slot) {
 void b2d_gpu_pass_end(int slot) {
 	if (slot < 0 || slot >= MAX_GPU_PASSES) return;
 	uint64_t elapsed_ns = SDL_GetTicksNS() - gpu_timer.cpu_start[slot];
-	if (gpu_timer.has_gl && gpu_timer.q[slot][gpu_timer.parity[slot]]) {
+	if (gpu_timer.has_gl && gpu_timer.gl_active[slot] && gpu_timer.active_slot == slot) {
+		int h = gpu_timer.head[slot];
 		gpu_timer.end(0x88BF /* GL_TIME_ELAPSED */);
-		gpu_timer.started[slot] = 1;
-		gpu_timer.parity[slot] ^= 1;
+		gpu_timer.issued[slot][h] = 1;
+		gpu_timer.head[slot] = (h + 1) % GPU_QUERY_RING;
+		gpu_timer.gl_active[slot] = 0;
+		gpu_timer.active_slot = -1;
 		if (gpu_timer.last_ms[slot] == 0.0f) gpu_timer.last_ms[slot] = (float)((double)elapsed_ns / 1000000.0);
 	} else {
 		gpu_timer.last_ms[slot] = (float)((double)elapsed_ns / 1000000.0);
@@ -1736,6 +1833,7 @@ void b2d_forget(void) {
 	b2d_audio_filter(0.0f);
 	b2d_audio_reverb(0, 1.6f, 0.35f, 0.4f);
 	b2d_audio_delay(0, 0.0f, 0.0f, 0.0f);
+	gpu_timer_reset();
 }
 static GLenum light_part(GLenum kind, const char *src, int slots, int sharp, int multiply, int shapes) {
 	GLenum s = glCreateShader(kind);

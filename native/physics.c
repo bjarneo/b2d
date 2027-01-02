@@ -415,14 +415,23 @@ int b2d_body_shapes(uint64_t b, DebugShape2 *to, size_t cap) {
 }
 
 /* World snapshots via Box2D's native binary snapshot API. */
+#include <limits.h>
 int b2d_snapshot_size(unsigned w) {
-	return b2World_GetSnapshot(world_of(w), 0, 0);
+	b2WorldId id = world_of(w);
+	if (!b2World_IsValid(id)) return 0;
+	return b2World_GetSnapshot(id, 0, 0);
 }
 int b2d_snapshot_save(unsigned w, unsigned char *to, size_t cap) {
-	return b2World_GetSnapshot(world_of(w), to, (int)cap);
+	b2WorldId id = world_of(w);
+	if (!b2World_IsValid(id) || !to || cap == 0 || cap > (size_t)INT_MAX) return 0;
+	int got = b2World_GetSnapshot(id, to, (int)cap);
+	if (got <= 0 || (size_t)got > cap) return 0;
+	return got;
 }
 bool b2d_snapshot_load(unsigned w, const unsigned char *from, size_t n) {
-	return b2World_RestoreFromSnapshot(world_of(w), from, (int)n);
+	b2WorldId id = world_of(w);
+	if (!b2World_IsValid(id) || !from || n == 0 || n > (size_t)INT_MAX) return false;
+	return b2World_RestoreFromSnapshot(id, from, (int)n);
 }
 void b2d_body_rebind(uint64_t b, unsigned at, float *x, float *y, float *angle) {
 	b2BodyId body = b2LoadBodyId(b);

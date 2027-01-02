@@ -267,12 +267,18 @@ def headset_manifest(a):
     """The same for a headset with Android inside. Each maker has a word of its own for an app that fills the room."""
     env = ''.join(f'\n    <meta-data android:name={quoteattr("SDL_ENV." + e.split("=", 1)[0])} android:value={quoteattr(e.split("=", 1)[1])} />' for e in a.env)
     wants = ['android.permission.VIBRATE', 'com.oculus.permission.HAND_TRACKING', 'org.khronos.openxr.permission.OPENXR', 'org.khronos.openxr.permission.OPENXR_SYSTEM']
-    if getattr(a, 'internet', a.network):
+    if getattr(a, 'internet', a.network) or getattr(a, 'ads', False):
         wants.append('android.permission.INTERNET')
     if a.network:
         wants += ['android.permission.CHANGE_WIFI_MULTICAST_STATE', 'android.permission.WAKE_LOCK']
     if getattr(a, 'mic', False):
         wants.append('android.permission.RECORD_AUDIO')
+    if getattr(a, 'notifications', False):
+        wants.append('android.permission.POST_NOTIFICATIONS')
+    if getattr(a, 'billing', False):
+        wants.append('com.android.vending.BILLING')
+    if getattr(a, 'ads', False):
+        wants.append('com.google.android.gms.permission.AD_ID')
     permissions = '\n  '.join(f'<uses-permission android:name="{w}" />' for w in wants)
     mic_feature = '\n  <uses-feature android:name="android.hardware.microphone" android:required="false" />' if getattr(a, 'mic', False) else ''
     rooms = '\n        '.join(f'<category android:name="{c}" />' for c in ('com.oculus.intent.category.VR', 'org.khronos.openxr.intent.category.IMMERSIVE_HMD', 'com.picovr.intent.category.VR', 'com.htc.intent.category.VRAPP'))
