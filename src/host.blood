@@ -211,6 +211,13 @@ pub shareable extern service Shim {
     fn film_add(from: [u8], w: i32, h: i32) -> i32 = "b2d_film_add"
     fn film_end() = "b2d_film_end"
     fn tells() -> bool = "b2d_tells"
+    // In `native/share.c`.
+    fn share_want() -> i32 = "b2d_share_want"
+    fn share_start(window: u64) = "b2d_share_start"
+    fn share_view(mut w: i32, mut h: i32) = "b2d_share_view"
+    fn share_scale() -> f32 = "b2d_share_scale"
+    fn share_give() -> bool = "b2d_share_give"
+    fn share_end() = "b2d_share_end"
     fn thing(name: [u8], x: f32, y: f32, w: f32, h: f32) = "b2d_thing"
     fn pack() -> i32 = "b2d_pack"
     fn stop(code: i32) = "exit"

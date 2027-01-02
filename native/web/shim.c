@@ -382,6 +382,12 @@ unsigned b2d_film(int w, int h) { (void)w; (void)h; return 0; }
 int b2d_film_add(const unsigned char *from, size_t size, int w, int h) { (void)from; (void)size; (void)w; (void)h; return 0; }
 void b2d_film_end(void) {}
 int b2d_tells(void) { return 0; }
+int b2d_share_want(void) { return 0; }
+void b2d_share_start(uint64_t window) { (void)window; }
+void b2d_share_view(int *w, int *h) { (void)w; (void)h; }
+float b2d_share_scale(void) { return 1.0f; }
+_Bool b2d_share_give(void) { return 0; }
+void b2d_share_end(void) {}
 void b2d_thing(const unsigned char *name, size_t n, float x, float y, float w, float h) { (void)name; (void)n; (void)x; (void)y; (void)w; (void)h; }
 float b2d_tune(const unsigned char *name, size_t n, float value, float low, float high) { (void)name; (void)n; (void)low; (void)high; return value; }
 bool b2d_tunes(void) { return false; }

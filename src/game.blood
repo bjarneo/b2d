@@ -138,6 +138,8 @@ pub linear struct Game {
     priv tells: bool
     /// A program can change the numbers of `tune`.
     priv tunes: bool
+    /// Another program shows the pictures, and there is no window.
+    priv shared: bool
     priv even: bool
     priv fps: f32
     priv fps_frames: u64
@@ -169,9 +171,12 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     // B2D_VR: 1 shows every game in a headset, 2 and 3 in one on the screen, and 4 none. Without it, the game decides.
     let want_vr = Shim.vr_want()
     if want_vr == 0 && set.vr { want_vr = 1 }
+    // B2D_SHARE: another program shows the game and has its gamepads.
+    let shared = Shim.share_want() != 0
+    if shared { want_vr = 4 }
     if want_vr == 1 { Shim.vr_early() }
     // SDL_INIT_VIDEO and GAMEPAD.
-    if !Sdl.init(0x2020) {
+    if !Sdl.init(if shared { 0x20 } else { 0x2020 }) {
         let why = sdl_error()
         Shim.sorry(std.bytes.of_str(why))
         fail .NoWindow { why }
@@ -201,6 +206,7 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
         fail .OldDriver
     }
     let _ = Sdl.vsync(if set.vsync { 1 } else { 0 })
+    if shared { Shim.share_start(window) }
     let s = Stream.new(es)
     s.start()
     let program = make_program(PIXEL_MAIN, es)?
@@ -221,7 +227,7 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let g = Game {
         s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], clouds: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), glass: Glass.new(), set: move set
         window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0, main: true }, resolve_fbo: 0, clipped: false, masking: 0, pad_always: false, focused: true, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
-        work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), vr: Vr.new(), post2d: .None, reset_flag: false, ledger: ResourceLedger.new(), frames: 0, shot: move shot, shot_frame, film, film_w, film_h, tells, tunes, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
+        work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), vr: Vr.new(), post2d: .None, reset_flag: false, ledger: ResourceLedger.new(), frames: 0, shot: move shot, shot_frame, film, film_w, film_h, tells, tunes, shared, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
     g.glass.phone = Shim.phone()
     g.glass.used = g.glass.phone
@@ -371,6 +377,7 @@ pub fn Game.close(move g: Game) needs { Host } {
     Shim.touchpad(0)
     let Game { context, window, type, .. } = move g
     Shim.film_end()
+    Shim.share_end()
     for f in type.faces { if f.at != 0 { Shim.face_done(f.at) } }
     Shim.forget()
     let _ = Sdl.destroy_context(context)
@@ -380,7 +387,7 @@ pub fn Game.close(move g: Game) needs { Host } {
 
 /// Follow the size of the window.
 fn Game.measure(mut g: Game) needs { Host } {
-    let _ = Sdl.pixels(g.window, mut g.pw, mut g.ph)
+    if g.shared { Shim.share_view(mut g.pw, mut g.ph) } else { let _ = Sdl.pixels(g.window, mut g.pw, mut g.ph) }
     g.vr.win_w = g.pw
     g.vr.win_h = g.ph
     if g.vr.on { g.measure_panel() }
@@ -389,7 +396,7 @@ fn Game.measure(mut g: Game) needs { Host } {
     let base = STILL
     match g.set.fit {
         .Window => {
-            let k = Sdl.density(g.window)
+            let k = g.density_now()
             base.a = if g.vr.on { ph / g.set.height.to_f32() } else if k > 0.0 { k } else { 1.0 }
             // The pixels of a phone are very small. There the game sees at least the size that it asked for.
             if g.glass.phone { base.a = std.f32.max(std.f32.min(pw / g.set.width.to_f32(), ph / g.set.height.to_f32()), 0.01) }
@@ -556,7 +563,8 @@ pub fn Game.next(mut g: Game) -> bool needs { Host } {
         g.stage.drawn = 0
         g.stage.draws = 0
         assert g.target.main && !g.stage.open
-        let _ = if g.vr.on && g.vr.now.marks & 4 != 0 { true } else { Sdl.swap(g.window) }
+        if g.shared { if !Shim.share_give() { g.open = false } }
+        else { let _ = if g.vr.on && g.vr.now.marks & 4 != 0 { true } else { Sdl.swap(g.window) } }
         // The drivers of Windows keep pictures that wait for the display, and the mouse is then late by all of them.
         // So the game waits here, before it reads the mouse and the keys: at most a tenth of a second.
         if std.os.target() is .Windows && !g.vr.on {

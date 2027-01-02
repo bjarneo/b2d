@@ -43,11 +43,16 @@ unsigned b2d_pad_kind(unsigned id) {
 }
 
 /* B2D_KEYS="30:Down 40:Return 50:@640,360 51:click 60:'Ada' 70:pad:A 80:+W 120:-W" plays a game for a test: what happens in which frame.
-   A name alone is down for two frames. `+` holds it, and `-` lets it go. `@` moves the mouse, and `touch@` puts a finger there. */
+   A name alone is down for two frames. `+` holds it, and `-` lets it go. `@` moves the mouse, and `touch@` puts a finger there.
+   `docs/tools.md` has all words. */
 typedef struct { unsigned kind, code, down, which; float x, y, dx, dy; unsigned char text[32]; } Event; /* as in shim.c */
-enum { KEY = 2, BUTTON = 3, MOTION = 4, WHEEL = 5, PAD = 8, AXIS = 9, PAD_ADDED = 10, TEXT = 12, FINGER = 13, TUNE = 100, HOLD = 101 };
+enum { KEY = 2, BUTTON = 3, MOTION = 4, WHEEL = 5, SIZED = 6, PAD = 8, AXIS = 9, PAD_ADDED = 10, PAD_GONE = 11, TEXT = 12, FINGER = 13, TUNE = 100, HOLD = 101, RESIZE = 102, RELEASE = 103 };
+/* The four gamepads of the words have these numbers. */
+enum { PADS = 4, FIRST_PAD = 77 };
 typedef struct { unsigned frame; Event e; } Act;
-static struct { int looked; Act *all; int n, at; unsigned frame; float mx, my; int padded, held, steps; } play;
+static struct { int looked; Act *all; int n, at; unsigned frame; float mx, my; int padded[PADS], held, steps; unsigned heard; } play;
+/* What is down now, for `release`. */
+static struct { unsigned char keys[512], buttons[8], pads[PADS][32]; float axes[PADS][8]; } down;
 
 /* The numbers that a program can change while the game runs, see `Game.tune`. `to` counts when `set` is not 0. */
 enum { TUNES = 512, TUNES_SAID = 256, TUNE_NAME = 200 };
@@ -122,20 +127,67 @@ static unsigned pad_button(const char *name) {
 	for (unsigned i = 0; i < 15; i++) if (!SDL_strcasecmp(all[i], name)) return i;
 	return 31;
 }
-static void add_pad(unsigned frame) { if (!play.padded++) act_at(frame, (Event){ PAD_ADDED, 0, 0, 77 }); }
+static void add_pad(unsigned p, unsigned frame) { if (!play.padded[p]++) act_at(frame, (Event){ PAD_ADDED, 0, 0, FIRST_PAD + p }); }
+/* A key has its name in SDL, such as `Return`, or the one in `b2d.Key`, such as `Enter`. A name with a space in it is no word. */
+static unsigned key_of(const char *name) {
+	static const struct { const char *name; unsigned code; } own[] = {
+		{ "Enter", 40 }, { "Minus", 45 }, { "Equals", 46 }, { "LeftBracket", 47 }, { "RightBracket", 48 }, { "Backslash", 49 }, { "Semicolon", 51 },
+		{ "Quote", 52 }, { "Backquote", 53 }, { "Comma", 54 }, { "Period", 55 }, { "Slash", 56 },
+		{ "LeftCtrl", 224 }, { "LeftShift", 225 }, { "LeftAlt", 226 }, { "RightCtrl", 228 }, { "RightShift", 229 }, { "RightAlt", 230 },
+	};
+	for (unsigned i = 0; i < sizeof own / sizeof *own; i++) if (!SDL_strcasecmp(own[i].name, name)) return own[i].code;
+	if ((name[0] == 'N' || name[0] == 'n') && name[1] >= '0' && name[1] <= '9' && !name[2]) return name[1] == '0' ? 39 : 29 + (unsigned)(name[1] - '0');
+	return (unsigned)SDL_GetScancodeFromName(name);
+}
+static unsigned mouse_of(const char *name) {
+	static const char *all[] = { "click", "middle", "second", "back", "forward" };
+	for (unsigned i = 0; i < 5; i++) if (!strcmp(all[i], name)) return i + 1;
+	return 0;
+}
+/* `pad:`, or `pad2:` for the second gamepad. Returns what stands after it, or 0 for another word. */
+static const char *pad_word(const char *w, const char *word, unsigned *p) {
+	size_t n = strlen(word);
+	if (strncmp(w, word, n)) return 0;
+	w += n;
+	*p = 0;
+	if (*w >= '1' && *w <= '0' + PADS) *p = (unsigned)(*w++ - '1');
+	return *w == ':' ? w + 1 : 0;
+}
 static int hex_of(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
+/* `%20` is a space. Returns the length, or more than `cap` when there is no room. */
+static size_t unescape(const char *w, const char *end, unsigned char *to, size_t cap) {
+	size_t n = 0;
+	while (w < end) {
+		if (n == cap) return cap + 1;
+		if (*w == '%' && end - w > 2 && hex_of(w[1]) >= 0 && hex_of(w[2]) >= 0) { to[n++] = (unsigned char)(hex_of(w[1]) * 16 + hex_of(w[2])); w += 3; } else to[n++] = (unsigned char)*w++;
+	}
+	return n;
+}
+/* `text:It%27s%20me` is text of any length. Each event takes at most 32 bytes, and never a part of a character. */
+static void read_text(const char *w, unsigned frame) {
+	unsigned char all[1024];
+	size_t n = unescape(w, w + strlen(w), all, sizeof all), at = 0;
+	if (n > sizeof all) return;
+	while (at < n) {
+		Event e = { TEXT };
+		size_t part = n - at;
+		if (part > sizeof e.text) for (part = sizeof e.text; part && (all[at + part] & 0xC0) == 0x80; part--) {}
+		if (!part) return;
+		memcpy(e.text, all + at, part);
+		e.code = (unsigned)part;
+		act_at(frame, e);
+		at += part;
+	}
+}
 /* `Pink%20slime=900` gives a number another value, and `Pink%20slime=` gives it back to the game. */
 static void read_tune(const char *w, unsigned frame) {
 	const char *eq = strrchr(w, '=');
 	unsigned char name[TUNE_NAME];
-	size_t n = 0;
+	size_t n;
 	Event e = { TUNE };
 	int i;
 	if (!eq) return;
-	while (w < eq) {
-		if (n == TUNE_NAME) return;
-		if (*w == '%' && eq - w > 2 && hex_of(w[1]) >= 0 && hex_of(w[2]) >= 0) { name[n++] = (unsigned char)(hex_of(w[1]) * 16 + hex_of(w[2])); w += 3; } else name[n++] = (unsigned char)*w++;
-	}
+	if ((n = unescape(w, eq, name, TUNE_NAME)) > TUNE_NAME) return;
 	if (eq[1]) {
 		char *end;
 		e.down = 1;
@@ -152,7 +204,8 @@ static void read_acts(const char *s, int live) {
 		char word[1024];
 		unsigned n = 0, frame = 0;
 		int quoted = 0, hold = 0;
-		const char *w;
+		const char *w, *rest;
+		unsigned p;
 		while (*s == ' ' || *s == '\n') s++;
 		/* The rest of a word that is too long goes away, and is no word of its own. */
 		while (*s && (quoted || (*s != ' ' && *s != '\n'))) {
@@ -173,6 +226,15 @@ static void read_acts(const char *s, int live) {
 		}
 		if (!strncmp(w, "tune:", 5)) { read_tune(w + 5, frame); continue; }
 		if (!strcmp(w, "hold") || !strcmp(w, "go") || !strcmp(w, "step")) { act_at(frame, (Event){ HOLD, *w == 'h' ? 1 : *w == 'g' ? 0 : 2 }); continue; }
+		if (!strcmp(w, "release")) { act_at(frame, (Event){ RELEASE }); continue; }
+		if (!strncmp(w, "size:", 5)) {
+			int wide = 0, high = 0;
+			float scale = 0;
+			SDL_sscanf(w + 5, "%dx%d:%f", &wide, &high, &scale);
+			act_at(frame, (Event){ RESIZE, (unsigned)wide, (unsigned)high, 0, scale });
+			continue;
+		}
+		if (!strncmp(w, "text:", 5)) { read_text(w + 5, frame); continue; }
 		if (*w == '\'') {
 			/* Text: at most 32 bytes for each event. */
 			Event e = { TEXT };
@@ -200,23 +262,30 @@ static void read_acts(const char *s, int live) {
 			continue;
 		}
 		if (!strncmp(w, "move@", 5)) { float x = 0, y = 0; SDL_sscanf(w + 5, "%f,%f", &x, &y); act_at(frame, (Event){ FINGER, 0, 0, 1, x, y }); continue; }
+		/* A mouse without a place, for a game that only looks at its way. */
+		if (!strncmp(w, "by@", 3)) { float x = 0, y = 0; SDL_sscanf(w + 3, "%f,%f", &x, &y); act_at(frame, (Event){ MOTION, 0, 0, 0, play.mx, play.my, x, y }); continue; }
+		if (!strncmp(w, "wheel:", 6)) { float x = 0, y = 0; SDL_sscanf(w + 6, "%f,%f", &x, &y); act_at(frame, (Event){ WHEEL, 0, 0, 0, x, y }); continue; }
 		if (!strncmp(w, "wheel", 5)) { act_at(frame, (Event){ WHEEL, 0, 0, 0, 0, (float)SDL_atof(w + 5) }); continue; }
-		if (!strncmp(w, "stick:", 6)) {
+		/* Both sticks and both triggers of a gamepad. */
+		if ((rest = pad_word(w, "stick", &p)) || (rest = pad_word(w, "look", &p)) || (rest = pad_word(w, "trigger", &p))) {
+			unsigned axis = *w == 's' ? 0 : *w == 'l' ? 2 : 4;
 			float x = 0, y = 0;
-			SDL_sscanf(w + 6, "%f,%f", &x, &y);
-			add_pad(live ? frame : 0);
-			act_at(frame, (Event){ AXIS, 0, 0, 77, x });
-			act_at(frame, (Event){ AXIS, 1, 0, 77, y });
+			SDL_sscanf(rest, "%f,%f", &x, &y);
+			add_pad(p, live ? frame : 0);
+			act_at(frame, (Event){ AXIS, axis, 0, FIRST_PAD + p, x });
+			act_at(frame, (Event){ AXIS, axis + 1, 0, FIRST_PAD + p, y });
 			continue;
 		}
 		{
 			Event e = { KEY };
-			if (!strcmp(w, "click")) e = (Event){ BUTTON, 1, 0, 0, play.mx, play.my };
-			else if (!strcmp(w, "second")) e = (Event){ BUTTON, 3, 0, 0, play.mx, play.my };
-			else if (!strncmp(w, "pad:", 4)) {
-				add_pad(live ? frame : 0);
-				e = (Event){ PAD, pad_button(w + 4), 0, 77 };
-			} else e.code = (unsigned)SDL_GetScancodeFromName(w);
+			if ((p = mouse_of(w))) e = (Event){ BUTTON, p, 0, 0, play.mx, play.my };
+			else if ((rest = pad_word(w, "pad", &p))) {
+				/* `+pad2:` is a gamepad that comes, and `-pad2:` is one that goes. */
+				if (!*rest && hold < 0) { play.padded[p] = 0; act_at(frame, (Event){ PAD_GONE, 0, 0, FIRST_PAD + p }); continue; }
+				add_pad(p, live ? frame : 0);
+				if (!*rest) continue;
+				e = (Event){ PAD, pad_button(rest), 0, FIRST_PAD + p };
+			} else e.code = key_of(w);
 			if (hold >= 0) { e.down = 1; act_at(frame, e); }
 			if (hold <= 0) { e.down = 0; act_at(hold ? frame : frame + 2, e); }
 		}
@@ -246,6 +315,7 @@ static void read_live(void) {
 				continue;
 			}
 			line[n] = 0;
+			play.heard++;
 			if (skips) SDL_Log("b2d: a line of B2D_LIVE has more than 4095 bytes"); else read_acts(line, 1);
 			n = 0;
 			skips = 0;
@@ -255,6 +325,8 @@ static void read_live(void) {
 #else
 static void read_live(void) {}
 #endif
+/* How many lines of B2D_LIVE the game has read. A program finds the first picture after its words with this. */
+unsigned b2d_heard(void) { return play.heard; }
 /* A new frame begins. */
 void b2d_act_frame(void) {
 	if (!play.looked) {
@@ -271,6 +343,35 @@ void b2d_act_frame(void) {
 	}
 	read_live();
 }
+/* Remember what is down. */
+static void keep_down(const Event *e) {
+	unsigned p = e->which - FIRST_PAD;
+	switch (e->kind) {
+	case KEY: if (e->code < 512) down.keys[e->code] = e->down != 0; break;
+	case BUTTON: if (e->code < 8) down.buttons[e->code] = e->down != 0; break;
+	case PAD: if (p < PADS && e->code < 32) down.pads[p][e->code] = e->down != 0; break;
+	case AXIS: if (p < PADS && e->code < 8) down.axes[p][e->code] = e->x; break;
+	case PAD_GONE: if (p < PADS) { memset(down.pads[p], 0, sizeof down.pads[p]); memset(down.axes[p], 0, sizeof down.axes[p]); } break;
+	}
+}
+/* Let go of all keys, buttons and sticks. It happens before all that still waits, so what a program sends after `release` stays. */
+static void let_go(void) {
+	static Event all[1024];
+	int n = 0;
+	Act *room;
+	for (unsigned i = 0; i < 512; i++) if (down.keys[i]) all[n++] = (Event){ KEY, i };
+	for (unsigned i = 0; i < 8; i++) if (down.buttons[i]) all[n++] = (Event){ BUTTON, i, 0, 0, play.mx, play.my };
+	for (unsigned p = 0; p < PADS; p++) {
+		for (unsigned i = 0; i < 32; i++) if (down.pads[p][i]) all[n++] = (Event){ PAD, i, 0, FIRST_PAD + p };
+		for (unsigned i = 0; i < 8; i++) if (down.axes[p][i] != 0) all[n++] = (Event){ AXIS, i, 0, FIRST_PAD + p };
+	}
+	if (!n || !(room = SDL_realloc(play.all, sizeof(Act) * (size_t)(play.n + n)))) return;
+	play.all = room;
+	SDL_memmove(room + play.at + n, room + play.at, sizeof(Act) * (size_t)(play.n - play.at));
+	for (int i = 0; i < n; i++) room[play.at + i] = (Act){ play.frame, all[i] };
+	play.n += n;
+}
+extern int b2d_share_resize(int w, int h, float scale), b2d_share_types(void);
 /* What happens in this frame, one after another. The place of a finger is in the pixels of a window of this size. */
 int b2d_act(Event *to, int w, int h) {
 	for (;;) {
@@ -282,8 +383,14 @@ int b2d_act(Event *to, int w, int h) {
 		} else if (to->kind == HOLD) {
 			play.held = to->code != 0;
 			play.steps = to->code == 2 ? play.steps + 1 : 0;
-		} else break;
+		} else if (to->kind == RELEASE) let_go();
+		else if (to->kind == RESIZE) {
+			if (!b2d_share_resize((int)to->code, (int)to->down, to->x)) continue;
+			*to = (Event){ SIZED };
+			break;
+		} else if (to->kind != TEXT || b2d_share_types()) break;
 	}
+	keep_down(to);
 	if (to->kind == FINGER && w > 0 && h > 0) { to->x /= (float)w; to->y /= (float)h; }
 	return 1;
 }

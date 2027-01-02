@@ -201,12 +201,16 @@ int b2d_set_icon(uint64_t window, int w, int h, const unsigned char *rgba, size_
 	return ok;
 }
 static SDL_Cursor *cursors[8];
+static unsigned cursor;
+/* The shape of the mouse pointer, as in `b2d.Cursor`. */
+unsigned b2d_cursor(void) { return cursor; }
 void b2d_set_cursor(unsigned kind) {
 	static const SDL_SystemCursor map[8] = {
 		SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_POINTER, SDL_SYSTEM_CURSOR_TEXT, SDL_SYSTEM_CURSOR_CROSSHAIR,
 		SDL_SYSTEM_CURSOR_MOVE, SDL_SYSTEM_CURSOR_EW_RESIZE, SDL_SYSTEM_CURSOR_NS_RESIZE, SDL_SYSTEM_CURSOR_NOT_ALLOWED
 	};
 	if (kind >= 8) kind = 0;
+	cursor = kind;
 	if (!cursors[kind]) cursors[kind] = SDL_CreateSystemCursor(map[kind]);
 	if (cursors[kind]) SDL_SetCursor(cursors[kind]);
 }
@@ -1311,9 +1315,12 @@ void b2d_hold(uint64_t v, int on) {
 	else SDL_BindAudioStream(speakers, (SDL_AudioStream *)v);
 }
 
+extern int b2d_share_on(void), b2d_share_rumble(unsigned pad, float low, float high, unsigned ms);
 int b2d_rumble(unsigned which, float low, float high, unsigned ms) {
 	if (!(low > 0.0f)) low = 0.0f; else if (low > 1.0f) low = 1.0f;
 	if (!(high > 0.0f)) high = 0.0f; else if (high > 1.0f) high = 1.0f;
+	/* The gamepads 77 to 80 are 1 to 4 of the other program, see play.c. */
+	if (b2d_share_on()) return b2d_share_rumble(which - 76, low, high, ms);
 	return SDL_RumbleGamepad(SDL_GetGamepadFromID(which), (Uint16)(low * 65535.0f), (Uint16)(high * 65535.0f), ms);
 }
 
@@ -1552,11 +1559,13 @@ void b2d_size(int *w, int *h) {
 
 /* B2D_FILM=600:film.y4m writes the first 600 pictures to a file or a pipe, as video that every tool reads. */
 static SDL_IOStream *film;
+extern int b2d_share_on(void);
 unsigned b2d_film(int w, int h) {
 	const char *s = SDL_getenv("B2D_FILM");
 	const char *path = s ? strchr(s, ':') : 0;
 	int n = path && path[1] ? SDL_atoi(s) : 0;
-	if (n < 1) return 0;
+	/* A game that somebody plays keeps its clock, and a film has even steps. */
+	if (n < 1 || b2d_share_on()) return 0;
 	film = SDL_IOFromFile(path + 1, "wb");
 	if (!film) return 0;
 	SDL_IOprintf(film, "YUV4MPEG2 W%d H%d F60:1 Ip A1:1 C444\n", w, h);
@@ -1568,7 +1577,7 @@ static char *things;
 static size_t things_n, things_room;
 int b2d_tells(void) {
 	const char *s = SDL_getenv("B2D_THINGS");
-	return film && s && *s && strcmp(s, "0");
+	return (film || b2d_share_on()) && s && *s && strcmp(s, "0");
 }
 /* A name in the line of a picture: `%20` stands for a space. It takes up to 3 bytes for each byte. Returns the end. */
 char *b2d_escape(char *to, const unsigned char *name, size_t n) {
@@ -1602,6 +1611,9 @@ void b2d_thing(const unsigned char *name, size_t n, float x, float y, float w, f
 	to += SDL_snprintf(to, 56, "=%d,%d,%d,%d", (int)SDL_lroundf(x), (int)SDL_lroundf(y), (int)SDL_lroundf(w), (int)SDL_lroundf(h));
 	things_n = (size_t)(to - things);
 }
+/* The things since the last picture, for a picture that goes to another program without a film. */
+int b2d_things_to(SDL_IOStream *to) { return !things_n || SDL_WriteIO(to, things, things_n) == things_n; }
+void b2d_things_clear(void) { things_n = 0; }
 int b2d_tunes_to(SDL_IOStream *film);
 /* The rows come from the bottom to the top, with 4 bytes for each pixel. Returns 0 when nobody reads any more. */
 int b2d_film_add(const unsigned char *from, size_t size, int w, int h) {

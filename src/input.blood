@@ -218,7 +218,9 @@ pub fn Game.released(g: Game, k: Key) -> bool { g.in.keys[k.code()] & 4 != 0 }
 @derive(Copy)
 pub struct Mouse { x: f32, y: f32, dx: f32, dy: f32, wheel: f32, wheel_x: f32 = 0.0 }
 /// Pixels of the picture for each unit of the mouse.
-fn Game.density(g: Game) -> f32 needs { Host } { if g.vr.on { 1.0 } else { std.f32.max(Sdl.density(g.window), 0.01) } }
+fn Game.density(g: Game) -> f32 needs { Host } { if g.vr.on { 1.0 } else { std.f32.max(g.density_now(), 0.01) } }
+/// What the desktop says about it, or the program that shows the game.
+fn Game.density_now(g: Game) -> f32 needs { Host } { if g.shared { Shim.share_scale() } else { Sdl.density(g.window) } }
 /// Where the mouse is, how far it moved, and how far its wheel turned.
 pub fn Game.mouse(g: Game) -> Mouse needs { Host } {
     // SDL counts in the units of the desktop.
