@@ -31,6 +31,9 @@ Start with [Get started](getting-started.md). After that, read the pages in any 
 - [Run in a browser](web.md): WebAssembly, WebGL2, and browser multiplayer.
 - [Make a Windows program](windows.md): your game on Windows 10 and 11.
 - [Solve problems](troubleshooting.md): messages and what to do.
+- [Accessibility](accessibility.md): menus, text sizes, colour palettes, captions, and reduced motion.
+- [Compatibility policy](compatibility.md): platform support guarantees, file formats, and API changes.
+- [Graphics backends](graphics-backends.md): evaluation of Vulkan, WebGPU, Direct3D 12, and Metal.
 
 ## Look up
 

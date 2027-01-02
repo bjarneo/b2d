@@ -86,4 +86,16 @@ for job in $pids; do wait "$job"; done
 ./net
 "$several" ./net
 if [ -n "$1" ]; then cp ./*.png "$1"; fi
+# Run automated browser and WebXR tests when wasm-ld, node, and Chromium are present.
+cd - > /dev/null
+if [ "${B2D_SKIP_BROWSER:-0}" != "1" ] && command -v wasm-ld >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && (command -v chromium >/dev/null 2>&1 || command -v google-chrome >/dev/null 2>&1 || [ -n "$CHROME" ]); then
+    python3 tools/web.py hello.main --dev -o "$out/web-hello"
+    node tests/web/browser.mjs "$out/web-hello"
+    python3 tools/web.py vr.main --dev -o "$out/web-vr"
+    node tests/vr/browser.mjs "$out/web-vr"
+fi
+# Run Android device/emulator suite automatically when an adb device is attached.
+if [ "${B2D_RUN_ANDROID:-0}" = "1" ] && command -v adb >/dev/null 2>&1 && adb devices | awk 'NR>1 && $2=="device"{found=1} END{exit !found}'; then
+    sh tests/android.sh
+fi
 echo "all tests passed"

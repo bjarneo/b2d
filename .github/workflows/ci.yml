@@ -98,9 +98,63 @@ jobs:
       - name: Check documentation links and code snippets
         run: python3 tools/check_docs.py
 
-      - name: Verify WebAssembly (wasm32) web build in browser
+      - name: Verify WebAssembly (wasm32) web and WebXR builds in browser
         run: |
           python3 tools/web.py hello.main --dev -o /tmp/b2d-web-hello && test -s /tmp/b2d-web-hello/game.wasm
           node tests/web/browser.mjs /tmp/b2d-web-hello
           python3 tools/web.py hello3d.main --dev -o /tmp/b2d-web-smoke && test -s /tmp/b2d-web-smoke/game.wasm
           node tests/web/browser.mjs --no-input-diff /tmp/b2d-web-smoke
+          python3 tools/web.py vr.main --dev -o /tmp/b2d-web-vr && test -s /tmp/b2d-web-vr/game.wasm
+          node tests/vr/browser.mjs /tmp/b2d-web-vr
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      SDL_VIDEO_DRIVER: offscreen
+      SDL_AUDIO_DRIVER: dummy
+      B2D_NET: here
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Blood on Windows
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -UseBasicParsing "https://blood-lang.org/install.ps1" -OutFile "$env:TEMP\install-blood.ps1"
+          & "$env:TEMP\install-blood.ps1" -Version "${{ env.BLOOD_VERSION }}"
+          echo "$HOME\.blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Setup MSYS2 libraries
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-lld
+            mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-freetype
+            mingw-w64-ucrt-x86_64-libvorbis
+            mingw-w64-ucrt-x86_64-mpg123
+
+      - name: Build and run Windows smoke test
+        shell: pwsh
+        env:
+          B2D_MSYS2: C:\msys64
+        run: |
+          powershell -ExecutionPolicy Bypass -File tools\windows.ps1 pkg fetch
+          powershell -ExecutionPolicy Bypass -File tools\windows.ps1 build hello.main --dev -o out\hello.exe
+          $env:B2D_SHOT = "5:out\hello.png"
+          .\out\hello.exe
+          if (!(Test-Path out\hello.png)) { throw "Windows smoke screenshot missing" }
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify Android manifest permissions and tool integrity
+        run: |
+          python3 tests/android_manifest.py
+          python3 tools/android.py --help > /dev/null
+          sh -n tests/android.sh
