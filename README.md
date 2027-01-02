@@ -95,26 +95,23 @@ New here? Read [hello](examples/hello/src/main.blood) first, then [tumble](examp
 
 | | |
 |---|---|
-| **[Drawing](docs/drawing.md)** | Circles, boxes, dashed lines, quadratic/cubic Bézier curves, linear & radial gradients, arcs and convex or concave polygons with smooth edges in every size. Images, sheets, crowds, layers, stencil masks, blend modes, a camera. |
-| **[Text](docs/drawing.md#text)** | Sharp in every zoom with drop shadows, outlines (`TextStyle`), inline multi-colored rich text (`Span`, `rich_text`), and font fallback chains (`add_fallback_font`). A font is included. |
-| **[Canvases and shaders](docs/drawing.md#canvases)** | Draw on an image (with optional MSAA, depth/stencil and 16-bit HDR). Built-in 2D post-processing (`Post2D`: bloom, vignette, color grading, chromatic aberration, scanlines) or custom GLSL shaders. |
-| **[Menus](docs/menus.md)** | Buttons, sliders, dropdowns, color pickers, tooltips, modal confirm dialogs, rich colored logs, text areas, lists and bags — for mouse, keys, gamepad (with on-screen keyboard) and touch. [Keys that the player chooses](docs/input.md). |
-| **[Animation](docs/animation.md)** | Sprites with clips, files of Aseprite, springs and smooth movement. |
-| **[Maps](docs/maps.md) and [ways](docs/paths.md)** | Maps of the editor Tiled. Figures find their way around walls, over blocks, and across sloped 3D navigation meshes (`NavMesh` with dynamic runtime obstacles), alone or by the thousand. |
-| **[Light and dark](docs/night.md)** | Lamps, and walls that throw soft shadows. |
-| **[3D](docs/3d.md)** | Scenes with sun, lamps, fog, shadows, skyboxes with cubemap PBR reflections, orthographic cameras, and projected 3D decals. Sculptable terrain (`Ground.update_area`), thousands of trees, fire and smoke, 3D sounds with Doppler and wall occlusion. |
-| **[Models](docs/models.md)** | `.glb` and `.gltf` files with bones, clips, 2-bone & look-at IK (`aim_bone`), root motion (`root_delta`), 2D locomotion blend spaces (`blend_2d`), faces, baked AO, embedded lights and cameras, and real surfaces. |
-| **[Physics](docs/physics.md)** | Boxes, circles, capsules, compound parts, motorized joints, `Mover2` platformer controller, sensors, sweeps, rays, blasts, groups, and visual debug draw. Box2D is inside. |
-| **[Physics in 3D](docs/physics-3d.md)** | Bodies, walkers, cars, 3D ragdolls (`Ragdoll`), Verlet ropes & cloth (`Rope`, `Cloth`), joints, block worlds, and visual debug draw. Box3D is inside. |
-| **[Virtual reality](docs/vr.md)** | One line shows a game in a headset: on a PC, on a Quest and others with Android inside, and in the browser. Hands with fingers, rumble, walks and jumps, menus on a panel with a laser, and a simulator for when you have no headset. This part is new: tell us what does not work. |
-| **[Multiplayer](docs/multiplayer.md)** | Up to 64 players over LAN or the internet across Linux, Windows, Android, and browsers (dual-stack IPv6 + DNS, X25519 + ChaCha20-Poly1305 AEAD encryption, STUN, room codes, public lobby browser, NAT hole-punching, rate-limited UDP+WebSocket relay, and seamless host handoff). |
-| **[Sound](docs/sound.md)** | WAV, Ogg Vorbis, MP3, or numbers from your code. Mixer buses, live low-pass, room reverb, stereo echo/delay and soft limiter DSP, multi-stem adaptive music, loops, 3D Doppler + occlusion, and live `Mic` capture with IMA-ADPCM 4:1 voice compression. |
-| **[Input & OS](docs/input.md)** | Keyboard, mouse, up to four gamepads, touch controls, drag-and-drop files, multi-monitor displays, locale, native file dialogs, and accelerometer/gyroscope sensors. |
-| **[Tools](docs/tools.md)** | Particles, live `Profiler` HUD, deterministic RLE input `Replay`, non-blocking `Http`/`Https` client, hot-reload `file_mtime`, random numbers, noise, saved files, screenshots and films. |
-| **[One file to share](docs/sharing.md)** | `game.b2d` is the program and all its files. |
-| **[Windows programs](docs/windows.md)** | One command on Linux makes a program for Windows 10 and 11. This part is new: tell us what does not work. |
-| **[Android apps](docs/android.md)** | One command makes an app of your game, without a change to its code. |
-| **[WebAssembly](docs/web.md)** | One command compiles your game to WebAssembly, WebGL2, WebAudio, and encrypted WebSocket multiplayer for the browser. |
+| **[Drawing](docs/drawing.md)** | Circles, boxes, dashed lines, quadratic/cubic Bézier curves, linear & radial gradients, arcs, concave polygons, KTX2/Basis Universal textures, automatic sprite atlases, 2D skeletal animation with IK, and 2D normal-mapped lights. |
+| **[Text & localization](docs/localization.md)** | Sharp in every zoom with drop shadows, outlines (`TextStyle`), inline rich text (`Span`), font fallback chains, `Translations` with CLDR plurals, Arabic shaping, bidirectional RTL layout, grapheme-cluster wrapping, and OS IME composition. |
+| **[Canvases and shaders](docs/drawing.md#canvases)** | Draw on an image with optional MSAA, depth/stencil, and 16-bit HDR. Built-in `Post2D` post-processing (bloom, vignette, colour grading, chromatic aberration, scanlines, sepia, pixelate, grain, blur, transitions) or custom GLSL shaders. |
+| **[Menus & accessibility](docs/accessibility.md)** | Buttons, sliders, dropdowns, color pickers, tooltips, modal confirm dialogs, rich logs, text areas, lists and bags for mouse, keys, gamepad, and touch, plus `Accessibility` scaling, high contrast, reduced motion, colour-blind remapping, and `CaptionQueue`. |
+| **[Animation & timelines](docs/gameplay.md)** | Sprites with clips, Aseprite sheets, springs, 2D skeletons, multi-layer `AnimMachine` state machines, 3D clip events (`AnimEventTrack`), and cutscene `Timeline`s. |
+| **[Maps](docs/maps.md) and [ways](docs/paths.md)** | Orthogonal, isometric, staggered, and hexagonal Tiled maps with object templates. Grid JPS/A\*, flow fields, block worlds, 3D `NavMesh` with agent clearance, dynamic obstacles, off-mesh links, and reciprocal `Crowd` avoidance. |
+| **[Light and dark](docs/night.md)** | 2D lamps with soft shadows and tangent-space normal-mapped lighting. |
+| **[3D & large worlds](docs/3d.md)** | Sun, lamps, fog, shadows, skyboxes, decals, sculptable terrain with 4-layer splatmaps, baked lightmaps & GI probes, reflection probes, SSR, volumetric light & fog, TAA, automatic mesh LODs, world streaming, floating origin, foliage scatter, and auto colliders. |
+| **[Models](docs/models.md)** | `.glb` and `.gltf` files with bones, clips, 2-bone & look-at IK, root motion, 2D blend spaces, meshopt and sequential Draco compression, embedded lights and cameras, and PBR surfaces. |
+| **[Physics](docs/physics.md)** | Box2D worlds with capsules, compound parts, `Mover2`, motorized joints, visual debug draw, and binary `World.snapshot` / `World.restore`. |
+| **[Physics in 3D](docs/physics-3d.md)** | Box3D worlds with walkers, cars, ragdolls, Verlet ropes & cloth, chunked block worlds, auto colliders, and `World3.snapshot` / `World3.restore`. |
+| **[Virtual reality](docs/vr.md)** | OpenXR and WebXR with hands, fingers, haptics, menus on panels, foveated rendering, `DynamicRes`, mixed-reality passthrough, `AnchorStore`, eye gaze, `VrGrabber`, and `VrLocomotion`. |
+| **[Multiplayer & voice](docs/multiplayer.md)** | Up to 64 players over LAN or internet with X25519 + ChaCha20-Poly1305 AEAD, IPv6, STUN, relays, host migration, `Predictor`, `Rollback`, delta `Replicator` with interest management, `SessionVault`, headless `tools/server.py`, and positional `VoiceChat`. |
+| **[Assets, states & jobs](docs/assets.md)** | `AssetStore` shared cache, dependency tracking, memory budgets, ref-counted level groups, async preload queue, hot reload, leak checks, `JobPool`, `StateStack`, `FixedClock`, `Camera2D`, `split_screen`, and versioned `SaveData` with backups and checkpoints. |
+| **[Developer tools](docs/tools.md)** | Live `Profiler` with percentiles, CPU systems, GPU pass queries, and `memory_stats`, plus `Inspector`, `DebugConsole`, `LiveVars`, `FrameStepper`, checkpointed `Replay` with divergence checks, and HTTP/HTTPS across Linux, Windows, Android, and Web. |
+| **[Optional AI, ECS & packages](docs/packages.md)** | Optional `EntityRegistry`, `ComponentStore<T>`, `ObjectPool<T>`, `TransformTree`, `Fsm`, `BehaviorTree`, `Perception`, plus workspace packages `b2d_rpg`, `b2d_dialogue`, and `b2d_procgen`. |
+| **[Distribution & releases](docs/compatibility.md)** | Single-file `.b2d` packs, portable Linux bundles (`tools/linux_bundle.py`), Windows archives (`tools/windows.py`), Android APKs (`tools/android.py`), incremental + non-JSPI WebAssembly (`tools/web.py`), and `tools/release.py`. |
 
 ## Why it is fast
 

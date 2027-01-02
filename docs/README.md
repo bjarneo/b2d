@@ -20,8 +20,12 @@ Start with [Get started](getting-started.md). After that, read the pages in any 
 14. [Physics in 3D](physics-3d.md): bodies, people who walk, worlds of blocks, and cars.
 15. [Virtual reality](vr.md): your game in a headset, with hands and a panel for menus.
 16. [Multiplayer](multiplayer.md): play together on one network.
-17. [More tools](tools.md): particles, random numbers, saved files, pictures and films.
-18. [Examples](../examples/README.md): complete games, and what each one shows.
+17. [Assets and background jobs](assets.md): shared caches, async preloading, level groups, leak checks, hot reload, and worker pools.
+18. [States, cameras, saves, ECS, AI, and animation](gameplay.md): state stacks, fixed timestep, cameras, structured saves, ECS, AI, and timelines.
+19. [Localization and IME](localization.md): translation tables, plurals, RTL, shaping, grapheme clusters, and input methods.
+20. [Optional packages](packages.md): RPG inventories and crafting, branching dialogue, and procedural generation.
+21. [More tools](tools.md): particles, profiler, inspector, console, replays, HTTP, screenshots, and films.
+22. [Examples](../examples/README.md): complete games, and what each one shows.
 
 ## Finish
 
