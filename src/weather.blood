@@ -26,6 +26,8 @@ pub fn Game.make_skybox(mut g: Game, faces: [Pixels; 6]) -> Skybox needs { Host 
     Gl.tex_param(0x8513, 0x2800, 0x2601)
     Gl.tex_param(0x8513, 0x2802, 0x812F)
     Gl.tex_param(0x8513, 0x2803, 0x812F)
+    let bytes = size.to_u64() * size.to_u64() * 4 * 6
+    g.ledger.add(.Skybox, id.to_u64(), bytes + bytes / 3)
     Skybox { id, mips: (levels - 1).to_f32() }
 }
 
@@ -109,6 +111,7 @@ pub fn Game.load_equirect_skybox(mut g: Game, path: str, size: u32) -> Skybox ne
 pub fn Game.free_skybox(mut g: Game, box: Skybox) needs { Host } {
     if box.id == 0 { return }
     if g.stage.skybox == box.id { g.stage.skybox = 0 }
+    g.ledger.remove(.Skybox, box.id.to_u64())
     Gl.delete_textures(1, [box.id])
 }
 
@@ -280,7 +283,9 @@ pub fn Game.make_shader_3d(mut g: Game, bend: str, pixel: str) -> Shader3 needs 
     let id = make_program_3d(WITH_IMAGE, g.s.es, bend, pixel)?
     Gl.delete_program(id)
     g.stage.shaders.push(Own3 { bend: bend.clone(), pixel: pixel.clone(), values: [0.0; 128], version: 1 })
-    Shader3 { at: (g.stage.shaders.len() - 1).to_u32() }
+    let at = (g.stage.shaders.len() - 1).to_u32()
+    g.ledger.add(.Shader3D, at.to_u64(), bend.len() + pixel.len())
+    Shader3 { at }
 }
 /// Give a shader for meshes four numbers, which it reads as `value(i)`. All meshes of a scene see the last numbers before `end_3d`.
 pub fn Game.shader_value_3d(mut g: Game, s: Shader3, i: u32, x: f32, y: f32, z: f32, w: f32) {
@@ -308,6 +313,7 @@ pub fn Game.free_shader_3d(mut g: Game, s: Shader3) needs { Host } {
     g.stage.shaders[k].bend = ""
     g.stage.shaders[k].pixel = ""
     g.stage.shaders[k].version += 1
+    g.ledger.remove(.Shader3D, k)
 }
 
 /// Grains of snow: each pixel of this texture is a direction that throws the light back.

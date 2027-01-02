@@ -1,0 +1,177 @@
+/// Resource lifetime tracking and leak detection for textures, meshes, sounds, canvases, fonts, shaders, and layers.
+namespace b2d
+
+/// Category of an engine resource tracked by `Game`.
+@derive(Copy, Eq, Show)
+pub enum ResourceKind {
+    Texture
+    Canvas
+    Mesh
+    Sound
+    Font
+    Shader2D
+    Shader3D
+    Skybox
+    Layer
+}
+
+/// One live resource record returned by `Game.resource_report` or `Game.check_leaks`.
+pub struct ResourceEntry {
+    /// Resource category.
+    kind: ResourceKind
+    /// Internal handle identifier.
+    id: u64
+    /// Estimated memory usage in bytes.
+    bytes: u64
+    /// Optional label or asset path assigned via `Game.tag_resource` or `AssetStore`.
+    tag: str
+}
+
+/// Summary of currently allocated engine resources and any leaked handles.
+pub struct ResourceReport {
+    textures: u64
+    canvases: u64
+    meshes: u64
+    sounds: u64
+    fonts: u64
+    shaders_2d: u64
+    shaders_3d: u64
+    skyboxes: u64
+    layers: u64
+    total_count: u64
+    total_bytes: u64
+    /// All live user-owned resource entries.
+    leaks: Vec<ResourceEntry>
+}
+
+/// Return `true` when one or more tracked user resources remain allocated.
+pub fn ResourceReport.has_leaks(r: ResourceReport) -> bool { r.total_count > 0 }
+
+/// Format a human-readable summary of live resource counts and memory usage.
+pub fn ResourceReport.summary(r: ResourceReport) -> str {
+    let kb = (r.total_bytes + 1023) / 1024
+    "resources: ${r.total_count} live (${kb} KB) [textures=${r.textures} canvases=${r.canvases} meshes=${r.meshes} sounds=${r.sounds} fonts=${r.fonts} shaders2d=${r.shaders_2d} shaders3d=${r.shaders_3d} skyboxes=${r.skyboxes} layers=${r.layers}]"
+}
+
+struct LiveResource {
+    kind: ResourceKind
+    id: u64
+    bytes: u64
+    tag: str
+    internal: bool
+}
+
+struct ResourceLedger {
+    entries: Vec<LiveResource>
+    internal_depth: u32
+}
+
+fn ResourceLedger.new() -> ResourceLedger {
+    ResourceLedger { entries: [], internal_depth: 0 }
+}
+
+fn ResourceLedger.add(mut l: ResourceLedger, kind: ResourceKind, id: u64, bytes: u64) {
+    if id == 0 && !(kind is .Mesh || kind is .Sound || kind is .Font || kind is .Shader3D || kind is .Layer) { return }
+    let internal = l.internal_depth > 0
+    for i in 0..l.entries.len() {
+        if l.entries[i].kind == kind && l.entries[i].id == id {
+            l.entries[i].bytes = bytes
+            l.entries[i].internal = internal
+            return
+        }
+    }
+    l.entries.push(LiveResource { kind, id, bytes, tag: "", internal })
+}
+
+fn ResourceLedger.remove(mut l: ResourceLedger, kind: ResourceKind, id: u64) {
+    for i in 0..l.entries.len() {
+        if l.entries[i].kind == kind && l.entries[i].id == id {
+            let _ = try l.entries.swap_remove(i)
+            return
+        }
+    }
+}
+
+fn ResourceLedger.tag(mut l: ResourceLedger, kind: ResourceKind, id: u64, tag: str) {
+    for i in 0..l.entries.len() {
+        if l.entries[i].kind == kind && l.entries[i].id == id {
+            l.entries[i].tag = tag.clone()
+            return
+        }
+    }
+}
+
+fn ResourceLedger.mark_internal(mut l: ResourceLedger, kind: ResourceKind, id: u64) {
+    for i in 0..l.entries.len() {
+        if l.entries[i].kind == kind && l.entries[i].id == id {
+            l.entries[i].internal = true
+            return
+        }
+    }
+}
+
+fn ResourceLedger.report(l: ResourceLedger, include_internal: bool) -> ResourceReport {
+    let r = ResourceReport {
+        textures: 0, canvases: 0, meshes: 0, sounds: 0, fonts: 0, shaders_2d: 0, shaders_3d: 0, skyboxes: 0, layers: 0
+        total_count: 0, total_bytes: 0, leaks: []
+    }
+    for e in l.entries {
+        if e.internal && !include_internal { continue }
+        match e.kind {
+            .Texture => r.textures += 1
+            .Canvas => r.canvases += 1
+            .Mesh => r.meshes += 1
+            .Sound => r.sounds += 1
+            .Font => r.fonts += 1
+            .Shader2D => r.shaders_2d += 1
+            .Shader3D => r.shaders_3d += 1
+            .Skybox => r.skyboxes += 1
+            .Layer => r.layers += 1
+        }
+        r.total_count += 1
+        r.total_bytes += e.bytes
+        r.leaks.push(ResourceEntry { kind: e.kind, id: e.id, bytes: e.bytes, tag: e.tag.clone() })
+    }
+    r
+}
+
+/// Return a report of all currently live user-owned GPU and audio resources.
+pub fn Game.resource_report(g: Game) -> ResourceReport {
+    g.ledger.report(false)
+}
+
+/// Check for leaked user resources. Equivalent to `resource_report` for leak assertions at shutdown or level unload.
+pub fn Game.check_leaks(g: Game) -> ResourceReport {
+    g.ledger.report(false)
+}
+
+/// Attach a diagnostic label such as an asset path or level name to a live resource.
+pub fn Game.tag_resource(mut g: Game, kind: ResourceKind, id: u64, tag: str) {
+    g.ledger.tag(kind, id, tag)
+}
+
+test "resource ledger detects leaked textures, meshes, sounds, and clears them when freed" {
+    provide { Host } {
+        let g = try { open(Setup { title: "LeakTest", width: 160, height: 120 })? } catch { _ => return }
+        defer g.close()
+        let base = g.check_leaks()
+        assert !base.has_leaks()
+
+        let img = g.make_image(16, 16, Vec.filled<u8>(1024, 255))
+        g.tag_resource(.Texture, img.t.id.to_u64(), "art/test.png")
+        let snd = g.make_sound(44100, 1, Vec.filled<i16>(400, 0))
+        let mesh = g.make_mesh(Shape3.box(1.0, 1.0, 1.0), Look {})
+
+        let mid = g.check_leaks()
+        assert mid.has_leaks()
+        assert mid.textures == 1 && mid.sounds == 1 && mid.meshes == 1
+        assert mid.total_bytes >= 1024 + 800
+
+        g.free_image(img)
+        g.free_sound(snd)
+        g.free_mesh(mesh)
+
+        let after = g.check_leaks()
+        assert !after.has_leaks()
+    }
+}

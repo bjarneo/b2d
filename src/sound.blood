@@ -206,14 +206,18 @@ pub fn Game.load_sound(mut g: Game, path: str) -> Sound needs { Host } fails { E
 /// A sound from its numbers: `rate` a second for each channel, left and right in turn if there are two.
 pub fn Game.make_sound(mut g: Game, rate: i32, channels: u32, move data: Vec<i16>) -> Sound {
     assert channels == 1 || channels == 2
+    let bytes = data.len() * 2
     g.audio.sounds.push(Samples { data: move data, rate, channels: channels.to_i32() })
-    Sound { at: g.audio.sounds.len().to_u32() - 1 }
+    let s = Sound { at: g.audio.sounds.len().to_u32() - 1 }
+    g.ledger.add(.Sound, s.at.to_u64(), bytes)
+    s
 }
 
 /// Give the memory of a sound back. Any loop that plays it stops first. Do not play it after that.
 pub fn Game.free_sound(mut g: Game, s: Sound) needs { Host } {
     let at = s.at.to_u64()
     if at >= g.audio.sounds.len() { return }
+    g.ledger.remove(.Sound, at)
     for l in mut g.audio.loops {
         if l.voice != 0 && l.sound == s.at {
             Shim.loop_end(l.voice)
@@ -837,8 +841,11 @@ pub fn Game.echo_sound(mut g: Game, s: Sound, room: Room) -> Sound {
             blk += len
         }
     }
+    let bytes = out.len() * 2
     g.audio.sounds.push(Samples { data: move out, rate, channels: 2 })
-    Sound { at: g.audio.sounds.len().to_u32() - 1 }
+    let s = Sound { at: g.audio.sounds.len().to_u32() - 1 }
+    g.ledger.add(.Sound, s.at.to_u64(), bytes)
+    s
 }
 const RINGS: [f32; 8] = [0.0253, 0.0269, 0.0290, 0.0307, 0.0322, 0.0338, 0.0353, 0.0367]
 const SPREADS: [f32; 3] = [0.0126, 0.0100, 0.0051]

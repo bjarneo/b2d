@@ -12,7 +12,7 @@ Package {
             c_sources: [
                 "native/shim.c", "native/files.c", "native/android.c", "native/vera.c", "native/physics.c", "native/space.c", "native/many.c", "native/light.c"
                 "native/hide.c", "native/grains.c", "native/grid3.c", "native/solid3.c", "native/walker3.c", "native/car3.c", "native/net.c", "native/http.c", "native/play.c"
-                "native/night.c", "native/xr.c", "native/windows.c"
+                "native/night.c", "native/xr.c", "native/windows.c", "native/jobs.c"
                 "vendor/box2d/src/aabb.c"
                 "vendor/box2d/src/arena_allocator.c"
                 "vendor/box2d/src/bitset.c"

@@ -1,0 +1,897 @@
+/// Shared asset cache, automatic dependency tracking, ref-counted level groups, memory budgets, async preloading, and hot reload.
+namespace b2d
+
+/// Kind of managed asset stored in an `AssetStore`.
+@derive(Copy, Eq, Show)
+pub enum AssetKind {
+    Image
+    Model
+    Map
+    Sound
+    Shader2D
+    Data
+}
+
+/// Lightweight handle to a cached `Model` inside an `AssetStore`.
+@derive(Copy, Eq)
+pub struct ModelHandle { priv id: u32 }
+
+/// Lightweight handle to a cached `TileMap` inside an `AssetStore`.
+@derive(Copy, Eq)
+pub struct MapHandle { priv id: u32 }
+
+/// Memory limits in bytes for an `AssetStore`. Leave a field at `0` for no limit.
+@derive(Copy)
+pub struct AssetBudget {
+    total: u64 = 0
+    images: u64 = 0
+    models: u64 = 0
+    maps: u64 = 0
+    sounds: u64 = 0
+    data: u64 = 0
+}
+
+/// Memory usage and budget status reported by `AssetStore.budget_report`.
+pub struct BudgetReport {
+    total_used: u64
+    total_budget: u64
+    images_used: u64
+    models_used: u64
+    maps_used: u64
+    sounds_used: u64
+    data_used: u64
+    exceeded: bool
+    warnings: Vec<str>
+}
+
+/// Progress snapshot of the asynchronous preload queue.
+pub struct LoadProgress {
+    total: u64
+    completed: u64
+    failed: u64
+    cancelled: u64
+    bytes_loaded: u64
+    fraction: f32
+    current: str
+    done: bool
+}
+
+/// Record of an asset reloaded by `AssetStore.poll_hot_reload`.
+pub struct ReloadEvent {
+    path: str
+    kind: AssetKind
+    trigger: str
+}
+
+struct DepStamp {
+    path: str
+    mtime: u64
+}
+
+struct AssetEntry {
+    path: str
+    kind: AssetKind
+    bytes: u64
+    groups: Vec<str>
+    deps: Vec<DepStamp>
+    alive: bool
+    image: Option<Image>
+    sound: Option<Sound>
+    shader: Option<Shader>
+    model_idx: u32
+    map_idx: u32
+    look: Look
+    data: Vec<u8>
+}
+
+struct QueuedLoad {
+    token: u64
+    group: str
+    path: str
+    kind: AssetKind
+    look: Look
+    job: JobId
+    cancelled: bool
+    done: bool
+    failed: bool
+    bytes: u64
+}
+
+/// Central asset store providing shared caching, dependency tracking, ref-counted level groups, budgets, async preload, and hot reload.
+pub linear struct AssetStore {
+    priv pool: JobPool
+    priv entries: Vec<AssetEntry>
+    priv models: Vec<Option<Model>>
+    priv maps: Vec<Option<TileMap>>
+    priv queue: Vec<QueuedLoad>
+    priv next_token: u64
+    priv budget: AssetBudget
+}
+
+/// Create a new `AssetStore` with a background worker pool.
+pub fn AssetStore.open(threads: u32) -> AssetStore needs { Host } {
+    AssetStore {
+        pool: JobPool.open(threads)
+        entries: []
+        models: []
+        maps: []
+        queue: []
+        next_token: 1
+        budget: AssetBudget {}
+    }
+}
+
+/// Release all cached assets, stop background workers, and free store resources.
+pub fn AssetStore.close(move s: AssetStore, mut g: Game) needs { Host } {
+    for i in 0..s.entries.len() {
+        if s.entries[i].alive { s.free_entry(mut g, i) }
+    }
+    let AssetStore { pool, .. } = move s
+    pool.close()
+}
+
+/// Set memory budgets in bytes for total usage and per-asset categories.
+pub fn AssetStore.set_budget(mut s: AssetStore, budget: AssetBudget) {
+    s.budget = budget
+}
+
+/// Return total tracked bytes currently held by live cached assets.
+pub fn AssetStore.memory_used(s: AssetStore) -> u64 {
+    let sum: u64 = 0
+    for e in s.entries { if e.alive { sum += e.bytes } }
+    sum
+}
+
+/// Return `true` when any configured memory budget is exceeded.
+pub fn AssetStore.over_budget(s: AssetStore) -> bool {
+    s.budget_report().exceeded
+}
+
+/// Compute detailed per-category memory usage and budget violation warnings.
+pub fn AssetStore.budget_report(s: AssetStore) -> BudgetReport {
+    let r = BudgetReport {
+        total_used: 0, total_budget: s.budget.total, images_used: 0, models_used: 0, maps_used: 0, sounds_used: 0, data_used: 0
+        exceeded: false, warnings: []
+    }
+    for e in s.entries {
+        if !e.alive { continue }
+        r.total_used += e.bytes
+        match e.kind {
+            .Image => r.images_used += e.bytes
+            .Model => r.models_used += e.bytes
+            .Map => r.maps_used += e.bytes
+            .Sound => r.sounds_used += e.bytes
+            .Shader2D | .Data => r.data_used += e.bytes
+        }
+    }
+    if s.budget.total > 0 && r.total_used > s.budget.total {
+        r.exceeded = true
+        r.warnings.push("total asset memory ${r.total_used} exceeds budget ${s.budget.total}")
+    }
+    if s.budget.images > 0 && r.images_used > s.budget.images {
+        r.exceeded = true
+        r.warnings.push("image memory ${r.images_used} exceeds budget ${s.budget.images}")
+    }
+    if s.budget.models > 0 && r.models_used > s.budget.models {
+        r.exceeded = true
+        r.warnings.push("model memory ${r.models_used} exceeds budget ${s.budget.models}")
+    }
+    if s.budget.maps > 0 && r.maps_used > s.budget.maps {
+        r.exceeded = true
+        r.warnings.push("map memory ${r.maps_used} exceeds budget ${s.budget.maps}")
+    }
+    if s.budget.sounds > 0 && r.sounds_used > s.budget.sounds {
+        r.exceeded = true
+        r.warnings.push("sound memory ${r.sounds_used} exceeds budget ${s.budget.sounds}")
+    }
+    if s.budget.data > 0 && r.data_used > s.budget.data {
+        r.exceeded = true
+        r.warnings.push("data memory ${r.data_used} exceeds budget ${s.budget.data}")
+    }
+    r
+}
+
+fn AssetStore.find(s: AssetStore, kind: AssetKind, path: str) -> Option<u64> {
+    for i in 0..s.entries.len() {
+        if s.entries[i].alive && s.entries[i].kind == kind && s.entries[i].path.eq(path) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn AssetEntry.attach_group(mut e: AssetEntry, group: str) {
+    for gname in e.groups { if gname.eq(group) { return } }
+    e.groups.push(group.clone())
+}
+
+fn AssetEntry.detach_group(mut e: AssetEntry, group: str) -> bool {
+    for i in 0..e.groups.len() {
+        if e.groups[i].eq(group) {
+            let _ = try e.groups.swap_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+/// Extract external file dependencies referenced by a `.gltf` model or Tiled `.tmx`/`.tmj` map.
+pub fn discover_dependencies(kind: AssetKind, path: str, bytes: [u8]) -> Vec<str> needs { Host } {
+    let out: Vec<str> = [path.clone()]
+    if kind is .Model && path.ends_with(".gltf") {
+        let raw = std.text.from_utf8_lossy(bytes)
+        // Scan JSON `"uri"` fields and skip embedded data URIs.
+        let i: u64 = 0
+        let n = raw.len()
+        while i + 6 < n {
+            if raw.byte(i) == '"' && raw.byte(i + 1) == 'u' && raw.byte(i + 2) == 'r' && raw.byte(i + 3) == 'i' && raw.byte(i + 4) == '"' {
+                let k = i + 5
+                while k < n && (raw.byte(k) == ' ' || raw.byte(k) == ':' || raw.byte(k) == '\t' || raw.byte(k) == '\n' || raw.byte(k) == '\r') { k += 1 }
+                if k < n && raw.byte(k) == '"' {
+                    let start = k + 1
+                    let end = start
+                    while end < n && raw.byte(end) != '"' { end += 1 }
+                    if end > start {
+                        let uri = std.text.from_utf8_lossy(std.bytes.of_str(raw)[start..end])
+                        if !uri.starts_with("data:") {
+                            let full = beside(path, uri)
+                            push_unique(mut out, full)
+                        }
+                    }
+                    i = end + 1
+                    continue
+                }
+            }
+            i += 1
+        }
+    } else if kind is .Map {
+        if tree_of(bytes.to_vec()) is .Some(t) {
+            if t.kid(0, "map") is .Some(m) {
+                for k in t.tags[m.to_u64()].kids {
+                    if t.is_a(k, "tileset") {
+                        let src = t.get(k, "source")
+                        if src.len() > 0 {
+                            let ts_path = beside(path, src)
+                            push_unique(mut out, ts_path.clone())
+                            let ts_bytes = try { read_file(ts_path.clone())? } catch { _ => Vec.new<u8>() }
+                            if ts_bytes.len() > 0 {
+                                if tree_of(ts_bytes) is .Some(tt) {
+                                    if tt.kid(0, "tileset") is .Some(ts_root) {
+                                        collect_tileset_images(tt, ts_root, ts_path, mut out)
+                                    }
+                                }
+                            }
+                        } else {
+                            collect_tileset_images(t, k, path, mut out)
+                        }
+                    } else if t.is_a(k, "imagelayer") {
+                        let img = t.get(k, "image")
+                        if img.len() > 0 { push_unique(mut out, beside(path, img)) }
+                        if t.kid(k, "image") is .Some(it) {
+                            let isrc = t.get(it, "source")
+                            if isrc.len() > 0 { push_unique(mut out, beside(path, isrc)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn collect_tileset_images(t: Tree, root: u32, base_path: str, mut out: Vec<str>) {
+    let img_attr = t.get(root, "image")
+    if img_attr.len() > 0 { push_unique(mut out, beside(base_path, img_attr)) }
+    for kid in t.tags[root.to_u64()].kids {
+        if t.is_a(kid, "image") {
+            let src = t.get(kid, "source")
+            if src.len() > 0 { push_unique(mut out, beside(base_path, src)) }
+        } else if t.is_a(kid, "tile") {
+            let ti = t.get(kid, "image")
+            if ti.len() > 0 { push_unique(mut out, beside(base_path, ti)) }
+            if t.kid(kid, "image") is .Some(it) {
+                let src = t.get(it, "source")
+                if src.len() > 0 { push_unique(mut out, beside(base_path, src)) }
+            }
+        }
+    }
+}
+
+fn push_unique(mut list: Vec<str>, item: str) {
+    for cur in list { if cur.eq(item) { return } }
+    list.push(item.clone())
+}
+
+fn stamp_deps(paths: Vec<str>) -> Vec<DepStamp> needs { Host } {
+    let out: Vec<DepStamp> = Vec.with_capacity(paths.len())
+    for p in paths {
+        let m = file_mtime(p)
+        out.push(DepStamp { path: p.clone(), mtime: m })
+    }
+    out
+}
+
+/// Return all tracked file dependencies of the asset at `path`.
+pub fn AssetStore.dependencies(s: AssetStore, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in s.entries {
+        if e.alive && e.path.eq(path) {
+            for d in e.deps { out.push(d.path.clone()) }
+            return out
+        }
+    }
+    out
+}
+
+/// Return the number of active groups holding a reference to `path`.
+pub fn AssetStore.ref_count(s: AssetStore, path: str) -> u32 {
+    for e in s.entries {
+        if e.alive && e.path.eq(path) { return e.groups.len().to_u32() }
+    }
+    0
+}
+
+/// Return all cached asset paths referenced by `group`.
+pub fn AssetStore.group_assets(s: AssetStore, group: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in s.entries {
+        if !e.alive { continue }
+        for gname in e.groups {
+            if gname.eq(group) { out.push(e.path.clone()); break }
+        }
+    }
+    out
+}
+
+/// Release all assets owned by `group`. Shared assets referenced by another group stay alive until their last group releases them.
+pub fn AssetStore.release_group(mut s: AssetStore, mut g: Game, group: str) -> u64 needs { Host } {
+    let freed: u64 = 0
+    for i in 0..s.entries.len() {
+        if !s.entries[i].alive { continue }
+        if s.entries[i].detach_group(group) && s.entries[i].groups.len() == 0 {
+            s.free_entry(mut g, i)
+            freed += 1
+        }
+    }
+    freed
+}
+
+fn AssetStore.free_entry(mut s: AssetStore, mut g: Game, idx: u64) needs { Host } {
+    if idx >= s.entries.len() || !s.entries[idx].alive { return }
+    s.entries[idx].alive = false
+    match s.entries[idx].kind {
+        .Image => {
+            if s.entries[idx].image is .Some(img) { g.free_image(img) }
+            s.entries[idx].image = .None
+        }
+        .Sound => {
+            if s.entries[idx].sound is .Some(snd) { g.free_sound(snd) }
+            s.entries[idx].sound = .None
+        }
+        .Shader2D => {
+            if s.entries[idx].shader is .Some(sh) { g.free_shader(sh) }
+            s.entries[idx].shader = .None
+        }
+        .Model => {
+            let mi = s.entries[idx].model_idx.to_u64()
+            if mi < s.models.len() {
+                let held = std.mem.replace(mut s.models[mi], .None)
+                if held is .Some(m) { g.free_model(move m) }
+            }
+        }
+        .Map => {
+            let mi = s.entries[idx].map_idx.to_u64()
+            if mi < s.maps.len() {
+                let held = std.mem.replace(mut s.maps[mi], .None)
+                if held is .Some(m) { g.free_map(move m) }
+            }
+        }
+        .Data => s.entries[idx].data.clear()
+    }
+    s.entries[idx].groups.clear()
+    s.entries[idx].bytes = 0
+}
+
+/// Load or reuse a cached image assigned to `group`.
+pub fn AssetStore.load_image(mut s: AssetStore, mut g: Game, group: str, path: str) -> Image needs { Host } fails { Error } {
+    if s.find(.Image, path) is .Some(idx) {
+        s.entries[idx].attach_group(group)
+        if s.entries[idx].image is .Some(img) { return img }
+    }
+    let raw = read_file(path)?
+    s.finish_image(mut g, group, path, move raw)?
+}
+
+fn AssetStore.finish_image(mut s: AssetStore, mut g: Game, group: str, path: str, move raw: Vec<u8>) -> Image needs { Host } fails { Error } {
+    let dec = try { image.decode(raw, image.Caps {})? } catch { _ => fail .BadFile { path: path.clone() } }
+    let bytes = dec.w.to_u64() * dec.h.to_u64() * 4
+    let img = g.make_image(dec.w, dec.h, move dec.pixels)
+    g.tag_resource(.Texture, img.t.id.to_u64(), path.clone())
+    let deps = stamp_deps([path.clone()])
+    s.entries.push(AssetEntry {
+        path: path.clone(), kind: .Image, bytes, groups: [group.clone()], deps, alive: true
+        image: .Some(img), sound: .None, shader: .None, model_idx: 0, map_idx: 0, look: Look {}, data: []
+    })
+    img
+}
+
+/// Load or reuse a cached sound assigned to `group`.
+pub fn AssetStore.load_sound(mut s: AssetStore, mut g: Game, group: str, path: str) -> Sound needs { Host } fails { Error } {
+    if s.find(.Sound, path) is .Some(idx) {
+        s.entries[idx].attach_group(group)
+        if s.entries[idx].sound is .Some(snd) { return snd }
+    }
+    let raw = read_file(path)?
+    s.finish_sound(mut g, group, path, move raw)?
+}
+
+fn AssetStore.finish_sound(mut s: AssetStore, mut g: Game, group: str, path: str, move raw: Vec<u8>) -> Sound needs { Host } fails { Error } {
+    let rate: i32 = 0
+    let channels: i32 = 0
+    let song = Shim.song(raw, mut rate, mut channels)
+    if song == 0 { fail .BadFile { path: path.clone() } }
+    let data: Vec<i16> = []
+    let piece = Vec.filled<i16>(65536, 0)
+    loop {
+        let n = Shim.song_more(song, mut piece)
+        for i in 0..n { data.push(piece[i]) }
+        if n < 65536 { break }
+    }
+    Shim.song_done(song)
+    let bytes = data.len() * 2
+    let snd = g.make_sound(rate, channels.to_u32(), move data)
+    g.tag_resource(.Sound, snd.at.to_u64(), path.clone())
+    s.entries.push(AssetEntry {
+        path: path.clone(), kind: .Sound, bytes, groups: [group.clone()], deps: stamp_deps([path.clone()]), alive: true
+        image: .None, sound: .Some(snd), shader: .None, model_idx: 0, map_idx: 0, look: Look {}, data: []
+    })
+    snd
+}
+
+/// Load or reuse a cached 2D shader from a GLSL file assigned to `group`.
+pub fn AssetStore.load_shader(mut s: AssetStore, mut g: Game, group: str, path: str) -> Shader needs { Host } fails { Error } {
+    if s.find(.Shader2D, path) is .Some(idx) {
+        s.entries[idx].attach_group(group)
+        if s.entries[idx].shader is .Some(sh) { return sh }
+    }
+    let raw = read_file(path)?
+    s.finish_shader(mut g, group, path, move raw)?
+}
+
+fn AssetStore.finish_shader(mut s: AssetStore, mut g: Game, group: str, path: str, move raw: Vec<u8>) -> Shader needs { Host } fails { Error } {
+    let code = std.text.from_utf8_lossy(raw)
+    let bytes = code.len()
+    let sh = g.make_shader(code)?
+    g.tag_resource(.Shader2D, sh.id.to_u64(), path.clone())
+    s.entries.push(AssetEntry {
+        path: path.clone(), kind: .Shader2D, bytes, groups: [group.clone()], deps: stamp_deps([path.clone()]), alive: true
+        image: .None, sound: .None, shader: .Some(sh), model_idx: 0, map_idx: 0, look: Look {}, data: []
+    })
+    sh
+}
+
+/// Load or reuse a cached 3D model assigned to `group` and return its `ModelHandle`.
+pub fn AssetStore.load_model(mut s: AssetStore, mut g: Game, group: str, path: str, look: Look) -> ModelHandle needs { Host } fails { Error } {
+    if s.find(.Model, path) is .Some(idx) {
+        s.entries[idx].attach_group(group)
+        return ModelHandle { id: s.entries[idx].model_idx }
+    }
+    let raw = read_file(path)?
+    s.finish_model_asset(mut g, group, path, look, move raw)?
+}
+
+fn AssetStore.finish_model_asset(mut s: AssetStore, mut g: Game, group: str, path: str, look: Look, move raw: Vec<u8>) -> ModelHandle needs { Host } fails { Error } {
+    let deps = stamp_deps(discover_dependencies(.Model, path, raw))
+    let bytes = raw.len()
+    let model = g.load_model(path, look)?
+    let est = bytes + model.count.to_u64() * 144 + model.images.len() * 65536
+    let mid = s.models.len().to_u32()
+    s.models.push(.Some(move model))
+    s.entries.push(AssetEntry {
+        path: path.clone(), kind: .Model, bytes: est, groups: [group.clone()], deps, alive: true
+        image: .None, sound: .None, shader: .None, model_idx: mid, map_idx: 0, look, data: []
+    })
+    ModelHandle { id: mid }
+}
+
+/// Load or reuse a cached Tiled map assigned to `group` and return its `MapHandle`.
+pub fn AssetStore.load_map(mut s: AssetStore, mut g: Game, group: str, path: str) -> MapHandle needs { Host } fails { Error } {
+    if s.find(.Map, path) is .Some(idx) {
+        s.entries[idx].attach_group(group)
+        return MapHandle { id: s.entries[idx].map_idx }
+    }
+    let raw = read_file(path)?
+    s.finish_map_asset(mut g, group, path, move raw)?
+}
+
+fn AssetStore.finish_map_asset(mut s: AssetStore, mut g: Game, group: str, path: str, move raw: Vec<u8>) -> MapHandle needs { Host } fails { Error } {
+    let deps = stamp_deps(discover_dependencies(.Map, path, raw))
+    let bytes = raw.len()
+    let map = g.load_map(path)?
+    let est = bytes + map.w.to_u64() * map.h.to_u64() * 4 * std.num.max(map.layers.len(), 1)
+    let mid = s.maps.len().to_u32()
+    s.maps.push(.Some(move map))
+    s.entries.push(AssetEntry {
+        path: path.clone(), kind: .Map, bytes: est, groups: [group.clone()], deps, alive: true
+        image: .None, sound: .None, shader: .None, model_idx: 0, map_idx: mid, look: Look {}, data: []
+    })
+    MapHandle { id: mid }
+}
+
+/// Load or reuse raw game data bytes assigned to `group`.
+pub fn AssetStore.load_data(mut s: AssetStore, group: str, path: str) -> Vec<u8> needs { Host } fails { Error } {
+    if s.find(.Data, path) is .Some(idx) {
+        s.entries[idx].attach_group(group)
+        return s.entries[idx].data.clone()
+    }
+    let raw = read_file(path)?
+    s.finish_data(group, path, move raw)
+}
+
+fn AssetStore.finish_data(mut s: AssetStore, group: str, path: str, move raw: Vec<u8>) -> Vec<u8> needs { Host } {
+    let bytes = raw.len()
+    let copy = raw.clone()
+    s.entries.push(AssetEntry {
+        path: path.clone(), kind: .Data, bytes, groups: [group.clone()], deps: stamp_deps([path.clone()]), alive: true
+        image: .None, sound: .None, shader: .None, model_idx: 0, map_idx: 0, look: Look {}, data: move raw
+    })
+    copy
+}
+
+/// Look up a previously loaded image by `path`.
+pub fn AssetStore.image(s: AssetStore, path: str) -> Option<Image> {
+    if s.find(.Image, path) is .Some(idx) { s.entries[idx].image } else { .None }
+}
+
+/// Look up a previously loaded sound by `path`.
+pub fn AssetStore.sound(s: AssetStore, path: str) -> Option<Sound> {
+    if s.find(.Sound, path) is .Some(idx) { s.entries[idx].sound } else { .None }
+}
+
+/// Look up a previously loaded 2D shader by `path`.
+pub fn AssetStore.shader(s: AssetStore, path: str) -> Option<Shader> {
+    if s.find(.Shader2D, path) is .Some(idx) { s.entries[idx].shader } else { .None }
+}
+
+/// Look up a previously loaded model handle by `path`.
+pub fn AssetStore.model_handle(s: AssetStore, path: str) -> Option<ModelHandle> {
+    if s.find(.Model, path) is .Some(idx) { .Some(ModelHandle { id: s.entries[idx].model_idx }) } else { .None }
+}
+
+/// Look up a previously loaded map handle by `path`.
+pub fn AssetStore.map_handle(s: AssetStore, path: str) -> Option<MapHandle> {
+    if s.find(.Map, path) is .Some(idx) { .Some(MapHandle { id: s.entries[idx].map_idx }) } else { .None }
+}
+
+/// Look up previously loaded game data bytes by `path`.
+pub fn AssetStore.data(s: AssetStore, path: str) -> Option<Vec<u8>> {
+    if s.find(.Data, path) is .Some(idx) { .Some(s.entries[idx].data.clone()) } else { .None }
+}
+
+/// Draw a cached model by handle at `place`.
+pub fn AssetStore.draw_model(s: AssetStore, mut g: Game, h: ModelHandle, place: Place3) needs { Host } {
+    let i = h.id.to_u64()
+    if i < s.models.len() {
+        if s.models[i] is .Some(m) { g.model(m, place) }
+    }
+}
+
+/// Draw a cached Tiled map by handle.
+pub fn AssetStore.draw_map(mut s: AssetStore, mut g: Game, h: MapHandle) needs { Host } {
+    let i = h.id.to_u64()
+    if i < s.maps.len() {
+        let held = std.mem.replace(mut s.maps[i], .None)
+        if held is .Some(m) {
+            let mm = move m
+            g.map(mut mm)
+            s.maps[i] = .Some(move mm)
+        }
+    }
+}
+
+// Asynchronous preload queue.
+
+fn AssetStore.enqueue(mut s: AssetStore, group: str, path: str, kind: AssetKind, look: Look) -> u64 needs { Host } {
+    let token = s.next_token
+    s.next_token += 1
+    // If already cached, attach the group immediately and mark complete.
+    if s.find(kind, path) is .Some(idx) {
+        s.entries[idx].attach_group(group)
+        s.queue.push(QueuedLoad { token, group: group.clone(), path: path.clone(), kind, look, job: JobId { id: 0 }, cancelled: false, done: true, failed: false, bytes: 0 })
+        return token
+    }
+    let job = s.pool.read_file(path)
+    s.queue.push(QueuedLoad { token, group: group.clone(), path: path.clone(), kind, look, job, cancelled: false, done: false, failed: false, bytes: 0 })
+    token
+}
+
+/// Enqueue an image for asynchronous background loading into `group`. Returns a cancellation token.
+pub fn AssetStore.queue_image(mut s: AssetStore, group: str, path: str) -> u64 needs { Host } {
+    s.enqueue(group, path, .Image, Look {})
+}
+
+/// Enqueue a 3D model and its dependencies for asynchronous loading into `group`.
+pub fn AssetStore.queue_model(mut s: AssetStore, group: str, path: str, look: Look) -> u64 needs { Host } {
+    s.enqueue(group, path, .Model, look)
+}
+
+/// Enqueue a Tiled map and its dependencies for asynchronous loading into `group`.
+pub fn AssetStore.queue_map(mut s: AssetStore, group: str, path: str) -> u64 needs { Host } {
+    s.enqueue(group, path, .Map, Look {})
+}
+
+/// Enqueue a sound file for asynchronous loading into `group`.
+pub fn AssetStore.queue_sound(mut s: AssetStore, group: str, path: str) -> u64 needs { Host } {
+    s.enqueue(group, path, .Sound, Look {})
+}
+
+/// Enqueue a 2D GLSL shader file for asynchronous loading into `group`.
+pub fn AssetStore.queue_shader(mut s: AssetStore, group: str, path: str) -> u64 needs { Host } {
+    s.enqueue(group, path, .Shader2D, Look {})
+}
+
+/// Enqueue a raw game data file for asynchronous loading into `group`.
+pub fn AssetStore.queue_data(mut s: AssetStore, group: str, path: str) -> u64 needs { Host } {
+    s.enqueue(group, path, .Data, Look {})
+}
+
+/// Cancel one queued asynchronous load by `token`. Returns `true` if the load was pending.
+pub fn AssetStore.cancel(mut s: AssetStore, token: u64) -> bool needs { Host } {
+    for i in 0..s.queue.len() {
+        if s.queue[i].token == token && !s.queue[i].done && !s.queue[i].cancelled {
+            s.queue[i].cancelled = true
+            let _ = s.pool.cancel(s.queue[i].job)
+            return true
+        }
+    }
+    false
+}
+
+/// Cancel all queued asynchronous loads belonging to `group`. Returns the number cancelled.
+pub fn AssetStore.cancel_group(mut s: AssetStore, group: str) -> u64 needs { Host } {
+    let n: u64 = 0
+    for i in 0..s.queue.len() {
+        if s.queue[i].group.eq(group) && !s.queue[i].done && !s.queue[i].cancelled {
+            s.queue[i].cancelled = true
+            let _ = s.pool.cancel(s.queue[i].job)
+            n += 1
+        }
+    }
+    n
+}
+
+/// Advance asynchronous preloading for up to `budget_ms` milliseconds this frame and return current progress.
+pub fn AssetStore.update(mut s: AssetStore, mut g: Game, budget_ms: f32) -> LoadProgress needs { Host } {
+    let start = Sdl.ticks()
+    let limit_ns = if budget_ms <= 0.0 { 4000000u64 } else { (budget_ms.to_f64() * 1000000.0).to_u64() }
+    for i in 0..s.queue.len() {
+        if s.queue[i].done || s.queue[i].cancelled { continue }
+        let st = s.pool.state(s.queue[i].job)
+        if st is .Pending || st is .Running { continue }
+        if st is .Cancelled {
+            s.queue[i].cancelled = true
+            continue
+        }
+        if st is .Failed {
+            s.queue[i].done = true
+            s.queue[i].failed = true
+            continue
+        }
+        let .Some(bytes) = s.pool.take_bytes(s.queue[i].job) else {
+            s.queue[i].done = true
+            s.queue[i].failed = true
+            continue
+        }
+        s.queue[i].bytes = bytes.len()
+        let grp = s.queue[i].group.clone()
+        let path = s.queue[i].path.clone()
+        let kind = s.queue[i].kind
+        let look = s.queue[i].look
+        let ok = match kind {
+            .Image => try { let _ = s.finish_image(mut g, grp, path, move bytes)?; true } catch { _ => false }
+            .Sound => try { let _ = s.finish_sound(mut g, grp, path, move bytes)?; true } catch { _ => false }
+            .Shader2D => try { let _ = s.finish_shader(mut g, grp, path, move bytes)?; true } catch { _ => false }
+            .Model => try { let _ = s.finish_model_asset(mut g, grp, path, look, move bytes)?; true } catch { _ => false }
+            .Map => try { let _ = s.finish_map_asset(mut g, grp, path, move bytes)?; true } catch { _ => false }
+            .Data => { let _ = s.finish_data(grp, path, move bytes); true }
+        }
+        s.queue[i].done = true
+        if !ok { s.queue[i].failed = true }
+        if Sdl.ticks() - start >= limit_ns { break }
+    }
+    s.progress()
+}
+
+/// Clear completed and cancelled entries from the preload queue.
+pub fn AssetStore.clear_finished_queue(mut s: AssetStore) {
+    let i: u64 = 0
+    while i < s.queue.len() {
+        if s.queue[i].done || s.queue[i].cancelled {
+            let _ = try s.queue.swap_remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// Return current preload queue progress without doing GPU work.
+pub fn AssetStore.progress(s: AssetStore) -> LoadProgress {
+    let total: u64 = 0
+    let completed: u64 = 0
+    let failed: u64 = 0
+    let cancelled: u64 = 0
+    let bytes_loaded: u64 = 0
+    let current = ""
+    for q in s.queue {
+        if q.cancelled {
+            cancelled += 1
+            continue
+        }
+        total += 1
+        bytes_loaded += q.bytes
+        if q.done {
+            completed += 1
+            if q.failed { failed += 1 }
+        } else if current.len() == 0 {
+            current = q.path.clone()
+        }
+    }
+    let fraction = if total == 0 { 1.0 } else { completed.to_f32() / total.to_f32() }
+    LoadProgress { total, completed, failed, cancelled, bytes_loaded, fraction, current, done: completed == total }
+}
+
+// Hot reload.
+
+/// Check file modification timestamps for all cached assets and dependencies, reloading any that changed on disk.
+pub fn AssetStore.poll_hot_reload(mut s: AssetStore, mut g: Game) -> Vec<ReloadEvent> needs { Host } {
+    let events: Vec<ReloadEvent> = []
+    for i in 0..s.entries.len() {
+        if !s.entries[i].alive { continue }
+        let trigger = ""
+        for d in 0..s.entries[i].deps.len() {
+            let now = file_mtime(s.entries[i].deps[d].path)
+            if now != 0 && now != s.entries[i].deps[d].mtime {
+                trigger = s.entries[i].deps[d].path.clone()
+                break
+            }
+        }
+        if trigger.len() == 0 { continue }
+        let path = s.entries[i].path.clone()
+        let kind = s.entries[i].kind
+        let reloaded = match kind {
+            .Image => {
+                try {
+                    let p = read_pixels(path)?
+                    if s.entries[i].image is .Some(old) {
+                        if old.w.to_u32() == p.w && old.h.to_u32() == p.h {
+                            // Update texture in place so existing Image copies reflect the new pixels.
+                            g.update_image(old, 0, 0, p.w, p.h, p.bytes)
+                        } else {
+                            let next = g.make_image(p.w, p.h, move p.bytes)
+                            g.tag_resource(.Texture, next.t.id.to_u64(), path.clone())
+                            g.free_image(old)
+                            s.entries[i].image = .Some(next)
+                            s.entries[i].bytes = p.w.to_u64() * p.h.to_u64() * 4
+                        }
+                    }
+                    true
+                } catch { _ => false }
+            }
+            .Shader2D => {
+                try {
+                    let raw = read_file(path)?
+                    let next = g.make_shader(std.text.from_utf8_lossy(raw))?
+                    g.tag_resource(.Shader2D, next.id.to_u64(), path.clone())
+                    if s.entries[i].shader is .Some(old) { g.free_shader(old) }
+                    s.entries[i].shader = .Some(next)
+                    s.entries[i].bytes = raw.len()
+                    true
+                } catch { _ => false }
+            }
+            .Model => {
+                try {
+                    let raw = read_file(path)?
+                    let look = s.entries[i].look
+                    let next = g.load_model(path, look)?
+                    let mi = s.entries[i].model_idx.to_u64()
+                    let old = std.mem.replace(mut s.models[mi], .Some(move next))
+                    if old is .Some(m) { g.free_model(move m) }
+                    s.entries[i].deps = stamp_deps(discover_dependencies(.Model, path, raw))
+                    true
+                } catch { _ => false }
+            }
+            .Map => {
+                try {
+                    let raw = read_file(path)?
+                    let next = g.load_map(path)?
+                    let mi = s.entries[i].map_idx.to_u64()
+                    let old = std.mem.replace(mut s.maps[mi], .Some(move next))
+                    if old is .Some(m) { g.free_map(move m) }
+                    s.entries[i].deps = stamp_deps(discover_dependencies(.Map, path, raw))
+                    true
+                } catch { _ => false }
+            }
+            .Sound => {
+                try {
+                    let next = g.load_sound(path)?
+                    if s.entries[i].sound is .Some(old) { g.free_sound(old) }
+                    s.entries[i].sound = .Some(next)
+                    true
+                } catch { _ => false }
+            }
+            .Data => {
+                try {
+                    let raw = read_file(path)?
+                    s.entries[i].bytes = raw.len()
+                    s.entries[i].data = move raw
+                    true
+                } catch { _ => false }
+            }
+        }
+        if reloaded {
+            for d in 0..s.entries[i].deps.len() {
+                s.entries[i].deps[d].mtime = file_mtime(s.entries[i].deps[d].path)
+            }
+            events.push(ReloadEvent { path, kind, trigger })
+        }
+    }
+    events
+}
+
+test "AssetStore caches shared assets across groups, tracks budgets, preloads async, and hot-reloads" {
+    provide { Host } {
+        let g = try { open(Setup { title: "AssetStoreTest", width: 160, height: 120 })? } catch { _ => return }
+        defer g.close()
+        let store = AssetStore.open(2)
+
+        // Write temporary data and image files in save folder.
+        let p_a = try { g.saved("__asset_a.txt")? } catch { _ => { store.close(mut g); return } }
+        let p_b = try { g.saved("__asset_b.txt")? } catch { _ => { store.close(mut g); return } }
+        let _ = try write_file(p_a, std.bytes.of_str("alpha-1"))
+        let _ = try write_file(p_b, std.bytes.of_str("beta-1234567890"))
+
+        // Async preload with cancellation.
+        let _ = store.queue_data("level1", p_a)
+        let cancel_tok = store.queue_data("level1", p_b)
+        assert store.cancel(cancel_tok)
+
+        let prog = store.progress()
+        for _ in 0..5000u32 {
+            prog = store.update(mut g, 8.0)
+            if prog.done { break }
+            Sdl.wait(500000)
+        }
+        assert prog.done && prog.completed == 1 && prog.cancelled == 1
+        assert store.ref_count(p_a) == 1
+
+        // Shared caching across two groups.
+        let _ = try store.load_data("level2", p_a)
+        assert store.ref_count(p_a) == 2
+
+        // Budget enforcement.
+        store.set_budget(AssetBudget { total: 4 })
+        assert store.over_budget()
+        assert store.budget_report().warnings.len() >= 1
+        store.set_budget(AssetBudget { total: 1024 })
+        assert !store.over_budget()
+
+        // Releasing level1 keeps shared p_a alive for level2.
+        assert store.release_group(mut g, "level1") == 0
+        assert store.ref_count(p_a) == 1
+        assert store.data(p_a) is .Some(_)
+
+        // Releasing level2 frees p_a completely.
+        assert store.release_group(mut g, "level2") == 1
+        assert store.ref_count(p_a) == 0
+        assert store.data(p_a) is .None
+
+        // Dependency discovery on glTF JSON text.
+        let gltf = std.bytes.of_str("{\"buffers\":[{\"uri\":\"mesh.bin\"}],\"images\":[{\"uri\":\"tex/skin.png\"},{\"uri\":\"data:image/png;base64,AA\"}]}")
+        let deps = discover_dependencies(.Model, "art/hero.gltf", gltf)
+        assert deps.len() == 3
+
+        let _ = try g.delete_save("__asset_a.txt")
+        let _ = try g.delete_save("__asset_b.txt")
+        store.close(mut g)
+    }
+}

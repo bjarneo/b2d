@@ -1,0 +1,270 @@
+/// Background job pool and budgeted task queue for parallel asset decoding, world generation, and game logic.
+namespace b2d
+
+/// Status of a background job.
+@derive(Copy, Eq, Show)
+pub enum JobState { Pending, Running, Done, Cancelled, Failed }
+
+/// Built-in parallel compute kernels executed by `JobPool.compute`.
+@derive(Copy, Eq)
+pub enum ComputeKind {
+    /// Linearly scale and offset values: `out[i] = in[i] * p0 + p1`.
+    ScaleBias
+    /// Smooth a 2D float grid of width `p0` with blend factor `p1`.
+    GridSmooth
+    /// Run one cellular automata pass on a 2D grid of width `p0` with wall threshold `p1`.
+    CellularStep
+}
+
+/// Identifier for a submitted background job.
+@derive(Copy, Eq)
+pub struct JobId { priv id: u64 }
+
+/// Background worker thread pool for parallel file reads, image prep, world generation, and numeric compute.
+pub linear struct JobPool {
+    priv handle: u64
+}
+
+/// Start a worker pool with `threads` background workers. Pass `0` to pick a count from the CPU.
+pub fn JobPool.open(threads: u32) -> JobPool needs { Host } {
+    JobPool { handle: Shim.jobs_open(threads.to_i32()) }
+}
+
+/// Stop all worker threads and release pool memory.
+pub fn JobPool.close(move p: JobPool) needs { Host } {
+    let JobPool { handle } = move p
+    if handle != 0 { Shim.jobs_close(handle) }
+}
+
+/// Return the number of worker threads in the pool.
+pub fn JobPool.workers(p: JobPool) -> u32 needs { Host } {
+    if p.handle == 0 { 0 } else { Shim.jobs_workers(p.handle).to_u32() }
+}
+
+/// Return the number of queued and running jobs.
+pub fn JobPool.pending(p: JobPool) -> u32 needs { Host } {
+    if p.handle == 0 { 0 } else { Shim.jobs_pending(p.handle).to_u32() }
+}
+
+/// Queue a background file read for `path`.
+pub fn JobPool.read_file(p: JobPool, path: str) -> JobId needs { Host } {
+    JobId { id: Shim.jobs_read_file(p.handle, std.bytes.of_str(path)) }
+}
+
+/// Queue background alpha premultiplication for RGBA8 pixel data.
+pub fn JobPool.premultiply_rgba(p: JobPool, rgba: [u8]) -> JobId needs { Host } {
+    JobId { id: Shim.jobs_premultiply(p.handle, rgba) }
+}
+
+/// Queue parallel fBm heightmap generation of size `w` by `h`.
+pub fn JobPool.generate_heightmap(p: JobPool, w: u32, h: u32, seed: u64, scale: f32, octaves: u32) -> JobId needs { Host } {
+    JobId { id: Shim.jobs_gen_heightmap(p.handle, w.to_i32(), h.to_i32(), seed, scale, octaves.to_i32()) }
+}
+
+/// Queue a parallel numeric kernel over `data` on a background worker thread.
+pub fn JobPool.compute(p: JobPool, kind: ComputeKind, data: [f32], p0: f32, p1: f32) -> JobId needs { Host } {
+    let k: i32 = match kind { .ScaleBias => 0, .GridSmooth => 1, .CellularStep => 2 }
+    JobId { id: Shim.jobs_compute(p.handle, k, data, p0, p1) }
+}
+
+/// Request cancellation of a queued or running job. Returns `true` if the job was found and cancelled.
+pub fn JobPool.cancel(p: JobPool, job: JobId) -> bool needs { Host } {
+    if p.handle == 0 || job.id == 0 { false } else { Shim.jobs_cancel(p.handle, job.id) }
+}
+
+/// Poll the state of `job`.
+pub fn JobPool.state(p: JobPool, job: JobId) -> JobState needs { Host } {
+    if p.handle == 0 || job.id == 0 { return .Failed }
+    let prog: f32 = 0.0
+    let len: u64 = 0
+    match Shim.jobs_status(p.handle, job.id, mut prog, mut len) {
+        0 => .Pending
+        1 => .Running
+        2 => .Done
+        3 => .Cancelled
+        _ => .Failed
+    }
+}
+
+/// Return completion progress for `job` in the range `0.0` to `1.0`.
+pub fn JobPool.progress(p: JobPool, job: JobId) -> f32 needs { Host } {
+    if p.handle == 0 || job.id == 0 { return 0.0 }
+    let prog: f32 = 0.0
+    let len: u64 = 0
+    let _ = Shim.jobs_status(p.handle, job.id, mut prog, mut len)
+    prog
+}
+
+/// Take output bytes from a completed job. Returns `.None` while still pending or if failed.
+pub fn JobPool.take_bytes(p: JobPool, job: JobId) -> Option<Vec<u8>> needs { Host } {
+    if p.handle == 0 || job.id == 0 { return .None }
+    let prog: f32 = 0.0
+    let len: u64 = 0
+    let st = Shim.jobs_status(p.handle, job.id, mut prog, mut len)
+    if st != 2 { return .None }
+    let buf = Vec.zeroed_u8(len)
+    let got = Shim.jobs_take(p.handle, job.id, mut buf)
+    buf.truncate(got)
+    .Some(move buf)
+}
+
+/// Take `f32` output values from a completed heightmap or compute job.
+pub fn JobPool.take_floats(p: JobPool, job: JobId) -> Option<Vec<f32>> needs { Host } {
+    let .Some(bytes) = p.take_bytes(job) else { return .None }
+    let count = bytes.len() / 4
+    let out: Vec<f32> = Vec.with_capacity(count)
+    for i in 0..count {
+        let bits = bytes[i * 4].to_u32() | (bytes[i * 4 + 1].to_u32() << 8) | (bytes[i * 4 + 2].to_u32() << 16) | (bytes[i * 4 + 3].to_u32() << 24)
+        out.push(std.f32.from_bits(bits))
+    }
+    .Some(move out)
+}
+
+/// Cooperative chunked job entry for budgeted main-thread work.
+pub struct StepTask {
+    /// Unique identifier for this task.
+    id: u64
+    /// Priority value. Higher values run first.
+    priority: i32
+    /// Total work units in this task.
+    total: u64
+    /// Completed work units so far.
+    done: u64
+    /// User-defined task tag.
+    tag: str
+    /// True when the task has been cancelled.
+    cancelled: bool
+}
+
+/// Return completion fraction for a `StepTask` in `0.0..1.0`.
+pub fn StepTask.fraction(t: StepTask) -> f32 {
+    if t.total == 0 { 1.0 } else { std.f32.min(t.done.to_f32() / t.total.to_f32(), 1.0) }
+}
+
+/// Priority queue for cooperative frame-budgeted tasks such as chunked world generation or expensive logic.
+pub struct StepQueue {
+    priv next_id: u64
+    priv tasks: Vec<StepTask>
+}
+
+/// Create an empty `StepQueue`.
+pub fn StepQueue.new() -> StepQueue { StepQueue { next_id: 1, tasks: [] } }
+
+/// Enqueue a chunked task with `total` work steps and `priority`. Returns its task ID.
+pub fn StepQueue.push(mut q: StepQueue, tag: str, total: u64, priority: i32) -> u64 {
+    let id = q.next_id
+    q.next_id += 1
+    q.tasks.push(StepTask { id, priority, total, done: 0, tag: tag.clone(), cancelled: false })
+    id
+}
+
+/// Cancel a queued task by ID. Returns `true` if found.
+pub fn StepQueue.cancel(mut q: StepQueue, id: u64) -> bool {
+    for i in 0..q.tasks.len() {
+        if q.tasks[i].id == id {
+            q.tasks[i].cancelled = true
+            return true
+        }
+    }
+    false
+}
+
+/// Return the highest-priority active task index, or `.None` if empty.
+pub fn StepQueue.next_index(q: StepQueue) -> Option<u64> {
+    let best: u64 = 0
+    let found = false
+    let best_p: i32 = -2147483647
+    for i in 0..q.tasks.len() {
+        let t = q.tasks[i]
+        if t.cancelled || t.done >= t.total { continue }
+        if !found || t.priority > best_p {
+            best = i
+            best_p = t.priority
+            found = true
+        }
+    }
+    if found { .Some(best) } else { .None }
+}
+
+/// Advance the active task at `index` by `units` steps and return true when that task finishes.
+pub fn StepQueue.advance(mut q: StepQueue, index: u64, units: u64) -> bool {
+    if index >= q.tasks.len() { return false }
+    q.tasks[index].done = std.num.min(q.tasks[index].done + units, q.tasks[index].total)
+    q.tasks[index].done >= q.tasks[index].total
+}
+
+/// Remove completed and cancelled tasks and return the count of remaining active tasks.
+pub fn StepQueue.sweep(mut q: StepQueue) -> u64 {
+    let i: u64 = 0
+    while i < q.tasks.len() {
+        if q.tasks[i].cancelled || q.tasks[i].done >= q.tasks[i].total {
+            let _ = try q.tasks.swap_remove(i)
+        } else {
+            i += 1
+        }
+    }
+    q.tasks.len()
+}
+
+/// Overall completion fraction across all non-cancelled tasks in `q`.
+pub fn StepQueue.progress(q: StepQueue) -> f32 {
+    let done: u64 = 0
+    let total: u64 = 0
+    for t in q.tasks {
+        if t.cancelled { continue }
+        done += t.done
+        total += t.total
+    }
+    if total == 0 { 1.0 } else { done.to_f32() / total.to_f32() }
+}
+
+test "JobPool generates heightmaps, premultiplies pixels, and runs parallel compute" {
+    provide { Host } {
+        let pool = JobPool.open(2)
+        defer pool.close()
+        assert pool.workers() >= 1
+
+        // Parallel heightmap generation.
+        let hm = pool.generate_heightmap(32, 32, 1337, 0.08, 4)
+        let got: Option<Vec<f32>> = .None
+        for _ in 0..5000u32 {
+            got = pool.take_floats(hm)
+            if got is .Some(_) { break }
+            Sdl.wait(500000)
+        }
+        assert got is .Some(v) && v.len() == 1024
+
+        // Parallel premultiply.
+        let rgba: Vec<u8> = [200, 100, 50, 128, 255, 255, 255, 255]
+        let pm = pool.premultiply_rgba(rgba)
+        let pgot: Option<Vec<u8>> = .None
+        for _ in 0..5000u32 {
+            pgot = pool.take_bytes(pm)
+            if pgot is .Some(_) { break }
+            Sdl.wait(500000)
+        }
+        assert pgot is .Some(b) && b.len() == 8 && b[0] == 100 && b[4] == 255
+
+        // Parallel numeric compute.
+        let vals: Vec<f32> = [1.0, 2.0, 3.0, 4.0]
+        let cj = pool.compute(.ScaleBias, vals, 3.0, 1.5)
+        let cgot: Option<Vec<f32>> = .None
+        for _ in 0..5000u32 {
+            cgot = pool.take_floats(cj)
+            if cgot is .Some(_) { break }
+            Sdl.wait(500000)
+        }
+        assert cgot is .Some(out) && out.len() == 4 && std.f32.abs(out[0] - 4.5) < 0.01 && std.f32.abs(out[3] - 13.5) < 0.01
+    }
+}
+
+test "StepQueue orders by priority and supports cancellation" {
+    let q = StepQueue.new()
+    let low = q.push("chunks", 10, 1)
+    let high = q.push("path", 4, 10)
+    let .Some(idx) = q.next_index() else { assert false; return }
+    assert q.tasks[idx].id == high
+    assert q.advance(idx, 4)
+    assert q.cancel(low)
+    assert q.sweep() == 0
+}

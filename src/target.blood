@@ -131,6 +131,11 @@ pub fn Game.make_canvas_with(mut g: Game, w: u32, h: u32, set: CanvasSetup) -> C
         g.stage.depths.push(Deep { fbo, id: d })
     }
     Gl.bind_fbo(0x8D40, g.target.fbo)
+    g.ledger.mark_internal(.Texture, i.t.id.to_u64())
+    let bpp: u64 = if set.hdr { 8 } else { 4 }
+    let mult: u64 = if samples > 1 { samples.to_u64() + 1 } else { 1 }
+    let depth_bpp: u64 = if set.depth { 4 } else { 0 }
+    g.ledger.add(.Canvas, fbo.to_u64(), w.to_u64() * h.to_u64() * (bpp * mult + depth_bpp))
     Canvas { fbo, msaa_fbo, msaa_color, msaa_depth, image: i }
 }
 
@@ -139,6 +144,7 @@ pub fn Game.free_canvas(mut g: Game, c: Canvas) needs { Host } {
     if c.fbo == 0 { return }
     assert g.target.fbo != c.fbo && (c.msaa_fbo == 0 || g.target.fbo != c.msaa_fbo)
     g.s.submit()
+    g.ledger.remove(.Canvas, c.fbo.to_u64())
     let i = g.stage.depths.len()
     while i > 0 {
         i -= 1
@@ -302,12 +308,14 @@ pub fn Game.make_shader(mut g: Game, code: str) -> Shader needs { Host } fails {
     let id = make_program("${PIXEL_OWN}${code}${if raw { PIXEL_RAW_END } else { PIXEL_OWN_END }}", g.s.es)?
     g.programs.push(id)
     if g.s.es { Shim.light(id, std.bytes.of_str(LIGHT_VERTEX), std.bytes.of_str("${LIGHT_HEAD}${PIXEL_OWN}${code}${if raw { LIGHT_RAW_END } else { LIGHT_OWN_END }}"), if g.set.filter is .Sharp { 1 } else { 0 }) }
+    g.ledger.add(.Shader2D, id.to_u64(), code.len())
     Shader { id }
 }
 /// Give the memory of a shader back. Do not use it after that.
 pub fn Game.free_shader(mut g: Game, s: Shader) needs { Host } {
     if s.id == 0 || s.id == g.plain { return }
     if g.program == s.id { g.no_shader() }
+    g.ledger.remove(.Shader2D, s.id.to_u64())
     for i in 0..g.programs.len() {
         if g.programs[i] == s.id {
             let _ = try g.programs.swap_remove(i)

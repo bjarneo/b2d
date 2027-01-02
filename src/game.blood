@@ -152,6 +152,8 @@ pub linear struct Game {
     priv post2d: Option<Shader>
     /// True during the frame after a graphics device reset or render target reset.
     priv reset_flag: bool
+    /// Live resource tracker for leak reporting and memory accounting.
+    priv ledger: ResourceLedger
 }
 
 const STILL: Mat = Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: 0.0, y: 0.0, scale: 1.0, angle: 0.0, even: true }
@@ -216,7 +218,7 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     let g = Game {
         s: move s, m: STILL, base: STILL, color: WHITE, flags: 0, width: 1.0, layers: [], clouds: [], stack: [], type: Type.new(), font: Font { face: 0, size: 16.0 }, audio: Audio.new(), dice: Random.new(seed), in: Input.new(), glass: Glass.new(), set: move set
         window, context, program, plain: program, programs: [], white: .None, mixed: [], target: Target { fbo: 0, w: 0, h: 0, main: true }, resolve_fbo: 0, clipped: false, masking: 0, pad_always: false, focused: true, pw: 0, ph: 0, w: 0.0, h: 0.0, started: false, open: true, dt: 0.0, time: 0.0, then: Sdl.ticks()
-        work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), vr: Vr.new(), post2d: .None, reset_flag: false, frames: 0, shot: move shot, shot_frame, film, film_w, film_h, tells, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
+        work: 0.0, took: 0.0, most: 0.0, stage: Stage.new(), menu: Menu.new(), vr: Vr.new(), post2d: .None, reset_flag: false, ledger: ResourceLedger.new(), frames: 0, shot: move shot, shot_frame, film, film_w, film_h, tells, even, fps: 0.0, fps_frames: 0, fps_time: 0.0
     }
     g.glass.phone = Shim.phone()
     g.glass.used = g.glass.phone
@@ -225,14 +227,20 @@ pub fn open(move set: Setup) -> Game needs { Host } fails { Error } {
     g.vr.both = want_vr == 3
     if want_vr > 0 && want_vr < 4 { let _ = g.start_vr() }
     g.begin()
-    if g.s.es { g.white = .Some(g.make_image(1, 1, Vec.filled<u8>(4, 255))) }
+    if g.s.es {
+        g.ledger.internal_depth += 1
+        g.white = .Some(g.make_image(1, 1, Vec.filled<u8>(4, 255)))
+        g.ledger.internal_depth -= 1
+    }
     move g
 }
 
 /// Ensure a 1x1 white texture exists for hardware-interpolated 2D gradients.
 fn Game.white_pixel(mut g: Game) -> Image needs { Host } {
     if g.white is .Some(i) { return i }
+    g.ledger.internal_depth += 1
     let i = g.make_image(1, 1, Vec.filled<u8>(4, 255))
+    g.ledger.internal_depth -= 1
     g.white = .Some(i)
     i
 }
@@ -484,7 +492,11 @@ fn Game.restore_graphics(mut g: Game, full: bool) needs { Host } {
         Shim.light(prog, std.bytes.of_str(LIGHT_VERTEX), std.bytes.of_str("${LIGHT_HEAD}${LIGHT_MAIN}"), if g.set.filter is .Sharp { 1 } else { 0 })
     }
     g.white = .None
-    if g.s.es { g.white = .Some(g.make_image(1, 1, Vec.filled<u8>(4, 255))) }
+    if g.s.es {
+        g.ledger.internal_depth += 1
+        g.white = .Some(g.make_image(1, 1, Vec.filled<u8>(4, 255)))
+        g.ledger.internal_depth -= 1
+    }
     g.type.reset_atlas()
     g.stage = Stage.new()
     g.clipped = false

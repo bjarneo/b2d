@@ -264,17 +264,21 @@ fn Game.keep_ones(mut g: Game, move ones: Vec<One>, move parts: Vec<Segment>, sc
     Gl.buffer_ones(kind, 0, ones.len() * SIZE, ones)
     Gl.bind_buffer(kind, g.s.buffer)
     let k = Kept { buffer, n, scale, parts: move parts, spaces: move spaces }
-    if to < g.layers.len() {
+    let idx = if to < g.layers.len() {
         g.layers[to] = move k
-        return to
+        to
+    } else {
+        g.layers.push(move k)
+        g.layers.len() - 1
     }
-    g.layers.push(move k)
-    g.layers.len() - 1
+    g.ledger.add(.Layer, idx, ones.len() * SIZE + 80)
+    idx
 }
 /// Give the memory of a layer back. Do not draw it after that.
 pub fn Game.free_layer(mut g: Game, l: Layer) needs { Host } {
     let k = g.layers[l.at].buffer
     if k != 0 { Gl.delete_buffers(1, [k]) }
+    g.ledger.remove(.Layer, l.at)
     g.layers[l.at] = Kept { buffer: 0, n: 0, scale: 1.0, parts: [], spaces: [] }
 }
 

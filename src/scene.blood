@@ -501,6 +501,8 @@ fn Game.keep_mesh(mut g: Game, s: Shape3, pulls: [Pull], look: Look) -> Mesh nee
     assert g.stage.meshes.len() <= 1048576
     let m = Mesh { at: (g.stage.meshes.len() - 1).to_u32() }
     g.fill_mesh(m, s, pulls)
+    let vbytes = s.points.len() * (if bones { 48 } else { 40 }) + s.order.len() * 4
+    g.ledger.add(.Mesh, m.at.to_u64(), vbytes)
     m
 }
 fn Game.fill_mesh(mut g: Game, m: Mesh, s: Shape3, pulls: [Pull]) needs { Host } {
@@ -530,6 +532,7 @@ pub fn Game.free_mesh(mut g: Game, m: Mesh) needs { Host } {
     g.unshelve(mut h)
     g.stage.meshes[m.at.to_u64()] = h
     g.stage.know_nothing()
+    g.ledger.remove(.Mesh, m.at.to_u64())
 }
 /// The box around a mesh.
 pub fn Game.mesh_box(g: Game, m: Mesh) -> Box3 { g.stage.meshes[m.at.to_u64()].box }

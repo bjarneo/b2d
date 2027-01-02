@@ -54,6 +54,8 @@ pub fn Game.make_texture(mut g: Game, w: u32, h: u32, move pixels: Vec<u8>, how:
     let slant = std.f32.min(how.slant, g.stage.slant)
     if slant > 1.0 && !how.sharp { Gl.tex_param(TEXTURE, 0x84FE, slant.to_i32()) }
     let t = Texture { id, w: w.to_f32(), h: h.to_f32() }
+    let bytes = w.to_u64() * h.to_u64() * 4
+    g.ledger.add(.Texture, id.to_u64(), if levels > 1 { bytes + bytes / 3 } else { bytes })
     Image { t, q0: 0, q1: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, ox: 0.0, oy: 0.0, anchor: CORNER }.part(0.0, 0.0, t.w, t.h)
 }
 

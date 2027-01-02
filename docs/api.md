@@ -4693,6 +4693,348 @@ fn Glide3.age(g: Glide3, now: f64) -> f32
 fn Glide3.delay(g: Glide3) -> f32
 ```
 
+## Background jobs
+
+```text
+/// Status of a background job.
+enum JobState { Pending, Running, Done, Cancelled, Failed }
+
+/// Built-in parallel compute kernels executed by `JobPool.compute`.
+enum ComputeKind {
+    /// Linearly scale and offset values: `out[i] = in[i] * p0 + p1`.
+    ScaleBias
+    /// Smooth a 2D float grid of width `p0` with blend factor `p1`.
+    GridSmooth
+    /// Run one cellular automata pass on a 2D grid of width `p0` with wall threshold `p1`.
+    CellularStep
+}
+
+/// Identifier for a submitted background job.
+struct JobId { .. }
+
+/// Background worker thread pool for parallel file reads, image prep, world generation, and numeric compute.
+linear struct JobPool { .. }
+
+/// Start a worker pool with `threads` background workers. Pass `0` to pick a count from the CPU.
+fn JobPool.open(threads: u32) -> JobPool
+
+/// Stop all worker threads and release pool memory.
+fn JobPool.close(move p: JobPool)
+
+/// Return the number of worker threads in the pool.
+fn JobPool.workers(p: JobPool) -> u32
+
+/// Return the number of queued and running jobs.
+fn JobPool.pending(p: JobPool) -> u32
+
+/// Queue a background file read for `path`.
+fn JobPool.read_file(p: JobPool, path: str) -> JobId
+
+/// Queue background alpha premultiplication for RGBA8 pixel data.
+fn JobPool.premultiply_rgba(p: JobPool, rgba: [u8]) -> JobId
+
+/// Queue parallel fBm heightmap generation of size `w` by `h`.
+fn JobPool.generate_heightmap(p: JobPool, w: u32, h: u32, seed: u64, scale: f32, octaves: u32) -> JobId
+
+/// Queue a parallel numeric kernel over `data` on a background worker thread.
+fn JobPool.compute(p: JobPool, kind: ComputeKind, data: [f32], p0: f32, p1: f32) -> JobId
+
+/// Request cancellation of a queued or running job. Returns `true` if the job was found and cancelled.
+fn JobPool.cancel(p: JobPool, job: JobId) -> bool
+
+/// Poll the state of `job`.
+fn JobPool.state(p: JobPool, job: JobId) -> JobState
+
+/// Return completion progress for `job` in the range `0.0` to `1.0`.
+fn JobPool.progress(p: JobPool, job: JobId) -> f32
+
+/// Take output bytes from a completed job. Returns `.None` while still pending or if failed.
+fn JobPool.take_bytes(p: JobPool, job: JobId) -> Option<Vec<u8>>
+
+/// Take `f32` output values from a completed heightmap or compute job.
+fn JobPool.take_floats(p: JobPool, job: JobId) -> Option<Vec<f32>>
+
+/// Cooperative chunked job entry for budgeted main-thread work.
+struct StepTask {
+    /// Unique identifier for this task.
+    id: u64
+    /// Priority value. Higher values run first.
+    priority: i32
+    /// Total work units in this task.
+    total: u64
+    /// Completed work units so far.
+    done: u64
+    /// User-defined task tag.
+    tag: str
+    /// True when the task has been cancelled.
+    cancelled: bool
+}
+
+/// Return completion fraction for a `StepTask` in `0.0..1.0`.
+fn StepTask.fraction(t: StepTask) -> f32
+
+/// Priority queue for cooperative frame-budgeted tasks such as chunked world generation or expensive logic.
+struct StepQueue { .. }
+
+/// Create an empty `StepQueue`.
+fn StepQueue.new() -> StepQueue
+
+/// Enqueue a chunked task with `total` work steps and `priority`. Returns its task ID.
+fn StepQueue.push(mut q: StepQueue, tag: str, total: u64, priority: i32) -> u64
+
+/// Cancel a queued task by ID. Returns `true` if found.
+fn StepQueue.cancel(mut q: StepQueue, id: u64) -> bool
+
+/// Return the highest-priority active task index, or `.None` if empty.
+fn StepQueue.next_index(q: StepQueue) -> Option<u64>
+
+/// Advance the active task at `index` by `units` steps and return true when that task finishes.
+fn StepQueue.advance(mut q: StepQueue, index: u64, units: u64) -> bool
+
+/// Remove completed and cancelled tasks and return the count of remaining active tasks.
+fn StepQueue.sweep(mut q: StepQueue) -> u64
+
+/// Overall completion fraction across all non-cancelled tasks in `q`.
+fn StepQueue.progress(q: StepQueue) -> f32
+```
+
+## Resource lifetime
+
+```text
+/// Category of an engine resource tracked by `Game`.
+enum ResourceKind {
+    Texture
+    Canvas
+    Mesh
+    Sound
+    Font
+    Shader2D
+    Shader3D
+    Skybox
+    Layer
+}
+
+/// One live resource record returned by `Game.resource_report` or `Game.check_leaks`.
+struct ResourceEntry {
+    /// Resource category.
+    kind: ResourceKind
+    /// Internal handle identifier.
+    id: u64
+    /// Estimated memory usage in bytes.
+    bytes: u64
+    /// Optional label or asset path assigned via `Game.tag_resource` or `AssetStore`.
+    tag: str
+}
+
+/// Summary of currently allocated engine resources and any leaked handles.
+struct ResourceReport {
+    textures: u64
+    canvases: u64
+    meshes: u64
+    sounds: u64
+    fonts: u64
+    shaders_2d: u64
+    shaders_3d: u64
+    skyboxes: u64
+    layers: u64
+    total_count: u64
+    total_bytes: u64
+    /// All live user-owned resource entries.
+    leaks: Vec<ResourceEntry>
+}
+
+/// Return `true` when one or more tracked user resources remain allocated.
+fn ResourceReport.has_leaks(r: ResourceReport) -> bool
+
+/// Format a human-readable summary of live resource counts and memory usage.
+fn ResourceReport.summary(r: ResourceReport) -> str
+
+/// Return a report of all currently live user-owned GPU and audio resources.
+fn Game.resource_report(g: Game) -> ResourceReport
+
+/// Check for leaked user resources. Equivalent to `resource_report` for leak assertions at shutdown or level unload.
+fn Game.check_leaks(g: Game) -> ResourceReport
+
+/// Attach a diagnostic label such as an asset path or level name to a live resource.
+fn Game.tag_resource(mut g: Game, kind: ResourceKind, id: u64, tag: str)
+```
+
+## Asset management
+
+```text
+/// Kind of managed asset stored in an `AssetStore`.
+enum AssetKind {
+    Image
+    Model
+    Map
+    Sound
+    Shader2D
+    Data
+}
+
+/// Lightweight handle to a cached `Model` inside an `AssetStore`.
+struct ModelHandle { .. }
+
+/// Lightweight handle to a cached `TileMap` inside an `AssetStore`.
+struct MapHandle { .. }
+
+/// Memory limits in bytes for an `AssetStore`. Leave a field at `0` for no limit.
+struct AssetBudget {
+    total: u64 = 0
+    images: u64 = 0
+    models: u64 = 0
+    maps: u64 = 0
+    sounds: u64 = 0
+    data: u64 = 0
+}
+
+/// Memory usage and budget status reported by `AssetStore.budget_report`.
+struct BudgetReport {
+    total_used: u64
+    total_budget: u64
+    images_used: u64
+    models_used: u64
+    maps_used: u64
+    sounds_used: u64
+    data_used: u64
+    exceeded: bool
+    warnings: Vec<str>
+}
+
+/// Progress snapshot of the asynchronous preload queue.
+struct LoadProgress {
+    total: u64
+    completed: u64
+    failed: u64
+    cancelled: u64
+    bytes_loaded: u64
+    fraction: f32
+    current: str
+    done: bool
+}
+
+/// Record of an asset reloaded by `AssetStore.poll_hot_reload`.
+struct ReloadEvent {
+    path: str
+    kind: AssetKind
+    trigger: str
+}
+
+/// Central asset store providing shared caching, dependency tracking, ref-counted level groups, budgets, async preload, and hot reload.
+linear struct AssetStore { .. }
+
+/// Create a new `AssetStore` with a background worker pool.
+fn AssetStore.open(threads: u32) -> AssetStore
+
+/// Release all cached assets, stop background workers, and free store resources.
+fn AssetStore.close(move s: AssetStore, mut g: Game)
+
+/// Set memory budgets in bytes for total usage and per-asset categories.
+fn AssetStore.set_budget(mut s: AssetStore, budget: AssetBudget)
+
+/// Return total tracked bytes currently held by live cached assets.
+fn AssetStore.memory_used(s: AssetStore) -> u64
+
+/// Return `true` when any configured memory budget is exceeded.
+fn AssetStore.over_budget(s: AssetStore) -> bool
+
+/// Compute detailed per-category memory usage and budget violation warnings.
+fn AssetStore.budget_report(s: AssetStore) -> BudgetReport
+
+/// Extract external file dependencies referenced by a `.gltf` model or Tiled `.tmx`/`.tmj` map.
+fn discover_dependencies(kind: AssetKind, path: str, bytes: [u8]) -> Vec<str>
+
+/// Return all tracked file dependencies of the asset at `path`.
+fn AssetStore.dependencies(s: AssetStore, path: str) -> Vec<str>
+
+/// Return the number of active groups holding a reference to `path`.
+fn AssetStore.ref_count(s: AssetStore, path: str) -> u32
+
+/// Return all cached asset paths referenced by `group`.
+fn AssetStore.group_assets(s: AssetStore, group: str) -> Vec<str>
+
+/// Release all assets owned by `group`. Shared assets referenced by another group stay alive until their last group releases them.
+fn AssetStore.release_group(mut s: AssetStore, mut g: Game, group: str) -> u64
+
+/// Load or reuse a cached image assigned to `group`.
+fn AssetStore.load_image(mut s: AssetStore, mut g: Game, group: str, path: str) -> Image fails
+
+/// Load or reuse a cached sound assigned to `group`.
+fn AssetStore.load_sound(mut s: AssetStore, mut g: Game, group: str, path: str) -> Sound fails
+
+/// Load or reuse a cached 2D shader from a GLSL file assigned to `group`.
+fn AssetStore.load_shader(mut s: AssetStore, mut g: Game, group: str, path: str) -> Shader fails
+
+/// Load or reuse a cached 3D model assigned to `group` and return its `ModelHandle`.
+fn AssetStore.load_model(mut s: AssetStore, mut g: Game, group: str, path: str, look: Look) -> ModelHandle fails
+
+/// Load or reuse a cached Tiled map assigned to `group` and return its `MapHandle`.
+fn AssetStore.load_map(mut s: AssetStore, mut g: Game, group: str, path: str) -> MapHandle fails
+
+/// Load or reuse raw game data bytes assigned to `group`.
+fn AssetStore.load_data(mut s: AssetStore, group: str, path: str) -> Vec<u8> fails
+
+/// Look up a previously loaded image by `path`.
+fn AssetStore.image(s: AssetStore, path: str) -> Option<Image>
+
+/// Look up a previously loaded sound by `path`.
+fn AssetStore.sound(s: AssetStore, path: str) -> Option<Sound>
+
+/// Look up a previously loaded 2D shader by `path`.
+fn AssetStore.shader(s: AssetStore, path: str) -> Option<Shader>
+
+/// Look up a previously loaded model handle by `path`.
+fn AssetStore.model_handle(s: AssetStore, path: str) -> Option<ModelHandle>
+
+/// Look up a previously loaded map handle by `path`.
+fn AssetStore.map_handle(s: AssetStore, path: str) -> Option<MapHandle>
+
+/// Look up previously loaded game data bytes by `path`.
+fn AssetStore.data(s: AssetStore, path: str) -> Option<Vec<u8>>
+
+/// Draw a cached model by handle at `place`.
+fn AssetStore.draw_model(s: AssetStore, mut g: Game, h: ModelHandle, place: Place3)
+
+/// Draw a cached Tiled map by handle.
+fn AssetStore.draw_map(mut s: AssetStore, mut g: Game, h: MapHandle)
+
+/// Enqueue an image for asynchronous background loading into `group`. Returns a cancellation token.
+fn AssetStore.queue_image(mut s: AssetStore, group: str, path: str) -> u64
+
+/// Enqueue a 3D model and its dependencies for asynchronous loading into `group`.
+fn AssetStore.queue_model(mut s: AssetStore, group: str, path: str, look: Look) -> u64
+
+/// Enqueue a Tiled map and its dependencies for asynchronous loading into `group`.
+fn AssetStore.queue_map(mut s: AssetStore, group: str, path: str) -> u64
+
+/// Enqueue a sound file for asynchronous loading into `group`.
+fn AssetStore.queue_sound(mut s: AssetStore, group: str, path: str) -> u64
+
+/// Enqueue a 2D GLSL shader file for asynchronous loading into `group`.
+fn AssetStore.queue_shader(mut s: AssetStore, group: str, path: str) -> u64
+
+/// Enqueue a raw game data file for asynchronous loading into `group`.
+fn AssetStore.queue_data(mut s: AssetStore, group: str, path: str) -> u64
+
+/// Cancel one queued asynchronous load by `token`. Returns `true` if the load was pending.
+fn AssetStore.cancel(mut s: AssetStore, token: u64) -> bool
+
+/// Cancel all queued asynchronous loads belonging to `group`. Returns the number cancelled.
+fn AssetStore.cancel_group(mut s: AssetStore, group: str) -> u64
+
+/// Advance asynchronous preloading for up to `budget_ms` milliseconds this frame and return current progress.
+fn AssetStore.update(mut s: AssetStore, mut g: Game, budget_ms: f32) -> LoadProgress
+
+/// Clear completed and cancelled entries from the preload queue.
+fn AssetStore.clear_finished_queue(mut s: AssetStore)
+
+/// Return current preload queue progress without doing GPU work.
+fn AssetStore.progress(s: AssetStore) -> LoadProgress
+
+/// Check file modification timestamps for all cached assets and dependencies, reloading any that changed on disk.
+fn AssetStore.poll_hot_reload(mut s: AssetStore, mut g: Game) -> Vec<ReloadEvent>
+```
+
 ## Random numbers
 
 ```text

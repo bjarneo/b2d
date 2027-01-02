@@ -115,8 +115,12 @@ fn Type.put_place(mut t: Type, key: u64, val: u32) {
 /// Load a font: TrueType or OpenType.
 pub fn Game.load_font(mut g: Game, path: str, size: f32) -> Font needs { Host } fails { Error } {
     let bytes = read_file(path)?
-    if bytes.len() == 0 || !g.type.add(bytes) { fail .BadFile { path: path.clone() } }
-    Font { face: g.type.faces.len().to_u32() - 1, size }
+    let n = bytes.len()
+    if n == 0 || !g.type.add(bytes) { fail .BadFile { path: path.clone() } }
+    let face = g.type.faces.len().to_u32() - 1
+    g.ledger.add(.Font, face.to_u64(), n)
+    g.ledger.tag(.Font, face.to_u64(), path.clone())
+    Font { face, size }
 }
 
 /// Register a fallback font (e.g. for CJK, Cyrillic, or symbols) tried automatically whenever the active font lacks a glyph.
@@ -142,6 +146,7 @@ pub fn Game.free_font(mut g: Game, f: Font) needs { Host } {
     let at = f.face.to_u64()
     if f.face == 0 || at >= g.type.faces.len() || g.type.faces[at].at == 0 { return }
     g.s.submit()
+    g.ledger.remove(.Font, at)
     Shim.face_done(g.type.faces[at].at)
     g.type.faces[at] = Face { at: 0, ascent: 0.0, line: 0.0, kerned: false }
     if g.type.main == f.face { g.type.main = 0 }
