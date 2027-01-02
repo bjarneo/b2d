@@ -2151,6 +2151,12 @@ fn World.parted(w: World) -> Vec<Touch>
 /// All bodies currently touching `b` or overlapping sensor `b`.
 fn World.touching(w: World, b: Body) -> Vec<Body>
 
+/// Interpolation fraction in `0.0..1.0` between the previous and current physics step.
+fn World.alpha(w: World) -> f32
+
+/// Set the render interpolation fraction directly when driving physics with `World.tick` and `FixedClock`.
+fn World.set_alpha(mut w: World, alpha: f32)
+
 /// Where to draw a body, which is between two steps. Give it to `game.place`.
 fn World.place(w: World, b: Body) -> Place
 
@@ -3630,6 +3636,12 @@ fn World3.parted(w: World3) -> Vec<Body3>
 /// All bodies that a body touches now. For a sensor they are all that are in it.
 fn World3.touching(w: World3, b: Body3) -> Vec<Body3>
 
+/// Interpolation fraction in `0.0..1.0` between the previous and current 3D physics step.
+fn World3.alpha(w: World3) -> f32
+
+/// Set the render interpolation fraction directly when driving 3D physics with `World3.tick` and `FixedClock`.
+fn World3.set_alpha(mut w: World3, alpha: f32)
+
 /// Where to draw a body, which is between two steps. Give it to `g.mesh`.
 fn World3.place(w: World3, b: Body3) -> Place3
 
@@ -5035,6 +5047,424 @@ fn AssetStore.progress(s: AssetStore) -> LoadProgress
 fn AssetStore.poll_hot_reload(mut s: AssetStore, mut g: Game) -> Vec<ReloadEvent>
 ```
 
+## Game states, fixed timestep and timers
+
+```text
+/// Visual style for transitions between game states or levels.
+enum TransitionKind {
+    Fade
+    WipeLeft
+    WipeRight
+    Iris
+}
+
+/// Active transition progress between states or levels.
+struct ScreenTransition {
+    kind: TransitionKind
+    color: Color
+    duration: f32
+    elapsed: f32
+    active: bool
+    swapped: bool
+}
+
+/// Create an inactive screen transition.
+fn ScreenTransition.none() -> ScreenTransition
+
+/// Start a screen transition of `duration` seconds using `kind` and `color`.
+fn ScreenTransition.start(kind: TransitionKind, duration: f32, color: Color) -> ScreenTransition
+
+/// Advance the transition by `dt` seconds. Returns `true` on the single frame that crosses the midpoint to swap levels or states.
+fn ScreenTransition.update(mut t: ScreenTransition, dt: f32) -> bool
+
+/// Return the cover intensity in `0.0..1.0`. Peaks at `1.0` at the midpoint.
+fn ScreenTransition.cover(t: ScreenTransition) -> f32
+
+/// Draw the screen transition overlay covering the full game viewport.
+fn ScreenTransition.draw(t: ScreenTransition, mut g: Game)
+
+/// One entry in a `StateStack`.
+struct StateEntry {
+    /// Numeric state identifier chosen by the game.
+    id: u32
+    /// Human-readable label such as `"menu"`, `"play"`, or `"pause"`.
+    name: str
+    /// When true, states beneath this entry continue to draw.
+    overlay: bool
+    /// When true, states beneath this entry do not update.
+    pauses_below: bool
+}
+
+/// Optional state stack for menus, gameplay, pause overlays, and timed transitions.
+struct StateStack { .. }
+
+/// Create an empty `StateStack`.
+fn StateStack.new() -> StateStack
+
+/// Push a state onto the top of the stack.
+fn StateStack.push(mut s: StateStack, id: u32, name: str, overlay: bool, pauses_below: bool)
+
+/// Remove and return the top state ID, or `.None` if the stack is empty.
+fn StateStack.pop(mut s: StateStack) -> Option<u32>
+
+/// Replace the top state with a new state, or push it if the stack is empty.
+fn StateStack.replace(mut s: StateStack, id: u32, name: str)
+
+/// Clear all states from the stack.
+fn StateStack.clear(mut s: StateStack)
+
+/// Return the number of states currently on the stack.
+fn StateStack.depth(s: StateStack) -> u64
+
+/// Return the top state ID, or `.None` if empty.
+fn StateStack.top(s: StateStack) -> Option<u32>
+
+/// Return the top state name, or `""` if empty.
+fn StateStack.top_name(s: StateStack) -> str
+
+/// Return `true` when `id` is currently anywhere on the stack.
+fn StateStack.has(s: StateStack, id: u32) -> bool
+
+/// Return `true` if the state with `id` should update this frame, respecting `pauses_below`.
+fn StateStack.should_update(s: StateStack, id: u32) -> bool
+
+/// Return `true` if the state with `id` should draw this frame, respecting `overlay`.
+fn StateStack.should_draw(s: StateStack, id: u32) -> bool
+
+/// Start a timed transition that replaces the top state at the midpoint.
+fn StateStack.transition_replace(mut s: StateStack, id: u32, name: str, kind: TransitionKind, duration: f32, color: Color)
+
+/// Start a timed transition that pushes a state at the midpoint.
+fn StateStack.transition_push(mut s: StateStack, id: u32, name: str, overlay: bool, pauses_below: bool, kind: TransitionKind, duration: f32, color: Color)
+
+/// Start a timed transition that pops the top state at the midpoint.
+fn StateStack.transition_pop(mut s: StateStack, kind: TransitionKind, duration: f32, color: Color)
+
+/// Return `true` while a state transition is running.
+fn StateStack.in_transition(s: StateStack) -> bool
+
+/// Advance any active transition by `dt`. Returns `true` on the frame where the state switch occurs.
+fn StateStack.update(mut s: StateStack, dt: f32) -> bool
+
+/// Draw the active state transition overlay.
+fn StateStack.draw_transition(s: StateStack, mut g: Game)
+
+/// Common fixed-timestep clock for deterministic game logic, physics (`World.tick`, `World3.tick`), input, and replays.
+struct FixedClock {
+    /// Fixed tick rate in Hz (default `60`).
+    hz: u32
+    /// Maximum simulation steps per frame to avoid spiral of death (default `6`).
+    max_steps: u32
+}
+
+/// Create a `FixedClock` running at `hz` ticks per second.
+fn FixedClock.new(hz: u32) -> FixedClock
+
+/// Accumulate `dt` seconds and return how many fixed simulation ticks to run this frame.
+fn FixedClock.step(mut c: FixedClock, dt: f32) -> u32
+
+/// Exact fixed timestep duration in seconds (`1.0 / hz`).
+fn FixedClock.dt(c: FixedClock) -> f32
+
+/// Interpolation fraction in `0.0..1.0` between the previous and current simulation tick.
+fn FixedClock.alpha(c: FixedClock) -> f32
+
+/// Total fixed simulation ticks executed so far.
+fn FixedClock.tick(c: FixedClock) -> u64
+
+/// Interpolate a scalar between `prev` and `cur` using the current interpolation fraction.
+fn FixedClock.lerp(c: FixedClock, prev: f32, cur: f32) -> f32
+
+/// Interpolate a 3D vector between `prev` and `cur` using the current interpolation fraction.
+fn FixedClock.lerp_v3(c: FixedClock, prev: V3, cur: V3) -> V3
+
+/// Reset accumulator, blend, and tick counter.
+fn FixedClock.reset(mut c: FixedClock)
+
+/// Independent clock with its own time scale and pause flag. Use separate clocks for gameplay and menus.
+struct Clock {
+    /// Multiplier applied to incoming frame delta time (`0.5` = half speed, `2.0` = double speed).
+    scale: f32 = 1.0
+    /// When true, `advance` returns `0.0` and `time` does not move.
+    paused: bool = false
+    /// Upper clamp for incoming frame delta before scaling.
+    max_dt: f32 = 0.1
+    /// Total elapsed seconds on this clock.
+    time: f64 = 0.0
+    /// Scaled delta time from the most recent `advance` call.
+    dt: f32 = 0.0
+}
+
+/// Create a running `Clock` at time scale `1.0`.
+fn Clock.new() -> Clock
+
+/// Advance this clock from raw frame delta `raw_dt` and return the scaled delta time.
+fn Clock.advance(mut c: Clock, raw_dt: f32) -> f32
+
+/// Pause or resume this clock.
+fn Clock.set_paused(mut c: Clock, paused: bool)
+
+/// Change the time scale multiplier for this clock.
+fn Clock.set_scale(mut c: Clock, scale: f32)
+
+/// One-shot delay or repeating interval timer.
+struct Timer {
+    duration: f32
+    elapsed: f32
+    repeat: bool
+    paused: bool
+    finished: bool
+}
+
+/// Create a one-shot timer that fires after `seconds`.
+fn Timer.after(seconds: f32) -> Timer
+
+/// Create a repeating interval timer that fires every `seconds`.
+fn Timer.every(seconds: f32) -> Timer
+
+/// Advance the timer by `dt` seconds and return how many times it fired during this step.
+fn Timer.tick(mut t: Timer, dt: f32) -> u32
+
+/// Remaining seconds until the next trigger.
+fn Timer.remaining(t: Timer) -> f32
+
+/// Normalized progress in `0.0..1.0`.
+fn Timer.fraction(t: Timer) -> f32
+
+/// Return `true` when a one-shot timer has completed.
+fn Timer.done(t: Timer) -> bool
+
+/// Restart the timer from zero.
+fn Timer.reset(mut t: Timer)
+
+/// Action cooldown timer that gates abilities, attacks, or spawns.
+struct Cooldown {
+    duration: f32
+    left: f32
+}
+
+/// Create a ready cooldown of `seconds`.
+fn Cooldown.new(seconds: f32) -> Cooldown
+
+/// Return `true` when the cooldown is ready to trigger.
+fn Cooldown.ready(c: Cooldown) -> bool
+
+/// Trigger the cooldown if ready. Returns `true` when triggered and `false` while cooling down.
+fn Cooldown.trigger(mut c: Cooldown) -> bool
+
+/// Advance the cooldown by `dt` seconds.
+fn Cooldown.tick(mut c: Cooldown, dt: f32)
+
+/// Remaining cooldown seconds.
+fn Cooldown.remaining(c: Cooldown) -> f32
+
+/// Normalized ready progress in `0.0..1.0` (`1.0` means ready).
+fn Cooldown.fraction(c: Cooldown) -> f32
+
+/// Immediately make the cooldown ready.
+fn Cooldown.reset(mut c: Cooldown)
+
+/// Collection of named one-shot and repeating timers updated together each frame.
+struct TimerBank { .. }
+
+/// Create an empty `TimerBank`.
+fn TimerBank.new() -> TimerBank
+
+/// Schedule a named one-shot timer that fires after `seconds`.
+fn TimerBank.after(mut b: TimerBank, name: str, seconds: f32)
+
+/// Schedule a named repeating timer that fires every `seconds`.
+fn TimerBank.every(mut b: TimerBank, name: str, seconds: f32)
+
+/// Cancel a named timer. Returns `true` if removed.
+fn TimerBank.cancel(mut b: TimerBank, name: str) -> bool
+
+/// Advance all timers by `dt` and return the names of timers that fired this frame.
+fn TimerBank.update(mut b: TimerBank, dt: f32) -> Vec<str>
+```
+
+## Cameras and split-screen
+
+```text
+/// Trauma-based camera shake generator for 2D and 3D cameras.
+struct CameraShake {
+    /// Current trauma intensity in `0.0..1.0`.
+    trauma: f32 = 0.0
+    /// Trauma decay rate per second.
+    decay: f32 = 1.8
+    /// Maximum positional offset in world units.
+    max_offset: f32 = 14.0
+    /// Maximum roll angle in radians.
+    max_angle: f32 = 0.04
+    /// Oscillation frequency in Hz.
+    freq: f32 = 28.0
+}
+
+/// Create a `CameraShake` with default decay and amplitude.
+fn CameraShake.new(max_offset: f32, max_angle: f32) -> CameraShake
+
+/// Add shake trauma in `0.0..1.0`.
+fn CameraShake.add(mut s: CameraShake, amount: f32)
+
+/// Trigger a shake with `strength` (`0.0..1.0`) and approximate `duration` in seconds.
+fn CameraShake.kick(mut s: CameraShake, strength: f32, duration: f32)
+
+/// Advance shake oscillation and decay by `dt` seconds.
+fn CameraShake.update(mut s: CameraShake, dt: f32)
+
+/// Current 2D shake offset `(dx, dy, angle)` derived from squared trauma.
+fn CameraShake.offset_2d(s: CameraShake) -> (f32, f32, f32)
+
+/// Apply this shake to a 3D `Camera3` and return the shaken camera.
+fn CameraShake.apply_3d(s: CameraShake, cam: Camera3) -> Camera3
+
+/// Axis-aligned 2D rectangle used for camera boundaries and split-screen viewports.
+struct Rect2 {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+}
+
+/// 2D camera controller with target follow, dead zone, look-ahead, world boundaries, zoom, and shake.
+struct Camera2D {
+    /// Camera center X in world coordinates.
+    x: f32 = 0.0
+    /// Camera center Y in world coordinates.
+    y: f32 = 0.0
+    /// Zoom factor (`1.0` = default, `2.0` = 2x closer).
+    zoom: f32 = 1.0
+    /// Rotation angle in radians.
+    angle: f32 = 0.0
+    /// Exponential follow stiffness (higher = tighter, `0.0` = instant).
+    smooth: f32 = 8.0
+    /// Centered dead zone width in world units where target motion does not pan the camera.
+    dead_w: f32 = 0.0
+    /// Centered dead zone height in world units.
+    dead_h: f32 = 0.0
+    /// Look-ahead factor multiplied by target velocity.
+    look_ahead: f32 = 0.0
+    /// Maximum look-ahead distance in world units.
+    max_look: f32 = 160.0
+    /// Optional world boundaries that clamp the visible camera rectangle.
+    has_bounds: bool = false
+    bounds: Rect2 = Rect2 {}
+    /// Built-in trauma-based camera shake.
+    shake: CameraShake = CameraShake {}
+}
+
+/// Create a `Camera2D` centered at `(x, y)`.
+fn Camera2D.at(x: f32, y: f32) -> Camera2D
+
+/// Set world boundaries that constrain the camera view rectangle.
+fn Camera2D.set_bounds(mut c: Camera2D, x: f32, y: f32, w: f32, h: f32)
+
+/// Remove camera world boundaries.
+fn Camera2D.clear_bounds(mut c: Camera2D)
+
+/// Configure the centered dead zone size in world units.
+fn Camera2D.set_dead_zone(mut c: Camera2D, w: f32, h: f32)
+
+/// Add shake trauma to this camera.
+fn Camera2D.add_shake(mut c: Camera2D, trauma: f32)
+
+/// Follow target `(tx, ty)` with velocity `(vx, vy)` inside a viewport of size `(view_w, view_h)`.
+fn Camera2D.follow(mut c: Camera2D, tx: f32, ty: f32, vx: f32, vy: f32, view_w: f32, view_h: f32, dt: f32)
+
+/// Clamp camera center to `bounds` using the current zoom and viewport dimensions.
+fn Camera2D.clamp_to_bounds(mut c: Camera2D, view_w: f32, view_h: f32)
+
+/// Apply this 2D camera (including active shake) to `Game` for a viewport of `(view_w, view_h)`.
+fn Camera2D.apply_in(c: Camera2D, mut g: Game, view_w: f32, view_h: f32)
+
+/// Apply this 2D camera to the full `Game` window. Call between `g.push()` and `g.pop()`.
+fn Camera2D.apply(c: Camera2D, mut g: Game)
+
+/// Convert a viewport-local point `(px, py)` into world coordinates for this camera.
+fn Camera2D.screen_to_world(c: Camera2D, px: f32, py: f32, view_w: f32, view_h: f32) -> (f32, f32)
+
+/// Convert a world coordinate `(wx, wy)` into viewport-local screen coordinates.
+fn Camera2D.world_to_screen(c: Camera2D, wx: f32, wy: f32, view_w: f32, view_h: f32) -> (f32, f32)
+
+/// Smooth ease-in-out transition between two 2D cameras.
+struct CameraBlend2D {
+    from: Camera2D
+    to: Camera2D
+    duration: f32
+    elapsed: f32
+}
+
+/// Start a smooth 2D camera transition from `from` to `to` over `duration` seconds.
+fn CameraBlend2D.start(from: Camera2D, to: Camera2D, duration: f32) -> CameraBlend2D
+
+/// Advance the transition by `dt` seconds and return the blended `Camera2D`.
+fn CameraBlend2D.step(mut b: CameraBlend2D, dt: f32) -> Camera2D
+
+/// Return `true` when the 2D camera blend has reached `to`.
+fn CameraBlend2D.done(b: CameraBlend2D) -> bool
+
+/// Smooth ease-in-out transition between two 3D cameras.
+struct CameraBlend3D {
+    from: Camera3
+    to: Camera3
+    duration: f32
+    elapsed: f32
+}
+
+/// Start a smooth 3D camera transition from `from` to `to` over `duration` seconds.
+fn CameraBlend3D.start(from: Camera3, to: Camera3, duration: f32) -> CameraBlend3D
+
+/// Advance the 3D transition by `dt` seconds and return the blended `Camera3`.
+fn CameraBlend3D.step(mut b: CameraBlend3D, dt: f32) -> Camera3
+
+/// Return `true` when the 3D camera blend has reached `to`.
+fn CameraBlend3D.done(b: CameraBlend3D) -> bool
+
+/// Preset layouts for local multiplayer split-screen views.
+enum SplitLayout {
+    /// Two views stacked top and bottom.
+    Horizontal2
+    /// Two views side by side left and right.
+    Vertical2
+    /// Three views: one wide top view and two bottom views.
+    ThreeTopWide
+    /// Four equal views in a 2x2 grid.
+    Quad4
+}
+
+/// One player viewport region inside a split-screen layout.
+struct SplitView {
+    /// Zero-based player index.
+    index: u32
+    /// Top-left X in game coordinates.
+    x: f32
+    /// Top-left Y in game coordinates.
+    y: f32
+    /// Viewport width in game coordinates.
+    w: f32
+    /// Viewport height in game coordinates.
+    h: f32
+}
+
+/// Compute split-screen viewports for `layout` inside a screen of size `(width, height)` with divider `gap`.
+fn split_screen(layout: SplitLayout, width: f32, height: f32, gap: f32) -> Vec<SplitView>
+
+/// Clip and translate 2D drawing into this split-screen viewport. Pair with `SplitView.end`.
+fn SplitView.begin(v: SplitView, mut g: Game)
+
+/// End 2D drawing for this split-screen viewport and restore the clip and transform.
+fn SplitView.end(v: SplitView, mut g: Game)
+
+/// Return `true` when screen coordinate `(sx, sy)` falls inside this split viewport.
+fn SplitView.contains(v: SplitView, sx: f32, sy: f32) -> bool
+
+/// Map window input coordinate `(sx, sy)` into viewport-local coordinates `(lx, ly)`.
+fn SplitView.local_point(v: SplitView, sx: f32, sy: f32) -> (f32, f32)
+
+/// Map window input coordinate `(sx, sy)` directly into world coordinates for `cam` inside this viewport.
+fn SplitView.world_point(v: SplitView, cam: Camera2D, sx: f32, sy: f32) -> (f32, f32)
+```
+
 ## Random numbers
 
 ```text
@@ -5100,6 +5530,109 @@ fn Game.migrate_saves(mut g: Game, from_id: str) -> u64 fails
 /// Last-modified Unix timestamp (seconds) of a file on disk, or `0` if unavailable.
 /// Compare across frames to hot-reload shaders, levels, or JSON data during development.
 fn file_mtime(path: str) -> u64
+
+/// Value stored under a key inside a `SaveData` document.
+enum SaveValue {
+    Bool { value: bool }
+    Int { value: i64 }
+    Float { value: f64 }
+    Text { value: str }
+    Bytes { value: Vec<u8> }
+    Ints { value: Vec<i64> }
+    Floats { value: Vec<f64> }
+}
+
+/// Declarative migration step applied by `SaveData.migrate_to` when upgrading older save versions.
+enum MigrationStep {
+    Rename { from_version: u32, old_key: str, new_key: str }
+    Remove { from_version: u32, key: str }
+    DefaultInt { from_version: u32, key: str, value: i64 }
+    DefaultFloat { from_version: u32, key: str, value: f64 }
+    DefaultBool { from_version: u32, key: str, value: bool }
+    DefaultText { from_version: u32, key: str, value: str }
+}
+
+/// Structured, versioned, checksum-protected save document.
+struct SaveData {
+    /// Save format schema version.
+    version: u32
+}
+
+/// Create an empty `SaveData` document with format `version`.
+fn SaveData.new(version: u32) -> SaveData
+
+/// Set a boolean field in `d`.
+fn SaveData.set_bool(mut d: SaveData, key: str, value: bool)
+
+/// Set a 64-bit integer field in `d`.
+fn SaveData.set_int(mut d: SaveData, key: str, value: i64)
+
+/// Set a 64-bit float field in `d`.
+fn SaveData.set_float(mut d: SaveData, key: str, value: f64)
+
+/// Set a string field in `d`.
+fn SaveData.set_text(mut d: SaveData, key: str, value: str)
+
+/// Set a raw byte array field in `d`.
+fn SaveData.set_bytes(mut d: SaveData, key: str, value: [u8])
+
+/// Set an integer list field in `d`.
+fn SaveData.set_ints(mut d: SaveData, key: str, value: [i64])
+
+/// Set a float list field in `d`.
+fn SaveData.set_floats(mut d: SaveData, key: str, value: [f64])
+
+/// Return `true` when `key` exists in `d`.
+fn SaveData.has(d: SaveData, key: str) -> bool
+
+/// Remove `key` from `d`. Returns `true` if the key existed.
+fn SaveData.remove(mut d: SaveData, key: str) -> bool
+
+/// Return all field keys stored in `d`.
+fn SaveData.keys(d: SaveData) -> Vec<str>
+
+/// Read a boolean field, or `.None` if absent or another type.
+fn SaveData.get_bool(d: SaveData, key: str) -> Option<bool>
+
+/// Read a 64-bit integer field, or `.None` if absent or another type.
+fn SaveData.get_int(d: SaveData, key: str) -> Option<i64>
+
+/// Read a 64-bit float field, or `.None` if absent or another type.
+fn SaveData.get_float(d: SaveData, key: str) -> Option<f64>
+
+/// Read a string field, or `.None` if absent or another type.
+fn SaveData.get_text(d: SaveData, key: str) -> Option<str>
+
+/// Read a byte array field, or `.None` if absent or another type.
+fn SaveData.get_bytes(d: SaveData, key: str) -> Option<Vec<u8>>
+
+/// Read an integer list field, or `.None` if absent or another type.
+fn SaveData.get_ints(d: SaveData, key: str) -> Option<Vec<i64>>
+
+/// Read a float list field, or `.None` if absent or another type.
+fn SaveData.get_floats(d: SaveData, key: str) -> Option<Vec<f64>>
+
+/// Apply ordered migration steps to upgrade `d` from its current version to `target_version`.
+/// Steps whose `from_version >= d.version` and `from_version < target_version` run in version order.
+fn SaveData.migrate_to(mut d: SaveData, target_version: u32, steps: [MigrationStep])
+
+/// Encode `SaveData` into a compact checksummed binary payload (`"B2DSAV01"`).
+fn SaveData.encode(d: SaveData) -> Vec<u8>
+
+/// Decode and integrity-check a binary `SaveData` payload. Returns `.None` if corrupt or truncated.
+fn SaveData.decode(bytes: [u8]) -> Option<SaveData>
+
+/// Save a structured `SaveData` file atomically, preserving the previous valid file as `"${name}.bak"`.
+fn Game.save_structured(mut g: Game, name: str, data: SaveData) fails
+
+/// Load a structured `SaveData` file, automatically recovering from `"${name}.bak"` if the primary file is missing or corrupt.
+fn Game.load_structured(g: Game, name: str) -> Option<SaveData> fails
+
+/// Save a rolling checkpoint under `slot`, keeping up to `max_keep` recent checkpoints. Returns the checkpoint index.
+fn Game.save_checkpoint(mut g: Game, slot: str, data: SaveData, max_keep: u32) -> u32 fails
+
+/// Load the newest intact checkpoint for `slot`, falling back to older checkpoints if the newest is corrupt.
+fn Game.load_checkpoint(g: Game, slot: str) -> Option<SaveData> fails
 ```
 
 ## Files and errors

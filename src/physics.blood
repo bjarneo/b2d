@@ -295,6 +295,11 @@ pub fn World.touching(w: World, b: Body) -> Vec<Body> needs { Host } {
     out
 }
 
+/// Interpolation fraction in `0.0..1.0` between the previous and current physics step.
+@inline pub fn World.alpha(w: World) -> f32 { w.blend }
+/// Set the render interpolation fraction directly when driving physics with `World.tick` and `FixedClock`.
+@inline pub fn World.set_alpha(mut w: World, alpha: f32) { w.blend = std.f32.min(std.f32.max(alpha, 0.0), 1.0) }
+
 /// Where to draw a body, which is between two steps. Give it to `game.place`.
 @inline
 pub fn World.place(w: World, b: Body) -> Place {

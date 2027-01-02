@@ -13,6 +13,7 @@ PAGES = [('game', 'Game and window'), ('paint', 'Drawing'), ('batch', 'Drawing: 
          ('ragdoll', '3D: ragdolls'), ('vr', 'Headsets'), ('soft', 'Ropes and cloth'), ('debug', 'Debug visualizers and profiler'), ('replay', 'Input replay'), ('http', 'HTTP client'),
          ('net', 'Network play'), ('message', 'Messages'), ('glide', 'Smooth movement of others'),
          ('jobs', 'Background jobs'), ('resources', 'Resource lifetime'), ('assets', 'Asset management'),
+         ('state', 'Game states, fixed timestep and timers'), ('camera', 'Cameras and split-screen'),
          ('random', 'Random numbers'), ('save', 'Saved files'), ('host', 'Files and errors')]
 HIDDEN = re.compile(r'Raw[A-Z]|struct (Moved|Drawn|Event|Record|Pull|Skin|Put3|Walls|View3|Command|Beam3|Eye3|Grain3|Rules3|Stand3|Pose3)\b|extern service')
 out = ['# Function reference', '', 'Every public name in b2d. `tools/api.py` writes this page from the source.', '',

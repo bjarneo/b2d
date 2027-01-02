@@ -125,6 +125,383 @@ pub fn file_mtime(path: str) -> u64 needs { Host } {
     Shim.file_mtime(std.bytes.of_str(path))
 }
 
+// Structured versioned serialization, migrations, checkpoints, and backup recovery.
+
+/// Value stored under a key inside a `SaveData` document.
+pub enum SaveValue {
+    Bool { value: bool }
+    Int { value: i64 }
+    Float { value: f64 }
+    Text { value: str }
+    Bytes { value: Vec<u8> }
+    Ints { value: Vec<i64> }
+    Floats { value: Vec<f64> }
+}
+
+struct SaveField {
+    key: str
+    val: SaveValue
+}
+
+/// Declarative migration step applied by `SaveData.migrate_to` when upgrading older save versions.
+pub enum MigrationStep {
+    Rename { from_version: u32, old_key: str, new_key: str }
+    Remove { from_version: u32, key: str }
+    DefaultInt { from_version: u32, key: str, value: i64 }
+    DefaultFloat { from_version: u32, key: str, value: f64 }
+    DefaultBool { from_version: u32, key: str, value: bool }
+    DefaultText { from_version: u32, key: str, value: str }
+}
+
+/// Structured, versioned, checksum-protected save document.
+pub struct SaveData {
+    /// Save format schema version.
+    version: u32
+    priv fields: Vec<SaveField>
+}
+
+/// Create an empty `SaveData` document with format `version`.
+pub fn SaveData.new(version: u32) -> SaveData {
+    SaveData { version, fields: [] }
+}
+
+fn SaveData.set_field(mut d: SaveData, key: str, move val: SaveValue) {
+    for i in 0..d.fields.len() {
+        if d.fields[i].key.eq(key) {
+            d.fields[i].val = move val
+            return
+        }
+    }
+    d.fields.push(SaveField { key: key.clone(), val: move val })
+}
+
+/// Set a boolean field in `d`.
+pub fn SaveData.set_bool(mut d: SaveData, key: str, value: bool) { d.set_field(key, .Bool { value }) }
+/// Set a 64-bit integer field in `d`.
+pub fn SaveData.set_int(mut d: SaveData, key: str, value: i64) { d.set_field(key, .Int { value }) }
+/// Set a 64-bit float field in `d`.
+pub fn SaveData.set_float(mut d: SaveData, key: str, value: f64) { d.set_field(key, .Float { value }) }
+/// Set a string field in `d`.
+pub fn SaveData.set_text(mut d: SaveData, key: str, value: str) { d.set_field(key, .Text { value: value.clone() }) }
+/// Set a raw byte array field in `d`.
+pub fn SaveData.set_bytes(mut d: SaveData, key: str, value: [u8]) { d.set_field(key, .Bytes { value: value.to_vec() }) }
+/// Set an integer list field in `d`.
+pub fn SaveData.set_ints(mut d: SaveData, key: str, value: [i64]) { d.set_field(key, .Ints { value: value.to_vec() }) }
+/// Set a float list field in `d`.
+pub fn SaveData.set_floats(mut d: SaveData, key: str, value: [f64]) { d.set_field(key, .Floats { value: value.to_vec() }) }
+
+/// Return `true` when `key` exists in `d`.
+pub fn SaveData.has(d: SaveData, key: str) -> bool {
+    for f in d.fields { if f.key.eq(key) { return true } }
+    false
+}
+
+/// Remove `key` from `d`. Returns `true` if the key existed.
+pub fn SaveData.remove(mut d: SaveData, key: str) -> bool {
+    for i in 0..d.fields.len() {
+        if d.fields[i].key.eq(key) {
+            let _ = try d.fields.swap_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+/// Return all field keys stored in `d`.
+pub fn SaveData.keys(d: SaveData) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(d.fields.len())
+    for f in d.fields { out.push(f.key.clone()) }
+    out
+}
+
+/// Read a boolean field, or `.None` if absent or another type.
+pub fn SaveData.get_bool(d: SaveData, key: str) -> Option<bool> {
+    for f in d.fields { if f.key.eq(key) { if f.val is .Bool { value } { return .Some(value) } } }
+    .None
+}
+/// Read a 64-bit integer field, or `.None` if absent or another type.
+pub fn SaveData.get_int(d: SaveData, key: str) -> Option<i64> {
+    for f in d.fields { if f.key.eq(key) { if f.val is .Int { value } { return .Some(value) } } }
+    .None
+}
+/// Read a 64-bit float field, or `.None` if absent or another type.
+pub fn SaveData.get_float(d: SaveData, key: str) -> Option<f64> {
+    for f in d.fields { if f.key.eq(key) { if f.val is .Float { value } { return .Some(value) } } }
+    .None
+}
+/// Read a string field, or `.None` if absent or another type.
+pub fn SaveData.get_text(d: SaveData, key: str) -> Option<str> {
+    for f in d.fields { if f.key.eq(key) { if f.val is .Text { value } { return .Some(value.clone()) } } }
+    .None
+}
+/// Read a byte array field, or `.None` if absent or another type.
+pub fn SaveData.get_bytes(d: SaveData, key: str) -> Option<Vec<u8>> {
+    for f in d.fields { if f.key.eq(key) { if f.val is .Bytes { value } { return .Some(value.clone()) } } }
+    .None
+}
+/// Read an integer list field, or `.None` if absent or another type.
+pub fn SaveData.get_ints(d: SaveData, key: str) -> Option<Vec<i64>> {
+    for f in d.fields { if f.key.eq(key) { if f.val is .Ints { value } { return .Some(value.clone()) } } }
+    .None
+}
+/// Read a float list field, or `.None` if absent or another type.
+pub fn SaveData.get_floats(d: SaveData, key: str) -> Option<Vec<f64>> {
+    for f in d.fields { if f.key.eq(key) { if f.val is .Floats { value } { return .Some(value.clone()) } } }
+    .None
+}
+
+/// Apply ordered migration steps to upgrade `d` from its current version to `target_version`.
+/// Steps whose `from_version >= d.version` and `from_version < target_version` run in version order.
+pub fn SaveData.migrate_to(mut d: SaveData, target_version: u32, steps: [MigrationStep]) {
+    if d.version >= target_version { return }
+    let v = d.version
+    while v < target_version {
+        for s in steps {
+            match s {
+                .Rename { from_version, old_key, new_key } => {
+                    if from_version == v {
+                        for i in 0..d.fields.len() {
+                            if d.fields[i].key.eq(old_key) {
+                                d.fields[i].key = new_key.clone()
+                                break
+                            }
+                        }
+                    }
+                }
+                .Remove { from_version, key } => {
+                    if from_version == v { let _ = d.remove(key) }
+                }
+                .DefaultInt { from_version, key, value } => {
+                    if from_version == v && !d.has(key) { d.set_int(key, value) }
+                }
+                .DefaultFloat { from_version, key, value } => {
+                    if from_version == v && !d.has(key) { d.set_float(key, value) }
+                }
+                .DefaultBool { from_version, key, value } => {
+                    if from_version == v && !d.has(key) { d.set_bool(key, value) }
+                }
+                .DefaultText { from_version, key, value } => {
+                    if from_version == v && !d.has(key) { d.set_text(key, value) }
+                }
+            }
+        }
+        v += 1
+    }
+    d.version = target_version
+}
+
+fn save_fnv64(bytes: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for b in bytes { h = (h ^ b.to_u64()).wrapping_mul(1099511628211) }
+    h
+}
+
+/// Encode `SaveData` into a compact checksummed binary payload (`"B2DSAV01"`).
+pub fn SaveData.encode(d: SaveData) -> Vec<u8> {
+    let m = Message.new()
+    for b in std.bytes.of_str("B2DSAV01") { m.put_u8(b) }
+    m.put_u32(d.version)
+    m.put_u32(d.fields.len().to_u32())
+    for f in d.fields {
+        m.put_text(f.key)
+        match f.val {
+            .Bool { value } => { m.put_u8(1); m.put_u8(if value { 1 } else { 0 }) }
+            .Int { value } => { m.put_u8(2); m.put_u64(value.to_u64()) }
+            .Float { value } => { m.put_u8(3); m.put_u64(value.to_bits()) }
+            .Text { value } => { m.put_u8(4); m.put_text(value) }
+            .Bytes { value } => {
+                m.put_u8(5)
+                m.put_u32(value.len().to_u32())
+                for b in value { m.put_u8(b) }
+            }
+            .Ints { value } => {
+                m.put_u8(6)
+                m.put_u32(value.len().to_u32())
+                for v in value { m.put_u64(v.to_u64()) }
+            }
+            .Floats { value } => {
+                m.put_u8(7)
+                m.put_u32(value.len().to_u32())
+                for v in value { m.put_u64(v.to_bits()) }
+            }
+        }
+    }
+    let body = m.bytes()
+    let sum = save_fnv64(body)
+    m.put_u64(sum)
+    m.bytes().to_vec()
+}
+
+/// Decode and integrity-check a binary `SaveData` payload. Returns `.None` if corrupt or truncated.
+pub fn SaveData.decode(bytes: [u8]) -> Option<SaveData> {
+    if bytes.len() < 24 { return .None }
+    let magic = std.bytes.of_str("B2DSAV01")
+    for i in 0..8u64 { if bytes[i] != magic[i] { return .None } }
+    let body_len = bytes.len() - 8
+    let expected = save_fnv64(bytes[0..body_len])
+    let m = Message.of(bytes[body_len..bytes.len()])
+    let stored = m.u64()
+    if !m.ok() || stored != expected { return .None }
+
+    let r = Message.of(bytes[8..body_len])
+    let version = r.u32()
+    let count = r.u32()
+    if !r.ok() || count > 65536 { return .None }
+    let out = SaveData.new(version)
+    for _ in 0..count {
+        let key = r.text()
+        let tag = r.u8()
+        if !r.ok() { return .None }
+        match tag {
+            1 => { let b = r.u8(); out.set_bool(key, b != 0) }
+            2 => { let v = r.u64().to_i64(); out.set_int(key, v) }
+            3 => { let v = std.f64.from_bits(r.u64()); out.set_float(key, v) }
+            4 => { let t = r.text(); out.set_text(key, t) }
+            5 => {
+                let n = r.u32().to_u64()
+                if !r.ok() || n > 16777216 { return .None }
+                let arr: Vec<u8> = Vec.with_capacity(n)
+                for _ in 0..n { arr.push(r.u8()) }
+                out.set_bytes(key, arr)
+            }
+            6 => {
+                let n = r.u32().to_u64()
+                if !r.ok() || n > 1048576 { return .None }
+                let arr: Vec<i64> = Vec.with_capacity(n)
+                for _ in 0..n { arr.push(r.u64().to_i64()) }
+                out.set_ints(key, arr)
+            }
+            7 => {
+                let n = r.u32().to_u64()
+                if !r.ok() || n > 1048576 { return .None }
+                let arr: Vec<f64> = Vec.with_capacity(n)
+                for _ in 0..n { arr.push(std.f64.from_bits(r.u64())) }
+                out.set_floats(key, arr)
+            }
+            _ => return .None
+        }
+        if !r.ok() { return .None }
+    }
+    .Some(move out)
+}
+
+/// Save a structured `SaveData` file atomically, preserving the previous valid file as `"${name}.bak"`.
+pub fn Game.save_structured(mut g: Game, name: str, data: SaveData) needs { Host } fails { Error } {
+    if g.load_bytes(name)? is .Some(prev) {
+        if SaveData.decode(prev) is .Some(_) {
+            g.save_bytes("${name}.bak", prev)?
+        }
+    }
+    let encoded = data.encode()
+    g.save_bytes(name, encoded)?
+}
+
+/// Load a structured `SaveData` file, automatically recovering from `"${name}.bak"` if the primary file is missing or corrupt.
+pub fn Game.load_structured(g: Game, name: str) -> Option<SaveData> needs { Host } fails { Error } {
+    if g.load_bytes(name)? is .Some(raw) {
+        if SaveData.decode(raw) is .Some(doc) { return .Some(move doc) }
+    }
+    if g.load_bytes("${name}.bak")? is .Some(bak) {
+        if SaveData.decode(bak) is .Some(doc) { return .Some(move doc) }
+    }
+    .None
+}
+
+/// Save a rolling checkpoint under `slot`, keeping up to `max_keep` recent checkpoints. Returns the checkpoint index.
+pub fn Game.save_checkpoint(mut g: Game, slot: str, data: SaveData, max_keep: u32) -> u32 needs { Host } fails { Error } {
+    let keep = if max_keep == 0 { 3 } else { max_keep }
+    let meta = "${slot}.cp_meta"
+    let next_id: u32 = 1
+    if g.load_bytes(meta)? is .Some(mbytes) {
+        if SaveData.decode(mbytes) is .Some(mdoc) {
+            if mdoc.get_int("latest") is .Some(v) && v > 0 { next_id = v.to_u32() + 1 }
+        }
+    }
+    let encoded = data.encode()
+    g.save_bytes("${slot}.cp_${next_id}", encoded)?
+    let md = SaveData.new(1)
+    md.set_int("latest", next_id.to_i64())
+    g.save_bytes(meta, md.encode())?
+    if next_id > keep {
+        let old_id = next_id - keep
+        let _ = try g.delete_save("${slot}.cp_${old_id}")
+    }
+    next_id
+}
+
+/// Load the newest intact checkpoint for `slot`, falling back to older checkpoints if the newest is corrupt.
+pub fn Game.load_checkpoint(g: Game, slot: str) -> Option<SaveData> needs { Host } fails { Error } {
+    let latest: u32 = 0
+    if g.load_bytes("${slot}.cp_meta")? is .Some(mbytes) {
+        if SaveData.decode(mbytes) is .Some(mdoc) {
+            if mdoc.get_int("latest") is .Some(v) && v > 0 { latest = v.to_u32() }
+        }
+    }
+    let id = latest
+    let tries: u32 = 0
+    while id > 0 && tries < 64 {
+        if g.load_bytes("${slot}.cp_${id}")? is .Some(raw) {
+            if SaveData.decode(raw) is .Some(doc) { return .Some(move doc) }
+        }
+        id -= 1
+        tries += 1
+    }
+    .None
+}
+
+test "structured saves support versions, migrations, backup recovery, and rolling checkpoints" {
+    provide { Host } {
+        let g = try { open(Setup { title: "StructSaveTest", id: "b2d.test.structsave" })? } catch { _ => return }
+        defer g.close()
+
+        // Structured encode/decode and migrations v1 -> v3.
+        let v1 = SaveData.new(1)
+        v1.set_int("hp", 80)
+        v1.set_text("hero", "Nova")
+        v1.set_bool("hard", true)
+        v1.set_ints("items", [1, 5, 9])
+        v1.set_floats("pos", [12.5, -3.25])
+        let _ = try g.save_structured("run.sav", v1)
+
+        // Save v2, creating a backup of v1, then corrupt primary to verify backup recovery.
+        let v2 = SaveData.new(1)
+        v2.set_int("hp", 95)
+        let _ = try g.save_structured("run.sav", v2)
+        let _ = try g.save_bytes("run.sav", [0u8, 1, 2, 3, 4])
+        let rec = try { g.load_structured("run.sav")? } catch { _ => .None }
+        let .Some(doc) = rec else { assert false; return }
+        assert doc.get_int("hp") is .Some(h) && h == 80
+        assert doc.get_text("hero") is .Some(t) && t.eq("Nova")
+
+        doc.migrate_to(3, [
+            .Rename { from_version: 1, old_key: "hp", new_key: "health" }
+            .DefaultInt { from_version: 2, key: "stamina", value: 100 }
+            .Remove { from_version: 2, key: "hard" }
+        ])
+        assert doc.version == 3
+        assert doc.get_int("health") is .Some(h2) && h2 == 80
+        assert doc.get_int("stamina") is .Some(st) && st == 100
+        assert !doc.has("hard")
+
+        // Rolling checkpoints and corruption fallback.
+        let cp1 = SaveData.new(3); cp1.set_int("room", 1)
+        let cp2 = SaveData.new(3); cp2.set_int("room", 2)
+        let id1 = try { g.save_checkpoint("slotA", cp1, 2)? } catch { _ => 0u32 }
+        let id2 = try { g.save_checkpoint("slotA", cp2, 2)? } catch { _ => 0u32 }
+        assert id2 == id1 + 1
+        // Corrupt latest checkpoint -> recovers previous checkpoint automatically.
+        let _ = try g.save_bytes("slotA.cp_${id2}", [9u8, 9, 9])
+        let got_cp = try { g.load_checkpoint("slotA")? } catch { _ => .None }
+        assert got_cp is .Some(c) && c.get_int("room") is .Some(rm) && rm == 1
+
+        let _ = try g.delete_save("run.sav")
+        let _ = try g.delete_save("run.sav.bak")
+        let _ = try g.delete_save("slotA.cp_meta")
+        let _ = try g.delete_save("slotA.cp_${id1}")
+        let _ = try g.delete_save("slotA.cp_${id2}")
+    }
+}
+
 test "saves use a stable game id independent of title changes" {
     provide { Host } {
         let g1 = try { open(Setup { title: "B2dTestAlpha", id: "b2d.test.stable.id" })? } catch { _ => return }

@@ -336,6 +336,11 @@ pub fn World3.touching(w: World3, b: Body3) -> Vec<Body3> needs { Host } {
     to
 }
 
+/// Interpolation fraction in `0.0..1.0` between the previous and current 3D physics step.
+@inline pub fn World3.alpha(w: World3) -> f32 { w.blend }
+/// Set the render interpolation fraction directly when driving 3D physics with `World3.tick` and `FixedClock`.
+@inline pub fn World3.set_alpha(mut w: World3, alpha: f32) { w.blend = std.f32.min(std.f32.max(alpha, 0.0), 1.0) }
+
 /// Where to draw a body, which is between two steps. Give it to `g.mesh`.
 pub fn World3.place(w: World3, b: Body3) -> Place3 {
     if !w.has(b) { return Place3 {} }

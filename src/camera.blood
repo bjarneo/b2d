@@ -1,0 +1,403 @@
+/// 2D and 3D camera controllers with dead zones, bounds, look-ahead, shake, smooth transitions, and split-screen helpers.
+namespace b2d
+
+/// Trauma-based camera shake generator for 2D and 3D cameras.
+@derive(Copy)
+pub struct CameraShake {
+    /// Current trauma intensity in `0.0..1.0`.
+    trauma: f32 = 0.0
+    /// Trauma decay rate per second.
+    decay: f32 = 1.8
+    /// Maximum positional offset in world units.
+    max_offset: f32 = 14.0
+    /// Maximum roll angle in radians.
+    max_angle: f32 = 0.04
+    /// Oscillation frequency in Hz.
+    freq: f32 = 28.0
+    priv time: f32 = 0.0
+}
+
+/// Create a `CameraShake` with default decay and amplitude.
+pub fn CameraShake.new(max_offset: f32, max_angle: f32) -> CameraShake {
+    CameraShake { max_offset, max_angle }
+}
+
+/// Add shake trauma in `0.0..1.0`.
+pub fn CameraShake.add(mut s: CameraShake, amount: f32) {
+    s.trauma = std.f32.min(std.f32.max(s.trauma + amount, 0.0), 1.0)
+}
+
+/// Trigger a shake with `strength` (`0.0..1.0`) and approximate `duration` in seconds.
+pub fn CameraShake.kick(mut s: CameraShake, strength: f32, duration: f32) {
+    let clamped = std.f32.min(std.f32.max(strength, 0.0), 1.0)
+    if clamped > s.trauma { s.trauma = clamped }
+    if duration > 0.01 { s.decay = clamped / duration }
+}
+
+/// Advance shake oscillation and decay by `dt` seconds.
+pub fn CameraShake.update(mut s: CameraShake, dt: f32) {
+    if dt <= 0.0 { return }
+    s.time += dt
+    if s.trauma > 0.0 {
+        s.trauma = std.f32.max(s.trauma - s.decay * dt, 0.0)
+    }
+}
+
+/// Current 2D shake offset `(dx, dy, angle)` derived from squared trauma.
+pub fn CameraShake.offset_2d(s: CameraShake) -> (f32, f32, f32) {
+    if s.trauma <= 0.0 { return (0.0, 0.0, 0.0) }
+    let mag = s.trauma * s.trauma
+    let t = s.time * s.freq
+    let dx = (std.f32.sin(t * 1.13) + 0.5 * std.f32.cos(t * 2.71)) * 0.6667 * s.max_offset * mag
+    let dy = (std.f32.cos(t * 1.37) + 0.5 * std.f32.sin(t * 2.29)) * 0.6667 * s.max_offset * mag
+    let ang = std.f32.sin(t * 1.79) * s.max_angle * mag
+    (dx, dy, ang)
+}
+
+/// Apply this shake to a 3D `Camera3` and return the shaken camera.
+pub fn CameraShake.apply_3d(s: CameraShake, cam: Camera3) -> Camera3 {
+    if s.trauma <= 0.0 { return cam }
+    let mag = s.trauma * s.trauma
+    let t = s.time * s.freq
+    let dx = std.f32.sin(t * 1.13) * s.max_offset * mag
+    let dy = std.f32.cos(t * 1.37) * s.max_offset * mag
+    let dz = std.f32.sin(t * 1.63) * s.max_offset * mag
+    let off = v3(dx, dy, dz)
+    Camera3 { eye: cam.eye.add(off), target: cam.target.add(off.mul(0.5)), ..cam }
+}
+
+/// Axis-aligned 2D rectangle used for camera boundaries and split-screen viewports.
+@derive(Copy)
+pub struct Rect2 {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+}
+
+/// 2D camera controller with target follow, dead zone, look-ahead, world boundaries, zoom, and shake.
+@derive(Copy)
+pub struct Camera2D {
+    /// Camera center X in world coordinates.
+    x: f32 = 0.0
+    /// Camera center Y in world coordinates.
+    y: f32 = 0.0
+    /// Zoom factor (`1.0` = default, `2.0` = 2x closer).
+    zoom: f32 = 1.0
+    /// Rotation angle in radians.
+    angle: f32 = 0.0
+    /// Exponential follow stiffness (higher = tighter, `0.0` = instant).
+    smooth: f32 = 8.0
+    /// Centered dead zone width in world units where target motion does not pan the camera.
+    dead_w: f32 = 0.0
+    /// Centered dead zone height in world units.
+    dead_h: f32 = 0.0
+    /// Look-ahead factor multiplied by target velocity.
+    look_ahead: f32 = 0.0
+    /// Maximum look-ahead distance in world units.
+    max_look: f32 = 160.0
+    /// Optional world boundaries that clamp the visible camera rectangle.
+    has_bounds: bool = false
+    bounds: Rect2 = Rect2 {}
+    /// Built-in trauma-based camera shake.
+    shake: CameraShake = CameraShake {}
+    priv lead_x: f32 = 0.0
+    priv lead_y: f32 = 0.0
+}
+
+/// Create a `Camera2D` centered at `(x, y)`.
+pub fn Camera2D.at(x: f32, y: f32) -> Camera2D { Camera2D { x, y } }
+
+/// Set world boundaries that constrain the camera view rectangle.
+pub fn Camera2D.set_bounds(mut c: Camera2D, x: f32, y: f32, w: f32, h: f32) {
+    c.has_bounds = true
+    c.bounds = Rect2 { x, y, w, h }
+}
+
+/// Remove camera world boundaries.
+pub fn Camera2D.clear_bounds(mut c: Camera2D) { c.has_bounds = false }
+
+/// Configure the centered dead zone size in world units.
+pub fn Camera2D.set_dead_zone(mut c: Camera2D, w: f32, h: f32) {
+    c.dead_w = std.f32.max(w, 0.0)
+    c.dead_h = std.f32.max(h, 0.0)
+}
+
+/// Add shake trauma to this camera.
+pub fn Camera2D.add_shake(mut c: Camera2D, trauma: f32) { c.shake.add(trauma) }
+
+/// Follow target `(tx, ty)` with velocity `(vx, vy)` inside a viewport of size `(view_w, view_h)`.
+pub fn Camera2D.follow(mut c: Camera2D, tx: f32, ty: f32, vx: f32, vy: f32, view_w: f32, view_h: f32, dt: f32) {
+    c.shake.update(dt)
+    let want_lx = std.f32.min(std.f32.max(vx * c.look_ahead, -c.max_look), c.max_look)
+    let want_ly = std.f32.min(std.f32.max(vy * c.look_ahead, -c.max_look), c.max_look)
+    let alpha = if c.smooth <= 0.0 || dt <= 0.0 { 1.0 } else { 1.0 - std.f32.exp(-c.smooth * dt) }
+    c.lead_x += (want_lx - c.lead_x) * alpha
+    c.lead_y += (want_ly - c.lead_y) * alpha
+
+    let aim_x = tx + c.lead_x
+    let aim_y = ty + c.lead_y
+    let half_dw = c.dead_w * 0.5
+    let half_dh = c.dead_h * 0.5
+
+    let goal_x = c.x
+    let goal_y = c.y
+    if aim_x > c.x + half_dw { goal_x = aim_x - half_dw }
+    else if aim_x < c.x - half_dw { goal_x = aim_x + half_dw }
+    if aim_y > c.y + half_dh { goal_y = aim_y - half_dh }
+    else if aim_y < c.y - half_dh { goal_y = aim_y + half_dh }
+
+    c.x += (goal_x - c.x) * alpha
+    c.y += (goal_y - c.y) * alpha
+    c.clamp_to_bounds(view_w, view_h)
+}
+
+/// Clamp camera center to `bounds` using the current zoom and viewport dimensions.
+pub fn Camera2D.clamp_to_bounds(mut c: Camera2D, view_w: f32, view_h: f32) {
+    if !c.has_bounds { return }
+    let z = std.f32.max(c.zoom, 0.01)
+    let half_w = (view_w * 0.5) / z
+    let half_h = (view_h * 0.5) / z
+    let min_x = c.bounds.x + half_w
+    let max_x = c.bounds.x + c.bounds.w - half_w
+    let min_y = c.bounds.y + half_h
+    let max_y = c.bounds.y + c.bounds.h - half_h
+    if min_x <= max_x {
+        c.x = std.f32.min(std.f32.max(c.x, min_x), max_x)
+    } else {
+        c.x = c.bounds.x + c.bounds.w * 0.5
+    }
+    if min_y <= max_y {
+        c.y = std.f32.min(std.f32.max(c.y, min_y), max_y)
+    } else {
+        c.y = c.bounds.y + c.bounds.h * 0.5
+    }
+}
+
+/// Apply this 2D camera (including active shake) to `Game` for a viewport of `(view_w, view_h)`.
+pub fn Camera2D.apply_in(c: Camera2D, mut g: Game, view_w: f32, view_h: f32) needs { Host } {
+    let (sx, sy, sa) = c.shake.offset_2d()
+    let z = std.f32.max(c.zoom, 0.01)
+    g.move_by(view_w * 0.5 + sx, view_h * 0.5 + sy)
+    if c.angle + sa != 0.0 { g.turn(c.angle + sa) }
+    if z != 1.0 { g.scale(z, z) }
+    g.move_by(-c.x, -c.y)
+}
+
+/// Apply this 2D camera to the full `Game` window. Call between `g.push()` and `g.pop()`.
+pub fn Camera2D.apply(c: Camera2D, mut g: Game) needs { Host } {
+    c.apply_in(mut g, g.width(), g.height())
+}
+
+/// Convert a viewport-local point `(px, py)` into world coordinates for this camera.
+pub fn Camera2D.screen_to_world(c: Camera2D, px: f32, py: f32, view_w: f32, view_h: f32) -> (f32, f32) {
+    let z = std.f32.max(c.zoom, 0.01)
+    let dx = (px - view_w * 0.5) / z
+    let dy = (py - view_h * 0.5) / z
+    let cs = std.f32.cos(-c.angle)
+    let sn = std.f32.sin(-c.angle)
+    (c.x + dx * cs - dy * sn, c.y + dx * sn + dy * cs)
+}
+
+/// Convert a world coordinate `(wx, wy)` into viewport-local screen coordinates.
+pub fn Camera2D.world_to_screen(c: Camera2D, wx: f32, wy: f32, view_w: f32, view_h: f32) -> (f32, f32) {
+    let z = std.f32.max(c.zoom, 0.01)
+    let dx = wx - c.x
+    let dy = wy - c.y
+    let cs = std.f32.cos(c.angle)
+    let sn = std.f32.sin(c.angle)
+    (view_w * 0.5 + (dx * cs - dy * sn) * z, view_h * 0.5 + (dx * sn + dy * cs) * z)
+}
+
+/// Smooth ease-in-out transition between two 2D cameras.
+@derive(Copy)
+pub struct CameraBlend2D {
+    from: Camera2D
+    to: Camera2D
+    duration: f32
+    elapsed: f32
+}
+
+/// Start a smooth 2D camera transition from `from` to `to` over `duration` seconds.
+pub fn CameraBlend2D.start(from: Camera2D, to: Camera2D, duration: f32) -> CameraBlend2D {
+    CameraBlend2D { from, to, duration: std.f32.max(duration, 0.001), elapsed: 0.0 }
+}
+
+/// Advance the transition by `dt` seconds and return the blended `Camera2D`.
+pub fn CameraBlend2D.step(mut b: CameraBlend2D, dt: f32) -> Camera2D {
+    if dt > 0.0 { b.elapsed = std.f32.min(b.elapsed + dt, b.duration) }
+    let u = std.f32.min(std.f32.max(b.elapsed / b.duration, 0.0), 1.0)
+    let k = u * u * (3.0 - 2.0 * u)
+    Camera2D {
+        x: b.from.x + (b.to.x - b.from.x) * k
+        y: b.from.y + (b.to.y - b.from.y) * k
+        zoom: b.from.zoom + (b.to.zoom - b.from.zoom) * k
+        angle: b.from.angle + (b.to.angle - b.from.angle) * k
+        ..b.to
+    }
+}
+
+/// Return `true` when the 2D camera blend has reached `to`.
+pub fn CameraBlend2D.done(b: CameraBlend2D) -> bool { b.elapsed >= b.duration }
+
+/// Smooth ease-in-out transition between two 3D cameras.
+@derive(Copy)
+pub struct CameraBlend3D {
+    from: Camera3
+    to: Camera3
+    duration: f32
+    elapsed: f32
+}
+
+/// Start a smooth 3D camera transition from `from` to `to` over `duration` seconds.
+pub fn CameraBlend3D.start(from: Camera3, to: Camera3, duration: f32) -> CameraBlend3D {
+    CameraBlend3D { from, to, duration: std.f32.max(duration, 0.001), elapsed: 0.0 }
+}
+
+/// Advance the 3D transition by `dt` seconds and return the blended `Camera3`.
+pub fn CameraBlend3D.step(mut b: CameraBlend3D, dt: f32) -> Camera3 {
+    if dt > 0.0 { b.elapsed = std.f32.min(b.elapsed + dt, b.duration) }
+    let u = std.f32.min(std.f32.max(b.elapsed / b.duration, 0.0), 1.0)
+    let k = u * u * (3.0 - 2.0 * u)
+    Camera3 {
+        eye: b.from.eye.mix(b.to.eye, k)
+        target: b.from.target.mix(b.to.target, k)
+        up: b.from.up.mix(b.to.up, k).unit()
+        fov: b.from.fov + (b.to.fov - b.from.fov) * k
+        ortho: b.from.ortho + (b.to.ortho - b.from.ortho) * k
+        near: b.from.near + (b.to.near - b.from.near) * k
+        far: b.from.far + (b.to.far - b.from.far) * k
+    }
+}
+
+/// Return `true` when the 3D camera blend has reached `to`.
+pub fn CameraBlend3D.done(b: CameraBlend3D) -> bool { b.elapsed >= b.duration }
+
+// Split-screen viewports and input coordinate mapping.
+
+/// Preset layouts for local multiplayer split-screen views.
+@derive(Copy, Eq)
+pub enum SplitLayout {
+    /// Two views stacked top and bottom.
+    Horizontal2
+    /// Two views side by side left and right.
+    Vertical2
+    /// Three views: one wide top view and two bottom views.
+    ThreeTopWide
+    /// Four equal views in a 2x2 grid.
+    Quad4
+}
+
+/// One player viewport region inside a split-screen layout.
+@derive(Copy)
+pub struct SplitView {
+    /// Zero-based player index.
+    index: u32
+    /// Top-left X in game coordinates.
+    x: f32
+    /// Top-left Y in game coordinates.
+    y: f32
+    /// Viewport width in game coordinates.
+    w: f32
+    /// Viewport height in game coordinates.
+    h: f32
+}
+
+/// Compute split-screen viewports for `layout` inside a screen of size `(width, height)` with divider `gap`.
+pub fn split_screen(layout: SplitLayout, width: f32, height: f32, gap: f32) -> Vec<SplitView> {
+    let g = std.f32.max(gap, 0.0)
+    let hw = (width - g) * 0.5
+    let hh = (height - g) * 0.5
+    match layout {
+        .Horizontal2 => [
+            SplitView { index: 0, x: 0.0, y: 0.0, w: width, h: hh }
+            SplitView { index: 1, x: 0.0, y: hh + g, w: width, h: hh }
+        ]
+        .Vertical2 => [
+            SplitView { index: 0, x: 0.0, y: 0.0, w: hw, h: height }
+            SplitView { index: 1, x: hw + g, y: 0.0, w: hw, h: height }
+        ]
+        .ThreeTopWide => [
+            SplitView { index: 0, x: 0.0, y: 0.0, w: width, h: hh }
+            SplitView { index: 1, x: 0.0, y: hh + g, w: hw, h: hh }
+            SplitView { index: 2, x: hw + g, y: hh + g, w: hw, h: hh }
+        ]
+        .Quad4 => [
+            SplitView { index: 0, x: 0.0, y: 0.0, w: hw, h: hh }
+            SplitView { index: 1, x: hw + g, y: 0.0, w: hw, h: hh }
+            SplitView { index: 2, x: 0.0, y: hh + g, w: hw, h: hh }
+            SplitView { index: 3, x: hw + g, y: hh + g, w: hw, h: hh }
+        ]
+    }
+}
+
+/// Clip and translate 2D drawing into this split-screen viewport. Pair with `SplitView.end`.
+pub fn SplitView.begin(v: SplitView, mut g: Game) needs { Host } {
+    g.clip(v.x, v.y, v.w, v.h)
+    g.push()
+    g.move_by(v.x, v.y)
+}
+
+/// End 2D drawing for this split-screen viewport and restore the clip and transform.
+pub fn SplitView.end(v: SplitView, mut g: Game) needs { Host } {
+    g.pop()
+    g.no_clip()
+}
+
+/// Return `true` when screen coordinate `(sx, sy)` falls inside this split viewport.
+pub fn SplitView.contains(v: SplitView, sx: f32, sy: f32) -> bool {
+    sx >= v.x && sy >= v.y && sx < v.x + v.w && sy < v.y + v.h
+}
+
+/// Map window input coordinate `(sx, sy)` into viewport-local coordinates `(lx, ly)`.
+pub fn SplitView.local_point(v: SplitView, sx: f32, sy: f32) -> (f32, f32) {
+    (sx - v.x, sy - v.y)
+}
+
+/// Map window input coordinate `(sx, sy)` directly into world coordinates for `cam` inside this viewport.
+pub fn SplitView.world_point(v: SplitView, cam: Camera2D, sx: f32, sy: f32) -> (f32, f32) {
+    let (lx, ly) = v.local_point(sx, sy)
+    cam.screen_to_world(lx, ly, v.w, v.h)
+}
+
+test "Camera2D respects dead zones, look-ahead, bounds, shake, and coordinate transforms" {
+    let cam = Camera2D.at(500.0, 500.0)
+    cam.smooth = 0.0
+    cam.set_dead_zone(100.0, 100.0)
+    cam.set_bounds(0.0, 0.0, 1000.0, 1000.0)
+    // Inside dead zone: camera stays put.
+    cam.follow(530.0, 480.0, 0.0, 0.0, 400.0, 300.0, 0.016)
+    assert std.f32.abs(cam.x - 500.0) < 0.01 && std.f32.abs(cam.y - 500.0) < 0.01
+    // Beyond right edge: camera clamps to bounds (1000 - 200 = 800).
+    cam.follow(990.0, 990.0, 0.0, 0.0, 400.0, 300.0, 0.016)
+    assert std.f32.abs(cam.x - 800.0) < 0.01 && std.f32.abs(cam.y - 850.0) < 0.01
+
+    // Shake decays smoothly over time.
+    cam.add_shake(0.8)
+    cam.shake.update(0.02)
+    let (dx, dy, _) = cam.shake.offset_2d()
+    assert std.f32.abs(dx) + std.f32.abs(dy) > 0.0
+
+    // Round-trip screen <-> world transform.
+    let (wx, wy) = cam.screen_to_world(260.0, 180.0, 400.0, 300.0)
+    let (sx, sy) = cam.world_to_screen(wx, wy, 400.0, 300.0)
+    assert std.f32.abs(sx - 260.0) < 0.01 && std.f32.abs(sy - 180.0) < 0.01
+}
+
+test "Camera blends and split-screen coordinate mapping work cleanly" {
+    let a = Camera2D.at(0.0, 0.0)
+    let b = Camera2D.at(100.0, 200.0)
+    let blend = CameraBlend2D.start(a, b, 1.0)
+    let mid = blend.step(0.5)
+    assert std.f32.abs(mid.x - 50.0) < 0.01 && std.f32.abs(mid.y - 100.0) < 0.01
+    let _ = blend.step(0.5)
+    assert blend.done()
+
+    let views = split_screen(.Quad4, 1280.0, 720.0, 4.0)
+    assert views.len() == 4
+    assert views[3].contains(900.0, 500.0)
+    assert !views[0].contains(900.0, 500.0)
+    let p4_cam = Camera2D.at(100.0, 200.0)
+    let (wx, wy) = views[3].world_point(p4_cam, views[3].x + views[3].w * 0.5, views[3].y + views[3].h * 0.5)
+    assert std.f32.abs(wx - 100.0) < 0.01 && std.f32.abs(wy - 200.0) < 0.01
+}
