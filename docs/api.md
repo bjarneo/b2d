@@ -2127,6 +2127,25 @@ struct NavBuild {
     step_height: f32 = 0.5
     /// Distance within which nearby triangle corners are welded into one vertex.
     weld: f32 = 0.02
+    /// Minimum horizontal agent clearance radius from walkable boundary walls (`0.0` = no clearance erosion).
+    agent_radius: f32 = 0.0
+    /// Minimum vertical ceiling clearance above walkable triangles (`0.0` = no ceiling check).
+    agent_height: f32 = 0.0
+}
+
+/// Kind of off-mesh navigation link connecting separated triangles.
+enum OffMeshKind { Jump, Ladder, Drop, Teleport, Door }
+
+/// Directed or bidirectional off-mesh navigation link between two points on a `NavMesh`.
+struct OffMeshLink {
+    id: u32
+    from: V3
+    to: V3
+    from_tri: u32
+    to_tri: u32
+    kind: OffMeshKind
+    bidirectional: bool
+    cost: f32
 }
 
 /// A 3D navigation mesh over walkable triangles with O(1) spatial lookup, O(1) reachability,
@@ -2148,8 +2167,17 @@ fn NavMesh.nearest(m: NavMesh, at: V3) -> Option<V3>
 /// Whether `a` and `b` lie on the same connected walkable region (O(1) query).
 fn NavMesh.joined(m: NavMesh, a: V3, b: V3) -> bool
 
+/// Add an off-mesh link (jump, ladder, drop, teleport, or door) connecting `from` to `to`. Returns its link ID (`0` if either endpoint is off the navmesh).
+fn NavMesh.add_offmesh_link(mut m: NavMesh, from: V3, to: V3, kind: OffMeshKind, bidirectional: bool, cost: f32) -> u32
+
+/// Remove a previously added off-mesh link by `id`.
+fn NavMesh.remove_offmesh_link(mut m: NavMesh, id: u32) -> bool
+
+/// Return all registered off-mesh links on this `NavMesh`.
+fn NavMesh.offmesh_links(m: NavMesh) -> Vec<OffMeshLink>
+
 /// Find a smooth, shortest 3D walkable path from `start` to `goal`, writing waypoints into `out` (reusing its memory).
-/// Returns `true` if a path was found.
+/// Supports off-mesh links (jumps, ladders, drops) between separated regions. Returns `true` if a path was found.
 fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> bool
 
 /// Find a smooth, shortest 3D walkable path from `start` to `goal` over the navmesh.
@@ -2176,6 +2204,504 @@ fn NavMesh.clear_obstacles(mut m: NavMesh)
 
 /// Build a `Shape3` of all currently walkable navmesh triangles lifted by `lift` metres, for debug visualization.
 fn NavMesh.debug_shape(m: NavMesh, lift: f32) -> Shape3
+```
+
+## Optional ECS, pools and transform hierarchy
+
+```text
+/// Generational handle identifying a live entity without dangling-index bugs.
+struct EntityId {
+    index: u32
+    gen: u32
+}
+
+/// Sentinel invalid entity ID.
+const NO_ENTITY: EntityId = EntityId { index: 0xFFFFFFFF, gen: 0 }
+
+/// Registry allocating and recycling generational `EntityId`s.
+struct EntityRegistry { .. }
+
+/// Create an empty `EntityRegistry`.
+fn EntityRegistry.new() -> EntityRegistry
+
+/// Spawn a new live `EntityId`.
+fn EntityRegistry.spawn(mut r: EntityRegistry) -> EntityId
+
+/// Destroy an entity and bump its slot generation so stale handles become invalid.
+fn EntityRegistry.despawn(mut r: EntityRegistry, e: EntityId) -> bool
+
+/// Return `true` when `e` is currently alive.
+fn EntityRegistry.alive(r: EntityRegistry, e: EntityId) -> bool
+
+/// Number of currently alive entities.
+fn EntityRegistry.count(r: EntityRegistry) -> u64
+
+/// O(1) sparse-set component storage for any `Copy` component type `T`.
+struct ComponentStore<T> { .. }
+
+/// Create an empty `ComponentStore`.
+fn ComponentStore.new<T>() -> ComponentStore<T>
+
+/// Attach or overwrite component `value` on entity `e`.
+fn ComponentStore.set<T>(mut s: ComponentStore<T>, e: EntityId, move value: T)
+
+/// Return `true` if `e` holds a component in this store.
+fn ComponentStore.has<T>(s: ComponentStore<T>, e: EntityId) -> bool
+
+/// Return the dense slot index for entity `e`, or `.None` if absent.
+fn ComponentStore.slot<T>(s: ComponentStore<T>, e: EntityId) -> Option<u64>
+
+/// Remove the component for entity `e` in O(1) using swap-remove.
+fn ComponentStore.remove<T>(mut s: ComponentStore<T>, e: EntityId) -> bool
+
+/// Number of stored components.
+fn ComponentStore.len<T>(s: ComponentStore<T>) -> u64
+
+/// Return all entities currently present in this store.
+fn ComponentStore.all_entities<T>(s: ComponentStore<T>) -> Vec<EntityId>
+
+/// Query all entities that exist in both component stores `a` and `b` (iterates the smaller store).
+fn query2<A, B>(a: ComponentStore<A>, b: ComponentStore<B>) -> Vec<EntityId>
+
+/// Query all entities present in all three component stores `a`, `b`, and `c`.
+fn query3<A, B, C>(a: ComponentStore<A>, b: ComponentStore<B>, c: ComponentStore<C>) -> Vec<EntityId>
+
+/// Generational handle to an item allocated inside an `ObjectPool`.
+struct PoolHandle {
+    index: u32
+    gen: u32
+}
+
+/// Zero-churn generational free-list object pool for projectiles, enemies, and temporary game objects.
+struct ObjectPool<T> { .. }
+
+/// Create an empty `ObjectPool`.
+fn ObjectPool.new<T>() -> ObjectPool<T>
+
+/// Acquire a slot initialized with `value` and return its `PoolHandle`.
+fn ObjectPool.acquire<T>(mut p: ObjectPool<T>, move value: T) -> PoolHandle
+
+/// Release a pooled handle back to the free list.
+fn ObjectPool.release<T>(mut p: ObjectPool<T>, h: PoolHandle) -> bool
+
+/// Return `true` when `h` points to an active pooled slot.
+fn ObjectPool.alive<T>(p: ObjectPool<T>, h: PoolHandle) -> bool
+
+/// Number of currently active objects in the pool.
+fn ObjectPool.live_count<T>(p: ObjectPool<T>) -> u64
+
+/// Total slot capacity currently allocated in the pool.
+fn ObjectPool.capacity<T>(p: ObjectPool<T>) -> u64
+
+/// Handle to a node in a `TransformTree`.
+struct NodeId { index: u32 }
+
+/// Sentinel parent ID for root nodes.
+const NO_PARENT: NodeId = NodeId { index: 0xFFFFFFFF }
+
+/// Optional parent-child 3D/2D transform hierarchy computing world `Place3` transforms from local transforms.
+struct TransformTree { .. }
+
+/// Create an empty `TransformTree`.
+fn TransformTree.new() -> TransformTree
+
+/// Add a node under `parent` (pass `NO_PARENT` for a root node) with initial `local` transform.
+fn TransformTree.add(mut t: TransformTree, parent: NodeId, local: Place3) -> NodeId
+
+/// Update the local transform of `node`.
+fn TransformTree.set_local(mut t: TransformTree, node: NodeId, local: Place3)
+
+/// Reparent `node` under `parent` (ignoring cycles).
+fn TransformTree.set_parent(mut t: TransformTree, node: NodeId, parent: NodeId)
+
+/// Mark `node` as removed.
+fn TransformTree.remove(mut t: TransformTree, node: NodeId)
+
+/// Recompute world transforms for all nodes in the hierarchy.
+fn TransformTree.update_world(mut t: TransformTree)
+
+/// Return the solved world `Place3` of `node` (call after `update_world`).
+fn TransformTree.world(t: TransformTree, node: NodeId) -> Place3
+```
+
+## AI: FSM, behavior trees, perception, steering and crowds
+
+```text
+/// Finite state machine tracking active state, previous state, entry edge, and elapsed time in state.
+struct Fsm {
+    state: u32
+    previous: u32
+    time_in_state: f32
+    just_entered: bool
+}
+
+/// Create an `Fsm` starting in `initial_state`.
+fn Fsm.new(initial_state: u32) -> Fsm
+
+/// Transition to `next_state` if different from the current state. Returns `true` if a transition occurred.
+fn Fsm.set(mut f: Fsm, next_state: u32) -> bool
+
+/// Advance state timer by `dt` seconds and clear `just_entered` after one frame.
+fn Fsm.tick(mut f: Fsm, dt: f32)
+
+/// Execution status returned by every behavior tree node.
+enum BtStatus { Running, Success, Failure }
+
+/// Kind of node inside a `BehaviorTree`.
+enum BtKind {
+    /// Succeeds when all children succeed in order.
+    Sequence
+    /// Succeeds as soon as any child succeeds.
+    Selector
+    /// Flips child `Success` <-> `Failure`.
+    Invert
+    /// Evaluates boolean flag `key` in the blackboard.
+    CheckFlag
+    /// Evaluates numeric threshold `blackboard[key] >= threshold`.
+    CheckMin
+    /// Requests game action `action_id` (game supplies status in `action_status`).
+    Action
+}
+
+/// One node in a `BehaviorTree`.
+struct BtNode {
+    kind: BtKind
+    key: str
+    threshold: f32
+    action_id: u32
+    children: Vec<u32>
+}
+
+/// Shared key-value AI blackboard passed to `BehaviorTree.tick`.
+struct Blackboard {
+    flags: Vec<(str, bool)>
+    nums: Vec<(str, f32)>
+    action_results: Vec<(u32, BtStatus)>
+    last_action: u32
+}
+
+/// Create an empty `Blackboard`.
+fn Blackboard.new() -> Blackboard
+
+/// Set a boolean flag on `bb`.
+fn Blackboard.set_flag(mut bb: Blackboard, key: str, value: bool)
+
+/// Read a boolean flag from `bb` (defaults to `false`).
+fn Blackboard.flag(bb: Blackboard, key: str) -> bool
+
+/// Set a float value on `bb`.
+fn Blackboard.set_num(mut bb: Blackboard, key: str, value: f32)
+
+/// Read a float value from `bb` (defaults to `0.0`).
+fn Blackboard.num(bb: Blackboard, key: str) -> f32
+
+/// Set the outcome status for action ID `action_id` (default when unset is `BtStatus.Running`).
+fn Blackboard.set_action_status(mut bb: Blackboard, action_id: u32, status: BtStatus)
+
+/// Data-driven behavior tree evaluated cleanly inside the game's `while g.next()` loop.
+struct BehaviorTree {
+    nodes: Vec<BtNode>
+    root: u32
+}
+
+/// Create an empty `BehaviorTree`.
+fn BehaviorTree.new() -> BehaviorTree
+
+/// Add a composite node (`Sequence` or `Selector`) with `children` indices and return its node ID.
+fn BehaviorTree.add_composite(mut bt: BehaviorTree, kind: BtKind, children: [u32]) -> u32
+
+/// Add an inverter decorator wrapping `child` and return its node ID.
+fn BehaviorTree.add_invert(mut bt: BehaviorTree, child: u32) -> u32
+
+/// Add a boolean blackboard condition leaf node and return its node ID.
+fn BehaviorTree.add_check_flag(mut bt: BehaviorTree, key: str) -> u32
+
+/// Add a numeric threshold condition (`bb.num(key) >= min_val`) leaf node.
+fn BehaviorTree.add_check_min(mut bt: BehaviorTree, key: str, min_val: f32) -> u32
+
+/// Add an action leaf node with user `action_id`.
+fn BehaviorTree.add_action(mut bt: BehaviorTree, action_id: u32) -> u32
+
+/// Tick the behavior tree from `root` and return `(status, chosen_action_id)`.
+fn BehaviorTree.tick(bt: BehaviorTree, mut bb: Blackboard) -> (BtStatus, u32)
+
+/// Sensory parameters for an AI agent.
+struct SenseConfig {
+    /// Maximum vision distance in world units.
+    sight_range: f32 = 24.0
+    /// Half-angle of vision cone in radians (e.g. `0.785` = 90 deg full FOV).
+    sight_half_angle: f32 = 0.7853982
+    /// Maximum hearing distance for loudness `1.0`.
+    hear_range: f32 = 16.0
+    /// Awareness gain rate per second when target is seen.
+    gain_rate: f32 = 1.5
+    /// Awareness decay rate per second when target is unseen.
+    decay_rate: f32 = 0.4
+}
+
+/// Perceptual state tracked per AI agent.
+struct Perception {
+    /// Current awareness / suspicion in `0.0..1.0`.
+    awareness: f32 = 0.0
+    /// True during frames where target is inside vision cone.
+    sees_target: bool = false
+    /// True when the agent has a remembered target location.
+    has_memory: bool = false
+    /// Last seen or heard target position.
+    last_known: V3 = V3 {}
+}
+
+/// Test whether `target` lies inside an agent's vision cone at `eye` looking along unit `forward`.
+fn can_see_cone(eye: V3, forward: V3, target: V3, cfg: SenseConfig) -> bool
+
+/// Update `Perception` vision state with optional external line-of-sight `los_clear` result.
+fn Perception.update_sight(mut p: Perception, eye: V3, forward: V3, target: V3, los_clear: bool, cfg: SenseConfig, dt: f32)
+
+/// Deliver a sound event at `sound_pos` with `loudness` (`1.0` = normal footsteps) to an agent at `ear_pos`.
+fn Perception.hear(mut p: Perception, ear_pos: V3, sound_pos: V3, loudness: f32, cfg: SenseConfig) -> bool
+
+/// Circular obstacle used for local steering avoidance.
+struct SteerObstacle {
+    pos: V3
+    radius: f32
+}
+
+/// Steering velocity toward `target` at `max_speed`.
+fn steer_seek(pos: V3, vel: V3, target: V3, max_speed: f32) -> V3
+
+/// Steering velocity away from `threat` at `max_speed`.
+fn steer_flee(pos: V3, vel: V3, threat: V3, max_speed: f32) -> V3
+
+/// Smooth arrival steering that slows down inside `slow_radius` of `target`.
+fn steer_arrive(pos: V3, vel: V3, target: V3, max_speed: f32, slow_radius: f32) -> V3
+
+/// Local obstacle avoidance steering force pushing around `obstacles` within `look_ahead` distance.
+fn steer_avoid(pos: V3, vel: V3, agent_radius: f32, look_ahead: f32, obstacles: [SteerObstacle], strength: f32) -> V3
+
+/// One autonomous agent managed by a `Crowd` simulator.
+struct CrowdAgent {
+    id: u32
+    pos: V3
+    vel: V3
+    /// Preferred velocity from a `NavMesh` path or `Flow` field.
+    preferred: V3
+    radius: f32
+    max_speed: f32
+}
+
+/// Reciprocal crowd avoidance solver for agents sharing paths or flow fields.
+struct Crowd {
+    agents: Vec<CrowdAgent>
+    /// Neighbor avoidance look-ahead radius multiplier.
+    neighbor_dist: f32
+    /// Reciprocal avoidance weight.
+    avoid_weight: f32
+}
+
+/// Create an empty `Crowd` simulator.
+fn Crowd.new() -> Crowd
+
+/// Add a `CrowdAgent` to the crowd and return its index.
+fn Crowd.add(mut c: Crowd, agent: CrowdAgent) -> u64
+
+/// Step all crowd agents by `dt` seconds using reciprocal velocity obstacle separation and optional static `obstacles`.
+fn Crowd.step(mut c: Crowd, obstacles: [SteerObstacle], dt: f32)
+```
+
+## Animation state machines, 3D events and cutscene timelines
+
+```text
+/// One timed event attached to a 3D animation clip (footsteps, hit frames, VFX cues).
+struct AnimEvent3 {
+    /// Clip index in `Model`.
+    clip: u32
+    /// Trigger timestamp in seconds within the clip.
+    time: f32
+    /// Event identifier string (e.g. `"footstep_left"`, `"sword_hit"`).
+    name: str
+}
+
+/// Collection of `AnimEvent3` triggers polled across clip playback intervals.
+struct AnimEventTrack {
+    events: Vec<AnimEvent3>
+}
+
+/// Create an empty `AnimEventTrack`.
+fn AnimEventTrack.new() -> AnimEventTrack
+
+/// Register a 3D animation event on `clip` at `time` seconds.
+fn AnimEventTrack.add(mut tr: AnimEventTrack, clip: u32, time: f32, name: str)
+
+/// Return all event names triggered on `clip` as time advances from `prev_time` to `cur_time` (handling loop wrap-around over `clip_duration`).
+fn AnimEventTrack.poll(tr: AnimEventTrack, clip: u32, prev_time: f32, cur_time: f32, clip_duration: f32) -> Vec<str>
+
+/// Condition evaluated to trigger a transition in an `AnimMachine`.
+enum AnimCondKind {
+    FloatGreater
+    FloatLess
+    BoolTrue
+    BoolFalse
+    OnTrigger
+    OnClipEnd
+}
+
+/// One transition condition clause.
+struct AnimCond {
+    kind: AnimCondKind
+    param: str
+    value: f32
+}
+
+/// Directed transition from state `from` to `to` with cross-fade `fade` seconds.
+struct AnimTransition {
+    from: u32
+    to: u32
+    fade: f32
+    conds: Vec<AnimCond>
+}
+
+/// One animation state inside a layer of an `AnimMachine`.
+struct AnimState {
+    id: u32
+    name: str
+    clip: u32
+    speed: f32
+    looping: bool
+    duration: f32
+}
+
+/// One animation layer (e.g. base locomotion layer + upper-body combat/emote layer with bone mask).
+struct AnimLayer {
+    name: str
+    weight: f32
+    /// Bone indices affected by this layer. Empty means full skeleton.
+    bone_mask: Vec<u32>
+    states: Vec<AnimState>
+    transitions: Vec<AnimTransition>
+    current: u32
+    time: f32
+    prev_state: Option<u32>
+    prev_time: f32
+    fade_left: f32
+    fade_total: f32
+}
+
+/// Create a new `AnimLayer` with `weight` (`0.0..1.0`) and optional `bone_mask` (empty = full body).
+fn AnimLayer.new(name: str, weight: f32, bone_mask: [u32]) -> AnimLayer
+
+/// Add a state to `layer` and return its state ID.
+fn AnimLayer.add_state(mut l: AnimLayer, name: str, clip: u32, duration: f32, speed: f32, looping: bool) -> u32
+
+/// Add a conditional transition between states `from` and `to` with cross-fade duration `fade`.
+fn AnimLayer.add_transition(mut l: AnimLayer, from: u32, to: u32, fade: f32, conds: [AnimCond])
+
+/// Multi-layer animation state machine with named parameters, smooth cross-fades, and 3D event polling.
+struct AnimMachine {
+    layers: Vec<AnimLayer>
+    events: AnimEventTrack
+}
+
+/// Create an empty `AnimMachine`.
+fn AnimMachine.new() -> AnimMachine
+
+/// Add an `AnimLayer` to the machine and return its layer index.
+fn AnimMachine.add_layer(mut m: AnimMachine, move layer: AnimLayer) -> u64
+
+/// Set a float parameter used by transition conditions.
+fn AnimMachine.set_float(mut m: AnimMachine, name: str, val: f32)
+
+/// Set a boolean parameter used by transition conditions.
+fn AnimMachine.set_bool(mut m: AnimMachine, name: str, val: bool)
+
+/// Fire a one-shot trigger parameter consumed on the next `update`.
+fn AnimMachine.trigger(mut m: AnimMachine, name: str)
+
+/// Advance all animation layers by `dt`, evaluate transitions, and return any 3D animation events fired this frame.
+fn AnimMachine.update(mut m: AnimMachine, dt: f32) -> Vec<str>
+
+/// Apply all active animation layers (including masked bone subtrees) and cross-fades directly to a 3D `Model` `Stance`.
+fn AnimMachine.apply(m: AnimMachine, model: Model, mut stance: Stance)
+
+/// Camera keyframe inside a cutscene `Timeline`.
+struct CameraKey {
+    time: f32
+    camera: Camera3
+}
+
+/// Animation cue inside a cutscene `Timeline`.
+struct AnimCue {
+    time: f32
+    actor: str
+    clip: u32
+    speed: f32
+}
+
+/// Sound cue inside a cutscene `Timeline`.
+struct SoundCue {
+    time: f32
+    sound: str
+    volume: f32
+}
+
+/// Scripted event marker inside a cutscene `Timeline`.
+struct ScriptCue {
+    time: f32
+    event: str
+}
+
+/// Frame output produced by `Timeline.step`.
+struct TimelineFrame {
+    camera: Option<Camera3>
+    anims: Vec<AnimCue>
+    sounds: Vec<SoundCue>
+    events: Vec<str>
+    finished: bool
+}
+
+/// Keyframed cutscene timeline coordinating cameras, character animations, audio cues, and scripted events.
+struct Timeline {
+    duration: f32
+    time: f32
+    speed: f32
+    playing: bool
+    cameras: Vec<CameraKey>
+    anims: Vec<AnimCue>
+    sounds: Vec<SoundCue>
+    events: Vec<ScriptCue>
+}
+
+/// Create a `Timeline` of `duration` seconds.
+fn Timeline.new(duration: f32) -> Timeline
+
+/// Start or resume playback.
+fn Timeline.play(mut tl: Timeline)
+
+/// Pause playback.
+fn Timeline.pause(mut tl: Timeline)
+
+/// Seek playback to `seconds`.
+fn Timeline.seek(mut tl: Timeline, seconds: f32)
+
+/// Skip immediately to the end of the cutscene.
+fn Timeline.skip(mut tl: Timeline)
+
+/// Add a camera keyframe at `time` seconds.
+fn Timeline.add_camera(mut tl: Timeline, time: f32, camera: Camera3)
+
+/// Add an animation trigger for `actor` at `time` seconds.
+fn Timeline.add_anim(mut tl: Timeline, time: f32, actor: str, clip: u32, speed: f32)
+
+/// Add a sound trigger at `time` seconds.
+fn Timeline.add_sound(mut tl: Timeline, time: f32, sound: str, volume: f32)
+
+/// Add a scripted event marker at `time` seconds.
+fn Timeline.add_event(mut tl: Timeline, time: f32, event: str)
+
+/// Sample the interpolated `Camera3` at `time` seconds.
+fn Timeline.sample_camera(tl: Timeline, time: f32) -> Option<Camera3>
+
+/// Advance the cutscene timeline by `dt` seconds and return the camera pose plus all cues fired during this step.
+fn Timeline.step(mut tl: Timeline, dt: f32) -> TimelineFrame
 ```
 
 ## Light and dark

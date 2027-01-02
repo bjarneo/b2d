@@ -1,0 +1,291 @@
+/// Optional procedural generation tools: room-and-corridor dungeons, cellular automata caves, hydraulic/thermal terrain erosion, and multi-biome world generation.
+namespace b2d_procgen
+
+/// Cell type inside a generated 2D dungeon or cave grid.
+@derive(Copy, Eq, Show)
+pub enum Tile { Wall, Floor, Door, Corridor }
+
+/// Rectangular room carved by `generate_dungeon`.
+@derive(Copy)
+pub struct RoomRect {
+    x: u32
+    y: u32
+    w: u32
+    h: u32
+}
+
+/// Center cell of a `RoomRect`.
+pub fn RoomRect.center(r: RoomRect) -> (u32, u32) { (r.x + r.w / 2, r.y + r.h / 2) }
+
+/// Generated 2D dungeon map with carved rooms and connecting L-corridors.
+pub struct Dungeon {
+    w: u32
+    h: u32
+    tiles: Vec<Tile>
+    rooms: Vec<RoomRect>
+}
+
+/// Read cell `(x, y)` of a `Dungeon` (returns `.Wall` out of bounds).
+pub fn Dungeon.at(d: Dungeon, x: u32, y: u32) -> Tile {
+    if x >= d.w || y >= d.h { .Wall } else { d.tiles[(y * d.w + x).to_u64()] }
+}
+
+fn rooms_overlap(a: RoomRect, b: RoomRect) -> bool {
+    a.x <= b.x + b.w + 1 && a.x + a.w + 1 >= b.x && a.y <= b.y + b.h + 1 && a.y + a.h + 1 >= b.y
+}
+
+/// Generate a procedural room-and-corridor dungeon of size `w` by `h`.
+pub fn generate_dungeon(w: u32, h: u32, max_rooms: u32, min_size: u32, max_size: u32, seed: u64) -> Dungeon {
+    let ww = std.num.max(w, 12)
+    let hh = std.num.max(h, 12)
+    let lo = std.num.max(min_size, 3)
+    let hi = std.num.max(max_size, lo + 1)
+    let tiles = Vec.filled<Tile>((ww * hh).to_u64(), .Wall)
+    let rooms: Vec<RoomRect> = []
+    let rng = b2d.Random.new(seed)
+
+    let attempts = max_rooms * 6
+    for _ in 0..attempts {
+        if rooms.len() >= max_rooms.to_u64() { break }
+        let rw = lo + rng.below((hi - lo + 1).to_u64()).to_u32()
+        let rh = lo + rng.below((hi - lo + 1).to_u64()).to_u32()
+        if rw + 2 >= ww || rh + 2 >= hh { continue }
+        let rx = 1 + rng.below((ww - rw - 2).to_u64()).to_u32()
+        let ry = 1 + rng.below((hh - rh - 2).to_u64()).to_u32()
+        let cand = RoomRect { x: rx, y: ry, w: rw, h: rh }
+        let bad = false
+        for ex in rooms { if rooms_overlap(cand, ex) { bad = true; break } }
+        if bad { continue }
+        for y in ry..ry + rh {
+            for x in rx..rx + rw { tiles[(y * ww + x).to_u64()] = .Floor }
+        }
+        if rooms.len() > 0 {
+            let (px, py) = rooms[rooms.len() - 1].center()
+            let (cx, cy) = cand.center()
+            // Carve L-shaped corridor.
+            let x0 = if px < cx { px } else { cx }
+            let x1 = if px < cx { cx } else { px }
+            for x in x0..x1 + 1 {
+                if tiles[(py * ww + x).to_u64()] is .Wall { tiles[(py * ww + x).to_u64()] = .Corridor }
+            }
+            let y0 = if py < cy { py } else { cy }
+            let y1 = if py < cy { cy } else { py }
+            for y in y0..y1 + 1 {
+                if tiles[(y * ww + cx).to_u64()] is .Wall { tiles[(y * ww + cx).to_u64()] = .Corridor }
+            }
+        }
+        rooms.push(cand)
+    }
+    Dungeon { w: ww, h: hh, tiles, rooms }
+}
+
+// Cellular automata cave generator.
+
+/// Generate an organic cave grid (`true` = wall, `false` = open floor) using cellular automata smoothing.
+pub fn generate_cave(w: u32, h: u32, fill_prob: f32, steps: u32, seed: u64) -> Vec<bool> {
+    let ww = std.num.max(w, 8)
+    let hh = std.num.max(h, 8)
+    let n = (ww * hh).to_u64()
+    let grid = Vec.filled<bool>(n, true)
+    let rng = b2d.Random.new(seed)
+    for y in 1..hh - 1 {
+        for x in 1..ww - 1 {
+            grid[(y * ww + x).to_u64()] = rng.chance(fill_prob)
+        }
+    }
+    for _ in 0..steps {
+        let next = Vec.filled<bool>(n, true)
+        for y in 1..hh - 1 {
+            for x in 1..ww - 1 {
+                let walls: u32 = 0
+                for dy in 0..3u32 {
+                    for dx in 0..3u32 {
+                        if dx == 1 && dy == 1 { continue }
+                        if grid[((y + dy - 1) * ww + (x + dx - 1)).to_u64()] { walls += 1 }
+                    }
+                }
+                next[(y * ww + x).to_u64()] = if walls > 4 { true } else if walls < 4 { false } else { grid[(y * ww + x).to_u64()] }
+            }
+        }
+        grid = move next
+    }
+    grid
+}
+
+// Terrain thermal and hydraulic erosion operating directly on `b2d.Heights`.
+
+/// Apply `iterations` passes of thermal talus erosion to `heights` so steep cliffs collapse into natural slopes.
+pub fn erode_thermal(mut h: b2d.Heights, iterations: u32, talus: f32, rate: f32) {
+    let w = h.w.to_u64()
+    let d = h.d.to_u64()
+    if w < 3 || d < 3 { return }
+    let r = std.f32.min(std.f32.max(rate, 0.01), 0.5)
+    for _ in 0..iterations {
+        let delta = Vec.filled<f32>(w * d, 0.0)
+        for z in 1..d - 1 {
+            for x in 1..w - 1 {
+                let i = z * w + x
+                let cur = h.at[i]
+                let nbs: [u64; 4] = [i - 1, i + 1, i - w, i + w]
+                let max_diff: f32 = 0.0
+                let sum_diff: f32 = 0.0
+                for nb in nbs {
+                    let df = cur - h.at[nb]
+                    if df > talus {
+                        sum_diff += df
+                        if df > max_diff { max_diff = df }
+                    }
+                }
+                if max_diff > talus && sum_diff > 0.0 {
+                    let transfer = r * (max_diff - talus)
+                    delta[i] -= transfer
+                    for nb in nbs {
+                        let df = cur - h.at[nb]
+                        if df > talus { delta[nb] += transfer * (df / sum_diff) }
+                    }
+                }
+            }
+        }
+        for i in 0..w * d { h.at[i] += delta[i] }
+    }
+}
+
+/// Apply droplet-based hydraulic erosion to `heights` carving realistic valleys and sediment fans.
+pub fn erode_hydraulic(mut h: b2d.Heights, droplets: u32, seed: u64) {
+    let w = h.w
+    let d = h.d
+    if w < 4 || d < 4 { return }
+    let rng = b2d.Random.new(seed)
+    for _ in 0..droplets {
+        let px = rng.range(1.0, (w - 2).to_f32())
+        let pz = rng.range(1.0, (d - 2).to_f32())
+        let (dx, dz) = (0.0f32, 0.0f32)
+        let speed = 1.0f32
+        let water = 1.0f32
+        let sediment = 0.0f32
+        for _ in 0..32u32 {
+            let ix = px.to_u32()
+            let iz = pz.to_u32()
+            if ix < 1 || iz < 1 || ix >= w - 2 || iz >= d - 2 { break }
+            let idx = (iz * w + ix).to_u64()
+            let h00 = h.at[idx]
+            let h10 = h.at[idx + 1]
+            let h01 = h.at[idx + w.to_u64()]
+            let gx = h10 - h00
+            let gz = h01 - h00
+            dx = dx * 0.5 - gx * 0.5
+            dz = dz * 0.5 - gz * 0.5
+            let dl = std.f32.hypot(dx, dz)
+            if dl < 1.0e-5 { break }
+            dx /= dl; dz /= dl
+            let nx = px + dx
+            let nz = pz + dz
+            let nix = nx.to_u32()
+            let niz = nz.to_u32()
+            if nix < 1 || niz < 1 || nix >= w - 2 || niz >= d - 2 { break }
+            let h_new = h.at[(niz * w + nix).to_u64()]
+            let dh = h_new - h00
+            let cap = std.f32.max(-dh * speed * water * 4.0, 0.01)
+            if sediment > cap || dh > 0.0 {
+                let dep = if dh > 0.0 { std.f32.min(dh, sediment) } else { (sediment - cap) * 0.3 }
+                sediment -= dep
+                h.at[idx] += dep
+            } else {
+                let erode = std.f32.min((cap - sediment) * 0.3, -dh)
+                sediment += erode
+                h.at[idx] -= erode
+            }
+            speed = std.f32.sqrt(std.f32.max(speed * speed - dh * 4.0, 0.01))
+            water *= 0.95
+            px = nx; pz = nz
+        }
+    }
+}
+
+// Multi-biome procedural world generation.
+
+/// Biome classification produced by `generate_world`.
+@derive(Copy, Eq, Show)
+pub enum Biome { Ocean, Beach, Desert, Plains, Forest, Tundra, Mountain, SnowPeak }
+
+/// Procedural multi-biome world map pairing elevation, moisture, temperature, and biome classification.
+pub struct WorldMap {
+    w: u32
+    h: u32
+    elevation: Vec<f32>
+    moisture: Vec<f32>
+    temperature: Vec<f32>
+    biomes: Vec<Biome>
+}
+
+fn fbm_noise(x: f32, y: f32, octaves: u32, seed: u64) -> f32 {
+    let amp = 1.0f32
+    let freq = 1.0f32
+    let sum = 0.0f32
+    let norm = 0.0f32
+    for o in 0..octaves {
+        sum += b2d.noise(x * freq, y * freq, (seed + o.to_u64() * 97).to_u32()) * amp
+        norm += amp
+        amp *= 0.5
+        freq *= 2.0
+    }
+    if norm > 0.0 { sum / norm } else { 0.0 }
+}
+
+/// Generate a procedural multi-biome world map of size `w` by `h` using fBm noise fields.
+pub fn generate_world(w: u32, h: u32, scale: f32, seed: u64) -> WorldMap {
+    let ww = std.num.max(w, 4)
+    let hh = std.num.max(h, 4)
+    let n = (ww * hh).to_u64()
+    let sc = if scale <= 0.0 { 0.04 } else { scale }
+    let elev: Vec<f32> = Vec.with_capacity(n)
+    let moist: Vec<f32> = Vec.with_capacity(n)
+    let temp: Vec<f32> = Vec.with_capacity(n)
+    let biomes: Vec<Biome> = Vec.with_capacity(n)
+    for y in 0..hh {
+        let lat = std.f32.abs((y.to_f32() / (hh - 1).to_f32()) * 2.0 - 1.0)
+        for x in 0..ww {
+            let fx = x.to_f32() * sc
+            let fy = y.to_f32() * sc
+            let e = fbm_noise(fx, fy, 4, seed) * 0.5 + 0.5
+            let m = fbm_noise(fx * 0.8 + 31.0, fy * 0.8 - 17.0, 3, seed + 101) * 0.5 + 0.5
+            let t = std.f32.min(std.f32.max((1.0 - lat) * 0.85 + b2d.noise(fx * 0.5, fy * 0.5, (seed + 211).to_u32()) * 0.2 - e * 0.25, 0.0), 1.0)
+            let b: Biome = if e < 0.36 {
+                .Ocean
+            } else if e < 0.42 {
+                .Beach
+            } else if e > 0.78 {
+                if t < 0.45 { .SnowPeak } else { .Mountain }
+            } else if t < 0.25 {
+                .Tundra
+            } else if m < 0.35 && t > 0.55 {
+                .Desert
+            } else if m > 0.55 {
+                .Forest
+            } else {
+                .Plains
+            }
+            elev.push(e); moist.push(m); temp.push(t); biomes.push(b)
+        }
+    }
+    WorldMap { w: ww, h: hh, elevation: elev, moisture: moist, temperature: temp, biomes }
+}
+
+test "b2d_procgen generates dungeons, caves, eroded terrain, and multi-biome worlds" {
+    let dg = generate_dungeon(40, 30, 8, 4, 8, 42)
+    assert dg.rooms.len() >= 2
+    let (cx, cy) = dg.rooms[0].center()
+    assert dg.at(cx, cy) is .Floor
+
+    let cave = generate_cave(24, 24, 0.45, 4, 77)
+    assert cave.len() == 24 * 24
+
+    let h = b2d.Heights.new(20, 20, 1.0)
+    h.fill { x, z => fbm_noise(x * 0.12, z * 0.12, 3, 9) * 8.0 }
+    erode_thermal(mut h, 3, 0.5, 0.25)
+    erode_hydraulic(mut h, 60, 19)
+    assert h.at.len() == 400
+
+    let wm = generate_world(24, 24, 0.08, 123)
+    assert wm.biomes.len() == 24 * 24
+}

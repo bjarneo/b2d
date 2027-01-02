@@ -183,7 +183,7 @@ Now [make your own game](docs/getting-started.md). It takes one page.
 
 ## Status
 
-b2d is young, and names can still change. You make games on Linux, or on [Windows](docs/windows.md). They run on Linux, on 64-bit Windows 10 and 11, in browsers, on Android 9 or later, and in headsets.
+b2d v1.0 follows semantic versioning. See the [compatibility policy](docs/compatibility.md) for platform support, binary format guarantees, and the API change procedure. Games run on Linux, on 64-bit Windows 10 and 11, in browsers, on Android 9 or later, and in VR headsets.
 
 Found a problem, or made a game? [Open an issue](https://github.com/bjarneo/b2d/issues). To change the engine, read [Work on b2d](docs/contributing.md).
 

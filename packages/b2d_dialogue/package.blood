@@ -1,0 +1,7 @@
+/// Optional b2d package for branching dialogue with conditions, choices, and localized text.
+Package {
+    name: "b2d_dialogue"
+    src: "src"
+    caps: []
+    deps: [Dep { name: "b2d", allow_ffi: true, caps: [] }]
+}

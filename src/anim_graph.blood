@@ -1,0 +1,441 @@
+/// Animation state machines with transition conditions and animation layers, 3D animation events, and cutscene timelines.
+namespace b2d
+
+// 3D Animation Events (alongside Sprite events).
+
+/// One timed event attached to a 3D animation clip (footsteps, hit frames, VFX cues).
+pub struct AnimEvent3 {
+    /// Clip index in `Model`.
+    clip: u32
+    /// Trigger timestamp in seconds within the clip.
+    time: f32
+    /// Event identifier string (e.g. `"footstep_left"`, `"sword_hit"`).
+    name: str
+}
+
+/// Collection of `AnimEvent3` triggers polled across clip playback intervals.
+pub struct AnimEventTrack {
+    events: Vec<AnimEvent3>
+}
+
+/// Create an empty `AnimEventTrack`.
+pub fn AnimEventTrack.new() -> AnimEventTrack { AnimEventTrack { events: [] } }
+
+/// Register a 3D animation event on `clip` at `time` seconds.
+pub fn AnimEventTrack.add(mut tr: AnimEventTrack, clip: u32, time: f32, name: str) {
+    tr.events.push(AnimEvent3 { clip, time, name: name.clone() })
+}
+
+/// Return all event names triggered on `clip` as time advances from `prev_time` to `cur_time` (handling loop wrap-around over `clip_duration`).
+pub fn AnimEventTrack.poll(tr: AnimEventTrack, clip: u32, prev_time: f32, cur_time: f32, clip_duration: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    if clip_duration <= 0.0 || prev_time == cur_time { return out }
+    let p = prev_time % clip_duration
+    let c = cur_time % clip_duration
+    if p < 0.0 { p += clip_duration }
+    if c < 0.0 { c += clip_duration }
+    let wrapped = c < p
+    for ev in tr.events {
+        if ev.clip != clip { continue }
+        let hit = if !wrapped {
+            ev.time > p && ev.time <= c
+        } else {
+            ev.time > p || ev.time <= c
+        }
+        if hit { out.push(ev.name.clone()) }
+    }
+    out
+}
+
+// Animation State Machine, Transition Conditions, and Animation Layers.
+
+/// Condition evaluated to trigger a transition in an `AnimMachine`.
+@derive(Copy, Eq)
+pub enum AnimCondKind {
+    FloatGreater
+    FloatLess
+    BoolTrue
+    BoolFalse
+    OnTrigger
+    OnClipEnd
+}
+
+/// One transition condition clause.
+pub struct AnimCond {
+    kind: AnimCondKind
+    param: str
+    value: f32
+}
+
+/// Directed transition from state `from` to `to` with cross-fade `fade` seconds.
+pub struct AnimTransition {
+    from: u32
+    to: u32
+    fade: f32
+    conds: Vec<AnimCond>
+}
+
+/// One animation state inside a layer of an `AnimMachine`.
+pub struct AnimState {
+    id: u32
+    name: str
+    clip: u32
+    speed: f32
+    looping: bool
+    duration: f32
+}
+
+/// One animation layer (e.g. base locomotion layer + upper-body combat/emote layer with bone mask).
+pub struct AnimLayer {
+    name: str
+    weight: f32
+    /// Bone indices affected by this layer. Empty means full skeleton.
+    bone_mask: Vec<u32>
+    states: Vec<AnimState>
+    transitions: Vec<AnimTransition>
+    current: u32
+    time: f32
+    prev_state: Option<u32>
+    prev_time: f32
+    fade_left: f32
+    fade_total: f32
+}
+
+/// Create a new `AnimLayer` with `weight` (`0.0..1.0`) and optional `bone_mask` (empty = full body).
+pub fn AnimLayer.new(name: str, weight: f32, bone_mask: [u32]) -> AnimLayer {
+    AnimLayer {
+        name: name.clone(), weight, bone_mask: bone_mask.to_vec(), states: [], transitions: []
+        current: 0, time: 0.0, prev_state: .None, prev_time: 0.0, fade_left: 0.0, fade_total: 0.0
+    }
+}
+
+/// Add a state to `layer` and return its state ID.
+pub fn AnimLayer.add_state(mut l: AnimLayer, name: str, clip: u32, duration: f32, speed: f32, looping: bool) -> u32 {
+    let id = l.states.len().to_u32()
+    l.states.push(AnimState { id, name: name.clone(), clip, speed, looping, duration: std.f32.max(duration, 0.001) })
+    id
+}
+
+/// Add a conditional transition between states `from` and `to` with cross-fade duration `fade`.
+pub fn AnimLayer.add_transition(mut l: AnimLayer, from: u32, to: u32, fade: f32, conds: [AnimCond]) {
+    let cv: Vec<AnimCond> = []
+    for c in conds { cv.push(AnimCond { kind: c.kind, param: c.param.clone(), value: c.value }) }
+    l.transitions.push(AnimTransition { from, to, fade: std.f32.max(fade, 0.0), conds: move cv })
+}
+
+/// Multi-layer animation state machine with named parameters, smooth cross-fades, and 3D event polling.
+pub struct AnimMachine {
+    layers: Vec<AnimLayer>
+    events: AnimEventTrack
+    priv floats: Vec<(str, f32)>
+    priv bools: Vec<(str, bool)>
+    priv triggers: Vec<str>
+}
+
+/// Create an empty `AnimMachine`.
+pub fn AnimMachine.new() -> AnimMachine {
+    AnimMachine { layers: [], events: AnimEventTrack.new(), floats: [], bools: [], triggers: [] }
+}
+
+/// Add an `AnimLayer` to the machine and return its layer index.
+pub fn AnimMachine.add_layer(mut m: AnimMachine, move layer: AnimLayer) -> u64 {
+    m.layers.push(move layer)
+    m.layers.len() - 1
+}
+
+/// Set a float parameter used by transition conditions.
+pub fn AnimMachine.set_float(mut m: AnimMachine, name: str, val: f32) {
+    for i in 0..m.floats.len() { if m.floats[i].0.eq(name) { m.floats[i].1 = val; return } }
+    m.floats.push((name.clone(), val))
+}
+
+/// Set a boolean parameter used by transition conditions.
+pub fn AnimMachine.set_bool(mut m: AnimMachine, name: str, val: bool) {
+    for i in 0..m.bools.len() { if m.bools[i].0.eq(name) { m.bools[i].1 = val; return } }
+    m.bools.push((name.clone(), val))
+}
+
+/// Fire a one-shot trigger parameter consumed on the next `update`.
+pub fn AnimMachine.trigger(mut m: AnimMachine, name: str) {
+    for t in m.triggers { if t.eq(name) { return } }
+    m.triggers.push(name.clone())
+}
+
+fn AnimMachine.get_float(m: AnimMachine, name: str) -> f32 {
+    for (k, v) in m.floats { if k.eq(name) { return v } }
+    0.0
+}
+fn AnimMachine.get_bool(m: AnimMachine, name: str) -> bool {
+    for (k, v) in m.bools { if k.eq(name) { return v } }
+    false
+}
+fn AnimMachine.has_trigger(m: AnimMachine, name: str) -> bool {
+    for t in m.triggers { if t.eq(name) { return true } }
+    false
+}
+
+/// Advance all animation layers by `dt`, evaluate transitions, and return any 3D animation events fired this frame.
+pub fn AnimMachine.update(mut m: AnimMachine, dt: f32) -> Vec<str> {
+    let fired: Vec<str> = []
+    for li in 0..m.layers.len() {
+        if m.layers[li].states.len() == 0 { continue }
+        let cur_idx = m.layers[li].current.to_u64()
+        if cur_idx >= m.layers[li].states.len() { continue }
+        let st = m.layers[li].states[cur_idx]
+        let prev_t = m.layers[li].time
+        let next_t = prev_t + dt * st.speed
+        let finished = !st.looping && next_t >= st.duration
+        if st.looping {
+            next_t = next_t % st.duration
+        } else {
+            next_t = std.f32.min(next_t, st.duration)
+        }
+        m.layers[li].time = next_t
+        if m.layers[li].fade_left > 0.0 {
+            m.layers[li].fade_left = std.f32.max(m.layers[li].fade_left - dt, 0.0)
+            m.layers[li].prev_time += dt
+            if m.layers[li].fade_left <= 0.0 { m.layers[li].prev_state = .None }
+        }
+        for ev in m.events.poll(st.clip, prev_t, next_t, st.duration) { fired.push(ev.clone()) }
+
+        // Evaluate outgoing transitions from current state.
+        for tr in m.layers[li].transitions {
+            if tr.from != m.layers[li].current { continue }
+            let all_ok = true
+            for c in tr.conds {
+                let ok = match c.kind {
+                    .FloatGreater => m.get_float(c.param) > c.value
+                    .FloatLess => m.get_float(c.param) < c.value
+                    .BoolTrue => m.get_bool(c.param)
+                    .BoolFalse => !m.get_bool(c.param)
+                    .OnTrigger => m.has_trigger(c.param)
+                    .OnClipEnd => finished
+                }
+                if !ok { all_ok = false; break }
+            }
+            if all_ok {
+                m.layers[li].prev_state = .Some(m.layers[li].current)
+                m.layers[li].prev_time = m.layers[li].time
+                m.layers[li].current = tr.to
+                m.layers[li].time = 0.0
+                m.layers[li].fade_total = tr.fade
+                m.layers[li].fade_left = tr.fade
+                break
+            }
+        }
+    }
+    m.triggers.clear()
+    fired
+}
+
+/// Apply all active animation layers (including masked bone subtrees) and cross-fades directly to a 3D `Model` `Stance`.
+pub fn AnimMachine.apply(m: AnimMachine, model: Model, mut stance: Stance) {
+    for li in 0..m.layers.len() {
+        let l = m.layers[li]
+        if l.weight <= 0.001 || l.states.len() == 0 { continue }
+        let ci = l.current.to_u64()
+        if ci >= l.states.len() { continue }
+        let st = l.states[ci]
+        let blend_k = if li == 0 { 1.0f32 } else { l.weight }
+        let cur_clip = Clip { at: st.clip, length: st.duration }
+        if l.bone_mask.len() == 0 {
+            if l.prev_state is .Some(ps) && l.fade_left > 0.0 && l.fade_total > 0.0001 && ps.to_u64() < l.states.len() {
+                let pst = l.states[ps.to_u64()]
+                let w_cur = 1.0 - (l.fade_left / l.fade_total)
+                stance.play(model, Clip { at: pst.clip, length: pst.duration }, l.prev_time, blend_k)
+                stance.play(model, cur_clip, l.time, blend_k * w_cur)
+            } else {
+                stance.play(model, cur_clip, l.time, blend_k)
+            }
+        } else {
+            for bone in l.bone_mask {
+                if l.prev_state is .Some(ps) && l.fade_left > 0.0 && l.fade_total > 0.0001 && ps.to_u64() < l.states.len() {
+                    let pst = l.states[ps.to_u64()]
+                    let w_cur = 1.0 - (l.fade_left / l.fade_total)
+                    stance.play_on(model, bone, Clip { at: pst.clip, length: pst.duration }, l.prev_time, blend_k)
+                    stance.play_on(model, bone, cur_clip, l.time, blend_k * w_cur)
+                } else {
+                    stance.play_on(model, bone, cur_clip, l.time, blend_k)
+                }
+            }
+        }
+    }
+}
+
+// Cutscene timelines for cameras, animations, sounds, and scripted events.
+
+/// Camera keyframe inside a cutscene `Timeline`.
+@derive(Copy)
+pub struct CameraKey {
+    time: f32
+    camera: Camera3
+}
+
+/// Animation cue inside a cutscene `Timeline`.
+pub struct AnimCue {
+    time: f32
+    actor: str
+    clip: u32
+    speed: f32
+}
+
+/// Sound cue inside a cutscene `Timeline`.
+pub struct SoundCue {
+    time: f32
+    sound: str
+    volume: f32
+}
+
+/// Scripted event marker inside a cutscene `Timeline`.
+pub struct ScriptCue {
+    time: f32
+    event: str
+}
+
+/// Frame output produced by `Timeline.step`.
+pub struct TimelineFrame {
+    camera: Option<Camera3>
+    anims: Vec<AnimCue>
+    sounds: Vec<SoundCue>
+    events: Vec<str>
+    finished: bool
+}
+
+/// Keyframed cutscene timeline coordinating cameras, character animations, audio cues, and scripted events.
+pub struct Timeline {
+    duration: f32
+    time: f32
+    speed: f32
+    playing: bool
+    cameras: Vec<CameraKey>
+    anims: Vec<AnimCue>
+    sounds: Vec<SoundCue>
+    events: Vec<ScriptCue>
+}
+
+/// Create a `Timeline` of `duration` seconds.
+pub fn Timeline.new(duration: f32) -> Timeline {
+    Timeline { duration: std.f32.max(duration, 0.01), time: 0.0, speed: 1.0, playing: false, cameras: [], anims: [], sounds: [], events: [] }
+}
+
+/// Start or resume playback.
+pub fn Timeline.play(mut tl: Timeline) { tl.playing = true }
+/// Pause playback.
+pub fn Timeline.pause(mut tl: Timeline) { tl.playing = false }
+/// Seek playback to `seconds`.
+pub fn Timeline.seek(mut tl: Timeline, seconds: f32) { tl.time = std.f32.min(std.f32.max(seconds, 0.0), tl.duration) }
+/// Skip immediately to the end of the cutscene.
+pub fn Timeline.skip(mut tl: Timeline) { tl.time = tl.duration; tl.playing = false }
+
+/// Add a camera keyframe at `time` seconds.
+pub fn Timeline.add_camera(mut tl: Timeline, time: f32, camera: Camera3) {
+    tl.cameras.push(CameraKey { time, camera })
+    // Keep sorted by time.
+    let i = tl.cameras.len() - 1
+    while i > 0 && tl.cameras[i].time < tl.cameras[i - 1].time {
+        tl.cameras.swap(i, i - 1)
+        i -= 1
+    }
+}
+
+/// Add an animation trigger for `actor` at `time` seconds.
+pub fn Timeline.add_anim(mut tl: Timeline, time: f32, actor: str, clip: u32, speed: f32) {
+    tl.anims.push(AnimCue { time, actor: actor.clone(), clip, speed })
+}
+
+/// Add a sound trigger at `time` seconds.
+pub fn Timeline.add_sound(mut tl: Timeline, time: f32, sound: str, volume: f32) {
+    tl.sounds.push(SoundCue { time, sound: sound.clone(), volume })
+}
+
+/// Add a scripted event marker at `time` seconds.
+pub fn Timeline.add_event(mut tl: Timeline, time: f32, event: str) {
+    tl.events.push(ScriptCue { time, event: event.clone() })
+}
+
+/// Sample the interpolated `Camera3` at `time` seconds.
+pub fn Timeline.sample_camera(tl: Timeline, time: f32) -> Option<Camera3> {
+    let n = tl.cameras.len()
+    if n == 0 { return .None }
+    if n == 1 || time <= tl.cameras[0].time { return .Some(tl.cameras[0].camera) }
+    if time >= tl.cameras[n - 1].time { return .Some(tl.cameras[n - 1].camera) }
+    for i in 0..n - 1 {
+        let a = tl.cameras[i]
+        let b = tl.cameras[i + 1]
+        if time >= a.time && time <= b.time {
+            let u = (time - a.time) / std.f32.max(b.time - a.time, 0.0001)
+            let k = u * u * (3.0 - 2.0 * u)
+            return .Some(Camera3 {
+                eye: a.camera.eye.mix(b.camera.eye, k)
+                target: a.camera.target.mix(b.camera.target, k)
+                up: a.camera.up.mix(b.camera.up, k).unit()
+                fov: a.camera.fov + (b.camera.fov - a.camera.fov) * k
+                ortho: a.camera.ortho + (b.camera.ortho - a.camera.ortho) * k
+                near: a.camera.near + (b.camera.near - a.camera.near) * k
+                far: a.camera.far + (b.camera.far - a.camera.far) * k
+            })
+        }
+    }
+    .Some(tl.cameras[n - 1].camera)
+}
+
+/// Advance the cutscene timeline by `dt` seconds and return the camera pose plus all cues fired during this step.
+pub fn Timeline.step(mut tl: Timeline, dt: f32) -> TimelineFrame {
+    let out = TimelineFrame { camera: tl.sample_camera(tl.time), anims: [], sounds: [], events: [], finished: tl.time >= tl.duration }
+    if !tl.playing || dt <= 0.0 { return out }
+    let prev = tl.time
+    let next = std.f32.min(tl.time + dt * tl.speed, tl.duration)
+    tl.time = next
+    let first_frame = prev == 0.0
+    for a in tl.anims {
+        if (first_frame && a.time == 0.0) || (a.time > prev && a.time <= next) {
+            out.anims.push(AnimCue { time: a.time, actor: a.actor.clone(), clip: a.clip, speed: a.speed })
+        }
+    }
+    for s in tl.sounds {
+        if (first_frame && s.time == 0.0) || (s.time > prev && s.time <= next) {
+            out.sounds.push(SoundCue { time: s.time, sound: s.sound.clone(), volume: s.volume })
+        }
+    }
+    for e in tl.events {
+        if (first_frame && e.time == 0.0) || (e.time > prev && e.time <= next) {
+            out.events.push(e.event.clone())
+        }
+    }
+    out.camera = tl.sample_camera(tl.time)
+    if tl.time >= tl.duration {
+        tl.playing = false
+        out.finished = true
+    }
+    out
+}
+
+test "AnimMachine transitions, layers, 3D animation events, and cutscene Timeline work" {
+    let am = AnimMachine.new()
+    let base = AnimLayer.new("base", 1.0, [])
+    let idle = base.add_state("idle", 0, 1.0, 1.0, true)
+    let run = base.add_state("run", 1, 0.8, 1.0, true)
+    base.add_transition(idle, run, 0.2, [AnimCond { kind: .FloatGreater, param: "speed", value: 0.5 }])
+    let _ = am.add_layer(move base)
+    am.events.add(1, 0.4, "footstep")
+
+    let ev0 = am.update(0.1)
+    assert am.layers[0].current == idle && ev0.len() == 0
+    am.set_float("speed", 2.0)
+    let _ = am.update(0.05)
+    assert am.layers[0].current == run && am.layers[0].fade_left > 0.0
+    let ev1 = am.update(0.45)
+    assert ev1.len() == 1 && ev1[0].eq("footstep")
+
+    let tl = Timeline.new(2.0)
+    tl.add_camera(0.0, Camera3 { eye: v3(0.0, 2.0, 10.0), target: V3 {} })
+    tl.add_camera(2.0, Camera3 { eye: v3(10.0, 2.0, 10.0), target: V3 {} })
+    tl.add_sound(0.5, "boom", 1.0)
+    tl.add_event(1.0, "door_open")
+    tl.play()
+    let f1 = tl.step(1.0)
+    assert f1.sounds.len() == 1 && f1.events.len() == 1 && f1.events[0].eq("door_open")
+    assert f1.camera is .Some(cam) && std.f32.abs(cam.eye.x - 5.0) < 0.05
+    let f2 = tl.step(1.2)
+    assert f2.finished
+}

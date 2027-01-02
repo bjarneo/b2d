@@ -1,0 +1,7 @@
+/// Optional b2d package for procedural dungeons, cellular automata, terrain erosion, and world generation.
+Package {
+    name: "b2d_procgen"
+    src: "src"
+    caps: []
+    deps: [Dep { name: "b2d", allow_ffi: true, caps: [] }]
+}

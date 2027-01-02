@@ -20,7 +20,7 @@ You need Python 3, and these things:
 
    ```sh
    mkdir -p tools
-   curl -L -o tools/windows.py https://github.com/bjarneo/b2d/raw/v0.24.0/tools/windows.py
+   curl -L -o tools/windows.py https://github.com/bjarneo/b2d/raw/v1.0.0/tools/windows.py
    ```
 
 The first run also downloads SDL, FreeType, Vorbis and mpg123. That takes a minute. After that, a Windows program takes about as long as a normal build.

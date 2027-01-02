@@ -1,0 +1,360 @@
+/// Optional ECS (generational entity IDs, sparse-set component storage, multi-component queries), generational object pools, and parent-child transform hierarchies.
+namespace b2d
+
+// Generational Entity IDs and EntityRegistry.
+
+/// Generational handle identifying a live entity without dangling-index bugs.
+@derive(Copy, Eq, Show)
+pub struct EntityId {
+    index: u32
+    gen: u32
+}
+
+/// Sentinel invalid entity ID.
+pub const NO_ENTITY: EntityId = EntityId { index: 0xFFFFFFFF, gen: 0 }
+
+/// Registry allocating and recycling generational `EntityId`s.
+pub struct EntityRegistry {
+    priv gens: Vec<u32>
+    priv alive_flags: Vec<bool>
+    priv free_list: Vec<u32>
+    priv live_count: u64
+}
+
+/// Create an empty `EntityRegistry`.
+pub fn EntityRegistry.new() -> EntityRegistry {
+    EntityRegistry { gens: [], alive_flags: [], free_list: [], live_count: 0 }
+}
+
+/// Spawn a new live `EntityId`.
+pub fn EntityRegistry.spawn(mut r: EntityRegistry) -> EntityId {
+    r.live_count += 1
+    if r.free_list.len() > 0 {
+        let idx = try { r.free_list.pop()? } catch { _ => 0u32 }
+        r.alive_flags[idx.to_u64()] = true
+        return EntityId { index: idx, gen: r.gens[idx.to_u64()] }
+    }
+    let idx = r.gens.len().to_u32()
+    r.gens.push(1)
+    r.alive_flags.push(true)
+    EntityId { index: idx, gen: 1 }
+}
+
+/// Destroy an entity and bump its slot generation so stale handles become invalid.
+pub fn EntityRegistry.despawn(mut r: EntityRegistry, e: EntityId) -> bool {
+    if !r.alive(e) { return false }
+    let i = e.index.to_u64()
+    r.alive_flags[i] = false
+    r.gens[i] = r.gens[i].wrapping_add(1)
+    if r.gens[i] == 0 { r.gens[i] = 1 }
+    r.free_list.push(e.index)
+    r.live_count -= 1
+    true
+}
+
+/// Return `true` when `e` is currently alive.
+pub fn EntityRegistry.alive(r: EntityRegistry, e: EntityId) -> bool {
+    let i = e.index.to_u64()
+    i < r.gens.len() && r.alive_flags[i] && r.gens[i] == e.gen
+}
+
+/// Number of currently alive entities.
+pub fn EntityRegistry.count(r: EntityRegistry) -> u64 { r.live_count }
+
+// Sparse-set typed component storage and multi-component queries.
+
+const NO_DENSE: u32 = 0xFFFFFFFF
+
+/// O(1) sparse-set component storage for any `Copy` component type `T`.
+pub struct ComponentStore<T> {
+    priv sparse: Vec<u32>
+    priv entities: Vec<EntityId>
+    priv data: Vec<T>
+}
+
+/// Create an empty `ComponentStore`.
+pub fn ComponentStore.new<T>() -> ComponentStore<T> {
+    ComponentStore { sparse: [], entities: [], data: [] }
+}
+
+/// Attach or overwrite component `value` on entity `e`.
+pub fn ComponentStore.set<T>(mut s: ComponentStore<T>, e: EntityId, move value: T) {
+    let idx = e.index.to_u64()
+    while s.sparse.len() <= idx { s.sparse.push(NO_DENSE) }
+    let di = s.sparse[idx]
+    if di != NO_DENSE && di.to_u64() < s.entities.len() {
+        s.entities[di.to_u64()] = e
+        s.data[di.to_u64()] = move value
+        return
+    }
+    let next = s.entities.len().to_u32()
+    s.sparse[idx] = next
+    s.entities.push(e)
+    s.data.push(move value)
+}
+
+/// Return `true` if `e` holds a component in this store.
+pub fn ComponentStore.has<T>(s: ComponentStore<T>, e: EntityId) -> bool {
+    let idx = e.index.to_u64()
+    if idx >= s.sparse.len() { return false }
+    let di = s.sparse[idx]
+    di != NO_DENSE && di.to_u64() < s.entities.len() && s.entities[di.to_u64()] == e
+}
+
+/// Return the dense slot index for entity `e`, or `.None` if absent.
+pub fn ComponentStore.slot<T>(s: ComponentStore<T>, e: EntityId) -> Option<u64> {
+    let idx = e.index.to_u64()
+    if idx >= s.sparse.len() { return .None }
+    let di = s.sparse[idx]
+    if di != NO_DENSE && di.to_u64() < s.entities.len() && s.entities[di.to_u64()] == e {
+        .Some(di.to_u64())
+    } else {
+        .None
+    }
+}
+
+/// Remove the component for entity `e` in O(1) using swap-remove.
+pub fn ComponentStore.remove<T>(mut s: ComponentStore<T>, e: EntityId) -> bool {
+    let .Some(di) = s.slot(e) else { return false }
+    let last = s.entities.len() - 1
+    if di != last {
+        let moved_e = s.entities[last]
+        s.entities[di] = moved_e
+        s.sparse[moved_e.index.to_u64()] = di.to_u32()
+    }
+    let _ = try s.entities.pop()
+    let _ = try s.data.swap_remove(di)
+    s.sparse[e.index.to_u64()] = NO_DENSE
+    true
+}
+
+/// Number of stored components.
+pub fn ComponentStore.len<T>(s: ComponentStore<T>) -> u64 { s.entities.len() }
+
+/// Return all entities currently present in this store.
+pub fn ComponentStore.all_entities<T>(s: ComponentStore<T>) -> Vec<EntityId> { s.entities.clone() }
+
+/// Query all entities that exist in both component stores `a` and `b` (iterates the smaller store).
+pub fn query2<A, B>(a: ComponentStore<A>, b: ComponentStore<B>) -> Vec<EntityId> {
+    let out: Vec<EntityId> = []
+    if a.entities.len() <= b.entities.len() {
+        for e in a.entities { if b.has(e) { out.push(e) } }
+    } else {
+        for e in b.entities { if a.has(e) { out.push(e) } }
+    }
+    out
+}
+
+/// Query all entities present in all three component stores `a`, `b`, and `c`.
+pub fn query3<A, B, C>(a: ComponentStore<A>, b: ComponentStore<B>, c: ComponentStore<C>) -> Vec<EntityId> {
+    let out: Vec<EntityId> = []
+    for e in a.entities {
+        if b.has(e) && c.has(e) { out.push(e) }
+    }
+    out
+}
+
+// Generational Object Pool.
+
+/// Generational handle to an item allocated inside an `ObjectPool`.
+@derive(Copy, Eq, Show)
+pub struct PoolHandle {
+    index: u32
+    gen: u32
+}
+
+/// Zero-churn generational free-list object pool for projectiles, enemies, and temporary game objects.
+pub struct ObjectPool<T> {
+    priv items: Vec<T>
+    priv gens: Vec<u32>
+    priv active: Vec<bool>
+    priv free_list: Vec<u32>
+    priv live: u64
+}
+
+/// Create an empty `ObjectPool`.
+pub fn ObjectPool.new<T>() -> ObjectPool<T> {
+    ObjectPool { items: [], gens: [], active: [], free_list: [], live: 0 }
+}
+
+/// Acquire a slot initialized with `value` and return its `PoolHandle`.
+pub fn ObjectPool.acquire<T>(mut p: ObjectPool<T>, move value: T) -> PoolHandle {
+    p.live += 1
+    if p.free_list.len() > 0 {
+        let idx = try { p.free_list.pop()? } catch { _ => 0u32 }
+        let ui = idx.to_u64()
+        p.items[ui] = move value
+        p.active[ui] = true
+        return PoolHandle { index: idx, gen: p.gens[ui] }
+    }
+    let idx = p.items.len().to_u32()
+    p.items.push(move value)
+    p.gens.push(1)
+    p.active.push(true)
+    PoolHandle { index: idx, gen: 1 }
+}
+
+/// Release a pooled handle back to the free list.
+pub fn ObjectPool.release<T>(mut p: ObjectPool<T>, h: PoolHandle) -> bool {
+    if !p.alive(h) { return false }
+    let i = h.index.to_u64()
+    p.active[i] = false
+    p.gens[i] = p.gens[i].wrapping_add(1)
+    if p.gens[i] == 0 { p.gens[i] = 1 }
+    p.free_list.push(h.index)
+    p.live -= 1
+    true
+}
+
+/// Return `true` when `h` points to an active pooled slot.
+pub fn ObjectPool.alive<T>(p: ObjectPool<T>, h: PoolHandle) -> bool {
+    let i = h.index.to_u64()
+    i < p.gens.len() && p.active[i] && p.gens[i] == h.gen
+}
+
+/// Number of currently active objects in the pool.
+pub fn ObjectPool.live_count<T>(p: ObjectPool<T>) -> u64 { p.live }
+
+/// Total slot capacity currently allocated in the pool.
+pub fn ObjectPool.capacity<T>(p: ObjectPool<T>) -> u64 { p.items.len() }
+
+// Parent-child transform hierarchy (2D/3D scene graph).
+
+/// Handle to a node in a `TransformTree`.
+@derive(Copy, Eq, Show)
+pub struct NodeId { index: u32 }
+
+/// Sentinel parent ID for root nodes.
+pub const NO_PARENT: NodeId = NodeId { index: 0xFFFFFFFF }
+
+struct TransformNode {
+    parent: u32
+    alive: bool
+    local: Place3
+    world: Place3
+}
+
+/// Optional parent-child 3D/2D transform hierarchy computing world `Place3` transforms from local transforms.
+pub struct TransformTree {
+    priv nodes: Vec<TransformNode>
+}
+
+/// Create an empty `TransformTree`.
+pub fn TransformTree.new() -> TransformTree { TransformTree { nodes: [] } }
+
+/// Add a node under `parent` (pass `NO_PARENT` for a root node) with initial `local` transform.
+pub fn TransformTree.add(mut t: TransformTree, parent: NodeId, local: Place3) -> NodeId {
+    let id = NodeId { index: t.nodes.len().to_u32() }
+    t.nodes.push(TransformNode { parent: parent.index, alive: true, local, world: local })
+    id
+}
+
+/// Update the local transform of `node`.
+pub fn TransformTree.set_local(mut t: TransformTree, node: NodeId, local: Place3) {
+    let i = node.index.to_u64()
+    if i < t.nodes.len() && t.nodes[i].alive { t.nodes[i].local = local }
+}
+
+/// Reparent `node` under `parent` (ignoring cycles).
+pub fn TransformTree.set_parent(mut t: TransformTree, node: NodeId, parent: NodeId) {
+    let ni = node.index.to_u64()
+    if ni >= t.nodes.len() || !t.nodes[ni].alive { return }
+    // Guard against parenting a node under its own descendant.
+    let cur = parent.index
+    let guard: u32 = 0
+    while cur != 0xFFFFFFFF && guard < 1024 {
+        if cur == node.index { return }
+        let ci = cur.to_u64()
+        if ci >= t.nodes.len() { break }
+        cur = t.nodes[ci].parent
+        guard += 1
+    }
+    t.nodes[ni].parent = parent.index
+}
+
+/// Mark `node` as removed.
+pub fn TransformTree.remove(mut t: TransformTree, node: NodeId) {
+    let i = node.index.to_u64()
+    if i < t.nodes.len() { t.nodes[i].alive = false }
+}
+
+fn combine_place(parent: Place3, child: Place3) -> Place3 {
+    let ps = v3(parent.stretch.x * parent.size, parent.stretch.y * parent.size, parent.stretch.z * parent.size)
+    let scaled = v3(child.at.x * ps.x, child.at.y * ps.y, child.at.z * ps.z)
+    let at = parent.at.add(parent.turn.apply(scaled))
+    let turn = child.turn.then(parent.turn)
+    let stretch = v3(parent.stretch.x * child.stretch.x, parent.stretch.y * child.stretch.y, parent.stretch.z * child.stretch.z)
+    Place3 { at, turn, size: parent.size * child.size, stretch, tint: child.tint }
+}
+
+/// Recompute world transforms for all nodes in the hierarchy.
+pub fn TransformTree.update_world(mut t: TransformTree) {
+    let n = t.nodes.len()
+    let computed = Vec.filled<bool>(n, false)
+    for i in 0..n {
+        if !t.nodes[i].alive || computed[i] { continue }
+        // Walk ancestor chain up to root, then resolve downward.
+        let chain: Vec<u64> = []
+        let cur = i
+        let depth: u32 = 0
+        while cur < n && !computed[cur] && depth < 1024 {
+            chain.push(cur)
+            let p = t.nodes[cur].parent
+            if p == 0xFFFFFFFF || p.to_u64() >= n || !t.nodes[p.to_u64()].alive { break }
+            cur = p.to_u64()
+            depth += 1
+        }
+        let k = chain.len()
+        while k > 0 {
+            k -= 1
+            let idx = chain[k]
+            let p = t.nodes[idx].parent
+            if p == 0xFFFFFFFF || p.to_u64() >= n || !t.nodes[p.to_u64()].alive {
+                t.nodes[idx].world = t.nodes[idx].local
+            } else {
+                t.nodes[idx].world = combine_place(t.nodes[p.to_u64()].world, t.nodes[idx].local)
+            }
+            computed[idx] = true
+        }
+    }
+}
+
+/// Return the solved world `Place3` of `node` (call after `update_world`).
+pub fn TransformTree.world(t: TransformTree, node: NodeId) -> Place3 {
+    let i = node.index.to_u64()
+    if i < t.nodes.len() && t.nodes[i].alive { t.nodes[i].world } else { Place3 {} }
+}
+
+test "ECS entity registry, sparse-set queries, object pool, and parent-child transforms work" {
+    let reg = EntityRegistry.new()
+    let e1 = reg.spawn()
+    let e2 = reg.spawn()
+    assert reg.count() == 2 && reg.alive(e1)
+
+    let pos: ComponentStore<V3> = ComponentStore.new()
+    let hp: ComponentStore<i32> = ComponentStore.new()
+    pos.set(e1, v3(1.0, 2.0, 3.0))
+    pos.set(e2, v3(4.0, 5.0, 6.0))
+    hp.set(e1, 100)
+    let both = query2(pos, hp)
+    assert both.len() == 1 && both[0] == e1
+    assert reg.despawn(e1) && !reg.alive(e1)
+    let e3 = reg.spawn()
+    assert e3.index == e1.index && e3.gen != e1.gen
+
+    // Object pool slot recycling.
+    let pool: ObjectPool<i32> = ObjectPool.new()
+    let h1 = pool.acquire(42)
+    assert pool.alive(h1) && pool.live_count() == 1
+    assert pool.release(h1) && !pool.alive(h1) && pool.live_count() == 0
+    let h2 = pool.acquire(99)
+    assert h2.index == h1.index && h2.gen != h1.gen && pool.capacity() == 1
+
+    // Parent-child transform propagation.
+    let tree = TransformTree.new()
+    let root = tree.add(NO_PARENT, Place3 { at: v3(10.0, 0.0, 0.0), turn: Turn.around(UP, 1.5707964) })
+    let child = tree.add(root, Place3 { at: v3(0.0, 0.0, 5.0) })
+    tree.update_world()
+    let cw = tree.world(child)
+    assert std.f32.abs(cw.at.x - 15.0) < 0.05 && std.f32.abs(cw.at.z) < 0.05
+}

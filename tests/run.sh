@@ -12,7 +12,7 @@ out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export XDG_DATA_HOME="$out/data"
 python3 tools/check_c.py
 python3 tests/android_manifest.py
-blood test b2d
+blood test b2d b2d_rpg b2d_dialogue b2d_procgen
 for t in pictures crowds shaders space lights sounds world solid3 files things tunes menus maps nights models net vr; do blood build $t.main --lto thin -o "$out/$t"; done
 games='hello prowl orbs tumble swarm horde koi cavern dunes drift siege hop pulse gems hello3d snow3d wreck3d floe cans'
 # A headset for the test of OpenXR.

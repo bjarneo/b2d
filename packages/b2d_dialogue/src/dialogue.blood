@@ -1,0 +1,203 @@
+/// Optional branching dialogue system with condition evaluation, choices, side-effect actions, and `b2d.Translations` localization.
+namespace b2d_dialogue
+
+/// Condition evaluated on dialogue state flags or integer variables.
+@derive(Copy, Eq)
+pub enum CondOp { FlagTrue, FlagFalse, VarAtLeast, VarBelow, VarEquals }
+
+/// One guard condition on a dialogue choice or node.
+pub struct DialogueCond {
+    op: CondOp
+    key: str
+    value: i32
+}
+
+/// Side effect executed when a dialogue choice is selected.
+pub enum DialogueEffect {
+    SetFlag { key: str, value: bool }
+    AddVar { key: str, delta: i32 }
+    SetVar { key: str, value: i32 }
+    EmitEvent { name: str }
+}
+
+/// One selectable player response branching to `next_node` (`0` ends conversation).
+pub struct Choice {
+    text_key: str
+    next_node: u32
+    conds: Vec<DialogueCond>
+    effects: Vec<DialogueEffect>
+}
+
+/// One node in a branching dialogue graph.
+pub struct DialogueNode {
+    id: u32
+    speaker_key: str
+    text_key: str
+    choices: Vec<Choice>
+}
+
+/// Mutable story state storing dialogue flags, integer variables, and emitted gameplay events.
+pub struct DialogueState {
+    flags: Vec<(str, bool)>
+    vars: Vec<(str, i32)>
+    events: Vec<str>
+}
+
+/// Create an empty `DialogueState`.
+pub fn DialogueState.new() -> DialogueState { DialogueState { flags: [], vars: [], events: [] } }
+
+/// Set a story boolean flag.
+pub fn DialogueState.set_flag(mut s: DialogueState, key: str, value: bool) {
+    for i in 0..s.flags.len() { if s.flags[i].0.eq(key) { s.flags[i].1 = value; return } }
+    s.flags.push((key.clone(), value))
+}
+
+/// Read a story boolean flag.
+pub fn DialogueState.flag(s: DialogueState, key: str) -> bool {
+    for (k, v) in s.flags { if k.eq(key) { return v } }
+    false
+}
+
+/// Set an integer story variable.
+pub fn DialogueState.set_var(mut s: DialogueState, key: str, value: i32) {
+    for i in 0..s.vars.len() { if s.vars[i].0.eq(key) { s.vars[i].1 = value; return } }
+    s.vars.push((key.clone(), value))
+}
+
+/// Read an integer story variable (default `0`).
+pub fn DialogueState.var(s: DialogueState, key: str) -> i32 {
+    for (k, v) in s.vars { if k.eq(key) { return v } }
+    0
+}
+
+/// Take and clear emitted dialogue events.
+pub fn DialogueState.take_events(mut s: DialogueState) -> Vec<str> {
+    let out = s.events.clone()
+    s.events.clear()
+    out
+}
+
+/// Evaluate whether all `conds` pass against `state`.
+pub fn eval_conds(state: DialogueState, conds: [DialogueCond]) -> bool {
+    for c in conds {
+        let ok = match c.op {
+            .FlagTrue => state.flag(c.key)
+            .FlagFalse => !state.flag(c.key)
+            .VarAtLeast => state.var(c.key) >= c.value
+            .VarBelow => state.var(c.key) < c.value
+            .VarEquals => state.var(c.key) == c.value
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+/// Rendered localized dialogue view returned for UI display.
+pub struct DialogueView {
+    node_id: u32
+    speaker: str
+    text: str
+    choices: Vec<(u64, str)>
+}
+
+/// Branching dialogue graph runner with localized text resolution.
+pub struct DialogueGraph {
+    nodes: Vec<DialogueNode>
+    current: u32
+}
+
+/// Create an empty `DialogueGraph`.
+pub fn DialogueGraph.new() -> DialogueGraph { DialogueGraph { nodes: [], current: 0 } }
+
+/// Add a dialogue node with unique non-zero `id`, speaker translation key, and body translation key.
+pub fn DialogueGraph.add_node(mut g: DialogueGraph, id: u32, speaker_key: str, text_key: str) {
+    g.nodes.push(DialogueNode { id, speaker_key: speaker_key.clone(), text_key: text_key.clone(), choices: [] })
+}
+
+/// Add a conditional choice with optional effects to node `node_id`.
+pub fn DialogueGraph.add_choice(mut g: DialogueGraph, node_id: u32, text_key: str, next_node: u32, move conds: Vec<DialogueCond>, move effects: Vec<DialogueEffect>) {
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].id == node_id {
+            g.nodes[i].choices.push(Choice { text_key: text_key.clone(), next_node, conds: move conds, effects: move effects })
+            return
+        }
+    }
+}
+
+/// Start conversation at `node_id`.
+pub fn DialogueGraph.start(mut g: DialogueGraph, node_id: u32) { g.current = node_id }
+
+/// Return `true` while a dialogue node is active.
+pub fn DialogueGraph.active(g: DialogueGraph) -> bool { g.current != 0 }
+
+/// Build the localized view of the active node using `tr`, filtering choices by `state`.
+pub fn DialogueGraph.view(g: DialogueGraph, state: DialogueState, tr: b2d.Translations) -> Option<DialogueView> {
+    if g.current == 0 { return .None }
+    for node in g.nodes {
+        if node.id == g.current {
+            let visible: Vec<(u64, str)> = []
+            for ci in 0..node.choices.len() {
+                if eval_conds(state, node.choices[ci].conds) {
+                    visible.push((ci, tr.t(node.choices[ci].text_key)))
+                }
+            }
+            return .Some(DialogueView {
+                node_id: node.id
+                speaker: tr.t(node.speaker_key)
+                text: tr.t(node.text_key)
+                choices: move visible
+            })
+        }
+    }
+    .None
+}
+
+/// Pick choice index `choice_idx` (from `DialogueView.choices`), execute its effects, and advance `current`.
+pub fn DialogueGraph.pick(mut g: DialogueGraph, mut state: DialogueState, choice_idx: u64) -> bool {
+    if g.current == 0 { return false }
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].id == g.current {
+            if choice_idx >= g.nodes[i].choices.len() { return false }
+            let ch = g.nodes[i].choices[choice_idx]
+            if !eval_conds(state, ch.conds) { return false }
+            for eff in ch.effects {
+                match eff {
+                    .SetFlag { key, value } => state.set_flag(key, value)
+                    .AddVar { key, delta } => state.set_var(key, state.var(key) + delta)
+                    .SetVar { key, value } => state.set_var(key, value)
+                    .EmitEvent { name } => state.events.push(name.clone())
+                }
+            }
+            g.current = ch.next_node
+            return true
+        }
+    }
+    false
+}
+
+test "b2d_dialogue branches on conditions, applies effects, and resolves localized text" {
+    let tr = b2d.Translations.new("nb")
+    tr.set("nb", "npc.guard", "Vakt")
+    tr.set("nb", "line.gate", "Har du nokkel?")
+    tr.set("nb", "opt.bribe", "Gi gull")
+    tr.set("nb", "opt.key", "Vis nokkel")
+    tr.set("nb", "line.pass", "Velkommen inn.")
+
+    let dg = DialogueGraph.new()
+    dg.add_node(1, "npc.guard", "line.gate")
+    dg.add_node(2, "npc.guard", "line.pass")
+    dg.add_choice(1, "opt.bribe", 2, [DialogueCond { op: .VarAtLeast, key: "gold", value: 10 }], [.AddVar { key: "gold", delta: -10 }, .EmitEvent { name: "gate_open" }])
+    dg.add_choice(1, "opt.key", 2, [DialogueCond { op: .FlagTrue, key: "has_key", value: 0 }], [.EmitEvent { name: "gate_open" }])
+
+    let st = DialogueState.new()
+    st.set_var("gold", 15)
+    dg.start(1)
+    let .Some(v1) = dg.view(st, tr) else { assert false; return }
+    assert v1.speaker.eq("Vakt") && v1.choices.len() == 1 && v1.choices[0].1.eq("Gi gull")
+    assert dg.pick(mut st, v1.choices[0].0)
+    assert st.var("gold") == 5
+    let evs = st.take_events()
+    assert evs.len() == 1 && evs[0].eq("gate_open")
+    let .Some(v2) = dg.view(st, tr) else { assert false; return }
+    assert v2.text.eq("Velkommen inn.")
+}

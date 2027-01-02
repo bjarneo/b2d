@@ -12,6 +12,27 @@ pub struct NavBuild {
     step_height: f32 = 0.5
     /// Distance within which nearby triangle corners are welded into one vertex.
     weld: f32 = 0.02
+    /// Minimum horizontal agent clearance radius from walkable boundary walls (`0.0` = no clearance erosion).
+    agent_radius: f32 = 0.0
+    /// Minimum vertical ceiling clearance above walkable triangles (`0.0` = no ceiling check).
+    agent_height: f32 = 0.0
+}
+
+/// Kind of off-mesh navigation link connecting separated triangles.
+@derive(Copy, Eq, Show)
+pub enum OffMeshKind { Jump, Ladder, Drop, Teleport, Door }
+
+/// Directed or bidirectional off-mesh navigation link between two points on a `NavMesh`.
+@derive(Copy)
+pub struct OffMeshLink {
+    id: u32
+    from: V3
+    to: V3
+    from_tri: u32
+    to_tri: u32
+    kind: OffMeshKind
+    bidirectional: bool
+    cost: f32
 }
 
 const NAV_NONE: u32 = 0xFFFFFFFF
@@ -45,6 +66,9 @@ pub struct NavMesh {
     priv gh: u64
     priv cell_starts: Vec<u32>
     priv cell_tris: Vec<u32>
+    /// Off-mesh links for jumps, ladders, drops, and portals.
+    priv links: Vec<OffMeshLink>
+    priv next_link: u32
 }
 
 @derive(Copy)
@@ -224,10 +248,12 @@ pub fn NavMesh.from_shape(s: Shape3, how: NavBuild) -> NavMesh {
         }
         if ids[0] == ids[1] || ids[1] == ids[2] || ids[2] == ids[0] { continue }
         let mid = verts[ids[0].to_u64()].add(verts[ids[1].to_u64()]).add(verts[ids[2].to_u64()]).mul(0.33333334)
+        // Enforce vertical ceiling clearance when `agent_height > 0.0`.
+        if how.agent_height > 0.0 && shape_occluded(s, mid.plus(UP, 0.05), UP, how.agent_height) { continue }
         tris.push(NavTri { a: ids[0], b: ids[1], c: ids[2], adj: [NAV_NONE; 3], mid, part: 0 })
     }
     if tris.len() == 0 {
-        return NavMesh { verts: [], tris: [], blocked: [], obs_ids: [], obs_tris: [], next_obs: 1, min_x: 0.0, min_z: 0.0, inv_cell: 1.0, gw: 1, gh: 1, cell_starts: [0, 0], cell_tris: [] }
+        return NavMesh { verts: [], tris: [], blocked: [], obs_ids: [], obs_tris: [], next_obs: 1, min_x: 0.0, min_z: 0.0, inv_cell: 1.0, gw: 1, gh: 1, cell_starts: [0, 0], cell_tris: [], links: [], next_link: 1 }
     }
     // Build shared-edge adjacency in O(T log T).
     let edges: Vec<NavEdge> = Vec.with_capacity(tris.len() * 3)
@@ -317,13 +343,58 @@ pub fn NavMesh.from_shape(s: Shape3, how: NavBuild) -> NavMesh {
             }
         }
     }
+    // Enforce horizontal agent radius clearance by pruning narrow triangles whose altitude to any boundary edge is smaller than `agent_radius`.
+    if how.agent_radius > 0.0 && tris.len() > 0 {
+        let keep = Vec.filled<bool>(tris.len(), true)
+        let kept_n: u64 = 0
+        for i in 0..tris.len() {
+            let tr = tris[i]
+            let va = verts[tr.a.to_u64()]
+            let vb = verts[tr.b.to_u64()]
+            let vc = verts[tr.c.to_u64()]
+            let vs = [va, vb, vc]
+            let ok = true
+            for s in 0..3u64 {
+                if tr.adj[s] != NAV_NONE { continue }
+                let e0 = vs[s]
+                let e1 = vs[if s == 2 { 0 } else { s + 1 }]
+                let opp = vs[if s == 0 { 2 } else if s == 1 { 0 } else { 1 }]
+                let ex = e1.x - e0.x
+                let ez = e1.z - e0.z
+                let elen = std.f32.hypot(ex, ez)
+                if elen > 1.0e-5 {
+                    let alt = std.f32.abs((opp.x - e0.x) * ez - (opp.z - e0.z) * ex) / elen
+                    if alt < how.agent_radius { ok = false; break }
+                }
+            }
+            keep[i] = ok
+            if ok { kept_n += 1 }
+        }
+        if kept_n < tris.len() {
+            let remap = Vec.filled<u32>(tris.len(), NAV_NONE)
+            let filtered: Vec<NavTri> = Vec.with_capacity(kept_n)
+            for i in 0..tris.len() {
+                if keep[i] {
+                    remap[i] = filtered.len().to_u32()
+                    filtered.push(tris[i])
+                }
+            }
+            for i in 0..filtered.len() {
+                for s in 0..3u64 {
+                    let nb = filtered[i].adj[s]
+                    filtered[i].adj[s] = if nb != NAV_NONE { remap[nb.to_u64()] } else { NAV_NONE }
+                }
+            }
+            tris = move filtered
+        }
+    }
     NavMesh.finish(move verts, move tris)
 }
 
 /// Finalize connected components and uniform XZ spatial grid for a built navmesh.
 fn NavMesh.finish(move verts: Vec<V3>, move tris: Vec<NavTri>) -> NavMesh {
     if tris.len() == 0 {
-        return NavMesh { verts: [], tris: [], blocked: [], obs_ids: [], obs_tris: [], next_obs: 1, min_x: 0.0, min_z: 0.0, inv_cell: 1.0, gw: 1, gh: 1, cell_starts: [0, 0], cell_tris: [] }
+        return NavMesh { verts: [], tris: [], blocked: [], obs_ids: [], obs_tris: [], next_obs: 1, min_x: 0.0, min_z: 0.0, inv_cell: 1.0, gw: 1, gh: 1, cell_starts: [0, 0], cell_tris: [], links: [], next_link: 1 }
     }
     // Connected components via union-find.
     let parent: Vec<u32> = Vec.with_capacity(tris.len())
@@ -386,7 +457,7 @@ fn NavMesh.finish(move verts: Vec<V3>, move tris: Vec<NavTri>) -> NavMesh {
         } }
     }
     let blocked = Vec.filled<u16>(tris.len(), 0)
-    NavMesh { verts: move verts, tris: move tris, blocked: move blocked, obs_ids: [], obs_tris: [], next_obs: 1, min_x, min_z, inv_cell, gw, gh, cell_starts: move cell_starts, cell_tris: move cell_tris }
+    NavMesh { verts: move verts, tris: move tris, blocked: move blocked, obs_ids: [], obs_tris: [], next_obs: 1, min_x, min_z, inv_cell, gw, gh, cell_starts: move cell_starts, cell_tris: move cell_tris, links: [], next_link: 1 }
 }
 
 /// Build a `NavMesh` directly from a `Heights` terrain grid in O(W*D), respecting `NO_GROUND` holes and `max_slope`.
@@ -718,14 +789,37 @@ fn NavMesh.walk_straight(m: NavMesh, t0: u32, start: V3, t1: u32, to: V3) -> boo
     false
 }
 
+/// Add an off-mesh link (jump, ladder, drop, teleport, or door) connecting `from` to `to`. Returns its link ID (`0` if either endpoint is off the navmesh).
+pub fn NavMesh.add_offmesh_link(mut m: NavMesh, from: V3, to: V3, kind: OffMeshKind, bidirectional: bool, cost: f32) -> u32 {
+    let .Some((t0, p0)) = m.closest(from) else { return 0 }
+    let .Some((t1, p1)) = m.closest(to) else { return 0 }
+    let id = m.next_link
+    m.next_link += 1
+    let c = if cost > 0.0 { cost } else { p0.far(p1) }
+    m.links.push(OffMeshLink { id, from: p0, to: p1, from_tri: t0, to_tri: t1, kind, bidirectional, cost: c })
+    id
+}
+
+/// Remove a previously added off-mesh link by `id`.
+pub fn NavMesh.remove_offmesh_link(mut m: NavMesh, id: u32) -> bool {
+    for i in 0..m.links.len() {
+        if m.links[i].id == id { let _ = try m.links.swap_remove(i); return true }
+    }
+    false
+}
+
+/// Return all registered off-mesh links on this `NavMesh`.
+pub fn NavMesh.offmesh_links(m: NavMesh) -> Vec<OffMeshLink> { m.links.clone() }
+
 /// Find a smooth, shortest 3D walkable path from `start` to `goal`, writing waypoints into `out` (reusing its memory).
-/// Returns `true` if a path was found.
+/// Supports off-mesh links (jumps, ladders, drops) between separated regions. Returns `true` if a path was found.
 pub fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> bool {
     out.clear()
     let .Some((t0, p0)) = m.closest(start) else { return false }
     let .Some((t1, p1)) = m.closest(goal) else { return false }
-    if m.tris[t0.to_u64()].part != m.tris[t1.to_u64()].part { return false }
-    if t0 == t1 || m.walk_straight(t0, p0, t1, p1) {
+    let has_links = m.links.len() > 0
+    if !has_links && m.tris[t0.to_u64()].part != m.tris[t1.to_u64()].part { return false }
+    if t0 == t1 || (m.tris[t0.to_u64()].part == m.tris[t1.to_u64()].part && m.walk_straight(t0, p0, t1, p1)) {
         out.push(p0)
         out.push(p1)
         return true
@@ -770,6 +864,27 @@ pub fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> boo
                     let nside: u8 = if ntr.adj[0] == cur { 0 } else if ntr.adj[1] == cur { 1 } else if ntr.adj[2] == cur { 2 } else { 3 }
                     state[nbi] = nside
                     heap_push(mut open, ng + em.far(p1) * 1.001, nb)
+                }
+            }
+            if has_links {
+                for lk in m.links {
+                    let (match_from, nb, exit_p, enter_p) = if lk.from_tri == cur {
+                        (true, lk.to_tri, lk.from, lk.to)
+                    } else if lk.bidirectional && lk.to_tri == cur {
+                        (true, lk.from_tri, lk.to, lk.from)
+                    } else {
+                        (false, NAV_NONE, V3 {}, V3 {})
+                    }
+                    if !match_from { continue }
+                    let nbi = nb.to_u64()
+                    if state[nbi] & 0x80 != 0 || (has_obs && m.blocked[nbi] != 0) { continue }
+                    let ng = cur_g + from_p.far(exit_p) + lk.cost
+                    if ng < g_cost[nbi] {
+                        g_cost[nbi] = ng
+                        came[nbi] = cur
+                        state[nbi] = 3
+                        heap_push(mut open, ng + enter_p.far(p1) * 1.001, nb)
+                    }
                 }
             }
         }
@@ -829,9 +944,29 @@ pub fn NavMesh.find_to(m: NavMesh, mut out: Vec<V3>, start: V3, goal: V3) -> boo
     rights.push(p0)
     let k = cn - 1
     while k > 0 {
-        let (l, r) = m.portal(rev[k], rev[k - 1])
-        lefts.push(l)
-        rights.push(r)
+        let a_tri = rev[k]
+        let b_tri = rev[k - 1]
+        let used_link = false
+        if has_links {
+            for lk in m.links {
+                if lk.from_tri == a_tri && lk.to_tri == b_tri {
+                    lefts.push(lk.from); rights.push(lk.from)
+                    lefts.push(lk.to); rights.push(lk.to)
+                    used_link = true
+                    break
+                } else if lk.bidirectional && lk.to_tri == a_tri && lk.from_tri == b_tri {
+                    lefts.push(lk.to); rights.push(lk.to)
+                    lefts.push(lk.from); rights.push(lk.from)
+                    used_link = true
+                    break
+                }
+            }
+        }
+        if !used_link {
+            let (l, r) = m.portal(a_tri, b_tri)
+            lefts.push(l)
+            rights.push(r)
+        }
         k -= 1
     }
     lefts.push(p1)
@@ -1117,4 +1252,18 @@ test "navmesh builds from geometry, navigates around obstacles, climbs stairs, a
     assert detour.len() >= 3
     hnav.remove_obstacle(obs)
     assert hnav.ray(v3(-5.0, 0.0, 0.0), v3(5.0, 0.0, 0.0)) is .None
+    // 5. Off-mesh link bridges disconnected high platform, and agent_height filters low-ceiling triangles.
+    let lid = nav2.add_offmesh_link(v3(4.0, 0.4, 0.0), v3(20.0, 3.0, 0.0), .Jump, true, 4.0)
+    assert lid != 0
+    let bridged = nav2.find(v3(0.0, 0.0, 0.0), v3(20.0, 3.0, 0.0))
+    assert bridged.len() >= 3 && std.f32.abs(bridged[bridged.len() - 1].y - 3.0) < 0.05
+    assert nav2.remove_offmesh_link(lid)
+    assert nav2.find(v3(0.0, 0.0, 0.0), v3(20.0, 3.0, 0.0)).len() == 0
+
+    let low_ceil = Shape3 {}
+    low_ceil.add(Shape3.plane(4.0, 4.0, 1), Place3 { at: v3(0.0, 0.0, 0.0) })
+    low_ceil.add(Shape3.plane(4.0, 4.0, 1), Place3 { at: v3(0.0, 1.0, 0.0) }) // ceiling 1 m above floor
+    let nav_tall = NavMesh.from_shape(low_ceil, NavBuild { agent_height: 1.8 })
+    // Floor triangles under the 1 m ceiling are excluded, leaving only the open top surface.
+    assert nav_tall.triangles() == 2
 }

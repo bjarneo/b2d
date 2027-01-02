@@ -1,0 +1,453 @@
+/// Game AI systems: finite state machines, behavior trees, vision/hearing perception, steering behaviors, local obstacle avoidance, and crowd avoidance.
+namespace b2d
+
+// Finite State Machine.
+
+/// Finite state machine tracking active state, previous state, entry edge, and elapsed time in state.
+pub struct Fsm {
+    state: u32
+    previous: u32
+    time_in_state: f32
+    just_entered: bool
+}
+
+/// Create an `Fsm` starting in `initial_state`.
+pub fn Fsm.new(initial_state: u32) -> Fsm {
+    Fsm { state: initial_state, previous: initial_state, time_in_state: 0.0, just_entered: true }
+}
+
+/// Transition to `next_state` if different from the current state. Returns `true` if a transition occurred.
+pub fn Fsm.set(mut f: Fsm, next_state: u32) -> bool {
+    if f.state == next_state { return false }
+    f.previous = f.state
+    f.state = next_state
+    f.time_in_state = 0.0
+    f.just_entered = true
+    true
+}
+
+/// Advance state timer by `dt` seconds and clear `just_entered` after one frame.
+pub fn Fsm.tick(mut f: Fsm, dt: f32) {
+    f.just_entered = false
+    if dt > 0.0 { f.time_in_state += dt }
+}
+
+// Behavior Tree and Blackboard.
+
+/// Execution status returned by every behavior tree node.
+@derive(Copy, Eq, Show)
+pub enum BtStatus { Running, Success, Failure }
+
+/// Kind of node inside a `BehaviorTree`.
+@derive(Copy, Eq, Show)
+pub enum BtKind {
+    /// Succeeds when all children succeed in order.
+    Sequence
+    /// Succeeds as soon as any child succeeds.
+    Selector
+    /// Flips child `Success` <-> `Failure`.
+    Invert
+    /// Evaluates boolean flag `key` in the blackboard.
+    CheckFlag
+    /// Evaluates numeric threshold `blackboard[key] >= threshold`.
+    CheckMin
+    /// Requests game action `action_id` (game supplies status in `action_status`).
+    Action
+}
+
+/// One node in a `BehaviorTree`.
+pub struct BtNode {
+    kind: BtKind
+    key: str
+    threshold: f32
+    action_id: u32
+    children: Vec<u32>
+}
+
+/// Shared key-value AI blackboard passed to `BehaviorTree.tick`.
+pub struct Blackboard {
+    flags: Vec<(str, bool)>
+    nums: Vec<(str, f32)>
+    action_results: Vec<(u32, BtStatus)>
+    last_action: u32
+}
+
+/// Create an empty `Blackboard`.
+pub fn Blackboard.new() -> Blackboard {
+    Blackboard { flags: [], nums: [], action_results: [], last_action: 0 }
+}
+
+/// Set a boolean flag on `bb`.
+pub fn Blackboard.set_flag(mut bb: Blackboard, key: str, value: bool) {
+    for i in 0..bb.flags.len() { if bb.flags[i].0.eq(key) { bb.flags[i].1 = value; return } }
+    bb.flags.push((key.clone(), value))
+}
+
+/// Read a boolean flag from `bb` (defaults to `false`).
+pub fn Blackboard.flag(bb: Blackboard, key: str) -> bool {
+    for (k, v) in bb.flags { if k.eq(key) { return v } }
+    false
+}
+
+/// Set a float value on `bb`.
+pub fn Blackboard.set_num(mut bb: Blackboard, key: str, value: f32) {
+    for i in 0..bb.nums.len() { if bb.nums[i].0.eq(key) { bb.nums[i].1 = value; return } }
+    bb.nums.push((key.clone(), value))
+}
+
+/// Read a float value from `bb` (defaults to `0.0`).
+pub fn Blackboard.num(bb: Blackboard, key: str) -> f32 {
+    for (k, v) in bb.nums { if k.eq(key) { return v } }
+    0.0
+}
+
+/// Set the outcome status for action ID `action_id` (default when unset is `BtStatus.Running`).
+pub fn Blackboard.set_action_status(mut bb: Blackboard, action_id: u32, status: BtStatus) {
+    for i in 0..bb.action_results.len() {
+        if bb.action_results[i].0 == action_id { bb.action_results[i].1 = status; return }
+    }
+    bb.action_results.push((action_id, status))
+}
+
+fn Blackboard.action_status(bb: Blackboard, action_id: u32) -> BtStatus {
+    for (id, st) in bb.action_results { if id == action_id { return st } }
+    .Running
+}
+
+/// Data-driven behavior tree evaluated cleanly inside the game's `while g.next()` loop.
+pub struct BehaviorTree {
+    nodes: Vec<BtNode>
+    root: u32
+}
+
+/// Create an empty `BehaviorTree`.
+pub fn BehaviorTree.new() -> BehaviorTree { BehaviorTree { nodes: [], root: 0 } }
+
+/// Add a composite node (`Sequence` or `Selector`) with `children` indices and return its node ID.
+pub fn BehaviorTree.add_composite(mut bt: BehaviorTree, kind: BtKind, children: [u32]) -> u32 {
+    let id = bt.nodes.len().to_u32()
+    bt.nodes.push(BtNode { kind, key: "", threshold: 0.0, action_id: 0, children: children.to_vec() })
+    id
+}
+
+/// Add an inverter decorator wrapping `child` and return its node ID.
+pub fn BehaviorTree.add_invert(mut bt: BehaviorTree, child: u32) -> u32 {
+    let id = bt.nodes.len().to_u32()
+    bt.nodes.push(BtNode { kind: .Invert, key: "", threshold: 0.0, action_id: 0, children: [child] })
+    id
+}
+
+/// Add a boolean blackboard condition leaf node and return its node ID.
+pub fn BehaviorTree.add_check_flag(mut bt: BehaviorTree, key: str) -> u32 {
+    let id = bt.nodes.len().to_u32()
+    bt.nodes.push(BtNode { kind: .CheckFlag, key: key.clone(), threshold: 0.0, action_id: 0, children: [] })
+    id
+}
+
+/// Add a numeric threshold condition (`bb.num(key) >= min_val`) leaf node.
+pub fn BehaviorTree.add_check_min(mut bt: BehaviorTree, key: str, min_val: f32) -> u32 {
+    let id = bt.nodes.len().to_u32()
+    bt.nodes.push(BtNode { kind: .CheckMin, key: key.clone(), threshold: min_val, action_id: 0, children: [] })
+    id
+}
+
+/// Add an action leaf node with user `action_id`.
+pub fn BehaviorTree.add_action(mut bt: BehaviorTree, action_id: u32) -> u32 {
+    let id = bt.nodes.len().to_u32()
+    bt.nodes.push(BtNode { kind: .Action, key: "", threshold: 0.0, action_id, children: [] })
+    id
+}
+
+/// Evaluate node `id` (with recursion depth guard) against `bb`.
+fn BehaviorTree.eval(bt: BehaviorTree, id: u32, mut bb: Blackboard, depth: u32) -> BtStatus {
+    let i = id.to_u64()
+    if depth > 64 || i >= bt.nodes.len() { return .Failure }
+    let node = bt.nodes[i]
+    match node.kind {
+        .Sequence => {
+            for ch in node.children {
+                let st = bt.eval(ch, mut bb, depth + 1)
+                if !(st is .Success) { return st }
+            }
+            .Success
+        }
+        .Selector => {
+            for ch in node.children {
+                let st = bt.eval(ch, mut bb, depth + 1)
+                if !(st is .Failure) { return st }
+            }
+            .Failure
+        }
+        .Invert => {
+            if node.children.len() == 0 { return .Failure }
+            match bt.eval(node.children[0], mut bb, depth + 1) {
+                .Success => .Failure
+                .Failure => .Success
+                .Running => .Running
+            }
+        }
+        .CheckFlag => if bb.flag(node.key) { .Success } else { .Failure }
+        .CheckMin => if bb.num(node.key) >= node.threshold { .Success } else { .Failure }
+        .Action => {
+            bb.last_action = node.action_id
+            bb.action_status(node.action_id)
+        }
+    }
+}
+
+/// Tick the behavior tree from `root` and return `(status, chosen_action_id)`.
+pub fn BehaviorTree.tick(bt: BehaviorTree, mut bb: Blackboard) -> (BtStatus, u32) {
+    bb.last_action = 0
+    let st = bt.eval(bt.root, mut bb, 0)
+    (st, bb.last_action)
+}
+
+// AI Perception (vision cone, hearing, and suspicion/awareness decay).
+
+/// Sensory parameters for an AI agent.
+@derive(Copy)
+pub struct SenseConfig {
+    /// Maximum vision distance in world units.
+    sight_range: f32 = 24.0
+    /// Half-angle of vision cone in radians (e.g. `0.785` = 90 deg full FOV).
+    sight_half_angle: f32 = 0.7853982
+    /// Maximum hearing distance for loudness `1.0`.
+    hear_range: f32 = 16.0
+    /// Awareness gain rate per second when target is seen.
+    gain_rate: f32 = 1.5
+    /// Awareness decay rate per second when target is unseen.
+    decay_rate: f32 = 0.4
+}
+
+/// Perceptual state tracked per AI agent.
+@derive(Copy)
+pub struct Perception {
+    /// Current awareness / suspicion in `0.0..1.0`.
+    awareness: f32 = 0.0
+    /// True during frames where target is inside vision cone.
+    sees_target: bool = false
+    /// True when the agent has a remembered target location.
+    has_memory: bool = false
+    /// Last seen or heard target position.
+    last_known: V3 = V3 {}
+}
+
+/// Test whether `target` lies inside an agent's vision cone at `eye` looking along unit `forward`.
+pub fn can_see_cone(eye: V3, forward: V3, target: V3, cfg: SenseConfig) -> bool {
+    let d = target.sub(eye)
+    let dist = d.len()
+    if dist <= 0.0001 { return true }
+    if dist > cfg.sight_range { return false }
+    let cos_a = forward.unit().dot(d.mul(1.0 / dist))
+    cos_a >= std.f32.cos(cfg.sight_half_angle)
+}
+
+/// Update `Perception` vision state with optional external line-of-sight `los_clear` result.
+pub fn Perception.update_sight(mut p: Perception, eye: V3, forward: V3, target: V3, los_clear: bool, cfg: SenseConfig, dt: f32) {
+    let seen = los_clear && can_see_cone(eye, forward, target, cfg)
+    p.sees_target = seen
+    if seen {
+        p.awareness = std.f32.min(p.awareness + cfg.gain_rate * dt, 1.0)
+        p.last_known = target
+        p.has_memory = true
+    } else {
+        p.awareness = std.f32.max(p.awareness - cfg.decay_rate * dt, 0.0)
+        if p.awareness <= 0.0 { p.has_memory = false }
+    }
+}
+
+/// Deliver a sound event at `sound_pos` with `loudness` (`1.0` = normal footsteps) to an agent at `ear_pos`.
+pub fn Perception.hear(mut p: Perception, ear_pos: V3, sound_pos: V3, loudness: f32, cfg: SenseConfig) -> bool {
+    let reach = cfg.hear_range * std.f32.max(loudness, 0.0)
+    let dist = sound_pos.sub(ear_pos).len()
+    if dist > reach { return false }
+    let boost = (1.0 - dist / std.f32.max(reach, 0.01)) * 0.65
+    p.awareness = std.f32.min(p.awareness + boost, 1.0)
+    p.last_known = sound_pos
+    p.has_memory = true
+    true
+}
+
+// Steering behaviors and local obstacle avoidance (XZ plane / 2D via x,z).
+
+/// Circular obstacle used for local steering avoidance.
+@derive(Copy)
+pub struct SteerObstacle {
+    pos: V3
+    radius: f32
+}
+
+fn clamp_xz(v: V3, max_len: f32) -> V3 {
+    let flat = v3(v.x, 0.0, v.z)
+    let l = flat.len()
+    if l > max_len && l > 1.0e-5 { flat.mul(max_len / l) } else { flat }
+}
+
+/// Steering velocity toward `target` at `max_speed`.
+pub fn steer_seek(pos: V3, vel: V3, target: V3, max_speed: f32) -> V3 {
+    let desired = clamp_xz(target.sub(pos), max_speed)
+    let d = desired.len()
+    let full = if d > 1.0e-4 { desired.mul(max_speed / d) } else { V3 {} }
+    full.sub(v3(vel.x, 0.0, vel.z))
+}
+
+/// Steering velocity away from `threat` at `max_speed`.
+pub fn steer_flee(pos: V3, vel: V3, threat: V3, max_speed: f32) -> V3 {
+    let away = v3(pos.x - threat.x, 0.0, pos.z - threat.z)
+    let l = away.len()
+    let desired = if l > 1.0e-4 { away.mul(max_speed / l) } else { v3(max_speed, 0.0, 0.0) }
+    desired.sub(v3(vel.x, 0.0, vel.z))
+}
+
+/// Smooth arrival steering that slows down inside `slow_radius` of `target`.
+pub fn steer_arrive(pos: V3, vel: V3, target: V3, max_speed: f32, slow_radius: f32) -> V3 {
+    let diff = v3(target.x - pos.x, 0.0, target.z - pos.z)
+    let dist = diff.len()
+    if dist < 1.0e-4 { return v3(-vel.x, 0.0, -vel.z) }
+    let spd = if dist < slow_radius && slow_radius > 0.01 { max_speed * (dist / slow_radius) } else { max_speed }
+    diff.mul(spd / dist).sub(v3(vel.x, 0.0, vel.z))
+}
+
+/// Local obstacle avoidance steering force pushing around `obstacles` within `look_ahead` distance.
+pub fn steer_avoid(pos: V3, vel: V3, agent_radius: f32, look_ahead: f32, obstacles: [SteerObstacle], strength: f32) -> V3 {
+    let flat_v = v3(vel.x, 0.0, vel.z)
+    let spd = flat_v.len()
+    if spd < 1.0e-4 { return V3 {} }
+    let fwd = flat_v.mul(1.0 / spd)
+    let force = V3 {}
+    for ob in obstacles {
+        let to_ob = v3(ob.pos.x - pos.x, 0.0, ob.pos.z - pos.z)
+        let proj = to_ob.dot(fwd)
+        if proj < -ob.radius || proj > look_ahead + ob.radius { continue }
+        let closest = fwd.mul(std.f32.max(proj, 0.0))
+        let lat = to_ob.sub(closest)
+        let lat_d = lat.len()
+        let clear = agent_radius + ob.radius
+        if lat_d < clear {
+            let push_dir = if lat_d > 1.0e-4 {
+                lat.mul(-1.0 / lat_d)
+            } else {
+                v3(-fwd.z, 0.0, fwd.x)
+            }
+            let urgency = (clear - lat_d) / std.f32.max(clear, 0.01)
+            force = force.add(push_dir.mul(strength * (0.5 + urgency)))
+        }
+    }
+    force
+}
+
+// Crowd avoidance for agents sharing paths or flow fields.
+
+/// One autonomous agent managed by a `Crowd` simulator.
+@derive(Copy)
+pub struct CrowdAgent {
+    id: u32
+    pos: V3
+    vel: V3
+    /// Preferred velocity from a `NavMesh` path or `Flow` field.
+    preferred: V3
+    radius: f32
+    max_speed: f32
+}
+
+/// Reciprocal crowd avoidance solver for agents sharing paths or flow fields.
+pub struct Crowd {
+    agents: Vec<CrowdAgent>
+    /// Neighbor avoidance look-ahead radius multiplier.
+    neighbor_dist: f32
+    /// Reciprocal avoidance weight.
+    avoid_weight: f32
+}
+
+/// Create an empty `Crowd` simulator.
+pub fn Crowd.new() -> Crowd {
+    Crowd { agents: [], neighbor_dist: 4.5, avoid_weight: 2.2 }
+}
+
+/// Add a `CrowdAgent` to the crowd and return its index.
+pub fn Crowd.add(mut c: Crowd, agent: CrowdAgent) -> u64 {
+    c.agents.push(agent)
+    c.agents.len() - 1
+}
+
+/// Step all crowd agents by `dt` seconds using reciprocal velocity obstacle separation and optional static `obstacles`.
+pub fn Crowd.step(mut c: Crowd, obstacles: [SteerObstacle], dt: f32) {
+    if dt <= 0.0 { return }
+    let n = c.agents.len()
+    let next_vel: Vec<V3> = Vec.with_capacity(n)
+    for i in 0..n {
+        let a = c.agents[i]
+        let pref = clamp_xz(a.preferred, a.max_speed)
+        let sep = V3 {}
+        let r_neigh = std.f32.max(a.radius * c.neighbor_dist, 1.0)
+        for j in 0..n {
+            if i == j { continue }
+            let b = c.agents[j]
+            let diff = v3(a.pos.x - b.pos.x, 0.0, a.pos.z - b.pos.z)
+            let dist = diff.len()
+            let min_sep = a.radius + b.radius
+            if dist < r_neigh {
+                // Reciprocal separation + time-to-collision prediction.
+                let dir = if dist > 1.0e-4 { diff.mul(1.0 / dist) } else { v3(1.0, 0.0, 0.0) }
+                if dist < min_sep * 1.4 {
+                    let overlap = (min_sep * 1.4 - dist) / std.f32.max(min_sep, 0.01)
+                    sep = sep.add(dir.mul(a.max_speed * overlap * c.avoid_weight))
+                }
+                let rel_v = v3(a.vel.x - b.vel.x, 0.0, a.vel.z - b.vel.z)
+                let closing = -rel_v.dot(dir)
+                if closing > 0.05 && dist > 1.0e-3 {
+                    let ttc = dist / closing
+                    if ttc < 1.5 {
+                        // Slide laterally around oncoming agent to avoid deadlock.
+                        let side = v3(-dir.z, 0.0, dir.x)
+                        let w = (1.5 - ttc) / 1.5
+                        sep = sep.add(dir.mul(closing * w * 0.6)).add(side.mul(closing * w * 0.5))
+                    }
+                }
+            }
+        }
+        let obs_f = steer_avoid(a.pos, pref, a.radius, a.radius * 3.0, obstacles, a.max_speed * 2.0)
+        let goal_v = clamp_xz(pref.add(sep).add(obs_f), a.max_speed)
+        let blended = a.vel.mix(goal_v, std.f32.min(10.0 * dt, 1.0))
+        next_vel.push(v3(blended.x, 0.0, blended.z))
+    }
+    for i in 0..n {
+        c.agents[i].vel = next_vel[i]
+        c.agents[i].pos = c.agents[i].pos.add(next_vel[i].mul(dt))
+    }
+}
+
+test "AI: FSM, BehaviorTree, Perception, Steering, and Crowd avoidance work cleanly" {
+    let fsm = Fsm.new(0)
+    assert fsm.just_entered && fsm.set(1) && fsm.previous == 0
+    fsm.tick(0.5)
+    assert !fsm.just_entered && std.f32.abs(fsm.time_in_state - 0.5) < 0.001
+
+    // Behavior tree: Selector(Sequence(CheckFlag("sees"), Action(1)), Action(2)).
+    let bt = BehaviorTree.new()
+    let c_see = bt.add_check_flag("sees")
+    let a_chase = bt.add_action(1)
+    let a_patrol = bt.add_action(2)
+    let seq = bt.add_composite(.Sequence, [c_see, a_chase])
+    bt.root = bt.add_composite(.Selector, [seq, a_patrol])
+    let bb = Blackboard.new()
+    let (_, act1) = bt.tick(mut bb)
+    assert act1 == 2
+    bb.set_flag("sees", true)
+    let (_, act2) = bt.tick(mut bb)
+    assert act2 == 1
+
+    // Perception cone and hearing.
+    let cfg = SenseConfig {}
+    let per = Perception {}
+    per.update_sight(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 0.0, 10.0), true, cfg, 0.5)
+    assert per.sees_target && per.awareness > 0.5
+    assert per.hear(v3(0.0, 0.0, 0.0), v3(5.0, 0.0, 0.0), 1.0, cfg)
+
+    // Crowd agents walking directly toward each other separate smoothly without overlapping.
+    let crowd = Crowd.new()
+    let _ = crowd.add(CrowdAgent { id: 1, pos: v3(-2.0, 0.0, 0.0), vel: v3(2.0, 0.0, 0.0), preferred: v3(2.0, 0.0, 0.0), radius: 0.5, max_speed: 3.0 })
+    let _ = crowd.add(CrowdAgent { id: 2, pos: v3(2.0, 0.0, 0.0), vel: v3(-2.0, 0.0, 0.0), preferred: v3(-2.0, 0.0, 0.0), radius: 0.5, max_speed: 3.0 })
+    for _ in 0..90u32 { crowd.step([], 0.033) }
+    assert crowd.agents[0].pos.sub(crowd.agents[1].pos).len() > 0.8
+}
