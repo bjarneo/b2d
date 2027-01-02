@@ -93,6 +93,8 @@ struct Audio {
     both: Vec<i16>
     /// Who hears the sounds that have a place in the world.
     ear: Ear
+    /// Persistent streaming voices keyed by speaker ID for low-latency voice chat playback.
+    voice_streams: Vec<(u32, u64, i32)>
 }
 
 /// One piece of music: its file, its voice, and how loud it still is.
@@ -112,7 +114,7 @@ const VOICES: u64 = 64
 fn Audio.new() -> Audio {
     Audio {
         sounds: [], voices: [], count: 0, bus_vol: [1.0; 6], bus_mute: [false; 6], bus_hz: [0.0; 6], bus_dirty: false
-        loops: [], placed: [], deck: SILENCE, stems: [], old: [], held: false, asked: [], piece: [], both: [], ear: Ear {}
+        loops: [], placed: [], deck: SILENCE, stems: [], old: [], held: false, asked: [], piece: [], both: [], ear: Ear {}, voice_streams: []
     }
 }
 
@@ -173,6 +175,39 @@ fn Audio.close(mut a: Audio) needs { Host } {
     for st in a.stems { st.deck.close() }
     for d in a.old { d.close() }
     for q in a.asked { drop_ask(q.1) }
+    for vs in a.voice_streams { if vs.1 != 0 { Sdl.close_audio(vs.1) } }
+}
+
+/// Stream a mono PCM frame for voice chat speaker `id` through a persistent audio stream (no sound-table allocation or premature cut-off).
+fn Game.stream_voice(mut g: Game, id: u32, rate: i32, pcm: [i16], how: Play) needs { Host } {
+    if pcm.len() == 0 || rate <= 0 { return }
+    let idx: u64 = g.audio.voice_streams.len()
+    for i in 0..g.audio.voice_streams.len() {
+        if g.audio.voice_streams[i].0 == id { idx = i; break }
+    }
+    let stream: u64 = 0
+    if idx < g.audio.voice_streams.len() {
+        if g.audio.voice_streams[idx].2 == rate && g.audio.voice_streams[idx].1 != 0 {
+            stream = g.audio.voice_streams[idx].1
+        } else {
+            if g.audio.voice_streams[idx].1 != 0 { Sdl.close_audio(g.audio.voice_streams[idx].1) }
+            stream = Shim.voice(rate, 2)
+            g.audio.voice_streams[idx] = (id, stream, rate)
+        }
+    } else {
+        stream = Shim.voice(rate, 2)
+        if stream != 0 { g.audio.voice_streams.push((id, stream, rate)) }
+    }
+    if stream == 0 { return }
+    let gain = how.volume * g.audio.bus_gain(how.bus)
+    let _ = Sdl.audio_gain(stream, gain)
+    if gain <= 0.0005 { return }
+    let alpha = g.audio.filter_alpha(how.bus, how.muffle, rate)
+    let (left, right) = sides(how.pan)
+    let n = pcm.len()
+    while g.audio.both.len() < n * 2 { g.audio.both.push(0) }
+    Shim.pan_one(mut g.audio.both, pcm, n, left, right, alpha)
+    let _ = Sdl.put_audio(stream, g.audio.both, (n * 4).to_i32())
 }
 fn drop_ask(ask: u64) needs { Host } {
     let rate: i32 = 0

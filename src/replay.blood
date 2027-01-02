@@ -101,15 +101,24 @@ pub fn Replay.add_checkpoint(mut r: Replay, tick: u64, state_hash: u64, data: [u
     r.checkpoints.push(ReplayCheckpoint { tick, state_hash, data: data.to_vec() })
 }
 
-/// Record the expected simulation `state_hash` at `tick` for replay divergence detection.
+/// Record the expected simulation `state_hash` at `tick` for replay divergence detection (kept sorted by tick).
 pub fn Replay.add_state_hash(mut r: Replay, tick: u64, state_hash: u64) {
-    for i in 0..r.hashes.len() {
-        if r.hashes[i].tick == tick {
-            r.hashes[i].state_hash = state_hash
-            return
-        }
+    let lo: u64 = 0
+    let hi: u64 = r.hashes.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if r.hashes[mid].tick < tick { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < r.hashes.len() && r.hashes[lo].tick == tick {
+        r.hashes[lo].state_hash = state_hash
+        return
     }
     r.hashes.push(TickHash { tick, state_hash })
+    let k = r.hashes.len() - 1
+    while k > lo {
+        r.hashes.swap(k, k - 1)
+        k -= 1
+    }
 }
 
 /// Number of stored simulation checkpoints.
@@ -141,15 +150,23 @@ pub fn Replay.seek(mut r: Replay, frame: u64) {
     r.cursor = if frame <= r.frames.len() { frame } else { r.frames.len() }
 }
 
-/// Compare `actual_hash` against the recorded state hash at `tick`.
+/// Compare `actual_hash` against the recorded state hash at `tick` in O(log N).
 /// Returns `.Some(Divergence)` if the simulation diverged, or `.None` when matching or unchecked.
 pub fn Replay.verify_tick(r: Replay, tick: u64, actual_hash: u64) -> Option<Divergence> {
-    for th in r.hashes {
-        if th.tick == tick {
-            if th.state_hash != actual_hash {
-                return .Some(Divergence { tick, expected_hash: th.state_hash, actual_hash })
+    let lo: u64 = 0
+    let hi: u64 = r.hashes.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let mt = r.hashes[mid].tick
+        if mt == tick {
+            if r.hashes[mid].state_hash != actual_hash {
+                return .Some(Divergence { tick, expected_hash: r.hashes[mid].state_hash, actual_hash })
             }
             return .None
+        } else if mt < tick {
+            lo = mid + 1
+        } else {
+            hi = mid
         }
     }
     .None
@@ -191,7 +208,7 @@ fn fnv_u32(h: u64, v: u32) -> u64 {
 @inline
 fn fnv_u64(h: u64, v: u64) -> u64 { fnv_u32(fnv_u32(h, (v & 0xFFFFFFFF).to_u32()), (v >> 32).to_u32()) }
 
-/// Deterministic 64-bit FNV-1a checksum covering seed, rate, version, and all recorded frames.
+/// Deterministic 64-bit FNV-1a checksum covering seed, rate, version, recorded frames, and v2 checkpoints/hashes.
 pub fn Replay.checksum(r: Replay) -> u64 {
     let h: u64 = 14695981039346656037
     h = fnv_u64(h, r.seed)
@@ -202,6 +219,20 @@ pub fn Replay.checksum(r: Replay) -> u64 {
         h = fnv_u32(h, q.bits)
         h = fnv_u32(h, (q.ax.to_u16().to_u32()) | (q.ay.to_u16().to_u32() << 16))
         h = fnv_u32(h, (q.rx.to_u16().to_u32()) | (q.ry.to_u16().to_u32() << 16))
+    }
+    if r.hashes.len() > 0 || r.checkpoints.len() > 0 {
+        h = fnv_u64(h, r.hashes.len())
+        for th in r.hashes {
+            h = fnv_u64(h, th.tick)
+            h = fnv_u64(h, th.state_hash)
+        }
+        h = fnv_u64(h, r.checkpoints.len())
+        for cp in r.checkpoints {
+            h = fnv_u64(h, cp.tick)
+            h = fnv_u64(h, cp.state_hash)
+            h = fnv_u64(h, cp.data.len())
+            for b in cp.data { h = fnv_u8(h, b) }
+        }
     }
     h
 }
@@ -274,7 +305,7 @@ pub fn Replay.load_bytes(bytes: [u8]) -> Option<Replay> {
     let count = read_u64(bytes, 24)
     let want_sum = read_u64(bytes, 32)
     if count > 5000000 { return .None }
-    let frames: Vec<QuantInput> = Vec.with_capacity(count)
+    let frames: Vec<QuantInput> = Vec.with_capacity(std.num.min(count, 65536))
     let at: u64 = 40
     while frames.len() < count {
         if at + 14 > bytes.len() { return .None }
@@ -297,13 +328,15 @@ pub fn Replay.load_bytes(bytes: [u8]) -> Option<Replay> {
         if at + 4 > bytes.len() { return .None }
         let nh = read_u32(bytes, at).to_u64()
         at += 4
-        if nh > 1048576 || at + nh * 16 > bytes.len() { return .None }
+        if nh > 1048576 || nh * 16 > bytes.len() - at { return .None }
         for _ in 0..nh {
             let tick = read_u64(bytes, at)
             let sh = read_u64(bytes, at + 8)
             at += 16
             hashes.push(TickHash { tick, state_hash: sh })
         }
+        // Ensure hashes are sorted by tick so verify_tick binary search stays valid even on external payloads.
+        hashes.sort_by { a, b => a.tick.cmp(b.tick) }
         if at + 4 > bytes.len() { return .None }
         let nc = read_u32(bytes, at).to_u64()
         at += 4
@@ -314,7 +347,7 @@ pub fn Replay.load_bytes(bytes: [u8]) -> Option<Replay> {
             let sh = read_u64(bytes, at + 8)
             let dl = read_u32(bytes, at + 16).to_u64()
             at += 20
-            if at + dl > bytes.len() { return .None }
+            if dl > bytes.len() - at { return .None }
             checkpoints.push(ReplayCheckpoint { tick, state_hash: sh, data: bytes[at..at + dl].to_vec() })
             at += dl
         }

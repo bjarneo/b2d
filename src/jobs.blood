@@ -95,12 +95,23 @@ pub fn JobPool.progress(p: JobPool, job: JobId) -> f32 needs { Host } {
     prog
 }
 
-/// Take output bytes from a completed job. Returns `.None` while still pending or if failed.
+/// Reclaim internal C memory for a completed, cancelled, or failed job when its output bytes are not needed.
+fn JobPool.discard(p: JobPool, job: JobId) needs { Host } {
+    if p.handle == 0 || job.id == 0 { return }
+    let empty: Vec<u8> = []
+    let _ = Shim.jobs_take(p.handle, job.id, mut empty)
+}
+
+/// Take output bytes from a completed job. Returns `.None` while still pending or if failed (reclaiming failed/cancelled records).
 pub fn JobPool.take_bytes(p: JobPool, job: JobId) -> Option<Vec<u8>> needs { Host } {
     if p.handle == 0 || job.id == 0 { return .None }
     let prog: f32 = 0.0
     let len: u64 = 0
     let st = Shim.jobs_status(p.handle, job.id, mut prog, mut len)
+    if st == 3 || st == 4 {
+        p.discard(job)
+        return .None
+    }
     if st != 2 { return .None }
     let buf = Vec.zeroed_u8(len)
     let got = Shim.jobs_take(p.handle, job.id, mut buf)

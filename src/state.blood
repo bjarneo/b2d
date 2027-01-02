@@ -28,7 +28,7 @@ pub fn ScreenTransition.none() -> ScreenTransition {
 
 /// Start a screen transition of `duration` seconds using `kind` and `color`.
 pub fn ScreenTransition.start(kind: TransitionKind, duration: f32, color: Color) -> ScreenTransition {
-    let d = if duration < 0.01 { 0.01 } else { duration }
+    let d = if !(duration >= 0.01) { 0.01 } else { duration }
     ScreenTransition { kind, color, duration: d, elapsed: 0.0, active: true, swapped: false }
 }
 
@@ -62,6 +62,7 @@ pub fn ScreenTransition.draw(t: ScreenTransition, mut g: Game) needs { Host } {
     if !t.active { return }
     let k = t.cover()
     if k <= 0.001 { return }
+    let saved_color = g.color
     let w = g.width()
     let h = g.height()
     match t.kind {
@@ -89,6 +90,7 @@ pub fn ScreenTransition.draw(t: ScreenTransition, mut g: Game) needs { Host } {
             g.rect(w - hx, 0.0, hx, h)
         }
     }
+    g.color = saved_color
 }
 
 /// One entry in a `StateStack`.
@@ -298,6 +300,13 @@ pub fn FixedClock.step(mut c: FixedClock, dt: f32) -> u32 {
 /// Interpolate a 3D vector between `prev` and `cur` using the current interpolation fraction.
 @inline pub fn FixedClock.lerp_v3(c: FixedClock, prev: V3, cur: V3) -> V3 { prev.mix(cur, c.blend) }
 
+/// Change the fixed tick rate in Hz and update the internal step duration.
+pub fn FixedClock.set_hz(mut c: FixedClock, hz: u32) {
+    let rate = if hz == 0 { 60 } else { hz }
+    c.hz = rate
+    c.step_dt = 1.0 / rate.to_f32()
+}
+
 /// Reset accumulator, blend, and tick counter.
 pub fn FixedClock.reset(mut c: FixedClock) {
     c.accum = 0.0
@@ -382,6 +391,7 @@ pub fn Timer.tick(mut t: Timer, dt: f32) -> u32 {
         t.elapsed -= t.duration
         fired += 1
     }
+    if t.elapsed >= t.duration { t.elapsed = t.elapsed % t.duration }
     fired
 }
 

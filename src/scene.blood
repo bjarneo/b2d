@@ -307,6 +307,7 @@ struct Stage {
     /// How clean the chip can keep a texture that you look along.
     slant: f32
     meshes: Vec<Held3>
+    temp_meshes: Vec<Mesh>
     /// How each mesh looks for the game, and what takes its place far away.
     looks: Vec<Look>
     fars: Vec<Far>
@@ -415,7 +416,7 @@ struct Stage {
 fn Stage.new() -> Stage {
     Stage {
         ready: false, open: false, lists: false, stays: false, deep: false, clean: false, window: 0, own: .None, vao: 0, vao_bones: 0, vao_spots: 0, square: .None, flat_square: .None, whole: .None, decal_box: .None, skybox: 0, skybox_mips: 0.0, skybox_power: 1.0, snows: [], drifts: [], snow_at: 0, dot: .None, grain: 0, grain_bound: false, slant: 1.0
-        meshes: [], looks: [], fars: [], shelves: [], rooms: [], mine: [], want: 0, most: 0, count: 0, turn: 0, address: 0, kinds: [], table: [], programs: [], shaders: [], depths: []
+        meshes: [], temp_meshes: [], looks: [], fars: [], shelves: [], rooms: [], mine: [], want: 0, most: 0, count: 0, turn: 0, address: 0, kinds: [], table: [], programs: [], shaders: [], depths: []
         camera: Camera3 {}, to_screen: Mat4.none(), panes: [NO_PANE; 2], pane_n: 1, pane: 0, apex: V3 {}, apart: V3 {}, view: View3 { picture: NO_WALLS, map: [NO_WALLS; 24], eye: V3 {}, maps: 0 }, out: Put3 { r: NO_RECORD, far: 0.0, reach: 0.0 }, sun: Sun {}, fog: .None, lamps: [], beams: [], lamp_maps: [], cells: false, cells_texture: [0; 2], cell_bits: [], casts: [], sunny: 0, sky_top: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, sky_side: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, effects: .None, post: Post3 {}, hides: false, behind: false, shadows: .None, sun_map: Layers3 {}, lamp_map: Layers3 {}, map: Map3 {}, wiped: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, wiped_at: 0xFFFFFFFFFFFFFFFF
         orders: [], records: [], pulls: [], dressed: [], limbs: [], keys: [], ranks: [], picked: [], solid: [], groups: [], plan: [], later: [], solids: 0, seen_by_eye: 0, commands: [], batches: [], numbers: [], scene_size: 0, list: (0, 0), bones: (0, 0)
         now_program: 0, now_state: 0, now_image: 0, now_more: [0; 3], now_vao: 0, now_shelf: 0, now_source: 0, now_page: 0, drawn: 0, draws: 0, was_drawn: 0, was_draws: 0
@@ -1048,6 +1049,8 @@ pub fn Game.end_3d(mut g: Game) needs { Host } {
         if g.stage.pane_n > 1 { g.draw_eyes(0, 0, false, 0, 0, [(0, 0); 2]) }
         g.stage.shut_rooms()
         g.stage.leave_rooms()
+        let temps = std.mem.take(mut g.stage.temp_meshes)
+        for tm in temps { g.free_mesh(tm) }
         return
     }
     // The order of everything: first the shadow map, then the picture.
@@ -1112,6 +1115,8 @@ pub fn Game.end_3d(mut g: Game) needs { Host } {
     g.s.submit()
     if eyes > 1 { g.draw_eyes(solid_batches, my_batches, with_effects, numbers, from, lamps) } else if with_effects { g.draw_with_effects(solid_batches, my_batches) } else if turned && g.target.main { g.draw_beside(my_batches) } else { g.draw_scene(my_batches) }
     g.stage.leave_rooms()
+    let temps = std.mem.take(mut g.stage.temp_meshes)
+    for tm in temps { g.free_mesh(tm) }
 }
 
 /// Let the shaders read these lamps, and the cells of the pane in work.

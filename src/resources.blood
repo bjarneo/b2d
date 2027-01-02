@@ -61,56 +61,109 @@ struct LiveResource {
     internal: bool
 }
 
+fn kind_code(k: ResourceKind) -> u64 {
+    match k {
+        .Texture => 1, .Canvas => 2, .Mesh => 3, .Sound => 4, .Font => 5
+        .Shader2D => 6, .Shader3D => 7, .Skybox => 8, .Layer => 9
+    }
+}
+
+fn ledger_key(kind: ResourceKind, id: u64) -> u64 {
+    (kind_code(kind) << 56) ^ id
+}
+
 struct ResourceLedger {
     entries: Vec<LiveResource>
+    index: Map<u64, u64>
     internal_depth: u32
+    live_count: u64
+    live_bytes: u64
     total_allocs: u64
     total_frees: u64
 }
 
 fn ResourceLedger.new() -> ResourceLedger {
-    ResourceLedger { entries: [], internal_depth: 0, total_allocs: 0, total_frees: 0 }
+    ResourceLedger { entries: [], index: Map.new(), internal_depth: 0, live_count: 0, live_bytes: 0, total_allocs: 0, total_frees: 0 }
 }
 
 fn ResourceLedger.add(mut l: ResourceLedger, kind: ResourceKind, id: u64, bytes: u64) {
     if id == 0 && !(kind is .Mesh || kind is .Sound || kind is .Font || kind is .Shader3D || kind is .Layer) { return }
     let internal = l.internal_depth > 0
-    if !internal { l.total_allocs += 1 }
-    for i in 0..l.entries.len() {
-        if l.entries[i].kind == kind && l.entries[i].id == id {
-            l.entries[i].bytes = bytes
-            l.entries[i].internal = internal
-            return
+    let k = ledger_key(kind, id)
+    match try l.index.get(k) {
+        .Ok(i) => {
+            if i < l.entries.len() && l.entries[i].kind == kind && l.entries[i].id == id {
+                let was_user = !l.entries[i].internal
+                let old_bytes = l.entries[i].bytes
+                if was_user {
+                    l.live_count -= 1
+                    l.live_bytes -= old_bytes
+                }
+                l.entries[i].bytes = bytes
+                l.entries[i].internal = internal
+                if !internal {
+                    l.live_count += 1
+                    l.live_bytes += bytes
+                    if !was_user { l.total_allocs += 1 }
+                }
+                return
+            }
         }
+        .Err(_) => {}
     }
+    if !internal {
+        l.total_allocs += 1
+        l.live_count += 1
+        l.live_bytes += bytes
+    }
+    let idx = l.entries.len()
     l.entries.push(LiveResource { kind, id, bytes, tag: "", internal })
+    let _ = l.index.insert(k, idx)
 }
 
 fn ResourceLedger.remove(mut l: ResourceLedger, kind: ResourceKind, id: u64) {
-    for i in 0..l.entries.len() {
-        if l.entries[i].kind == kind && l.entries[i].id == id {
-            if !l.entries[i].internal { l.total_frees += 1 }
-            let _ = try l.entries.swap_remove(i)
-            return
-        }
+    let k = ledger_key(kind, id)
+    let idx = match try l.index.get(k) {
+        .Ok(i) => i
+        .Err(_) => return
+    }
+    if idx >= l.entries.len() || l.entries[idx].kind != kind || l.entries[idx].id != id { return }
+    if !l.entries[idx].internal {
+        l.total_frees += 1
+        if l.live_count > 0 { l.live_count -= 1 }
+        if l.live_bytes >= l.entries[idx].bytes { l.live_bytes -= l.entries[idx].bytes } else { l.live_bytes = 0 }
+    }
+    let _ = l.index.remove(k)
+    let last = l.entries.len() - 1
+    let _ = try l.entries.swap_remove(idx)
+    if idx < l.entries.len() && idx != last {
+        let moved = l.entries[idx]
+        let _ = l.index.insert(ledger_key(moved.kind, moved.id), idx)
     }
 }
 
 fn ResourceLedger.tag(mut l: ResourceLedger, kind: ResourceKind, id: u64, tag: str) {
-    for i in 0..l.entries.len() {
-        if l.entries[i].kind == kind && l.entries[i].id == id {
-            l.entries[i].tag = tag.clone()
-            return
+    match try l.index.get(ledger_key(kind, id)) {
+        .Ok(i) => {
+            if i < l.entries.len() && l.entries[i].kind == kind && l.entries[i].id == id {
+                l.entries[i].tag = tag.clone()
+            }
         }
+        .Err(_) => {}
     }
 }
 
 fn ResourceLedger.mark_internal(mut l: ResourceLedger, kind: ResourceKind, id: u64) {
-    for i in 0..l.entries.len() {
-        if l.entries[i].kind == kind && l.entries[i].id == id {
-            l.entries[i].internal = true
-            return
+    match try l.index.get(ledger_key(kind, id)) {
+        .Ok(i) => {
+            if i < l.entries.len() && l.entries[i].kind == kind && l.entries[i].id == id && !l.entries[i].internal {
+                l.entries[i].internal = true
+                if l.live_count > 0 { l.live_count -= 1 }
+                if l.live_bytes >= l.entries[i].bytes { l.live_bytes -= l.entries[i].bytes } else { l.live_bytes = 0 }
+                if l.total_allocs > 0 { l.total_allocs -= 1 }
+            }
         }
+        .Err(_) => {}
     }
 }
 

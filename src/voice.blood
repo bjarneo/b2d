@@ -50,6 +50,11 @@ pub fn VoicePacket.decode(bytes: [u8]) -> Option<VoicePacket> {
     .Some(VoicePacket { channel, speaker, seq, rate, predictor, index, data })
 }
 
+@inline
+fn voice_seq_lt(a: u32, b: u32) -> bool {
+    a.wrapping_sub(b).to_i32() < 0
+}
+
 /// Per-speaker reorder and jitter buffer with packet-loss concealment.
 pub struct JitterBuffer {
     speaker: u32
@@ -64,26 +69,27 @@ pub struct JitterBuffer {
     priv started: bool
     priv next_seq: u32
     priv last_sample: i16
+    priv last_rate: u16
     priv queue: Vec<VoicePacket>
 }
 
 /// Create a `JitterBuffer` for `speaker` with initial delay `target_delay` packets (e.g. `2` or `3`).
 pub fn JitterBuffer.new(speaker: u32, target_delay: u32) -> JitterBuffer {
     let delay = if target_delay == 0 { 2 } else { target_delay }
-    JitterBuffer { speaker, target_delay: delay, max_packets: 16, late_drops: 0, concealed: 0, started: false, next_seq: 0, last_sample: 0, queue: [] }
+    JitterBuffer { speaker, target_delay: delay, max_packets: 16, late_drops: 0, concealed: 0, started: false, next_seq: 0, last_sample: 0, last_rate: 0, queue: [] }
 }
 
-/// Push an arriving `VoicePacket` into the jitter buffer, keeping packets ordered by sequence number.
+/// Push an arriving `VoicePacket` into the jitter buffer, keeping packets ordered by modular sequence number.
 pub fn JitterBuffer.push(mut jb: JitterBuffer, move pkt: VoicePacket) {
-    if jb.started && pkt.seq < jb.next_seq {
+    if jb.started && voice_seq_lt(pkt.seq, jb.next_seq) {
         jb.late_drops += 1
         return
     }
     for existing in jb.queue { if existing.seq == pkt.seq { return } }
-    // Insert sorted by seq.
+    // Insert sorted by modular sequence order.
     let at: u64 = jb.queue.len()
     for i in 0..jb.queue.len() {
-        if pkt.seq < jb.queue[i].seq { at = i; break }
+        if voice_seq_lt(pkt.seq, jb.queue[i].seq) { at = i; break }
     }
     jb.queue.push(move pkt)
     let k = jb.queue.len() - 1
@@ -101,7 +107,7 @@ pub fn JitterBuffer.push(mut jb: JitterBuffer, move pkt: VoicePacket) {
 pub fn JitterBuffer.queued(jb: JitterBuffer) -> u64 { jb.queue.len() }
 
 /// Pop and decode the next PCM voice frame (mono 16-bit samples), or `.None` while priming or idle.
-/// Conceals single lost packets by decaying the last sample smoothly to zero.
+/// Conceals single lost packets by decaying the last sample smoothly to zero, and snaps forward across large silence/rejoin gaps.
 pub fn JitterBuffer.pop_pcm(mut jb: JitterBuffer, frame_samples: u64) -> Option<Vec<i16>> {
     if !jb.started {
         if jb.queue.len() < jb.target_delay.to_u64() { return .None }
@@ -112,9 +118,17 @@ pub fn JitterBuffer.pop_pcm(mut jb: JitterBuffer, frame_samples: u64) -> Option<
         jb.started = false
         return .None
     }
+    // Snap forward across large gaps (> 8 packets) such as VAD silence or rejoin bursts.
+    if jb.queue[0].seq != jb.next_seq {
+        let gap = jb.queue[0].seq.wrapping_sub(jb.next_seq)
+        if gap > 8 {
+            jb.next_seq = jb.queue[0].seq
+        }
+    }
     if jb.queue[0].seq == jb.next_seq {
         let Ok(pkt) = (try jb.queue.remove(0)) else { return .None }
-        jb.next_seq += 1
+        jb.next_seq = jb.next_seq.wrapping_add(1)
+        if pkt.rate >= 8000 && pkt.rate <= 48000 { jb.last_rate = pkt.rate }
         let st = AdpcmState { predictor: pkt.predictor.to_i32(), index: pkt.index.to_i32() }
         let pcm: Vec<i16> = Vec.with_capacity(pkt.data.len() * 2)
         adpcm_decode(pkt.data, mut st, mut pcm)
@@ -122,7 +136,7 @@ pub fn JitterBuffer.pop_pcm(mut jb: JitterBuffer, frame_samples: u64) -> Option<
         return .Some(move pcm)
     }
     // Missing sequence number: perform packet-loss concealment fade toward zero.
-    jb.next_seq += 1
+    jb.next_seq = jb.next_seq.wrapping_add(1)
     jb.concealed += 1
     let n = if frame_samples == 0 { 320 } else { frame_samples }
     let out: Vec<i16> = Vec.with_capacity(n)
@@ -214,13 +228,23 @@ pub fn pcm_rms(samples: [i16]) -> f32 {
 /// Set `talk_active` to `true` for push-to-talk or open-mic with VAD gating.
 pub fn VoiceChat.capture(mut vc: VoiceChat, talk_active: bool) -> Vec<VoicePacket> needs { Host } {
     let out: Vec<VoicePacket> = []
-    if vc.muted || !talk_active { return out }
+    let active = !vc.muted && talk_active
+    // Always drain hardware microphone ring buffer even when muted/idle so stale audio never bursts later.
     if vc.mic is .Some(m) {
         let mm = move m
         let tmp: [i16; 1024] = [0; 1024]
-        let got = mm.read(mut tmp)
-        for i in 0..got { vc.capture_buf.push(tmp[i]) }
+        for _ in 0..16u32 {
+            let got = mm.read(mut tmp)
+            if got == 0 { break }
+            if active {
+                for i in 0..got { vc.capture_buf.push(tmp[i]) }
+            }
+        }
         vc.mic = .Some(move mm)
+    }
+    if !active {
+        vc.capture_buf.clear()
+        return out
     }
     vc.drain_capture_packets(mut out)
     out
@@ -237,21 +261,27 @@ pub fn VoiceChat.encode_pcm(mut vc: VoiceChat, samples: [i16]) -> Vec<VoicePacke
 
 fn VoiceChat.drain_capture_packets(mut vc: VoiceChat, mut out: Vec<VoicePacket>) {
     let fsz = if vc.frame_samples < 32 { 320 } else { vc.frame_samples }
-    while vc.capture_buf.len() >= fsz {
-        let frame = vc.capture_buf[0..fsz].to_vec()
-        let rest = vc.capture_buf[fsz..vc.capture_buf.len()].to_vec()
-        vc.capture_buf = move rest
+    let off: u64 = 0
+    let total = vc.capture_buf.len()
+    while off + fsz <= total {
+        let frame = vc.capture_buf[off..off + fsz]
+        off += fsz
         if vc.vad_threshold > 0.0 && pcm_rms(frame) < vc.vad_threshold { continue }
         let start_pred = vc.tx_state.predictor.to_i16()
         let start_idx = vc.tx_state.index.to_u8()
         let adpcm: Vec<u8> = Vec.with_capacity(fsz / 2)
         adpcm_encode(frame, mut vc.tx_state, mut adpcm)
         let seq = vc.tx_seq
-        vc.tx_seq += 1
+        vc.tx_seq = vc.tx_seq.wrapping_add(1)
         out.push(VoicePacket {
             channel: vc.channel, speaker: vc.local_id, seq, rate: vc.rate.to_u16()
             predictor: start_pred, index: start_idx, data: move adpcm
         })
+    }
+    if off > 0 {
+        let rem = total - off
+        for i in 0..rem { vc.capture_buf[i] = vc.capture_buf[off + i] }
+        vc.capture_buf.truncate(rem)
     }
 }
 
@@ -298,7 +328,7 @@ pub fn VoiceChat.receive(mut vc: VoiceChat, move pkt: VoicePacket) {
     vc.speakers[i].buffer.push(move pkt)
 }
 
-/// Decode and play buffered voice frames from all remote speakers through `Game` audio (non-spatial or 3D positional).
+/// Decode and stream buffered voice frames from all remote speakers through persistent `Game` audio streams (non-spatial or 3D positional).
 /// Returns the number of voice frames played this tick.
 pub fn VoiceChat.play(mut vc: VoiceChat, mut g: Game) -> u32 needs { Host } {
     let played: u32 = 0
@@ -306,14 +336,14 @@ pub fn VoiceChat.play(mut vc: VoiceChat, mut g: Game) -> u32 needs { Host } {
         if vc.speakers[i].channel != vc.channel { continue }
         let .Some(pcm) = vc.speakers[i].buffer.pop_pcm(vc.frame_samples) else { continue }
         if vc.deafened || vc.speakers[i].muted || vc.speakers[i].gain <= 0.001 { continue }
-        let snd = g.make_sound(vc.rate, 1, move pcm)
         let vol = vc.speakers[i].gain
-        if vc.speakers[i].spatial {
-            g.play_at(snd, vc.speakers[i].pos, vc.speakers[i].reach, Play { volume: vol, bus: .Voice })
+        let hz = if vc.speakers[i].buffer.last_rate > 0 { vc.speakers[i].buffer.last_rate.to_i32() } else { vc.rate }
+        let how = if vc.speakers[i].spatial {
+            g.heard(vc.speakers[i].pos, vc.speakers[i].reach, Play { volume: vol, bus: .Voice })
         } else {
-            g.play_with(snd, Play { volume: vol, bus: .Voice })
+            Play { volume: vol, bus: .Voice }
         }
-        g.free_sound(snd)
+        g.stream_voice(vc.speakers[i].id, hz, pcm, how)
         played += 1
     }
     played

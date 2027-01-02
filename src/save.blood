@@ -14,7 +14,10 @@ fn Game.saved(g: Game, name: str) -> str needs { Host } fails { Error } {
 /// Resolve a file path in the save folder for `folder_id`. A name is only a file name without folders.
 fn saved_in(folder_id: str, name: str) -> str needs { Host } fails { Error } {
     let bad = name.len() == 0 || name.eq(".") || name.eq("..")
-    for i in 0..name.len() { if name.byte(i) == '/' || name.byte(i) == 0 { bad = true } }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '/' || b == '\\' || b == ':' || b == 0 { bad = true }
+    }
     if bad { fail .NoFile { path: name.clone() } }
     let to: [u8; 2048] = [0; 2048]
     let n = Shim.folder(std.bytes.of_str(folder_id), mut to)
@@ -108,9 +111,12 @@ pub fn Game.migrate_saves(mut g: Game, from_id: str) -> u64 needs { Host } fails
     let cur_id = g.save_id()
     if from_id.len() == 0 || from_id.eq(cur_id) { return 0 }
     let old_files = list_in(from_id)?
+    let cur_files = try { list_in(cur_id)? } catch { _ => Vec.new<str>() }
     let copied: u64 = 0
     for name in old_files {
-        if g.has_file_in(cur_id, name) { continue }
+        let exists = false
+        for cf in cur_files { if cf.eq(name) { exists = true; break } }
+        if exists { continue }
         let old_path = saved_in(from_id, name)?
         let data = try { read_file(old_path)? } catch { _ => continue }
         g.save_bytes(name, data)?
@@ -259,11 +265,19 @@ pub fn SaveData.migrate_to(mut d: SaveData, target_version: u32, steps: [Migrati
         for s in steps {
             match s {
                 .Rename { from_version, old_key, new_key } => {
-                    if from_version == v {
+                    if from_version == v && !old_key.eq(new_key) {
+                        let old_i: Option<u64> = .None
                         for i in 0..d.fields.len() {
-                            if d.fields[i].key.eq(old_key) {
-                                d.fields[i].key = new_key.clone()
-                                break
+                            if d.fields[i].key.eq(old_key) { old_i = .Some(i); break }
+                        }
+                        if old_i is .Some(oi) {
+                            let _ = d.remove(new_key)
+                            // Re-locate old_key in case swap_remove moved it.
+                            for i in 0..d.fields.len() {
+                                if d.fields[i].key.eq(old_key) {
+                                    d.fields[i].key = new_key.clone()
+                                    break
+                                }
                             }
                         }
                     }
@@ -359,24 +373,24 @@ pub fn SaveData.decode(bytes: [u8]) -> Option<SaveData> {
             4 => { let t = r.text(); out.set_text(key, t) }
             5 => {
                 let n = r.u32().to_u64()
-                if !r.ok() || n > 16777216 { return .None }
+                if !r.ok() || n > 16777216 || r.left() < n { return .None }
                 let arr: Vec<u8> = Vec.with_capacity(n)
                 for _ in 0..n { arr.push(r.u8()) }
-                out.set_bytes(key, arr)
+                out.set_field(key, .Bytes { value: move arr })
             }
             6 => {
                 let n = r.u32().to_u64()
-                if !r.ok() || n > 1048576 { return .None }
+                if !r.ok() || n > 1048576 || r.left() < n * 8 { return .None }
                 let arr: Vec<i64> = Vec.with_capacity(n)
                 for _ in 0..n { arr.push(r.u64().to_i64()) }
-                out.set_ints(key, arr)
+                out.set_field(key, .Ints { value: move arr })
             }
             7 => {
                 let n = r.u32().to_u64()
-                if !r.ok() || n > 1048576 { return .None }
+                if !r.ok() || n > 1048576 || r.left() < n * 8 { return .None }
                 let arr: Vec<f64> = Vec.with_capacity(n)
                 for _ in 0..n { arr.push(std.f64.from_bits(r.u64())) }
-                out.set_floats(key, arr)
+                out.set_field(key, .Floats { value: move arr })
             }
             _ => return .None
         }

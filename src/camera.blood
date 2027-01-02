@@ -30,8 +30,9 @@ pub fn CameraShake.add(mut s: CameraShake, amount: f32) {
 /// Trigger a shake with `strength` (`0.0..1.0`) and approximate `duration` in seconds.
 pub fn CameraShake.kick(mut s: CameraShake, strength: f32, duration: f32) {
     let clamped = std.f32.min(std.f32.max(strength, 0.0), 1.0)
+    if clamped <= 0.0 { return }
     if clamped > s.trauma { s.trauma = clamped }
-    if duration > 0.01 { s.decay = clamped / duration }
+    if duration > 0.01 { s.decay = std.f32.max(s.trauma / duration, 0.01) }
 }
 
 /// Advance shake oscillation and decay by `dt` seconds.
@@ -305,20 +306,22 @@ pub struct SplitView {
 
 /// Compute split-screen viewports for `layout` inside a screen of size `(width, height)` with divider `gap`.
 pub fn split_screen(layout: SplitLayout, width: f32, height: f32, gap: f32) -> Vec<SplitView> {
+    let w = std.f32.max(width, 0.0)
+    let h = std.f32.max(height, 0.0)
     let g = std.f32.max(gap, 0.0)
-    let hw = (width - g) * 0.5
-    let hh = (height - g) * 0.5
+    let hw = std.f32.max((w - g) * 0.5, 0.0)
+    let hh = std.f32.max((h - g) * 0.5, 0.0)
     match layout {
         .Horizontal2 => [
-            SplitView { index: 0, x: 0.0, y: 0.0, w: width, h: hh }
-            SplitView { index: 1, x: 0.0, y: hh + g, w: width, h: hh }
+            SplitView { index: 0, x: 0.0, y: 0.0, w, h: hh }
+            SplitView { index: 1, x: 0.0, y: hh + g, w, h: hh }
         ]
         .Vertical2 => [
-            SplitView { index: 0, x: 0.0, y: 0.0, w: hw, h: height }
-            SplitView { index: 1, x: hw + g, y: 0.0, w: hw, h: height }
+            SplitView { index: 0, x: 0.0, y: 0.0, w: hw, h }
+            SplitView { index: 1, x: hw + g, y: 0.0, w: hw, h }
         ]
         .ThreeTopWide => [
-            SplitView { index: 0, x: 0.0, y: 0.0, w: width, h: hh }
+            SplitView { index: 0, x: 0.0, y: 0.0, w, h: hh }
             SplitView { index: 1, x: 0.0, y: hh + g, w: hw, h: hh }
             SplitView { index: 2, x: hw + g, y: hh + g, w: hw, h: hh }
         ]

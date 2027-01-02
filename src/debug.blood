@@ -117,18 +117,22 @@ pub fn World3.debug_shape(w: World3, line_width: f32) -> Shape3 needs { Host } {
 pub fn World3.debug_draw(w: World3, mut g: Game) needs { Host } {
     let s = w.debug_shape(0.025)
     if s.order.len() == 0 { return }
+    g.ledger.internal_depth += 1
     let m = g.make_mesh(s, Look { glow: 1.0, shadow: false, both_sides: true })
+    g.ledger.internal_depth -= 1
     g.mesh(m, Place3 {})
-    g.free_mesh(m)
+    g.stage.temp_meshes.push(m)
 }
 
 /// Draw a translucent overlay of all walkable `NavMesh` triangles inside `begin_3d`/`end_3d` (for debugging).
 pub fn NavMesh.debug_draw(m: NavMesh, mut g: Game, lift: f32) needs { Host } {
     let s = m.debug_shape(lift)
     if s.order.len() == 0 { return }
+    g.ledger.internal_depth += 1
     let mesh = g.make_mesh(s, Look { color: Color { r: 0.15, g: 0.85, b: 1.0, a: 0.4 }, cover: .Clear, glow: 0.6, shadow: false, both_sides: true })
+    g.ledger.internal_depth -= 1
     g.mesh(mesh, Place3 {})
-    g.free_mesh(mesh)
+    g.stage.temp_meshes.push(mesh)
 }
 
 /// Frame-time percentiles over the rolling profiler window, in milliseconds.
@@ -177,19 +181,18 @@ pub struct MemoryStats {
     total_frees: u64
 }
 
-/// Return current OS memory use and engine resource allocation counts.
+/// Return current OS memory use and engine resource allocation counts in O(1) without cloning resource tags.
 pub fn Game.memory_stats(g: Game) -> MemoryStats needs { Host } {
     let rss: u64 = 0
     let heap: u64 = 0
     let os_allocs: u64 = 0
     Shim.mem_stats(mut rss, mut heap, mut os_allocs)
-    let rep = g.resource_report()
     MemoryStats {
         rss_bytes: rss
         heap_bytes: heap
         os_allocs
-        resource_bytes: rep.total_bytes
-        resource_count: rep.total_count
+        resource_bytes: g.ledger.live_bytes
+        resource_count: g.ledger.live_count
         total_allocs: g.ledger.total_allocs
         total_frees: g.ledger.total_frees
     }
@@ -198,6 +201,7 @@ pub fn Game.memory_stats(g: Game) -> MemoryStats needs { Host } {
 struct CpuSlot {
     name: str
     start_ns: u64
+    active: bool
     last_ms: f32
     avg_ms: f32
     max_ms: f32
@@ -216,6 +220,8 @@ pub struct Profiler {
     priv at: u64
     priv filled: u64
     priv last_frame: u64
+    priv last_mem_frame: u64
+    priv cached_mem: MemoryStats
     priv cpu: Vec<CpuSlot>
     priv gpu: Vec<GpuSlot>
 }
@@ -224,6 +230,8 @@ pub struct Profiler {
 pub fn Profiler.new() -> Profiler {
     Profiler {
         work: [0.0; 120], took: [0.0; 120], at: 0, filled: 0, last_frame: 0xFFFFFFFFFFFFFFFF
+        last_mem_frame: 0xFFFFFFFFFFFFFFFF
+        cached_mem: MemoryStats { rss_bytes: 0, heap_bytes: 0, os_allocs: 0, resource_bytes: 0, resource_count: 0, total_allocs: 0, total_frees: 0 }
         cpu: [], gpu: []
     }
 }
@@ -247,20 +255,21 @@ pub fn Profiler.push_sample(mut p: Profiler, work_ms: f32, took_ms: f32) {
     if p.filled < 120 { p.filled += 1 }
 }
 
-/// Compute average, p50, p95, p99, and maximum frame work times across recorded samples.
+/// Compute average, p50, p95, p99, and maximum frame work times across recorded samples (zero heap allocations).
 pub fn Profiler.percentiles(p: Profiler) -> FramePercentiles {
-    if p.filled == 0 {
+    let n = std.num.min(p.filled, 120)
+    if n == 0 {
         return FramePercentiles { avg_ms: 0.0, p50_ms: 0.0, p95_ms: 0.0, p99_ms: 0.0, max_ms: 0.0, samples: 0 }
     }
-    let vals: Vec<f32> = Vec.with_capacity(p.filled)
+    let vals: [f32; 120] = [0.0; 120]
     let sum: f32 = 0.0
-    for i in 0..p.filled {
-        let v = p.work[i]
-        vals.push(v)
+    for i in 0..n {
+        let v = std.f32.max(p.work[i], 0.0)
+        vals[i] = v
         sum += v
     }
-    // Insertion sort (at most 120 samples).
-    for i in 1..vals.len() {
+    // Insertion sort on stack array (at most 120 samples).
+    for i in 1..n {
         let key = vals[i]
         let j = i
         while j > 0 && vals[j - 1] > key {
@@ -269,7 +278,6 @@ pub fn Profiler.percentiles(p: Profiler) -> FramePercentiles {
         }
         vals[j] = key
     }
-    let n = vals.len()
     let p50 = vals[(n - 1) * 50 / 100]
     let p95 = vals[(n - 1) * 95 / 100]
     let p99 = vals[(n - 1) * 99 / 100]
@@ -282,10 +290,11 @@ pub fn Profiler.begin_cpu(mut p: Profiler, name: str) needs { Host } {
     for i in 0..p.cpu.len() {
         if p.cpu[i].name.eq(name) {
             p.cpu[i].start_ns = now
+            p.cpu[i].active = true
             return
         }
     }
-    p.cpu.push(CpuSlot { name: name.clone(), start_ns: now, last_ms: 0.0, avg_ms: 0.0, max_ms: 0.0, calls: 0 })
+    p.cpu.push(CpuSlot { name: name.clone(), start_ns: now, active: true, last_ms: 0.0, avg_ms: 0.0, max_ms: 0.0, calls: 0 })
 }
 
 /// Stop timing a named CPU system and update its moving average and peak milliseconds.
@@ -293,7 +302,10 @@ pub fn Profiler.end_cpu(mut p: Profiler, name: str) needs { Host } {
     let now = Sdl.ticks()
     for i in 0..p.cpu.len() {
         if p.cpu[i].name.eq(name) {
-            let ms = ((now - p.cpu[i].start_ns).to_f64() / 1000000.0).to_f32()
+            if !p.cpu[i].active { return }
+            p.cpu[i].active = false
+            let dt_ns = if now >= p.cpu[i].start_ns { now - p.cpu[i].start_ns } else { 0 }
+            let ms = (dt_ns.to_f64() / 1000000.0).to_f32()
             p.cpu[i].last_ms = ms
             p.cpu[i].avg_ms = if p.cpu[i].calls == 0 { ms } else { p.cpu[i].avg_ms * 0.9 + ms * 0.1 }
             if ms > p.cpu[i].max_ms { p.cpu[i].max_ms = ms }
@@ -350,7 +362,16 @@ pub fn Profiler.draw(mut p: Profiler, mut g: Game, x: f32, y: f32) needs { Host 
     p.record(g)
     let st = g.stats()
     let pct = p.percentiles()
-    let mem = g.memory_stats()
+    if p.last_mem_frame == 0xFFFFFFFFFFFFFFFF || g.frames >= p.last_mem_frame + 30 {
+        p.cached_mem = g.memory_stats()
+        p.last_mem_frame = g.frames
+    } else {
+        p.cached_mem.resource_bytes = g.ledger.live_bytes
+        p.cached_mem.resource_count = g.ledger.live_count
+        p.cached_mem.total_allocs = g.ledger.total_allocs
+        p.cached_mem.total_frees = g.ledger.total_frees
+    }
+    let mem = p.cached_mem
 
     let saved_color = g.color
     let saved_font = g.font
@@ -361,11 +382,11 @@ pub fn Profiler.draw(mut p: Profiler, mut g: Game, x: f32, y: f32) needs { Host 
     g.round_rect(x, y, w, h, 8.0)
     g.font_size(13.0)
     g.color(hex(0xFFFFFF))
-    let fps = g.fps().to_u32()
-    let avg_t10 = (pct.avg_ms * 10.0 + 0.5).to_u32()
-    let p95_t10 = (pct.p95_ms * 10.0 + 0.5).to_u32()
-    let p99_t10 = (pct.p99_ms * 10.0 + 0.5).to_u32()
-    let max_t10 = (pct.max_ms * 10.0 + 0.5).to_u32()
+    let fps = std.f32.max(g.fps(), 0.0).to_u32()
+    let avg_t10 = (std.f32.max(pct.avg_ms, 0.0) * 10.0 + 0.5).to_u32()
+    let p95_t10 = (std.f32.max(pct.p95_ms, 0.0) * 10.0 + 0.5).to_u32()
+    let p99_t10 = (std.f32.max(pct.p99_ms, 0.0) * 10.0 + 0.5).to_u32()
+    let max_t10 = (std.f32.max(pct.max_ms, 0.0) * 10.0 + 0.5).to_u32()
     g.text("${fps} fps  avg ${avg_t10 / 10}.${avg_t10 % 10}  max ${max_t10 / 10}.${max_t10 % 10} ms", x + 10.0, y + 8.0)
     g.color(hex(0xA6B6CC))
     g.font_size(11.5)
@@ -396,14 +417,14 @@ pub fn Profiler.draw(mut p: Profiler, mut g: Game, x: f32, y: f32) needs { Host 
     let ry = gy + gh + 6.0
     for i in 0..std.num.min(p.cpu.len(), 4) {
         let c = p.cpu[i]
-        let ms10 = (c.avg_ms * 10.0 + 0.5).to_u32()
+        let ms10 = (std.f32.max(c.avg_ms, 0.0) * 10.0 + 0.5).to_u32()
         g.color(hex(0x90D8FF))
         g.text("cpu ${c.name}: ${ms10 / 10}.${ms10 % 10} ms", x + 10.0, ry)
         ry += 14.0
     }
     for i in 0..std.num.min(p.gpu.len(), 4) {
         let gp = p.gpu[i]
-        let ms = Shim.gpu_pass_ms(gp.slot)
+        let ms = std.f32.max(Shim.gpu_pass_ms(gp.slot), 0.0)
         let ms10 = (ms * 10.0 + 0.5).to_u32()
         g.color(hex(0xA4F09A))
         g.text("gpu ${gp.name}: ${ms10 / 10}.${ms10 % 10} ms", x + 10.0, ry)
